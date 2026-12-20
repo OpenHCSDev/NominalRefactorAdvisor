@@ -53,6 +53,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.resident_store import (
     ResidentRepoStore,
     SingletonValue,
@@ -4887,10 +4888,12 @@ class ModuleNominalBindingAuthority:
         }
         return next(iter(types)) if len(types) == 1 else None
 
+    @staticmethod
     def _direct_nominal_bindings(
-        self,
         statement: ast.stmt,
         preceding_bindings: dict[str, CompactNominalBinding],
+        namespace: PythonImportNamespace,
+        declared_assignment_authority_names: frozenset[str] = frozenset(),
     ) -> dict[str, CompactNominalBinding]:
         if isinstance(statement, ast.Import | ast.ImportFrom):
             # `import x` always binds a module; `from x import y` may bind anything.
@@ -4906,12 +4909,12 @@ class ModuleNominalBindingAuthority:
                 )
                 for bound_name, qualified_name in ImportBoundNameProjection(
                     statement
-                ).qualified_origins(self.parsed_module.module_path_identity)
+                ).qualified_origins(namespace)
             }
         if isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
             return {
                 statement.name: CompactNominalBinding(
-                    qualified_name=f"{self.parsed_module.module_name}.{statement.name}",
+                    qualified_name=f"{namespace.import_name}.{statement.name}",
                     kind=CompactNominalBindingKind.LOCAL_DECLARATION,
                 )
             }
@@ -4921,10 +4924,10 @@ class ModuleNominalBindingAuthority:
         value = statement.value
         if local_name is None or value is None:
             return {}
-        if local_name in self.declared_assignment_authority_names:
+        if local_name in declared_assignment_authority_names:
             return {
                 local_name: CompactNominalBinding(
-                    qualified_name=f"{self.parsed_module.module_name}.{local_name}",
+                    qualified_name=f"{namespace.import_name}.{local_name}",
                     kind=CompactNominalBindingKind.LOCAL_DECLARATION,
                 )
             }
@@ -5941,7 +5944,10 @@ def _module_nominal_binding_snapshots(
             unresolved_bound_names.intersection_update(star_import_excluded_names)
             star_import_ambiguity = True
             return
-        direct_bindings = authority._direct_nominal_bindings(current, bindings)
+        direct_bindings = authority._direct_nominal_bindings(
+            current, bindings, parsed_module.module_path_identity,
+            authority.declared_assignment_authority_names,
+        )
         bound_names = _direct_statement_bound_names(current)
         deleted_names = bound_names if isinstance(current, ast.Delete) else frozenset()
         for bound_name in bound_names:
@@ -6003,11 +6009,15 @@ class ModuleNominalBindingTimeline(ParsedModuleFact):
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
-        authority = ModuleNominalBindingAuthority(parsed_module)
+        return cls.from_syntax(parsed_module.module, parsed_module.module_path_identity)
+
+    @classmethod
+    def from_syntax(cls, module: ast.Module, namespace: PythonImportNamespace) -> Self:
+        """Compile the same exact timeline from already admitted syntax and namespace."""
         bindings: dict[str, CompactNominalBinding] = {}
         unresolved_bound_names: set[str] = set()
         star_import_ambiguity = False
-        annotation_mode = ModuleAnnotationEvaluationMode.from_module(parsed_module.module)
+        annotation_mode = ModuleAnnotationEvaluationMode.from_module(module)
         initial = ModuleNominalBindingSnapshot(
             bindings_by_name={},
             annotation_mode=annotation_mode,
@@ -6019,7 +6029,7 @@ class ModuleNominalBindingTimeline(ParsedModuleFact):
         snapshots: list[ModuleNominalBindingSnapshot] = [initial]
         current_snapshot = initial
         running_max = -1
-        for statement in parsed_module.module.body:
+        for statement in module.body:
             line = statement.lineno
             if line > running_max:
                 running_max = line
@@ -6028,13 +6038,14 @@ class ModuleNominalBindingTimeline(ParsedModuleFact):
             if isinstance(statement, ast.ImportFrom) and any(
                 alias.name == "*" for alias in statement.names
             ):
-                if bindings or unresolved_bound_names or not star_import_ambiguity:
-                    bindings.clear()
-                    unresolved_bound_names.clear()
-                    star_import_ambiguity = True
-                    changed = True
+                bindings.clear()
+                unresolved_bound_names.clear()
+                star_import_ambiguity = True
+                changed = True
             else:
-                direct_bindings = authority._direct_nominal_bindings(statement, bindings)
+                direct_bindings = ModuleNominalBindingAuthority._direct_nominal_bindings(
+                    statement, bindings, namespace,
+                )
                 bound_names = _direct_statement_bound_names(statement)
                 if bound_names or direct_bindings:
                     deleted_names = (
