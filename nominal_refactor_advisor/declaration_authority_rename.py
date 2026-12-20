@@ -738,22 +738,28 @@ class DeclarationAuthorityModuleRenameProof:
         binding_closure: DeclarationAuthorityRenameBindingClosure,
     ) -> None:
         supported_alias_ids = frozenset(id(reference.alias) for reference in imports)
-        unsupported_imports = tuple(
-            alias
-            for statement in ast.walk(module.module)
-            if isinstance(statement, ast.ImportFrom)
-            if module.module_path_identity.resolve_import_from_module(
-                imported_module=statement.module,
-                level=statement.level,
-            )
-            in binding_closure.renamed_module_names
-            for alias in statement.names
-            if alias.name == target.declaration.name
-            if id(alias) not in supported_alias_ids
+        unsupported_imports = sorted(
+            (
+                alias
+                for statement in ast.walk(module.module)
+                if isinstance(statement, ast.ImportFrom)
+                if module.module_path_identity.resolve_import_from_module(
+                    imported_module=statement.module,
+                    level=statement.level,
+                )
+                in binding_closure.renamed_module_names
+                for alias in statement.names
+                if alias.name == target.declaration.name
+                if id(alias) not in supported_alias_ids
+            ),
+            key=lambda alias: (alias.lineno, alias.col_offset),
         )
         if unsupported_imports:
+            sites = ", ".join(
+                f"{module.file_path}:{alias.lineno}" for alias in unsupported_imports
+            )
             raise ValueError(
-                f"Declaration authority {target.declaration.name!r} has a nested import consumer"
+                f"Declaration authority {target.declaration.name!r} has a nested import consumer at {sites}"
             )
 
     @staticmethod
