@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -68,6 +69,402 @@ class MroFieldCollision(TextReportRow):
     def lines(self) -> list[str]:
         header = f"    {self.field} [{self.kind}] ({len(self.owners)} owners):"
         return [header, *(owner.render_line() for owner in self.owners)]
+
+
+@dataclass(frozen=True)
+class GenericParamBindingRow(QueryReportRow):
+    """One effective generic parameter binding inherited by a target class."""
+
+    parameter: str
+    value: str
+    source: str
+    bound_at: str
+    bound: str | None = None
+    default: str | None = None
+
+    def _detail_text(self) -> str:
+        return f"unspecified; declared at {self.location}"
+
+    def render_line(self) -> str:
+        detail = self._detail_text()
+        if self.bound:
+            detail = f"{detail}; bound: {self.bound}"
+        return f"      {self.parameter} = {self.value}  [{detail}]"
+
+
+@dataclass(frozen=True)
+class ExplicitGenericParamBinding(GenericParamBindingRow):
+    """Generic parameter explicitly supplied by a subclass or forwarded from one."""
+
+    def _detail_text(self) -> str:
+        return f"explicit at {self.bound_at}; declared at {self.location}"
+
+
+@dataclass(frozen=True)
+class DefaultedGenericParamBinding(GenericParamBindingRow):
+    """Generic parameter filled from its declaration default."""
+
+    def _detail_text(self) -> str:
+        return f"defaulted from {self.location}"
+
+
+@dataclass(frozen=True)
+class MroGenericBaseBindings(TextReportRow):
+    """Effective generic parameter bindings for one generic base class in an MRO."""
+
+    base: str
+    bindings: tuple[GenericParamBindingRow, ...]
+
+    def lines(self) -> list[str]:
+        header = f"    {self.base} ({self.location}):"
+        return [header, *(row.render_line() for row in self.bindings)]
+
+
+@dataclass(frozen=True)
+class _DeclaredTypeParam:
+    name: str
+    bound: str | None
+    default: str | None
+    file: str
+    line: int
+
+    def resolve_binding(
+        self,
+        raw_args: tuple[str, ...],
+        idx: int,
+        sub_env: dict[str, tuple[str, str]],
+        sub_file: str,
+        base_line: int,
+    ) -> GenericParamBindingRow:
+        param_loc = f"{self.file}:{self.line}"
+        if idx < len(raw_args):
+            raw_arg = raw_args[idx]
+            forwarded = sub_env.get(raw_arg)
+            if forwarded is not None:
+                eff_val, bound_at = forwarded
+            else:
+                eff_val = raw_arg
+                bound_at = f"{sub_file}:{base_line}"
+            return ExplicitGenericParamBinding(
+                location=param_loc,
+                parameter=self.name,
+                value=eff_val,
+                source="explicit",
+                bound_at=bound_at,
+                bound=self.bound,
+                default=self.default,
+            )
+        if self.default is not None:
+            return DefaultedGenericParamBinding(
+                location=param_loc,
+                parameter=self.name,
+                value=self.default,
+                source="default",
+                bound_at=param_loc,
+                bound=self.bound,
+                default=self.default,
+            )
+        return GenericParamBindingRow(
+            location=param_loc,
+            parameter=self.name,
+            value=self.bound or "Any",
+            source="unspecified",
+            bound_at=param_loc,
+            bound=self.bound,
+            default=self.default,
+        )
+
+
+class _ClassDefFinder(ast.NodeVisitor):
+    def __init__(self, short_name: str, start_line: int) -> None:
+        self._short_name = short_name
+        self._start_line = start_line
+        self._found: ast.ClassDef | None = None
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if self._found is not None:
+            return
+        if node.name == self._short_name and node.lineno == self._start_line:
+            self._found = node
+            return
+        self.generic_visit(node)
+
+    @classmethod
+    def find(cls, tree: ast.Module, short_name: str, start_line: int) -> ast.ClassDef | None:
+        finder = cls(short_name, start_line)
+        finder.visit(tree)
+        return finder._found
+
+
+def _keyword_unparsed(call: ast.Call, arg_name: str) -> str | None:
+    for kw in call.keywords:
+        if kw.arg == arg_name:
+            return ast.unparse(kw.value)
+    return None
+
+
+class _CallNodeExtractor(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self._call: ast.Call | None = None
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._call = node
+
+    @classmethod
+    def extract(cls, node: ast.expr) -> ast.Call | None:
+        extractor = cls()
+        extractor.visit(node)
+        return extractor._call
+
+
+class _SubscriptNodeExtractor(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self._subscript: ast.Subscript | None = None
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self._subscript = node
+
+    @classmethod
+    def extract(cls, node: ast.expr) -> ast.Subscript | None:
+        extractor = cls()
+        extractor.visit(node)
+        return extractor._subscript
+
+
+class _SubscriptArgsExtractor(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self._args: tuple[str, ...] = ()
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self._args = (ast.unparse(node),)
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self._args = tuple(ast.unparse(elt) for elt in node.elts)
+
+    @classmethod
+    def extract(cls, node: ast.Subscript) -> tuple[str, ...]:
+        extractor = cls()
+        extractor.visit(node.slice)
+        return extractor._args
+
+
+class _ModuleTypeVarCollector(ast.NodeVisitor):
+    def __init__(self, rel_file: str) -> None:
+        self._rel_file = rel_file
+        self.specs: dict[str, _DeclaredTypeParam] = {}
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) != 1:
+            return
+        call = _CallNodeExtractor.extract(node.value)
+        if call is None:
+            return
+        target_name = ast.unparse(node.targets[0])
+        if not target_name.isidentifier():
+            return
+        func_name = ast.unparse(call.func).rsplit(".", 1)[-1]
+        if func_name not in {"TypeVar", "ParamSpec", "TypeVarTuple"}:
+            return
+        self.specs[target_name] = _DeclaredTypeParam(
+            name=target_name,
+            bound=_keyword_unparsed(call, "bound"),
+            default=_keyword_unparsed(call, "default"),
+            file=self._rel_file,
+            line=node.lineno,
+        )
+
+
+def _module_typevar_specs(
+    tree: ast.Module,
+    rel_file: str,
+) -> dict[str, _DeclaredTypeParam]:
+    collector = _ModuleTypeVarCollector(rel_file)
+    for stmt in tree.body:
+        collector.visit(stmt)
+    return collector.specs
+
+
+class _TypeParamExtractor(ast.NodeVisitor):
+    def __init__(self, rel_file: str) -> None:
+        self._rel_file = rel_file
+        self.params: list[_DeclaredTypeParam] = []
+
+    def _append_param(
+        self,
+        name: str,
+        bound: str | None,
+        default: str | None,
+        line: int,
+    ) -> None:
+        self.params.append(
+            _DeclaredTypeParam(
+                name=name,
+                bound=bound,
+                default=default,
+                file=self._rel_file,
+                line=line,
+            )
+        )
+
+    @staticmethod
+    def _unparsed_field(values: tuple[ast.expr | None, ...], index: int) -> str | None:
+        if index >= len(values):
+            return None
+        val = values[index]
+        return ast.unparse(val) if val is not None else None
+
+    def visit_TypeVar(self, node: ast.TypeVar) -> None:
+        values = tuple(val for _, val in ast.iter_fields(node))
+        self._append_param(
+            node.name,
+            self._unparsed_field(values, 1),
+            self._unparsed_field(values, 2),
+            node.lineno,
+        )
+
+    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
+        values = tuple(val for _, val in ast.iter_fields(node))
+        self._append_param(node.name, None, self._unparsed_field(values, 1), node.lineno)
+
+    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
+        values = tuple(val for _, val in ast.iter_fields(node))
+        self._append_param(node.name, None, self._unparsed_field(values, 1), node.lineno)
+
+
+def _declared_type_params(
+    tree: ast.Module,
+    cls_def: ast.ClassDef,
+    rel_file: str,
+) -> tuple[_DeclaredTypeParam, ...]:
+    if cls_def.type_params:
+        extractor = _TypeParamExtractor(rel_file)
+        for tp in cls_def.type_params:
+            extractor.visit(tp)
+        return tuple(extractor.params)
+
+    for base in cls_def.bases:
+        sub_base = _SubscriptNodeExtractor.extract(base)
+        if sub_base is None:
+            continue
+        base_name = ast.unparse(sub_base.value).rsplit(".", 1)[-1]
+        if base_name != "Generic":
+            continue
+        tv_specs = _module_typevar_specs(tree, rel_file)
+        return tuple(
+            tv_specs.get(
+                arg,
+                _DeclaredTypeParam(
+                    name=arg,
+                    bound=None,
+                    default=None,
+                    file=rel_file,
+                    line=sub_base.lineno,
+                ),
+            )
+            for arg in _SubscriptArgsExtractor.extract(sub_base)
+        )
+    return ()
+
+
+def _supplied_base_args(
+    cls_def: ast.ClassDef,
+    cls_rec: QueryClassRecord,
+    base_rec: QueryClassRecord,
+) -> tuple[tuple[str, ...] | None, int]:
+    resolved_bases = cls_rec.resolved_bases
+    for idx, base_expr in enumerate(cls_def.bases):
+        sub_base = _SubscriptNodeExtractor.extract(base_expr)
+        matched = False
+        if idx < len(resolved_bases) and resolved_bases[idx] == base_rec.fqn:
+            matched = True
+        else:
+            raw_head = sub_base.value if sub_base is not None else base_expr
+            head_short = ast.unparse(raw_head).rsplit(".", 1)[-1]
+            if head_short == base_rec.short_name and base_rec.fqn in resolved_bases:
+                matched = True
+        if not matched:
+            continue
+        if sub_base is not None:
+            return _SubscriptArgsExtractor.extract(sub_base), sub_base.lineno
+        return (), base_expr.lineno
+    return None, cls_def.lineno
+
+
+def _resolve_mro_generic_bindings(
+    index: RepositoryQueryIndex,
+    target: QueryClassRecord,
+    mro: tuple[str, ...],
+) -> tuple[MroGenericBaseBindings, ...]:
+    class_defs: dict[str, tuple[ast.Module, ast.ClassDef, str]] = {}
+    for anc_fqn in mro:
+        anc = index.classes_by_fqn.get(anc_fqn)
+        if anc is None:
+            continue
+        src_path = index.module_source_path(anc.owner_module)
+        snap = index.module_source_snapshot(anc.owner_module)
+        tree = index.module_source_tree(snap)
+        if tree is None:
+            continue
+        cls_def = _ClassDefFinder.find(tree, anc.short_name, anc.start_line)
+        if cls_def is not None:
+            class_defs[anc_fqn] = (tree, cls_def, index.relpath(src_path))
+
+    env_by_class: dict[str, dict[str, tuple[str, str]]] = {}
+    if target.fqn in class_defs:
+        t_tree, t_def, t_file = class_defs[target.fqn]
+        env_by_class[target.fqn] = {
+            tp.name: (tp.name, f"{t_file}:{tp.line}")
+            for tp in _declared_type_params(t_tree, t_def, t_file)
+        }
+
+    results: list[MroGenericBaseBindings] = []
+    seen_bases: set[str] = set()
+    for sub_fqn in mro:
+        sub_rec = index.classes_by_fqn.get(sub_fqn)
+        sub_entry = class_defs.get(sub_fqn)
+        if sub_rec is None or sub_entry is None:
+            continue
+        _sub_tree, sub_def, sub_file = sub_entry
+        sub_env = env_by_class.get(sub_fqn, {})
+        for base_fqn in sub_rec.resolved_bases:
+            if base_fqn in seen_bases:
+                continue
+            base_rec = index.classes_by_fqn.get(base_fqn)
+            base_entry = class_defs.get(base_fqn)
+            if base_rec is None or base_entry is None:
+                continue
+            base_tree, base_def, base_file = base_entry
+            base_params = _declared_type_params(base_tree, base_def, base_file)
+            if not base_params:
+                continue
+            raw_args, base_line = _supplied_base_args(sub_def, sub_rec, base_rec)
+            if raw_args is None:
+                continue
+            seen_bases.add(base_fqn)
+            base_env: dict[str, tuple[str, str]] = {}
+            rows: list[GenericParamBindingRow] = []
+            for idx, param in enumerate(base_params):
+                row = param.resolve_binding(raw_args, idx, sub_env, sub_file, base_line)
+                base_env[param.name] = (row.value, row.bound_at)
+                rows.append(row)
+            env_by_class[base_fqn] = base_env
+            results.append(
+                MroGenericBaseBindings(
+                    location=f"{base_file}:{base_rec.start_line}",
+                    base=base_rec.fqn,
+                    bindings=tuple(rows),
+                )
+            )
+    return tuple(results)
 
 
 def _field_site_priority(method: str, type_meaning: str) -> tuple[int, int]:
@@ -431,6 +828,12 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             for member_row in external_members:
                 lines.extend(member_row.lines())
 
+        generic_bindings = _resolve_mro_generic_bindings(index, target, mro)
+        if generic_bindings:
+            lines.append(f"  generic base bindings ({len(generic_bindings)}):")
+            for binding_group in generic_bindings:
+                lines.extend(binding_group.lines())
+
         field_collisions = _collect_mro_field_collisions(index, target, args.method or '')
         if field_collisions:
             lines.append(f"  field collisions ({len(field_collisions)}):")
@@ -524,6 +927,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             },
             "external_member_scope": external_member_scope,
             "external_ancestor_members": [row.to_payload() for row in external_members],
+            "generic_bindings": [row.to_payload() for row in generic_bindings],
             "field_collisions": [row.to_payload() for row in field_collisions],
             "inherited_factory_observation_scope": receiver_call_scope,
             "inherited_receiver_calls": [call.payload() for call in receiver_calls],
