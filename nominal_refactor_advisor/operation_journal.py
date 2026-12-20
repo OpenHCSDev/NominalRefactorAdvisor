@@ -91,8 +91,8 @@ class RunReceipt:
         del owner
         raise RuntimeError('Only an operation waiting for local admission may start locally')
 
-    def local_interrupted(self) -> RunReceipt:
-        """An interrupt alone proves neither completion nor child cleanup."""
+    def local_interrupted(self, interruption: str) -> RunReceipt:
+        """Retain a terminal race winner; interruption cannot replace its answer."""
         return self
 
     def local_cancelled(self) -> RunReceipt:
@@ -200,7 +200,7 @@ class NoRemoteWork(RunReceipt):
 class LocalAdmissionPending(RunReceipt):
     """Local execution has not started; interruption here needs no worker reaping."""
 
-    def local_interrupted(self) -> RunReceipt:
+    def local_interrupted(self, interruption: str) -> RunReceipt:
         return self.local_cancelled()
 
     def local_cancelled(self) -> RunReceipt:
@@ -255,6 +255,11 @@ class LocalWaitingRun(LocalProcessRun, LocalAdmissionPending):
 @dataclass(frozen=True)
 class LocalRunningRun(LocalProcessRun):
     """Local execution began; absent a captured answer its result remains UNKNOWN."""
+
+    def local_interrupted(self, interruption: str) -> RunReceipt:
+        return LocalInterruptedRun(
+            self.request, self.inputs, owner=self.owner, interruption=interruption,
+        )
 
     def local_cancelled(self) -> RunReceipt:
         return LocalCancelledRun(self.request, self.inputs)
@@ -402,6 +407,32 @@ class LocalCancelledRun(AnsweredRun, NoRemoteWork):
         return HeavyAnswer.message(
             InterruptedOutcome.exit_code,
             f'nra: local operation {self.request.operation.hex} cancelled; caller process retained\n',
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class LocalInterruptedRun(AnsweredRun, NoRemoteWork, LocalProcessRun):
+    """The local stack unwound; its interrupt proves no child-cleanup outcome."""
+
+    interruption: str
+
+    def admitted(self, execution_id: str) -> RunReceipt:
+        raise RuntimeError('An interrupted local NRA invocation cannot be admitted remotely')
+
+    def reaping_description(self) -> str:
+        return 'local invocation interrupted; child cleanup unconfirmed'
+
+    def require_reaped(self) -> None:
+        raise RuntimeError('The interrupted local invocation has no child-cleanup confirmation')
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'outcome': 'INTERRUPTED', 'interruption': self.interruption}
+
+    def answer(self) -> HeavyAnswer:
+        return HeavyAnswer.message(
+            InterruptedOutcome.exit_code,
+            f'nra: operation {self.request.operation.hex}: {self.reaping_description()}\n'
+            f'{self.interruption}',
         )
 
 

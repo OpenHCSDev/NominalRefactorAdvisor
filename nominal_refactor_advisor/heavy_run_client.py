@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from typing import ClassVar, Self
 
 from zmqruntime.config import ZMQConfig
@@ -495,9 +496,11 @@ class RunsHere(HeavyOutcome):
                     terminal = journal.change(
                         self.request.operation, lambda receipt: receipt.local_cancelled()
                     )
-                except KeyboardInterrupt:
+                except KeyboardInterrupt as error:
+                    interruption = ''.join(traceback.format_exception(error))
                     journal.change(
-                        self.request.operation, lambda receipt: receipt.local_interrupted()
+                        self.request.operation,
+                        lambda receipt: receipt.local_interrupted(interruption),
                     )
                     raise
                 else:
