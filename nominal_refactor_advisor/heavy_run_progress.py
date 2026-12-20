@@ -28,6 +28,9 @@ def _write_progress(progress: HeavyRunProgress) -> None:
 _CONTEXT_PUBLISHER: ContextVar[Callable[[HeavyRunProgress], None] | None] = ContextVar(
     "nra_progress_publisher", default=None
 )
+_CONTEXT_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar(
+    "nra_progress_observer", default=None
+)
 
 
 @dataclass(frozen=True)
@@ -61,9 +64,35 @@ class HeavyRunProgress:
         finally:
             _CONTEXT_PUBLISHER.reset(token)
 
+    @classmethod
+    @contextmanager
+    def observing(cls, observe: Callable[[], None]) -> Iterator[None]:
+        """Collect ready results at existing progress updates and on scope exit."""
+        previous = _CONTEXT_OBSERVER.get()
+        execution_pid = os.getpid()
+
+        def observe_here() -> None:
+            if os.getpid() == execution_pid:
+                if previous is not None:
+                    previous()
+                observe()
+
+        token = _CONTEXT_OBSERVER.set(observe_here)
+        try:
+            yield
+        finally:
+            _CONTEXT_OBSERVER.reset(token)
+            observe_here()
+
     def publish(self) -> None:
         """Publish partial progress, without completing or reaping the operation."""
+        observe = _CONTEXT_OBSERVER.get()
+        if observe is not None:
+            observe()
         ExecutionCancelToken.check(self.label)
+        self._deliver()
+
+    def _deliver(self) -> None:
         scoped = _CONTEXT_PUBLISHER.get()
         if scoped is not None:
             scoped(self)

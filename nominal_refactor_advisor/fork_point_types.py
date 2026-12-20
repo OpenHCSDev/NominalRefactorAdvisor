@@ -809,9 +809,16 @@ class PendingTypeComparison:
         self,
         wait_fn: Callable[[], tuple[TypeErrors, TypeErrors]],
         terminate_fn: Callable[[], None] | None = None,
+        *,
+        ready_fn: Callable[[], bool],
     ) -> None:
         self._wait_fn = wait_fn
         self._terminate_fn = terminate_fn
+        self._ready_fn = ready_fn
+
+    def ready(self) -> bool:
+        """Whether this comparison can be collected without waiting or starting work."""
+        return self._ready_fn()
 
     def wait(self) -> tuple[TypeErrors, TypeErrors]:
         """Collect `(head_errors, base_errors)` and release any borrowed baseline slot."""
@@ -827,6 +834,9 @@ class PendingTypeComparison:
 class ReadyTypeComparison(PendingTypeComparison):
     head_errors: TypeErrors
     base_errors: TypeErrors
+
+    def ready(self) -> bool:
+        return True
 
     def wait(self) -> tuple[TypeErrors, TypeErrors]:
         return self.head_errors, self.base_errors
@@ -855,6 +865,9 @@ class PendingIncrementalComparison(PendingTypeComparison):
             self._released = True
             if self._on_finish is not None:
                 self._on_finish()
+
+    def ready(self) -> bool:
+        return self._child.ready()
 
     def wait(self) -> tuple[TypeErrors, TypeErrors]:
         wait_started = perf_counter()
@@ -1034,7 +1047,7 @@ class NeverWarm(ForkPointBuild):
             head_map, base_map = pickle.loads(child.wait_bytes())
             return TypeErrors(head_map), TypeErrors(base_map)
 
-        return PendingTypeComparison(_wait, child.terminate)
+        return PendingTypeComparison(_wait, child.terminate, ready_fn=child.ready)
 
     def compared(
         self,
@@ -1174,7 +1187,7 @@ class WarmBuildSeedRequired(ForkPointBuild):
                 _release_once()
                 raise
 
-        return PendingTypeComparison(_wait, _release_once)
+        return PendingTypeComparison(_wait, _release_once, ready_fn=lambda: False)
 
 
 class SeedingWarmBuild(ForkPointBuild):
@@ -1601,4 +1614,6 @@ class ForkPointTypes:
             ResidentRepoStore.put_type_comparison(*cache_key, result)
             return result
 
-        return PendingTypeComparison(_wait_and_cache, pending.terminate)
+        return PendingTypeComparison(
+            _wait_and_cache, pending.terminate, ready_fn=pending.ready,
+        )
