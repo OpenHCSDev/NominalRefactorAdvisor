@@ -9,6 +9,7 @@ import argparse
 import importlib
 import json
 import re
+import shlex
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -242,6 +243,12 @@ def _run_query_through_heavy_server(
 ) -> int:
     primary_root = root_path.resolve()
     reader_roots = tuple(dict.fromkeys((primary_root, *(root.resolve() for root in with_roots))))
+    print(
+        f"nra: query roots (primary first): {shlex.join(str(root) for root in reader_roots)}; "
+        f"requested: nra query {shlex.join(argv)}",
+        file=sys.stderr,
+        flush=True,
+    )
     invocation = QueryInvocation(
         query_argv=argv,
         primary_root=primary_root,
