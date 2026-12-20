@@ -30,6 +30,7 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
+    SourceTextSpan,
     SourceTextSpanReplacement,
     TextFileEdit,
 )
@@ -141,7 +142,7 @@ class ModuleNameRedirect:
             module = parsed.module
             identity = source_file.module_path_identity
             sorted_block = self._sorted_block_import_ids(
-                context.sources_by_file_path[consumer_path], consumer_path, module
+                context.sources_by_file_path[consumer_path], consumer_path, parsed
             )
             sorted_moved_statements: list[tuple[ModuleImportScope, ast.ImportFrom]] = []
             for scope in ModuleImportScope:
@@ -296,32 +297,44 @@ class ModuleNameRedirect:
         del import_graph, run_only, source_module_name, source
         return ()
 
-    @staticmethod
-    def _sorted_block_import_ids(
-        source: str, file_path: str, module: ast.Module
-    ) -> frozenset[tuple[int, int]]:
-        """Source-position identities of imports owned by sorted blocks.
+    def _intact_import_destination(self, statement: ast.ImportFrom) -> str | None:
+        """The one new owner when only the module reference needs to change."""
+        destinations = {self.destinations.get(alias.name) for alias in statement.names}
+        if len(destinations) != 1 or any(
+            self._remapped_alias(alias) is not alias for alias in statement.names
+        ):
+            return None
+        return next(iter(destinations))
 
-        Header line and column survive AST cache eviction; process-local node
-        IDs do not. An import after code or in a body has no sorted block.
+    def _sorted_block_import_ids(
+        self, source: str, file_path: str, parsed: ParsedModule
+    ) -> frozenset[tuple[int, int]]:
+        """Imports needing reconstruction rather than an exact module retarget.
+
+        Keeping an intact statement at its original execution point preserves
+        eager readers, bootstrap boundaries and all authored import comments.
+        Header line and column survive AST cache eviction; node IDs do not.
         """
 
+        intact_imports = frozenset(
+            (statement.lineno, statement.col_offset)
+            for statement in parsed.fact(ModuleImportStatements).import_froms
+            if self._intact_import_destination(statement) is not None
+        )
         return frozenset(
-            (
+            (statement.lineno, statement.col_offset)
+            for statement in (
+                *ModuleImportInsertionPoint(
+                    source, file_path, module_node=parsed.module
+                ).leading_import_statements,
                 *(
-                    (statement.lineno, statement.col_offset)
-                    for statement in ModuleImportInsertionPoint(
-                        source, file_path, module_node=module
-                    ).leading_import_statements
-                ),
-                *(
-                    (statement.lineno, statement.col_offset)
+                    statement
                     for scope in ModuleImportScope
                     if scope.is_guarded
-                    for statement in scope.import_statements(module)
+                    for statement in scope.import_statements(parsed.module)
                 ),
             )
-        )
+        ) - intact_imports
 
     @staticmethod
     def _prunable_unused_consumer_names(
@@ -429,11 +442,11 @@ class ModuleNameRedirect:
         source_module_name: str,
         sorted_block: frozenset[tuple[int, int]],
     ) -> tuple[tuple[ast.ImportFrom, str], ...]:
-        """Every `from source import ...` naming moved names outside a sorted
-        import block (in a function body, or after code), rewritten where it
-        stands: one statement per owner, plus one for the names that stay.
-        An import in the leading block or a `TYPE_CHECKING` guard is
-        `_sorted_owner_imports`', since the block's order decides its place."""
+        """Keep intact imports at their exact execution point and retain their text.
+
+        Imports needing several owners outside a sorted block are rebuilt in
+        place; those inside a sorted block belong to `_sorted_owner_imports`.
+        """
 
         scope_by_statement = {
             id(statement): scope
@@ -441,6 +454,7 @@ class ModuleNameRedirect:
             for statement in scope.import_statements(parsed.module)
         }
         replacements: list[tuple[ast.ImportFrom, str]] = []
+        geometry = SourceTextGeometry(parsed.source)
         for statement in parsed.fact(ModuleImportStatements).import_froms:
             if (
                 identity.resolve_import_from_module(
@@ -459,6 +473,29 @@ class ModuleNameRedirect:
                 continue
             kept = tuple(alias for alias in statement.names if alias.name not in self.destinations)
             scope = scope_by_statement.get(id(statement), ModuleImportScope.RUNTIME)
+            intact_destination = self._intact_import_destination(statement)
+            if intact_destination is not None:
+                module_name = scope.required_module_reference(
+                    import_graph,
+                    importing_file_path=consumer_path,
+                    imported_file_path=intact_destination,
+                    imported_name=statement.names[0].name,
+                )
+                start, end = geometry.required_node_offsets(statement)
+                tokens = geometry.tokens_in_span(SourceTextSpan(start, end))
+                import_index = next(
+                    index for index, token in enumerate(tokens) if token.string == "import"
+                )
+                replacement = SourceTextSpanReplacement.from_offsets(
+                    start_offset=geometry.token_position_offset(tokens[1].start),
+                    end_offset=geometry.token_position_offset(tokens[import_index - 1].end),
+                    replacement_source=module_name,
+                )
+                replacements.append((
+                    statement,
+                    geometry.source_with_replacements_in_span(start, end, (replacement,)),
+                ))
+                continue
             lines = [
                 ImportFromSource(
                     module_name=scope.required_module_reference(

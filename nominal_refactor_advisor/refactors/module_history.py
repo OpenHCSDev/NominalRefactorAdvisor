@@ -165,7 +165,7 @@ class _HistoryImportBoundary(ModuleNameRedirect):
 
     @staticmethod
     def _sorted_block_import_ids(
-        source: str, file_path: str, module: ast.Module
+        source: str, file_path: str, parsed: ParsedModule
     ) -> frozenset[tuple[int, int]]:
         return frozenset()
 
