@@ -2480,6 +2480,24 @@ class CompactResolvableValue(ValueExpressionShapeABC):
 
 
 @dataclass(frozen=True, eq=False, slots=True)
+class CompactMappingLiteralValue(DataclassGraphValue, OpaqueValueExpression):
+    """Known literal mapping keys without proving mapping identity or values."""
+
+    known_keys: tuple[CompactValueUse, ...]
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class CompactIterableLiteralValue(DataclassGraphValue, OpaqueValueExpression):
+    """Known ordinary items of a list or unpacking tuple literal.
+
+    Expansion and mutable container identity remain unproved. Retaining literal
+    items supplies source provenance without upgrading opaque value resolution.
+    """
+
+    known_items: tuple[CompactValueUse, ...]
+
+
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactTupleValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -3676,6 +3694,35 @@ class CompactFunctionFlow(StoredDataclassState, DataclassGraphValue):
             self.mutations_by_root_name.get(root_name, ()), use_position, root_name
         )
 
+    def iteration_source_for(
+        self, root_name: str, use_position: CompactFlowPosition
+    ) -> CompactMutation | None:
+        """Prove a sole loop-target source for a read inside that loop's body.
+
+        The value may differ on every iteration: this supplies neither an exact
+        value nor a callable target. Rebinding, a read after the loop, and its
+        iterable/header evaluation do not qualify.
+        """
+        mutations = self.mutations_by_root_name.get(root_name, ())
+        if len(mutations) != 1:
+            return None
+        mutation = mutations[0]
+        if mutation.kind is not CompactMutationKind.ITERATION_BINDING:
+            return None
+        source_path = mutation.position.branch_path
+        if (
+            len(use_position.branch_path) <= len(source_path)
+            or use_position.branch_path[: len(source_path)] != source_path
+        ):
+            return None
+        branch = use_position.branch_path[len(source_path)]
+        if (
+            branch.kind is CompactControlBranchKind.LOOP_BODY
+            and branch.parent_statement_index == mutation.position.statement_index
+        ):
+            return mutation
+        return None
+
     @cached_property
     def _exact_aliases_by_binding_identity(
         self,
@@ -4462,12 +4509,38 @@ class _CompactFlowCollector(
     evaluation_path: tuple[CompactEvaluationBranch, ...]
     mutation_targets: _CompactMutationTargetCollector
 
-    def visit_Tuple(self, node: ast.Tuple) -> CompactTupleValue | None:
-        if not isinstance(node.ctx, ast.Load) or any(
-            isinstance(element, ast.Starred) for element in node.elts
-        ):
+    def visit_Dict(self, node: ast.Dict) -> CompactMappingLiteralValue:
+        keys: list[CompactValueUse] = []
+        for key, value in zip(node.keys, node.values):
+            if key is not None:
+                keys.append(self._capture_value(key))
+            self._capture_value(value)
+        return CompactMappingLiteralValue(tuple(keys))
+
+    def _capture_iterable_literal(
+        self, elements: list[ast.expr]
+    ) -> CompactIterableLiteralValue:
+        items = tuple(
+            (element, self._capture_value(element)) for element in elements
+        )
+        return CompactIterableLiteralValue(
+            tuple(value for element, value in items if not isinstance(element, ast.Starred))
+        )
+
+    def visit_List(self, node: ast.List) -> CompactIterableLiteralValue | None:
+        if not isinstance(node.ctx, ast.Load):
             self.generic_visit(node)
             return None
+        return self._capture_iterable_literal(node.elts)
+
+    def visit_Tuple(
+        self, node: ast.Tuple
+    ) -> CompactTupleValue | CompactIterableLiteralValue | None:
+        if not isinstance(node.ctx, ast.Load):
+            self.generic_visit(node)
+            return None
+        if any(isinstance(element, ast.Starred) for element in node.elts):
+            return self._capture_iterable_literal(node.elts)
         return CompactTupleValue(
             tuple(self._capture_value(element) for element in node.elts)
         )
