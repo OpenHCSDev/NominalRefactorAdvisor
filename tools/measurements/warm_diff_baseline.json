@@ -1,0 +1,22 @@
+{
+  "git_rev": "08d70896",
+  "python_version": "3.14.8",
+  "passed": true,
+  "scenarios": [
+    {
+      "name": "warm_diff_1file",
+      "command": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/d6a1407f344040db886130fd370af59e/bin/python3 -m nominal_refactor_advisor.cli nominal_refactor_advisor/finding_fix.py --diff-base HEAD --allow-zero-compression --no-economics --parse-workers 1 --analysis-workers 1",
+      "wall_seconds": 48.731,
+      "peak_rss_mib": 2008.95,
+      "exit_code": 0
+    },
+    {
+      "name": "target_scoped_fix_hit",
+      "command": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/d6a1407f344040db886130fd370af59e/bin/python3 -m nominal_refactor_advisor.nra_cli fix nominal_refactor_advisor/finding_fix.py:232 --json",
+      "wall_seconds": 0.082,
+      "peak_rss_mib": 19.9,
+      "exit_code": 0
+    }
+  ],
+  "violations": []
+}
