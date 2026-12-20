@@ -304,8 +304,13 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
         source_snippet = ""
         if args.source and mod_path:
-            numbered = index.module_source_snapshot(sym.owner_module).source_text.numbered_lines(
-                sym.start_line, sym.stop_line
+            source_snapshot = index.module_source_snapshot(sym.owner_module)
+            source_start, source_stop = member_source_span(
+                index.module_source_tree(source_snapshot), sym.start_line
+            )
+            numbered = source_snapshot.source_text.numbered_lines(
+                min(source_start, sym.start_line),
+                max(source_stop, sym.stop_line),
             )
             source_snippet = "\n".join(numbered)
             lines.append("  source:")

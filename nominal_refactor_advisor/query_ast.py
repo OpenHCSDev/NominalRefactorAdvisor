@@ -1472,7 +1472,9 @@ class _MemberSourceSpanVisitor(AstNodeVisitor):
         self.span: tuple[int, int] = (target_line, target_line)
         self._found = False
 
-    def _check_decorated(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _check_decorated(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         if not self._found and node.lineno == self._target_line:
             start = statement_start_line(node)
             self.span = (start, _node_end_line(node))
@@ -1480,6 +1482,9 @@ class _MemberSourceSpanVisitor(AstNodeVisitor):
             return
         if not self._found:
             self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._check_decorated(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._check_decorated(node)
