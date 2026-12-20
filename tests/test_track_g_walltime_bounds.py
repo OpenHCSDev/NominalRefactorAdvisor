@@ -16,14 +16,16 @@ from nominal_refactor_advisor.detectors._deferred_callback_key_collision import 
 
 
 def test_mid_job_gc_budget_throttles_full_gc_until_rss_delta_or_force() -> None:
+    floor = analysis._MID_JOB_GC_RSS_FLOOR_BYTES
+    full_delta = analysis._MID_JOB_FULL_GC_RSS_DELTA_BYTES
     rss_values = iter([
-        100 * 1024 * 1024,  # __init__
-        110 * 1024 * 1024,  # +10 MiB -> gen-1 only
-        120 * 1024 * 1024,  # +20 MiB -> gen-1 only
-        160 * 1024 * 1024,  # +60 MiB (>= 48 MiB) -> full GC
-        130 * 1024 * 1024,  # reset baseline after full GC
-        135 * 1024 * 1024,  # +5 MiB -> gen-1 only
-        125 * 1024 * 1024,  # force_full baseline
+        floor,                      # __init__
+        floor + 10 * 1024 * 1024,   # +10 MiB -> gen-1 only
+        floor + 20 * 1024 * 1024,   # +20 MiB -> gen-1 only
+        floor + full_delta + 1024,  # >= full_delta -> full GC
+        floor + 30 * 1024 * 1024,   # reset baseline after full GC
+        floor + 35 * 1024 * 1024,   # +5 MiB -> gen-1 only
+        floor + 25 * 1024 * 1024,   # force_full baseline
     ])
     gc_calls: list[tuple[int, ...]] = []
     trim_calls: list[bool] = []

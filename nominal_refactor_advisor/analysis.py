@@ -12,10 +12,12 @@ from collections.abc import (
     Sequence,
 )
 from concurrent.futures import ProcessPoolExecutor
+import dataclasses
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 import gc
+import inspect
 import hashlib
 import os
 import time
@@ -217,8 +219,9 @@ def _collect_missing_module_families(
 _PREWARM_TRIM_INTERVAL = 128
 _PREWARM_FORK_WAVE_SIZE = 128
 _WORKER_TRANSIENT_AST_MODULE_LIMIT = 128
-_MID_JOB_GEN1_GC_RSS_DELTA_BYTES = 16 * 1024 * 1024
-_MID_JOB_FULL_GC_RSS_DELTA_BYTES = 48 * 1024 * 1024
+_MID_JOB_GEN1_GC_RSS_DELTA_BYTES = 64 * 1024 * 1024
+_MID_JOB_FULL_GC_RSS_DELTA_BYTES = 160 * 1024 * 1024
+_MID_JOB_GC_RSS_FLOOR_BYTES = 960 * 1024 * 1024
 
 
 def _current_process_rss_bytes() -> int | None:
@@ -229,6 +232,152 @@ def _current_process_rss_bytes() -> int | None:
     except (OSError, ValueError):
         return None
     return None
+
+
+
+_STDLIB_DATACLASS_SETSTATE = getattr(dataclasses, "_dataclass_setstate", None)
+_OPTIMIZED_SETSTATE_MODULES: set[str] = set()
+_LAST_OPTIMIZED_SYS_MODULES_COUNT: int = -1
+
+
+def _slot_setters_for_dataclass(
+    cls: type,
+) -> tuple[Callable[[object, object], None], ...] | None:
+    setters: list[Callable[[object, object], None]] = []
+    for field_info in dataclasses.fields(cls):
+        descriptor: object = None
+        for base in cls.__mro__:
+            if field_info.name in base.__dict__:
+                descriptor = base.__dict__[field_info.name]
+                break
+        if descriptor is None or "__set__" not in type(descriptor).__dict__:
+            return None
+        setters.append(descriptor.__set__)  # type: ignore[attr-defined]
+    return tuple(setters)
+
+
+def _make_fast_slotted_setstate(
+    owner: type[object],
+    setters: tuple[Callable[[object, object], None], ...],
+    fallback: Callable[[object, object], None],
+) -> Callable[[object, Sequence[object]], None]:
+    """Build a bound slot-setter ``__setstate__`` for one exact slotted dataclass."""
+    count = len(setters)
+    if count == 1:
+        (s0,) = setters
+
+        def _set1(self: object, state: Sequence[object]) -> None:
+            if type(self) is not owner:
+                fallback(self, state)
+                return
+            s0(self, state[0])
+
+        return _set1
+    if count == 2:
+        s0, s1 = setters
+
+        def _set2(self: object, state: Sequence[object]) -> None:
+            if type(self) is not owner:
+                fallback(self, state)
+                return
+            s0(self, state[0])
+            s1(self, state[1])
+
+        return _set2
+    if count == 3:
+        s0, s1, s2 = setters
+
+        def _set3(self: object, state: Sequence[object]) -> None:
+            if type(self) is not owner:
+                fallback(self, state)
+                return
+            s0(self, state[0])
+            s1(self, state[1])
+            s2(self, state[2])
+
+        return _set3
+    if count == 4:
+        s0, s1, s2, s3 = setters
+
+        def _set4(self: object, state: Sequence[object]) -> None:
+            if type(self) is not owner:
+                fallback(self, state)
+                return
+            s0(self, state[0])
+            s1(self, state[1])
+            s2(self, state[2])
+            s3(self, state[3])
+
+        return _set4
+    if count == 5:
+        s0, s1, s2, s3, s4 = setters
+
+        def _set5(self: object, state: Sequence[object]) -> None:
+            if type(self) is not owner:
+                fallback(self, state)
+                return
+            s0(self, state[0])
+            s1(self, state[1])
+            s2(self, state[2])
+            s3(self, state[3])
+            s4(self, state[4])
+
+        return _set5
+    if count == 6:
+        s0, s1, s2, s3, s4, s5 = setters
+
+        def _set6(self: object, state: Sequence[object]) -> None:
+            if type(self) is not owner:
+                fallback(self, state)
+                return
+            s0(self, state[0])
+            s1(self, state[1])
+            s2(self, state[2])
+            s3(self, state[3])
+            s4(self, state[4])
+            s5(self, state[5])
+
+        return _set6
+
+    def _set_many(self: object, state: Sequence[object]) -> None:
+        if type(self) is not owner:
+            fallback(self, state)
+            return
+        for setter, val in zip(setters, state, strict=True):
+            setter(self, val)
+
+    return _set_many
+
+
+def _ensure_fast_slotted_dataclass_setstates() -> None:
+    """Replace stdlib _dataclass_setstate on slotted NRA dataclasses with bound slot setters."""
+    global _LAST_OPTIMIZED_SYS_MODULES_COUNT
+    fallback = _STDLIB_DATACLASS_SETSTATE
+    if fallback is None:
+        return
+    current_count = len(sys.modules)
+    if current_count == _LAST_OPTIMIZED_SYS_MODULES_COUNT:
+        return
+    _LAST_OPTIMIZED_SYS_MODULES_COUNT = current_count
+    for mod_name, module in tuple(sys.modules.items()):
+        if mod_name in _OPTIMIZED_SETSTATE_MODULES:
+            continue
+        if not mod_name.startswith("nominal_refactor_advisor"):
+            continue
+        _OPTIMIZED_SETSTATE_MODULES.add(mod_name)
+        if module is None:
+            continue
+        for value in tuple(module.__dict__.values()):
+            if not inspect.isclass(value):
+                continue
+            if value.__dict__.get("__setstate__") is not _STDLIB_DATACLASS_SETSTATE:
+                continue
+            if not dataclasses.is_dataclass(value):
+                continue
+            slot_setters = _slot_setters_for_dataclass(value)
+            if not slot_setters:
+                continue
+            setattr(value, "__setstate__", _make_fast_slotted_setstate(value, slot_setters, fallback))
 
 
 class _MidJobGcBudget:
@@ -248,6 +397,9 @@ class _MidJobGcBudget:
             self._last_full_gc_rss = post_rss
             return
         current_rss = _current_process_rss_bytes()
+        if current_rss is not None and current_rss < _MID_JOB_GC_RSS_FLOOR_BYTES:
+            self._last_reclaim_rss = current_rss
+            return
         if current_rss is not None and (
             self._last_full_gc_rss is None
             or current_rss - self._last_full_gc_rss >= _MID_JOB_FULL_GC_RSS_DELTA_BYTES
@@ -365,6 +517,42 @@ def _is_large_serial_prewarm(
     return analysis_workers <= 1 and len(modules) >= 128
 
 
+def _missing_disk_family_tasks(
+    modules: Sequence[ParsedModule],
+    families_by_module_index: Sequence[tuple[int, Sequence[type[CollectedFamily]]]],
+) -> tuple[list[tuple[int, tuple[type[CollectedFamily], ...]]], set[type[CollectedFamily]]]:
+    """Identify `(module_index, missing_families)` absent from both RAM and disk cache
+    using key-only SQLite existence checks so warm serial runs avoid RAM preloading."""
+
+    probe_entries: list[
+        tuple[CollectedFamilyCacheContext, type[CollectedFamily[object]], str]
+    ] = []
+    probe_meta: list[tuple[int, type[CollectedFamily]]] = []
+    uncached_by_index: dict[int, list[type[CollectedFamily]]] = {}
+    for index, candidate_families in families_by_module_index:
+        module = modules[index]
+        cache = module.collected_family_cache
+        for family in candidate_families:
+            if module.has_family_batch(family):
+                continue
+            probe_entries.append((cache, family, ""))
+            probe_meta.append((index, family))
+    if probe_entries:
+        existing_indices = CollectedFamilyCacheContext.existing_entries_for_contexts(
+            probe_entries
+        )
+        for entry_idx, (mod_index, family) in enumerate(probe_meta):
+            if entry_idx not in existing_indices:
+                uncached_by_index.setdefault(mod_index, []).append(family)
+    tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
+    distinct_missing: set[type[CollectedFamily]] = set()
+    for mod_index in sorted(uncached_by_index):
+        missing = tuple(uncached_by_index[mod_index])
+        distinct_missing.update(missing)
+        tasks.append((mod_index, missing))
+    return tasks, distinct_missing
+
+
 def _prewarm_compact_families(
     modules: Sequence[ParsedModule],
     families: tuple[type[CollectedFamily], ...],
@@ -377,7 +565,7 @@ def _prewarm_compact_families(
     if len(families) > 1 and _is_large_serial_prewarm(modules, analysis_workers):
         return
     CollectedFamilyCacheContext.preload_families_batches(modules, families)
-    tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
+    tasks = []
     for index, module in enumerate(modules):
         missing = tuple(
             family for family in families if not module.has_family_batch(family)
@@ -395,6 +583,8 @@ def _prewarm_module_family_tasks(
     tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]],
     family_count_label: str,
     analysis_workers: int,
+    *,
+    release_batches_after_collect: bool = False,
 ) -> None:
     """Collect per-module missing family batches in one pass so each module parses at most once."""
 
@@ -540,6 +730,8 @@ def _prewarm_module_family_tasks(
                     for family in missing:
                         module.family_batch(family, skip_disk_cache_read=True)
                     module.release_transient_ast_caches()
+                    if release_batches_after_collect:
+                        module.release_family_batches()
                     if total_tasks >= 32:
                         module.release_family_batches()
                     now = time.monotonic()
@@ -5863,23 +6055,29 @@ class IncrementalAnalysisCacheResolver:
         keep_families: frozenset[type[CollectedFamily]] | None = None,
     ) -> None:
         """Drop transient ASTs (and optional non-reused family batches) between phases."""
-        released = False
+        released_count = 0
         for module in self._modules.modules:
-            if "module" in module.__dict__ or "syntax_index" in module.__dict__:
-                released = True
+            module_released = (
+                "module" in module.__dict__ or "syntax_index" in module.__dict__
+            )
             module.release_transient_ast_caches()
             if keep_families is not None and module.release_family_batches(
                 keep=keep_families
             ):
-                released = True
+                module_released = True
+            if module_released:
+                released_count += 1
         if len(self._modules.modules) >= 64:
             flush_family_sqlite_stores()
             evicted = ResidentRepoStore.trim_post_job(run_gc=False)
-            if released or evicted > 0:
-                gc.collect()
-                release_process_heap_pages()
+            if released_count >= 16 or evicted > 0:
+                current_rss = _current_process_rss_bytes()
+                if current_rss is None or current_rss >= _MID_JOB_GC_RSS_FLOOR_BYTES:
+                    gc.collect()
+                    release_process_heap_pages()
 
     def _result_without_cyclic_gc(self) -> IncrementalAnalysisResult:
+        _ensure_fast_slotted_dataclass_setstates()
         with ScanCache.isolated_scope():
             per_module_findings = self._per_module_findings()
             contextual_module_findings = self._contextual_module_findings()
@@ -6613,17 +6811,13 @@ class IncrementalAnalysisCacheResolver:
             in entry.detector_type.compact_projection_families()
             for entry in missing_entries
         )
-        full_repo_families_list: list[type[CollectedFamily]] = (
-            []
-            if self._skip_bulk_serial_prewarm(module_context)
-            else [
-                family
-                for entry in missing_entries
-                if not entry.focused_scope_detector
-                for family in entry.detector_type.compact_projection_families()
-                if not self._is_focused_report_local_family(family)
-            ]
-        )
+        full_repo_families_list: list[type[CollectedFamily]] = [
+            family
+            for entry in missing_entries
+            if not entry.focused_scope_detector
+            for family in entry.detector_type.compact_projection_families()
+            if not self._is_focused_report_local_family(family)
+        ]
         if needs_class_context:
             full_repo_families_list.append(CompactModuleClassProjectionFamily)
         full_repo_families = tuple(dict.fromkeys(full_repo_families_list))
@@ -6764,11 +6958,49 @@ class IncrementalAnalysisCacheResolver:
         extra_full_context_families: tuple[type[CollectedFamily], ...] = (),
     ) -> None:
         module_context = self._modules
-        if self._skip_bulk_serial_prewarm(module_context):
-            detector_types = ()
+        skip_ram_preload = self._skip_bulk_serial_prewarm(module_context)
         if not detector_types and not extra_full_context_families:
             return
         report_scope = self._report_scope
+        if skip_ram_preload:
+            if extra_full_context_families:
+                _prewarm_compact_families(
+                    module_context,
+                    extra_full_context_families,
+                    self._analysis_workers,
+                )
+            if not detector_types:
+                return
+            candidate_families = tuple(
+                dict.fromkeys(
+                    family
+                    for detector_type in detector_types
+                    for family in detector_type.compact_projection_families()
+                    if family not in skip_families
+                    and family not in extra_full_context_families
+                )
+            )
+            if not candidate_families:
+                return
+            sentinel_indices: list[int] = []
+            seen_sentinel: set[int] = set()
+            if report_scope is not None and report_scope.has_report_filter:
+                for idx, mod in enumerate(module_context):
+                    if report_scope.includes_report_path(mod.path):
+                        sentinel_indices.append(idx)
+                        seen_sentinel.add(idx)
+                        if len(sentinel_indices) >= 12:
+                            break
+            for boundary_idx in (0, len(module_context) // 2, len(module_context) - 1):
+                if 0 <= boundary_idx < len(module_context) and boundary_idx not in seen_sentinel:
+                    sentinel_indices.append(boundary_idx)
+                    seen_sentinel.add(boundary_idx)
+            probe_tasks, _probe_missing = _missing_disk_family_tasks(
+                module_context,
+                tuple((index, candidate_families) for index in sentinel_indices),
+            )
+            if not probe_tasks:
+                return
         report_modules: tuple[ParsedModule, ...] | None = None
         narrowings = (
             self._focused_narrowings_for_detectors(detector_types)
@@ -6836,7 +7068,7 @@ class IncrementalAnalysisCacheResolver:
             for f in report_local_families
             if f not in seen_full and f not in seen_narrowed
         ]
-        if full_context_families:
+        if not skip_ram_preload and full_context_families:
             CollectedFamilyCacheContext.preload_families_batches(
                 module_context,
                 tuple(full_context_families),
@@ -6849,11 +7081,12 @@ class IncrementalAnalysisCacheResolver:
                 for module in module_context
                 if report_scope.includes_report_path(module.path)
             )
-            if report_modules and report_local_families:
-                CollectedFamilyCacheContext.preload_families_batches(
-                    report_modules,
-                    tuple(report_local_families),
-                )
+            if not skip_ram_preload:
+                if report_modules and report_local_families:
+                    CollectedFamilyCacheContext.preload_families_batches(
+                        report_modules,
+                        tuple(report_local_families),
+                    )
         target_module_names = (
             frozenset(module.module_name for module in report_modules)
             if report_modules is not None
@@ -6865,23 +7098,23 @@ class IncrementalAnalysisCacheResolver:
                 frozenset(narrowed_modules_by_family[family]) | target_module_names
             )
             narrowed_module_sets[family] = allowed_names
-            narrowed_mods = tuple(
-                module
-                for module in module_context
-                if module.module_name in allowed_names
-            )
-            if narrowed_mods:
-                CollectedFamilyCacheContext.preload_families_batches(
-                    narrowed_mods,
-                    (family,),
+            if not skip_ram_preload:
+                narrowed_mods = tuple(
+                    module
+                    for module in module_context
+                    if module.module_name in allowed_names
                 )
+                if narrowed_mods:
+                    CollectedFamilyCacheContext.preload_families_batches(
+                        narrowed_mods,
+                        (family,),
+                    )
         report_module_ids = (
             {id(module) for module in report_modules}
             if report_modules is not None
             else set()
         )
-        tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
-        distinct_missing_families: set[type[CollectedFamily]] = set()
+        candidate_by_index: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
         for index, module in enumerate(module_context):
             needed: list[type[CollectedFamily]] = [
                 family
@@ -6903,8 +7136,18 @@ class IncrementalAnalysisCacheResolver:
                     if not module.has_family_batch(family)
                 )
             if needed:
-                distinct_missing_families.update(needed)
-                tasks.append((index, tuple(needed)))
+                candidate_by_index.append((index, tuple(needed)))
+        if skip_ram_preload:
+            tasks, distinct_missing_families = _missing_disk_family_tasks(
+                module_context, candidate_by_index
+            )
+        else:
+            tasks = candidate_by_index
+            distinct_missing_families = {
+                family
+                for _index, needed_families in candidate_by_index
+                for family in needed_families
+            }
         if not tasks:
             return
         ExecutionCancelToken.check("focused_prewarm")
@@ -6915,6 +7158,7 @@ class IncrementalAnalysisCacheResolver:
             tasks,
             family_count_label,
             self._analysis_workers,
+            release_batches_after_collect=skip_ram_preload,
         )
 
     def _prewarm_compact_class_repository_context(self) -> None:

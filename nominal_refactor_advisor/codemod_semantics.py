@@ -7,7 +7,7 @@ from collections.abc import (
 from enum import StrEnum
 from typing import ClassVar
 
-from nominal_refactor_advisor.analysis import ScanCache
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.native_compilation import NativePythonCompilation
 from nominal_refactor_advisor.needed_input import NeededInput
 
