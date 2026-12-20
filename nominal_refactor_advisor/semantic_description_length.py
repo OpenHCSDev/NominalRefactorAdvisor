@@ -190,6 +190,27 @@ class CompressionCertificate(SemanticDescription):
         )
 
     @classmethod
+    def from_wiring_compression(
+        cls,
+        *,
+        before_wiring_objects: int,
+        after_wiring_objects: int,
+        grammar_objects: int,
+        semantic_axes: Iterable[object] = (),
+    ) -> CompressionCertificate:
+        axes = sorted_tuple(
+            frozenset((structural_key(axis) for axis in semantic_axes)), key=repr
+        )
+        return cls(
+            before_cost=SemanticCostVector(wiring_objects=before_wiring_objects),
+            after_cost=SemanticCostVector(
+                grammar_objects=grammar_objects,
+                wiring_objects=after_wiring_objects,
+            ),
+            semantic_axes=axes,
+        )
+
+    @classmethod
     def from_orbit_partition(
         cls,
         partition: OrbitPartition[object, object],

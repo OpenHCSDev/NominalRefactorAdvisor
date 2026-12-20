@@ -22,7 +22,6 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.semantic_description_length import (
     CompressionCertificate,
-    SemanticCostVector,
 )
 
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
@@ -718,10 +717,11 @@ def certify_nominal_composition_compression(
         after_edges += len(following.resolved_base_symbols)
     if any(consumers[symbol] < 2 for symbol in added):
         return None
-    certificate = CompressionCertificate(
-        before_cost=SemanticCostVector(wiring_objects=before_edges),
-        after_cost=SemanticCostVector(grammar_objects=len(added), wiring_objects=after_edges),
-        semantic_axes=tuple(sorted(changed)),
+    certificate = CompressionCertificate.from_wiring_compression(
+        before_wiring_objects=before_edges,
+        after_wiring_objects=after_edges,
+        grammar_objects=len(added),
+        semantic_axes=changed,
     )
     return certificate if certificate.pays_rent else None
 
