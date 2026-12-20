@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import nominal_refactor_advisor.diff_base as diff_base_mod
 from nominal_refactor_advisor import ast_tools
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
@@ -35,7 +36,9 @@ from nominal_refactor_advisor.detectors._anti_cheat_seals import (
 )
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.diff_base import (
+    _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB,
     _project_prior_commit_modules,
+    _reclaim_diff_base_memory,
     diff_baseline_store_load_latest_prior,
     diff_baseline_store_load_shared_prior,
     diff_baseline_store_store,
@@ -799,3 +802,62 @@ def test_diff_baseline_store_load_shared_prior_fails_closed_on_uncovered_root(
         )
         is None
     )
+
+
+
+def test_reclaim_diff_base_memory_uses_gen1_below_rss_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Below the RSS floor, diff-base reclamation runs a fast gen-1 sweep instead of full gen-2."""
+    gc_calls: list[tuple[int, ...]] = []
+    heap_releases: list[int] = []
+
+    def _record_gc(*args: int) -> int:
+        gc_calls.append(args)
+        return 0
+
+    def _record_release() -> None:
+        heap_releases.append(1)
+
+    monkeypatch.setattr(
+        diff_base_mod.NraHostProcesses,
+        "current_rss_kib",
+        classmethod(lambda cls: _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB - 1024),
+    )
+    monkeypatch.setattr(diff_base_mod.gc, "collect", _record_gc)
+    monkeypatch.setattr(diff_base_mod, "release_process_heap_pages", _record_release)
+
+    _reclaim_diff_base_memory()
+    assert gc_calls == [(1,)]
+    assert heap_releases == [1]
+
+
+def test_reclaim_diff_base_memory_fails_closed_to_full_gc_at_floor_or_unknown_rss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At/above the RSS floor or when RSS is unavailable (0), full gen-2 GC must run."""
+    gc_calls: list[tuple[int, ...]] = []
+    heap_releases: list[int] = []
+
+    def _record_gc(*args: int) -> int:
+        gc_calls.append(args)
+        return 0
+
+    def _record_release() -> None:
+        heap_releases.append(1)
+
+    monkeypatch.setattr(diff_base_mod.gc, "collect", _record_gc)
+    monkeypatch.setattr(diff_base_mod, "release_process_heap_pages", _record_release)
+
+    for rss_value in (_DIFF_BASE_FULL_GC_RSS_FLOOR_KIB, 0):
+        gc_calls.clear()
+        heap_releases.clear()
+        monkeypatch.setattr(
+            diff_base_mod.NraHostProcesses,
+            "current_rss_kib",
+            classmethod(lambda cls, v=rss_value: v),
+        )
+
+        _reclaim_diff_base_memory()
+        assert gc_calls == [()]
+        assert heap_releases == [1]
