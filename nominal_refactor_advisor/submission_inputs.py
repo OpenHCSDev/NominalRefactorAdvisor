@@ -918,6 +918,13 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
         return self.roots
 
+    @cached_property
+    def _query_source_bases(self) -> tuple[Path, ...]:
+        """Declared dependency roots across the complete captured reader domain."""
+        return tuple(dict.fromkeys(
+            base for source in self.root_sources for base in source.source_bases
+        ))
+
     def query_reader[ReaderT](
         self,
         root: Path,
@@ -925,10 +932,10 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
         live: Callable[[], ReaderT],
         captured: Callable[[tuple[SourceModule, ...], tuple[Path, ...]], ReaderT],
     ) -> ReaderT:
-        source = self._source_root(lexical_absolute_path(root))
+        self._source_root(lexical_absolute_path(root))
         return captured(
             self.selected_source_modules(self.context_roots(lambda: (root,)), policy),
-            source.source_bases,
+            self._query_source_bases,
         )
 
     def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]:
