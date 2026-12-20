@@ -1969,6 +1969,7 @@ class NativeCodeObservation:
     # identity cannot be reused while the observation exists.
     _walk_identities: set[int] = field(default_factory=set, init=False)
     _walk_positions: dict[int, int] = field(default_factory=dict, init=False)
+    _walk_positions_indexed: int = field(default=0, init=False)
     emissions: list[NativeCodeEmission] = field(default_factory=list, init=False)
     current: NativeCodeEmission | None = field(default=None, init=False)
     _boundary: dis.Instruction | None = field(default=None, init=False)
@@ -1981,8 +1982,18 @@ class NativeCodeObservation:
         """Whether the walk observed this exact instruction object."""
         return id(instruction) in self._walk_identities
 
+    def _sync_walk_positions(self) -> None:
+        walk = self._walk
+        indexed = self._walk_positions_indexed
+        if indexed < len(walk):
+            positions = self._walk_positions
+            for index in range(indexed, len(walk)):
+                positions.setdefault(walk[index].offset, index)
+            self._walk_positions_indexed = len(walk)
+
     def following(self, offset: int, count: int) -> tuple[dis.Instruction, ...]:
         """The ``count`` instructions observed right after the first one at ``offset``."""
+        self._sync_walk_positions()
         position = self._walk_positions.get(offset)
         if position is None:
             return ()
@@ -2072,9 +2083,7 @@ class NativeCodeObservation:
                 if p0 != firstlineno or p1 != firstlineno or p2 != 0 or p3 != 0:
                     self._boundary = instruction
         walk_identities.add(identity)
-        walk = self._walk
-        self._walk_positions.setdefault(instruction.offset, len(walk))
-        walk.append(instruction)
+        self._walk.append(instruction)
 
     def observe_values(
         self,
@@ -2748,10 +2757,83 @@ class NativeDeclarationObservation(NativeCodeObservation):
     """Track value-store installation provenance without scope entry windows."""
 
     operations: dict[int, NativePrimitiveOperation]
+    _window_items: list[tuple[dis.Instruction, NativeCodeEmission | None]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _window_depth: int = field(default=0, init=False, repr=False)
+    _window_stream_active: bool = field(default=False, init=False, repr=False)
 
     @cached_property
     def value_stream(self) -> NativeValueStoreStream:
         return NativeValueStoreStream(self.code, self.operations, creation_context=self)
+
+
+    def _observe_installation_store(
+        self,
+        instruction: dis.Instruction,
+        installation: NativeBindingTransfer,
+    ) -> NativeBindingTransfer:
+        stream = self.value_stream
+        if not self._window_stream_active:
+            saved_current = self.current
+            try:
+                for pending_instruction, pending_current in self._window_items:
+                    self.current = pending_current
+                    stream.observe(pending_instruction)
+            finally:
+                self.current = saved_current
+            self._window_items.clear()
+            self._window_stream_active = True
+        stream.observe(instruction)
+        updated = stream.record_store(installation)
+        cont = stream.continuation
+        if cont is None or not cont.operands.stack:
+            stream.continuation = None
+            self._window_stream_active = False
+            self._window_depth = 0
+        return updated
+
+    def _observe_non_store_instruction(self, instruction: dis.Instruction) -> None:
+        if self._window_stream_active:
+            stream = self.value_stream
+            if instruction.is_jump_target:
+                stream.continuation = None
+                self._window_stream_active = False
+                self._window_depth = 0
+                return
+            stream.observe(instruction)
+            cont = stream.continuation
+            if cont is None or not cont.operands.stack:
+                stream.continuation = None
+                self._window_stream_active = False
+                self._window_depth = 0
+            return
+        if instruction.is_jump_target:
+            self._window_items.clear()
+            self._window_depth = 0
+            return
+        opcode = instruction.opcode
+        if opcode not in self.operations and not _fast_function_backend().admits_function_operand(
+            instruction
+        ):
+            self._window_items.clear()
+            self._window_depth = 0
+            return
+        try:
+            effect = _DIS_STACK_EFFECT(opcode, instruction.arg, jump=False)
+        except ValueError:
+            self._window_items.clear()
+            self._window_depth = 0
+            return
+        next_depth = self._window_depth + effect
+        if next_depth < 0:
+            self._window_items.clear()
+            self._window_depth = 0
+            return
+        if self._window_depth == 0:
+            self._window_items.clear()
+        self._window_items.append((instruction, self.current))
+        self._window_depth = next_depth
 
     def observe_values(
         self,
@@ -2761,11 +2843,12 @@ class NativeDeclarationObservation(NativeCodeObservation):
         requires_prefix: bool,
     ) -> None:
         del requires_prefix
-        self.value_stream.observe(instruction)
         if previous is not None and previous.installation is not None:
-            previous.installation = self.value_stream.record_store(
-                previous.installation
+            previous.installation = self._observe_installation_store(
+                instruction, previous.installation
             )
+            return
+        self._observe_non_store_instruction(instruction)
 
 
 @dataclass(eq=False)
@@ -2775,6 +2858,17 @@ class NativeScopeObservation(NativeDeclarationObservation):
     @cached_property
     def entry_window(self) -> NativeEntryValueWindow:
         return NativeEntryValueWindow(self.code, self.operations)
+
+    def _observe_installation_store(
+        self,
+        instruction: dis.Instruction,
+        installation: NativeBindingTransfer,
+    ) -> NativeBindingTransfer:
+        self.value_stream.observe(instruction)
+        return self.value_stream.record_store(installation)
+
+    def _observe_non_store_instruction(self, instruction: dis.Instruction) -> None:
+        self.value_stream.observe(instruction)
 
     def observe_values(
         self,
@@ -4606,8 +4700,69 @@ def _build_fast_arg_kinds() -> tuple[int, ...]:
     return tuple(kinds)
 
 
+_DIS_STACK_EFFECT = dis.stack_effect
+_FAST_FUNCTION_BACKEND_CACHE: NativeCreationBackend | None = None
+
+def _fast_function_backend() -> NativeCreationBackend:
+    global _FAST_FUNCTION_BACKEND_CACHE
+    backend = _FAST_FUNCTION_BACKEND_CACHE
+    if backend is None:
+        backend = NativeCreationBackend.current()
+        _FAST_FUNCTION_BACKEND_CACHE = backend
+    return backend
 _FAST_ARG_KIND: tuple[int, ...] = _build_fast_arg_kinds()
 _FAST_CONVERT_FUNCS: tuple[object, ...] = (None, str, repr, ascii)
+
+
+def _build_fast_jump_kinds() -> tuple[int, ...]:
+    deoptop = dis._deoptop  # type: ignore[attr-defined]
+    hasjrel = set(dis.hasjrel)
+    hasjabs = set(dis.hasjabs)
+    opname = dis.opname
+    kinds = [0] * 256
+    for op in range(256):
+        if op >= len(opname):
+            continue
+        base_op = deoptop(op)
+        if base_op in hasjrel:
+            name = opname[base_op]
+            kinds[op] = -1 if "BACKWARD" in name else 1
+        elif base_op in hasjabs:
+            kinds[op] = 2
+    return tuple(kinds)
+
+
+_FAST_JUMP_KIND: tuple[int, ...] = _build_fast_jump_kinds()
+
+
+def _fast_findlabels(raw: bytes) -> set[int]:
+    labels: set[int] = set()
+    length = len(raw)
+    jump_kinds = _FAST_JUMP_KIND
+    cache_sizes = _FAST_CACHE_SIZES
+    ext_op = dis.EXTENDED_ARG
+    extended_arg = 0
+    offset = 0
+    while offset < length:
+        op = raw[offset]
+        arg = raw[offset + 1] | extended_arg
+        if op == ext_op:
+            extended_arg = arg << 8
+            offset += 2
+            continue
+        extended_arg = 0
+        caches = cache_sizes[op]
+        next_offset = offset + 2 + (caches << 1) if caches else offset + 2
+        jkind = jump_kinds[op]
+        if jkind:
+            if jkind == 1:
+                labels.add(next_offset + (arg << 1))
+            elif jkind == -1:
+                labels.add(next_offset - (arg << 1))
+            else:
+                labels.add(arg << 1)
+        offset = next_offset
+    return labels
 
 
 def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
@@ -4615,7 +4770,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
 
     raw = parent.co_code
     length = len(raw)
-    labels = set(_DIS_FINDLABELS(raw))
+    labels = _fast_findlabels(raw)
     if parent.co_exceptiontable:
         for entry in dis._parse_exception_table(parent):  # type: ignore[attr-defined]
             labels.add(entry.start)
