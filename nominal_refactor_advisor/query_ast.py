@@ -11,7 +11,6 @@ from functools import partial
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
-    statement_start_line,
     capture_names,
     declared_annotations,
     end_line_numbers,
@@ -38,6 +37,7 @@ from nominal_refactor_advisor.query_compilation import (
     SummaryInput,
 )
 from nominal_refactor_advisor.query_syntax import QuerySourceText
+from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
 from nominal_refactor_advisor.query_ast_probes import (
     _bare_name_id,
     _CallFuncUnwrapProbe,
@@ -1285,7 +1285,7 @@ class _ClassDefListProbe(ShallowAstNodeProbe):
         self.class_defs.append(node)
 
 
-class _LexicalSymbolProbe(ShallowAstNodeProbe):
+class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
     """One declaration emitter for module statements and captured lexical nodes."""
 
     def __init__(
@@ -1296,7 +1296,9 @@ class _LexicalSymbolProbe(ShallowAstNodeProbe):
         seen_names: set[str],
         handler_ordinals: dict[str, int],
         free_names: _DeclarationFreeNames,
+        source: str,
     ) -> None:
+        SourceLineSegmentAuthority.__init__(self, source)
         self._declaration_free_names = free_names
         self._module_name = module_name
         self._symbols = symbols
@@ -1374,6 +1376,7 @@ class _LexicalSymbolProbe(ShallowAstNodeProbe):
                 decl_kind=decl_kind,
                 call_sig=call_sig,
                 registered_owner=registered_owner,
+                source_start_line=self.decorated_node_start_line(stmt),
             )
         )
 
@@ -1464,46 +1467,42 @@ class _LexicalSymbolProbe(ShallowAstNodeProbe):
             )
 
 
-class _MemberSourceSpanVisitor(AstNodeVisitor):
-    """Locate the exact `(start_line, end_line)` for a class member declaration."""
+class _MemberSourceSpanVisitor(SourceLineSegmentAuthority, AstNodeVisitor):
+    """Index declaration ranges once over their admitted text and syntax."""
 
-    def __init__(self, target_line: int) -> None:
-        self._target_line = target_line
-        self.span: tuple[int, int] = (target_line, target_line)
-        self._found = False
+    def __init__(self, source: str) -> None:
+        SourceLineSegmentAuthority.__init__(self, source)
+        self.spans: dict[int, tuple[int, int]] = {}
 
-    def _check_decorated(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not self._found and node.lineno == self._target_line:
-            start = statement_start_line(node)
-            self.span = (start, _node_end_line(node))
-            self._found = True
-            return
-        if not self._found:
-            self.generic_visit(node)
+    def _record_decorated(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ) -> None:
+        self.spans[node.lineno] = (
+            self.decorated_node_start_line(node), _node_end_line(node),
+        )
+        self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._record_decorated(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._check_decorated(node)
+        self._record_decorated(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._check_decorated(node)
+        self._record_decorated(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if not self._found and node.lineno == self._target_line:
-            self.span = (node.lineno, _node_end_line(node))
-            self._found = True
+        self.spans.setdefault(node.lineno, (node.lineno, _node_end_line(node)))
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not self._found and node.lineno == self._target_line:
-            self.span = (node.lineno, _node_end_line(node))
-            self._found = True
+        self.spans.setdefault(node.lineno, (node.lineno, _node_end_line(node)))
 
 
-def member_source_span(tree: ast.Module, member_line: int) -> tuple[int, int]:
-    """Locate a declaration in its admitted syntax, including its decorators."""
-
-    visitor = _MemberSourceSpanVisitor(member_line)
+def member_source_spans(tree: ast.Module, source: str) -> dict[int, tuple[int, int]]:
+    """Recover every declaration range from one authenticated source snapshot."""
+    visitor = _MemberSourceSpanVisitor(source)
     visitor.visit(tree)
-    return visitor.span
+    return visitor.spans
 
 
 class _RuntimeClassBases(_ModuleSyntaxProbe):
@@ -1689,6 +1688,7 @@ def _summarize_module(
         seen_names=seen_symbol_names,
         handler_ordinals=handler_ordinals,
         free_names=free_name_facts,
+        source=source_text.text,
     )
     for stmt, guard_free_names in top_level_decls:
         symbol_probe.visit_stmt(stmt, guard_free_names)

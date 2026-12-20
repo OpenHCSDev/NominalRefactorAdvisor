@@ -564,6 +564,7 @@ class QuerySymbolRecord(QueryDeclaration):
     decl_kind: str
     call_sig: str
     registered_owner: str
+    source_start_line: int
 
     def declares(self, *kinds: type[LabelledKind]) -> bool:
         """Whether this declaration is one of `kinds` (a kind may be a capability)."""
@@ -593,6 +594,7 @@ class QuerySymbolRecord(QueryDeclaration):
             decl_kind=decl_kind,
             call_sig=call_sig,
             registered_owner="",
+            source_start_line=line_span[0],
         )
 
 
