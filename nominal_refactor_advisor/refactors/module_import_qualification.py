@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -40,9 +39,7 @@ class QualifiedImportNamespaceRedirect(_HistoryModuleRedirect):
         for source_file, parsed in FilesReachingModule(context, self.reference_namespace):
             if source_file.file_path in excluded_paths:
                 continue
-            for statement in parsed.fact(ModuleImportStatements).imports:
-                if not isinstance(statement, ast.Import):
-                    continue
+            for statement in parsed.fact(ModuleImportStatements).plain_imports:
                 for alias in statement.names:
                     if alias.name != self.reference_namespace:
                         continue

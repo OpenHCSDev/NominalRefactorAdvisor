@@ -1034,9 +1034,8 @@ class _RunOnlyImports:
         """
         statements = tuple(
             statement
-            for statement in parsed.fact(ModuleImportStatements).imports
-            if isinstance(statement, ast.Import)
-            and any(
+            for statement in parsed.fact(ModuleImportStatements).plain_imports
+            if any(
                 not alias_names(alias)
                 and alias.name == module_name
                 and (alias.lineno, alias.col_offset) not in retargeted_aliases
