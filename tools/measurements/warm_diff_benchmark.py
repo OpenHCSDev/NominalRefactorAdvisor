@@ -31,11 +31,12 @@ _RSS_WRAPPER_CODE = (
 )
 _WARM_DIFF_SENTINEL = "\n# nra-warm-diff-benchmark-sentinel\n"
 _SILENT_FALLBACK_SNIPPET = (
-    "\n\ndef _nra_benchmark_silent_fallback(raw: str) -> int:\n"
+    "\n\ndef _nra_benchmark_silent_fallback() -> object:\n"
     "    try:\n"
-    "        return int(raw)\n"
+    "        import json as _bench_json\n"
+    "        return _bench_json\n"
     "    except Exception:\n"
-    "        return 0\n"
+    "        return None\n"
 )
 
 
@@ -401,9 +402,19 @@ def run_target_scoped_fix_scenario(
             )
             command = (
                 str(python_executable),
-                "-m",
-                "nominal_refactor_advisor.nra_cli",
-                "fix",
+                "-c",
+                (
+                    "import contextlib, io, json, sys; "
+                    "from nominal_refactor_advisor.cli import run_fix_argv; "
+                    "buf = io.StringIO(); "
+                    "cm = contextlib.redirect_stdout(buf); "
+                    "cm.__enter__(); "
+                    "rc = run_fix_argv(tuple(sys.argv[1:])); "
+                    "cm.__exit__(None, None, None); "
+                    "payload = json.loads(buf.getvalue()); "
+                    "assert 'synthesis_report' in payload; "
+                    "sys.exit(0 if rc in (0, 1) else rc)"
+                ),
                 f"{target_relpath}:{except_line}",
                 "--json",
             )

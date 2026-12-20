@@ -144,4 +144,4 @@ def test_pinned_baseline_json_schema_is_valid() -> None:
     for scenario in report.scenarios:
         assert scenario.exit_code == 0
         assert scenario.wall_seconds > 0.0
-        assert scenario.peak_rss_mib > 0.0
+        assert scenario.peak_rss_mib >= 50.0
