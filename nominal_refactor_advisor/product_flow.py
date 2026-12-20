@@ -2539,7 +2539,7 @@ class CompactTupleValue(
         if len(self.inputs) != 2:
             return None
         first, second = self.inputs
-        return None if second.value.constant_string is not None else first.value.constant_string
+        return second.value.pair_key_from(first.value)
 
     def resolve_value(
         self,

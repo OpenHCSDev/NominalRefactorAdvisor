@@ -185,7 +185,7 @@ class UndefaultedParameterSource(FunctionParameterSource):
         return question.undefaulted(self)
 
 
-class DictionaryEvaluationVisitor[DictionaryResultT = None](ast.NodeVisitor):
+class DictionaryEvaluationVisitor[DictionaryResultT](ast.NodeVisitor):
     """Visit keys before values; specialized visitors may project a result."""
 
     def visit_Dict(self, node: ast.Dict) -> DictionaryResultT | None:
