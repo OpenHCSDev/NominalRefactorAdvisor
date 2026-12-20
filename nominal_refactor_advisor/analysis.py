@@ -578,6 +578,30 @@ def _prewarm_compact_families(
     _prewarm_module_family_tasks(modules, tasks, family_count_label, analysis_workers)
 
 
+def _small_batch_fork_shard_plan(
+    *,
+    requested_worker_count: int,
+    module_count: int,
+    total_pairs: int,
+    total_source_bytes: int,
+    min_pairs: int,
+) -> DetectorAnalysisWorkerPlan | None:
+    """Return a fork-sharded worker plan for 1–5 large edited modules, or None."""
+
+    if requested_worker_count == 1 or not (1 <= module_count < 6):
+        return None
+    if total_pairs < min_pairs or total_source_bytes < 32_768:
+        return None
+    if _analysis_process_pool_mp_context() is None:
+        return None
+    shard_plan = DetectorAnalysisWorkerPlan(
+        requested_worker_count=requested_worker_count,
+        work_item_count=total_pairs,
+        minimum_auto_work_items=8,
+    )
+    return shard_plan if shard_plan.uses_process_pool else None
+
+
 def _prewarm_module_family_tasks(
     modules: Sequence[ParsedModule],
     tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]],
@@ -590,16 +614,42 @@ def _prewarm_module_family_tasks(
 
     if not tasks or not modules:
         return
+    use_fork_pool = _analysis_process_pool_mp_context() is not None
+    sharded_by_family = False
     worker_plan = DetectorAnalysisWorkerPlan(
         requested_worker_count=analysis_workers,
         work_item_count=len(tasks),
         minimum_auto_work_items=6,
     )
-    if worker_plan.uses_process_pool and len(tasks) >= 6:
+    if not (worker_plan.uses_process_pool and len(tasks) >= 6) and use_fork_pool:
+        shard_plan = _small_batch_fork_shard_plan(
+            requested_worker_count=analysis_workers,
+            module_count=len(tasks),
+            total_pairs=sum(len(missing) for _, missing in tasks),
+            total_source_bytes=sum(len(modules[idx].source) for idx, _ in tasks),
+            min_pairs=8,
+        )
+        if shard_plan is not None:
+            sharded_by_family = True
+            worker_plan = shard_plan
+            # Pre-build parsed AST + syntax_index once in parent so CoW fork workers
+            # share them without re-parsing large edited files per worker.
+            for module_index, _ in tasks:
+                _ = modules[module_index].syntax_index
+            chunks_per_mod = max(shard_plan.effective_worker_count * 2, 4)
+            sharded_tasks: list[tuple[int, tuple[type[CollectedFamily], ...]]] = []
+            for module_index, missing in sorted(
+                tasks, key=lambda item: -len(modules[item[0]].source)
+            ):
+                chunk_size = max(1, (len(missing) + chunks_per_mod - 1) // chunks_per_mod)
+                for start in range(0, len(missing), chunk_size):
+                    sharded_tasks.append((module_index, missing[start : start + chunk_size]))
+            tasks = sharded_tasks
+    if (worker_plan.uses_process_pool and len(tasks) >= 6) or sharded_by_family:
         with suspend_cyclic_gc():
-            tasks.sort(key=lambda item: -len(modules[item[0]].source))
+            if not sharded_by_family:
+                tasks.sort(key=lambda item: -len(modules[item[0]].source))
             module_tuple = tuple(modules)
-            use_fork_pool = _analysis_process_pool_mp_context() is not None
             progress_prefix = f"Prewarming compact projections ({family_count_label})"
 
             def _collect_fork_batch(
@@ -641,7 +691,8 @@ def _prewarm_module_family_tasks(
                             },
                         )
                     )
-                    mod.release_transient_ast_caches()
+                    if not sharded_by_family:
+                        mod.release_transient_ast_caches()
                     mod.release_family_batches()
                 flush_family_sqlite_stores()
                 return results
@@ -656,11 +707,15 @@ def _prewarm_module_family_tasks(
                 ExecutionCancelToken.check("prewarm_compact_families")
                 wave_tasks = tasks[wave_start : wave_start + _PREWARM_FORK_WAVE_SIZE]
                 if use_fork_pool:
-                    fork_workers = min(
-                        worker_plan.effective_worker_count,
-                        max(1, len(wave_tasks) // 3)
-                        if len(wave_tasks) < 32
-                        else max(1, len(wave_tasks) // 16),
+                    fork_workers = (
+                        min(worker_plan.effective_worker_count, len(wave_tasks))
+                        if sharded_by_family
+                        else min(
+                            worker_plan.effective_worker_count,
+                            max(1, len(wave_tasks) // 3)
+                            if len(wave_tasks) < 32
+                            else max(1, len(wave_tasks) // 16),
+                        )
                     )
                     wave_label = (
                         f"{progress_prefix} (wave {wave_idx}/{total_waves})"
@@ -6246,11 +6301,46 @@ class IncrementalAnalysisCacheResolver:
             requested_worker_count=self._analysis_workers,
             work_item_count=len(missing_modules),
         )
-        if worker_plan.uses_process_pool:
+        shard_plan = (
+            None
+            if worker_plan.uses_process_pool
+            else _small_batch_fork_shard_plan(
+                requested_worker_count=self._analysis_workers,
+                module_count=len(missing_modules),
+                total_pairs=sum(len(dts) for dts in detector_types_by_module),
+                total_source_bytes=sum(len(m.source) for m in missing_modules),
+                min_pairs=16,
+            )
+        )
+        if shard_plan is not None or worker_plan.uses_process_pool:
             state = PerModuleDetectorShardWorkerState(
                 modules=ParsedModuleSet.of(missing_modules),
                 config=self._config,
             )
+            if shard_plan is not None:
+                for module in missing_modules:
+                    _ = module.syntax_index
+                chunks_per_mod = max(shard_plan.effective_worker_count * 2, 4)
+                sharded_tasks: list[tuple[int, tuple[type[IssueDetector], ...]]] = []
+                for module_index, detector_types in enumerate(detector_types_by_module):
+                    chunk_size = max(
+                        4, (len(detector_types) + chunks_per_mod - 1) // chunks_per_mod
+                    )
+                    for start in range(0, len(detector_types), chunk_size):
+                        sharded_tasks.append(
+                            (module_index, detector_types[start : start + chunk_size])
+                        )
+                sharded_results = _fork_map_batches(
+                    sharded_tasks,
+                    min(shard_plan.effective_worker_count, len(sharded_tasks)),
+                    lambda batch: [(mi, state.detect_task((mi, dts))) for mi, dts in batch],
+                )
+                sharded_findings: list[list[RefactorFinding]] = [
+                    [] for _ in missing_modules
+                ]
+                for module_index, chunk_findings in sharded_results:
+                    sharded_findings[module_index].extend(chunk_findings)
+                return sharded_findings
             tasks = tuple(enumerate(detector_types_by_module))
             if _analysis_process_pool_mp_context() is not None:
                 return _fork_map_batches(
@@ -6360,6 +6450,39 @@ class IncrementalAnalysisCacheResolver:
             minimum_auto_work_items=2,
         )
 
+    def _prewarm_scope_promotion_families(
+        self,
+        local_modules: ParsedModuleSet,
+        detector_types: Sequence[type[IssueDetector]],
+    ) -> None:
+        promotion_modules = ParsedModuleSet.of(
+            module
+            for module in local_modules
+            if module.collected_family_cache.persistence_enabled
+        )
+        promotion_families = tuple(
+            dict.fromkeys(
+                family
+                for detector_type in detector_types
+                if detector_type.effective_detector_id() not in self._carried_detector_findings
+                for family in detector_type.compact_projection_families()
+            )
+        )
+        promotion_tasks, missing_promotion_families = _missing_disk_family_tasks(
+            promotion_modules,
+            tuple((index, promotion_families) for index in range(len(promotion_modules))),
+        )
+        # Scope promotion consumes every selected module for each family.
+        # Batch cold families by module before the per-detector pass, so
+        # the bounded AST LRU does not reparse the report for every family.
+        _prewarm_module_family_tasks(
+            promotion_modules,
+            promotion_tasks,
+            f"scope promotion: {len(missing_promotion_families)} families",
+            self._analysis_workers,
+            release_batches_after_collect=self._skip_bulk_serial_prewarm(promotion_modules),
+        )
+
     def _global_findings(self) -> IncrementalAnalysisResult:
         detector_types = self._detector_partition.detector_types_for(
             DetectorCacheGranularity.GLOBAL
@@ -6404,31 +6527,7 @@ class IncrementalAnalysisCacheResolver:
             ]
         ] = []
         if local_modules is not None:
-            promotion_modules = ParsedModuleSet.of(
-                module
-                for module in local_modules
-                if module.collected_family_cache.persistence_enabled
-            )
-            promotion_families = tuple(dict.fromkeys(
-                family
-                for detector_type in detector_types
-                if detector_type.effective_detector_id() not in self._carried_detector_findings
-                for family in detector_type.compact_projection_families()
-            ))
-            promotion_tasks, missing_promotion_families = _missing_disk_family_tasks(
-                promotion_modules,
-                tuple((index, promotion_families) for index in range(len(promotion_modules))),
-            )
-            # Scope promotion consumes every selected module for each family.
-            # Batch cold families by module before the per-detector pass, so
-            # the bounded AST LRU does not reparse the report for every family.
-            _prewarm_module_family_tasks(
-                promotion_modules,
-                promotion_tasks,
-                f"scope promotion: {len(missing_promotion_families)} families",
-                self._analysis_workers,
-                release_batches_after_collect=self._skip_bulk_serial_prewarm(promotion_modules),
-            )
+            self._prewarm_scope_promotion_families(local_modules, detector_types)
         for detector_type in detector_types:
             det_id = detector_type.effective_detector_id()
             if det_id is not None and det_id in self._carried_detector_findings:
@@ -7303,6 +7402,8 @@ class IncrementalAnalysisCacheResolver:
             self._report_scope is not None and self._report_scope.has_report_filter
         )
         local_modules = self._local_detector_modules() if has_report_filter else None
+        if local_modules is not None:
+            self._prewarm_scope_promotion_families(local_modules, detector_types)
         missing_entries: list[_MissingContextualGlobalDetector] = []
         exact_misses: list[
             tuple[
