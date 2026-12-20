@@ -191,8 +191,23 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import (
     repeated_sibling_methods_for_base,
 )
 from nominal_refactor_advisor.diff_base_reuse import DiffRootBaselineKey
+from nominal_refactor_advisor.worker_plan import NraHostProcesses
 from typing import cast
 import pickle
+
+
+_DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
+
+
+def _reclaim_diff_base_memory() -> None:
+    """Reclaim transient diff-base objects without full gen-2 GC sweeps below the RSS floor."""
+
+    rss_kib = NraHostProcesses.current_rss_kib()
+    if rss_kib == 0 or rss_kib >= _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB:
+        gc.collect()
+    else:
+        gc.collect(1)
+    release_process_heap_pages()
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
@@ -5769,8 +5784,7 @@ def run_diff_base_analysis(
                                     module.release_family_batches(
                                         keep=(CompactModuleClassProjectionFamily,)
                                     )
-                                gc.collect()
-                                release_process_heap_pages()
+                                _reclaim_diff_base_memory()
                                 if len(missing_labels) == 1:
                                     return {
                                         missing_labels[0]: tuple(
@@ -5956,8 +5970,7 @@ def run_diff_base_analysis(
                     for module in base_modules.modules:
                         if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
                             module.release_transient_ast_caches()
-                    gc.collect()
-                    release_process_heap_pages()
+                    _reclaim_diff_base_memory()
                     head_query_index = _load_head_query_index()
                     deferred_query_readers.append(head_query_index.captured_identity())
                 else:
@@ -6169,8 +6182,7 @@ def run_diff_base_analysis(
                 del base_import_graph, head_import_graph
                 ScanCache.clear_active()
                 ResidentRepoStore.trim_post_job(run_gc=False)
-                gc.collect()
-                release_process_heap_pages()
+                _reclaim_diff_base_memory()
 
                 diff_frontier = _build_diff_refactor_frontier(
                     (*new_findings, *partial_class_survivors, *touched_symbol_existing),
@@ -6184,8 +6196,7 @@ def run_diff_base_analysis(
                     module.release_transient_ast_caches()
                 ScanCache.clear_active()
                 ResidentRepoStore.trim_post_job(run_gc=False)
-                gc.collect()
-                release_process_heap_pages()
+                _reclaim_diff_base_memory()
 
                 return DiffBaseReport(
                     base_ref=base_ref,
