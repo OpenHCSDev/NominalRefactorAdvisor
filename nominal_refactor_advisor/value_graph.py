@@ -111,6 +111,7 @@ def _dataclass_slot_setter(
 ) -> Callable[[object, tuple[object, ...]], None]:
     names = _dataclass_field_names(cls)
     descriptors = []
+    has_missing_descriptor = False
     for name in names:
         found = None
         for owner in cls.__mro__:
@@ -119,84 +120,87 @@ def _dataclass_slot_setter(
                 found = desc.__set__
                 break
         if found is None:
-            has_instance_dict = any("__dict__" in owner.__dict__ for owner in cls.__mro__)
-            if has_instance_dict:
-                if len(names) == 1:
-                    k0 = names[0]
-                    def _dict_set1(obj: object, state: tuple[object, ...]) -> None:
-                        (v0,) = state
-                        obj.__dict__[k0] = v0
-                    return _dict_set1
-                if len(names) == 2:
-                    k0, k1 = names
-                    def _dict_set2(obj: object, state: tuple[object, ...]) -> None:
-                        v0, v1 = state
-                        d = obj.__dict__
-                        d[k0] = v0
-                        d[k1] = v1
-                    return _dict_set2
-                if len(names) == 3:
-                    k0, k1, k2 = names
-                    def _dict_set3(obj: object, state: tuple[object, ...]) -> None:
-                        v0, v1, v2 = state
-                        d = obj.__dict__
-                        d[k0] = v0
-                        d[k1] = v1
-                        d[k2] = v2
-                    return _dict_set3
-                if len(names) == 4:
-                    k0, k1, k2, k3 = names
-                    def _dict_set4(obj: object, state: tuple[object, ...]) -> None:
-                        v0, v1, v2, v3 = state
-                        d = obj.__dict__
-                        d[k0] = v0
-                        d[k1] = v1
-                        d[k2] = v2
-                        d[k3] = v3
-                    return _dict_set4
-                if len(names) == 6:
-                    k0, k1, k2, k3, k4, k5 = names
-                    def _dict_set6(obj: object, state: tuple[object, ...]) -> None:
-                        v0, v1, v2, v3, v4, v5 = state
-                        d = obj.__dict__
-                        d[k0] = v0
-                        d[k1] = v1
-                        d[k2] = v2
-                        d[k3] = v3
-                        d[k4] = v4
-                        d[k5] = v5
-                    return _dict_set6
-                if len(names) == 11:
-                    k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10 = names
-                    def _dict_set11(obj: object, state: tuple[object, ...]) -> None:
-                        v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10 = state
-                        d = obj.__dict__
-                        d[k0] = v0
-                        d[k1] = v1
-                        d[k2] = v2
-                        d[k3] = v3
-                        d[k4] = v4
-                        d[k5] = v5
-                        d[k6] = v6
-                        d[k7] = v7
-                        d[k8] = v8
-                        d[k9] = v9
-                        d[k10] = v10
-                    return _dict_set11
-                def _dict_setn(
-                    obj: object, state: tuple[object, ...], _names: tuple[str, ...] = names
-                ) -> None:
-                    obj.__dict__.update(zip(_names, state, strict=True))
-                return _dict_setn
-
-            def _fallback_setstate(
+            has_missing_descriptor = True
+        else:
+            descriptors.append(found)
+    if has_missing_descriptor:
+        has_instance_dict = any("__dict__" in owner.__dict__ for owner in cls.__mro__)
+        if has_instance_dict and not descriptors:
+            if len(names) == 1:
+                k0 = names[0]
+                def _dict_set1(obj: object, state: tuple[object, ...]) -> None:
+                    (v0,) = state
+                    obj.__dict__[k0] = v0
+                return _dict_set1
+            if len(names) == 2:
+                k0, k1 = names
+                def _dict_set2(obj: object, state: tuple[object, ...]) -> None:
+                    v0, v1 = state
+                    d = obj.__dict__
+                    d[k0] = v0
+                    d[k1] = v1
+                return _dict_set2
+            if len(names) == 3:
+                k0, k1, k2 = names
+                def _dict_set3(obj: object, state: tuple[object, ...]) -> None:
+                    v0, v1, v2 = state
+                    d = obj.__dict__
+                    d[k0] = v0
+                    d[k1] = v1
+                    d[k2] = v2
+                return _dict_set3
+            if len(names) == 4:
+                k0, k1, k2, k3 = names
+                def _dict_set4(obj: object, state: tuple[object, ...]) -> None:
+                    v0, v1, v2, v3 = state
+                    d = obj.__dict__
+                    d[k0] = v0
+                    d[k1] = v1
+                    d[k2] = v2
+                    d[k3] = v3
+                return _dict_set4
+            if len(names) == 6:
+                k0, k1, k2, k3, k4, k5 = names
+                def _dict_set6(obj: object, state: tuple[object, ...]) -> None:
+                    v0, v1, v2, v3, v4, v5 = state
+                    d = obj.__dict__
+                    d[k0] = v0
+                    d[k1] = v1
+                    d[k2] = v2
+                    d[k3] = v3
+                    d[k4] = v4
+                    d[k5] = v5
+                return _dict_set6
+            if len(names) == 11:
+                k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10 = names
+                def _dict_set11(obj: object, state: tuple[object, ...]) -> None:
+                    v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10 = state
+                    d = obj.__dict__
+                    d[k0] = v0
+                    d[k1] = v1
+                    d[k2] = v2
+                    d[k3] = v3
+                    d[k4] = v4
+                    d[k5] = v5
+                    d[k6] = v6
+                    d[k7] = v7
+                    d[k8] = v8
+                    d[k9] = v9
+                    d[k10] = v10
+                return _dict_set11
+            def _dict_setn(
                 obj: object, state: tuple[object, ...], _names: tuple[str, ...] = names
             ) -> None:
-                for field_name, value in zip(_names, state, strict=True):
-                    object.__setattr__(obj, field_name, value)
+                obj.__dict__.update(zip(_names, state, strict=True))
+            return _dict_setn
 
-            return _fallback_setstate
-        descriptors.append(found)
+        def _fallback_setstate(
+            obj: object, state: tuple[object, ...], _names: tuple[str, ...] = names
+        ) -> None:
+            for field_name, value in zip(_names, state, strict=True):
+                object.__setattr__(obj, field_name, value)
+
+        return _fallback_setstate
     n = len(descriptors)
     if n == 0:
         def _set0(obj: object, state: tuple[object, ...]) -> None:
