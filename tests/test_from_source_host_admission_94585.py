@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from zmqruntime.messages import ProcessIdentity
 
-from nominal_refactor_advisor.heavy_run_client import _LocalAdmissionLease
+from nominal_refactor_advisor.heavy_run_client import HostAdmissionLease
 from nominal_refactor_advisor.heavy_run_reservations import (
     HeavyAuditLane,
     HostMemoryReservations,
@@ -18,13 +18,13 @@ def test_local_admission_lease_publishes_and_blocks_competing_claim(tmp_path: Pa
     """While a local `--from` lease is held, the shared host ledger exposes it and blocks same-repo claims."""
     reservations = HostMemoryReservations(tmp_path / "admissions")
     repo = str(tmp_path / "repo")
-    lease = _LocalAdmissionLease(
+    lease = HostAdmissionLease(
         reservations=reservations,
         execution_id="local-exec-1",
         repository=repo,
         directory=repo,
         lane=HeavyAuditLane(),
-        forecast_kib=64 * 1024,
+        required_kib=64 * 1024,
     )
 
     with lease.held():
@@ -50,7 +50,7 @@ def test_local_admission_lease_waits_for_existing_admitted_worker(
     """A local `--from` run waits until an active server reservation on the same repo releases."""
     reservations = HostMemoryReservations(tmp_path / "admissions")
     repo = str(tmp_path / "repo")
-    monkeypatch.setattr(_LocalAdmissionLease, "poll_seconds", 0.02)
+    monkeypatch.setattr(HostAdmissionLease, "poll_seconds", 0.02)
 
     assert reservations.claim(
         "admitted-worker-1",
@@ -62,13 +62,13 @@ def test_local_admission_lease_waits_for_existing_admitted_worker(
     entered = threading.Event()
 
     def _run_local() -> None:
-        lease = _LocalAdmissionLease(
+        lease = HostAdmissionLease(
             reservations=reservations,
             execution_id="local-from-2",
             repository=repo,
             directory=repo,
             lane=HeavyAuditLane(),
-            forecast_kib=64 * 1024,
+            required_kib=64 * 1024,
         )
         with lease.held():
             entered.set()
@@ -88,13 +88,13 @@ def test_local_admission_lease_releases_on_exception(tmp_path: Path) -> None:
     """A failing local `--from` run always releases its host reservation."""
     reservations = HostMemoryReservations(tmp_path / "admissions")
     repo = str(tmp_path / "repo")
-    lease = _LocalAdmissionLease(
+    lease = HostAdmissionLease(
         reservations=reservations,
         execution_id="local-exec-err",
         repository=repo,
         directory=repo,
         lane=HeavyAuditLane(),
-        forecast_kib=64 * 1024,
+        required_kib=64 * 1024,
     )
 
     with pytest.raises(RuntimeError, match="boom"), lease.held():

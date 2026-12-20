@@ -11,6 +11,66 @@ CLI Entry Points
    :members: analyze_path, analyze_paths, plan_path, plan_paths, main
 
 
+External Command Admission
+--------------------------
+
+``ExternalCommandBudget`` declares two bounds in KiB: the consumer's **aggregate**
+process-tree memory ceiling and separate launcher overhead. ``required_kib`` is
+both amounts added together. These are enforced bounds supplied by the caller,
+not expected peaks, historical samples or NRA workload forecasts. An individual
+process limit is not an aggregate consumer bound when that process can fork.
+
+``HostAdmissionLease.for_external_command`` reserves that full amount through
+NRA's existing host memory ledger. Its resource directory identifies the
+repository being protected; it need not be the launcher's working directory.
+Choose an ``AdmissionLane`` explicitly: lanes control scheduling/channel
+isolation, not the amount of memory to reserve. Do not reduce the budget to make
+a busy host admit it.
+
+.. code-block:: python
+
+   from pathlib import Path
+   import subprocess
+
+   from nominal_refactor_advisor.heavy_run_client import (
+       ExternalCommandBudget,
+       HostAdmissionLease,
+   )
+   from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane
+
+   budget = ExternalCommandBudget(
+       consumer_limit_kib=2 * 1024**2,
+       launcher_overhead_kib=512 * 1024,
+   )
+   lease = HostAdmissionLease.for_external_command(
+       Path("/path/to/consumer-repository"), budget, lane=HeavyAuditLane()
+   )
+   with lease.held():
+       # The caller provides and verifies these OS-enforced limits. This example
+       # command is a separately configured aggregate-bounded consumer launcher.
+       subprocess.run(["/path/to/bounded-consumer-launcher"], check=True)
+
+The context waits cancellation-aware for capacity, excludes conflicting work,
+acquires the lane's local guard and marks the run admitted. It releases its
+reservation on normal exit, an exception, or cancellation. Existing
+``ExecutionCancelToken`` and scan queue/deadline handling remain in effect.
+``HeavyRun.entered`` alone is only a marker for already-admitted work; it does
+not reserve capacity.
+
+Admission does **not** launch a process, configure a cgroup, validate an OS cap,
+kill/reap children, or create a scientific/application execution receipt. The
+caller must establish the declared aggregate consumer cap and launcher bound,
+start work only inside the context, and finish or reap every child before
+leaving it, including error/cancellation paths. On Linux, a verified cgroup
+``MemoryMax`` with bounded swap can provide aggregate enforcement; limiting
+each child independently cannot. The lease holder must stay alive throughout
+that work. A nested independent NRA command needs its normal request/delegation
+protocol rather than a competing claim behind its own external reservation.
+
+.. automodule:: nominal_refactor_advisor.heavy_run_client
+   :members: ExternalCommandBudget, HostAdmissionLease
+
+
 Structural Hypothesis Surface
 -----------------------------
 

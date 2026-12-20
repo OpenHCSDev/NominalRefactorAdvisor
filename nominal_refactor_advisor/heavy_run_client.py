@@ -64,7 +64,9 @@ from nominal_refactor_advisor.heavy_run_memory_cost import (
     repository_of,
 )
 from nominal_refactor_advisor.heavy_run_reservations import (
+    AdmissionBudget,
     AdmissionLane,
+    ForecastAdmissionBudget,
     HostMemoryReservations,
 )
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
@@ -377,12 +379,34 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
 
 
 @dataclass(frozen=True)
-class _LocalAdmissionLease:
-    """Host memory-ledger reservation held by a local `RunsHere` process (`--from` or fallback).
+class ExternalCommandBudget(AdmissionBudget):
+    """Caller-enforced aggregate consumer ceiling plus launcher overhead, in KiB.
 
-    Uses the same `HostMemoryReservations` owner as `HeavyRunServer` so local `--from` audits
-    wait for busy repos or host memory pressure and publish their own lease so admitted server
-    workers do not overlap them.
+    The caller establishes and verifies the OS bounds, and reaps its children
+    before releasing admission. These amounts are bounds, not peak forecasts.
+    """
+
+    consumer_limit_kib: int
+    launcher_overhead_kib: int
+
+    def __post_init__(self) -> None:
+        if self.consumer_limit_kib <= 0:
+            raise ValueError("The aggregate consumer ceiling must be positive")
+        if self.launcher_overhead_kib <= 0:
+            raise ValueError("The launcher overhead must be positive")
+
+    @property
+    def required_kib(self) -> int:
+        return self.consumer_limit_kib + self.launcher_overhead_kib
+
+
+@dataclass(frozen=True)
+class HostAdmissionLease:
+    """One host-ledger lease and admitted context for local NRA or external work.
+
+    The ledger owns capacity, process identity and scheduling isolation. The
+    context waits cancellation-aware and releases its lease on every exit path;
+    the caller owns OS enforcement and the lifetime/reaping of any children.
     """
 
     reservations: HostMemoryReservations
@@ -390,7 +414,8 @@ class _LocalAdmissionLease:
     repository: str
     directory: str
     lane: AdmissionLane
-    forecast_kib: int
+    required_kib: int
+    admission_budget: AdmissionBudget = ForecastAdmissionBudget()
     poll_seconds: ClassVar[float] = 0.5
 
     @classmethod
@@ -399,7 +424,7 @@ class _LocalAdmissionLease:
         request: HeavyRequest,
         receipt_inputs: SubmittedInputReceipt,
         reservations: HostMemoryReservations,
-    ) -> _LocalAdmissionLease:
+    ) -> HostAdmissionLease:
         directory = request.resource_directory
         repository = repository_of(directory)
         lane = request.admission_lane
@@ -420,11 +445,35 @@ class _LocalAdmissionLease:
             repository=repository,
             directory=directory,
             lane=lane,
-            forecast_kib=memory_cost.forecast_kib(0),
+            required_kib=memory_cost.forecast_kib(0),
+        )
+
+    @classmethod
+    def for_external_command(
+        cls,
+        directory: Path,
+        budget: ExternalCommandBudget,
+        *,
+        lane: AdmissionLane,
+    ) -> Self:
+        """Reserve both enforced bounds in full, independently of lane forecasts.
+
+        ``directory`` identifies the protected repository. This factory does
+        not launch a process, configure its OS limits, or create a run receipt.
+        """
+        resource_directory = str(directory.resolve())
+        return cls(
+            reservations=HostMemoryReservations.here(),
+            execution_id=OperationIdentity.new().hex,
+            repository=repository_of(resource_directory),
+            directory=resource_directory,
+            lane=lane,
+            required_kib=budget.required_kib,
+            admission_budget=budget,
         )
 
     @contextmanager
-    def held(self) -> Iterator[None]:
+    def held(self, *, operation: OperationIdentity | None = None) -> Iterator[None]:
         announced = False
         suspend_active_scan_deadline_for_queue()
         try:
@@ -433,9 +482,10 @@ class _LocalAdmissionLease:
                 if self.reservations.claim(
                     self.execution_id,
                     self.repository,
-                    self.forecast_kib,
+                    self.required_kib,
                     lane=self.lane,
                     directory=self.directory,
+                    budget=self.admission_budget,
                 ):
                     break
                 if not announced:
@@ -451,7 +501,8 @@ class _LocalAdmissionLease:
             resume_active_scan_deadline_from_queue()
         owner = ProcessIdentity.current()
         try:
-            yield
+            with self.lane.local_guard(), HeavyRun.entered(operation=operation):
+                yield
         finally:
             self.reservations.release(self.execution_id, owner)
 
@@ -478,14 +529,12 @@ class RunsHere(HeavyOutcome):
             with ExecutionCancelToken.activated(cancellation):
                 try:
                     with HeavyRunClient._sigterm_as_interrupt(), ExitStack() as admission:
-                        lease = _LocalAdmissionLease.for_request(
+                        lease = HostAdmissionLease.for_request(
                             self.request,
                             waiting.inputs,
                             HostMemoryReservations.here(),
                         )
-                        admission.enter_context(lease.held())
-                        admission.enter_context(self.request.admission_lane.local_guard())
-                        admission.enter_context(HeavyRun.entered(operation=self.request.operation))
+                        admission.enter_context(lease.held(operation=self.request.operation))
                         admission.enter_context(HeavyRunProgress.retaining_to(
                             partial(journal.progressed, self.request.operation)
                         ))
