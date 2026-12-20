@@ -1090,17 +1090,12 @@ class RefactorPlanFrontier(SemanticRecord):
         query_index: RepositoryQueryIndex | None = None,
         analysis_cache_dir: Path | None = None,
         prove_recipes: bool = True,
-        include_unification: bool = True,
     ) -> Self:
         """Build a source-backed frontier with codemod assessments and unification leads."""
-        unification = (
-            collect_horizontal_unification_candidates_for_root(
-                repo_root,
-                query_index=query_index,
-                analysis_cache_dir=analysis_cache_dir,
-            )
-            if include_unification
-            else ()
+        unification = collect_horizontal_unification_candidates_for_root(
+            repo_root,
+            query_index=query_index,
+            analysis_cache_dir=analysis_cache_dir,
         )
         unique_findings = list(
             {finding.stable_id: finding for finding in findings}.values()
