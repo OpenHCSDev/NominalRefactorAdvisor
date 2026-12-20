@@ -138,7 +138,7 @@ class NativeExecutionUnavailable(StrEnum):
     UNSUPPORTED_PROLOGUE = "unsupported_prologue"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeCompilationIdentity:
     """Exact source and interpreter provenance of one native compilation."""
 
@@ -147,7 +147,7 @@ class NativeCompilationIdentity:
     interpreter: InterpreterBuild
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeFunctionExecution(ABC):
     """Compact declaration evidence; no AST or executable code is retained."""
 
@@ -182,7 +182,7 @@ class NativeFunctionExecution(ABC):
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactNativeFunctionExecution(NativeFunctionExecution):
     """One emitted raw code object at the exact requested source span."""
 
@@ -197,7 +197,7 @@ class ExactNativeFunctionExecution(NativeFunctionExecution):
         return NativeFunctionExecutionMode.from_flags(self.native_flags)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CreatedNativeFunctionExecution(ExactNativeFunctionExecution):
     """Raw code with its original observed native creation site.
 
@@ -212,7 +212,7 @@ class CreatedNativeFunctionExecution(ExactNativeFunctionExecution):
         return self.creation
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InstalledNativeFunctionExecution(CreatedNativeFunctionExecution):
     """Original raw function followed immediately by its declared native store."""
 
@@ -222,7 +222,7 @@ class InstalledNativeFunctionExecution(CreatedNativeFunctionExecution):
         return self.installation
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AppliedNativeFunctionExecution(CreatedNativeFunctionExecution):
     """An observed application chain stores a result distinct from raw creation."""
 
@@ -236,7 +236,7 @@ class AppliedNativeFunctionExecution(CreatedNativeFunctionExecution):
         return self.applications
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenNativeFunctionExecution(NativeFunctionExecution):
     """The native compiler did not provide a unique positioned code object."""
 
@@ -296,6 +296,8 @@ class NativeClassCaptureResolverABC(ABC, Generic[NativeResolutionT]):
 class NativeFrameOrigin(ABC):
     """Compiler container provenance, not an admitted execution activation."""
 
+    __slots__ = ()
+
     compilation: NativeCompilationIdentity
 
     def is_body_of(self, execution: NativeFunctionExecution) -> bool:
@@ -313,7 +315,7 @@ class NativeFrameOrigin(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModuleNativeFrameOrigin(NativeFrameOrigin):
     compilation: NativeCompilationIdentity
 
@@ -323,7 +325,7 @@ class ModuleNativeFrameOrigin(NativeFrameOrigin):
         return resolver._module_frame_origin_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceNativeFrameOrigin(NativeFrameOrigin):
     execution: ExactNativeFunctionExecution
 
@@ -340,7 +342,7 @@ class SourceNativeFrameOrigin(NativeFrameOrigin):
         return resolver._source_frame_origin_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
     """An exact compiler-generated class wrapper and its immediate activation.
 
@@ -375,7 +377,7 @@ class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
         return declarations[0]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenNativeFrameOrigin(NativeFrameOrigin):
     """An actual container without a unique explicit source-body owner.
 
@@ -526,6 +528,8 @@ class NativeCompletionResolverABC(ABC):
 class NativeCallSlotABC(ABC):
     """An original CALL prefix operand: protocol NULL or an implicit argument."""
 
+    __slots__ = ()
+
     instruction_offset: int
 
     @property
@@ -576,7 +580,7 @@ class NativeGlobalLoadForm(Enum):
             ) from None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
     """One original native production and its inputs, not runtime identity."""
 
@@ -649,7 +653,7 @@ class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
         return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeTypedValue(NativeProducedValue, NativeScalarValueABC):
     declaration: NativeTypeDeclaration
 
@@ -661,7 +665,7 @@ class NativeTypedValue(NativeProducedValue, NativeScalarValueABC):
         return resolver._typed_native_value_resolution(self)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeFunctionValue(DataclassGraphValue, NativeTypedValue):
     """Original raw creation operands; this is not source activation or identity."""
 
@@ -685,7 +689,7 @@ class NativeFunctionValue(DataclassGraphValue, NativeTypedValue):
         return resolver._function_native_value_resolution(self)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeFunctionAttributeValue(NativeFunctionValue):
     """An attribute attachment retains its original function creation."""
 
@@ -715,7 +719,7 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
     creation = AliasProperty[NativeFunctionValue]("function.creation")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeCallValue(DataclassGraphValue, NativeProducedValue):
     """Original invocation with ordered implicit and explicit Python arguments."""
 
@@ -763,7 +767,7 @@ class NativeCallValue(DataclassGraphValue, NativeProducedValue):
         return resolver._call_native_value_resolution(self)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeKeywordCallValue(NativeCallValue):
     """Original keyword metadata and values, independent of source admission."""
 
@@ -808,7 +812,7 @@ class NativeKeywordCallValue(NativeCallValue):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeSequenceValue(NativeTypedValue):
     """Ordered inputs of a native sequence builder, not its runtime identity."""
 
@@ -842,6 +846,8 @@ class NativeSequenceValue(NativeTypedValue):
 
 class NativeListValue(NativeSequenceValue):
     """Original BUILD_LIST operands; later mutation and source effects stay open."""
+
+    __slots__ = ()
 
     declaration = NativeTypeDeclaration(list)
 
@@ -890,7 +896,7 @@ class NativeListExtensionValue(NativeListValue):
         iterable.require_constant_contents(tuple(expected[boundary:]))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeTupleValue(NativeSequenceValue):
     """Original BUILD_TUPLE and its ordered operands, not a constant pool value."""
 
@@ -905,7 +911,7 @@ class NativeTupleValue(NativeSequenceValue):
         return resolver._tuple_native_value_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeConstantValue(NativeTypedValue):
     """Exact contents retained at their original native constant production."""
 
@@ -930,7 +936,7 @@ class NativeConstantValue(NativeTypedValue):
         return self.value
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeEmptyDictionaryValue(NativeTypedValue):
     """Fresh exact empty-map production; source activation remains separate."""
 
@@ -944,7 +950,7 @@ class NativeEmptyDictionaryValue(NativeTypedValue):
         return resolver._empty_dictionary_native_value_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeAnnotationNamespaceValue(NativeTypedValue):
     """SETUP_ANNOTATIONS observes existing storage or creates an exact dictionary.
 
@@ -963,6 +969,8 @@ class NativeAnnotationNamespaceValue(NativeTypedValue):
 
 class NativeStackEffectABC(NativeProducedValue, ABC):
     """Original consumed operands; this observation supplies no Python result."""
+
+    __slots__ = ()
 
     def require_completion(self, resolver: NativeCompletionResolverABC) -> None:
         resolver._native_stack_effect_completion(self)
@@ -1016,14 +1024,14 @@ class NativeItemStoreValue(NativeStackEffectABC):
     operand_count: ClassVar[int] = len(NativeItemStoreOperand)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeClassBuilderValue(NativeProducedValue):
     """Original builtins-only builder load; its runtime identity remains unproved."""
 
     inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeReadValue(NativeProducedValue):
     operation: NativePrimitiveOperation
     name: str
@@ -1186,7 +1194,7 @@ class NativeGlobalValue(NativeReadValue):
         return resolver._global_native_value_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeLocalValue(NativeReadValue):
     """A fast-local read; its value and type require the actual frame's evidence."""
 
@@ -1218,7 +1226,7 @@ class NativeLocalValue(NativeReadValue):
         return resolver._local_native_value_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeBindingTransfer(StoredDataclassState):
     """One native write/ensure operation, not a namespace/value admission."""
 
@@ -1331,6 +1339,8 @@ class NativeValueInventoryABC(StoredDataclassState, ABC):
 
 class NativeClassPrologue(ABC):
 
+
+    __slots__ = ()
     def require_prior_production(self, instruction_offset: int) -> NativeProducedValue:
         raise ValueError("Native prologue production remains unproved")
 
@@ -1424,7 +1434,7 @@ class ExactNativeClassPrologue(NativeValueInventoryABC, NativeClassPrologue):
         return resolver._exact_class_prologue_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenNativeClassPrologue(NativeClassPrologue):
     reason: NativeExecutionUnavailable
 
@@ -1439,7 +1449,7 @@ class OpenNativeClassPrologue(NativeClassPrologue):
         return resolver._open_class_prologue_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeCallMarker(NativeCallSlotABC):
     """Original protocol NULL, which is not a produced Python value."""
 
@@ -2096,7 +2106,7 @@ class NativeCodeObservation:
         del instruction, previous, requires_prefix
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeCaptureSite:
     frame: NativeFrameOrigin
     instruction_offset: int
@@ -2111,7 +2121,7 @@ class NativeCaptureSite:
             )
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeDefinitionApplication(DataclassGraphValue, NativeCaptureSite):
     """Original zero-explicit-argument call site after raw function creation.
 
@@ -2145,7 +2155,7 @@ class NativeDefinitionApplication(DataclassGraphValue, NativeCaptureSite):
         return call
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeClassCapture(ABC):
     compilation: NativeCompilationIdentity
     source_span: SourceByteSpan
@@ -2157,7 +2167,7 @@ class NativeClassCapture(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactNativeClassCapture(NativeClassCapture):
     """Native builder load and raw body creation, not class-body entry.
 
@@ -2245,7 +2255,7 @@ class ExactNativeClassCapture(NativeClassCapture):
         return resolver._exact_class_capture_resolution(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenNativeClassCapture(NativeClassCapture):
     reason: NativeExecutionUnavailable
 
@@ -2255,7 +2265,7 @@ class OpenNativeClassCapture(NativeClassCapture):
         return resolver._open_class_capture_resolution(self)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class NativeInstructionSite:
     """One transient actual instruction in its actual containing code."""
 
@@ -2742,7 +2752,7 @@ class NativeValueStoreStream(NativeStoreStream):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeScopeReceipts:
     """One publication of an observed scope's original frame, stores and return."""
 
@@ -2895,6 +2905,8 @@ class NativeScopeObservation(NativeDeclarationObservation):
 class NativeScopeInventoryABC(ABC):
     """Flat query views derive from scope publications, never separate facts."""
 
+    __slots__ = ()
+
     @property
     @abstractmethod
     def scopes(self) -> tuple[NativeScopeReceipts, ...]:
@@ -2927,6 +2939,8 @@ def _code_has_declaration_child(code: CodeType) -> bool:
 
 class NativeInventoryPolicy(ABC):
     """Which code scopes and observations a native inventory walks."""
+
+    __slots__ = ()
 
     @classmethod
     def has_tracked_children(cls, code: CodeType) -> bool:
@@ -2990,7 +3004,7 @@ class DeclarationInventory(NativeInventoryPolicy):
         return NativeDeclarationObservation(parent, primitive_operations)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class NativeCreationInventory(NativeScopeInventoryABC):
     """Transient results of the one complete emitted-code instruction walk."""
 
@@ -3170,7 +3184,7 @@ class NativeCreationInventory(NativeScopeInventoryABC):
         return results
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeCompilationOutcome(ABC):
     compilation: NativeCompilationIdentity
 
@@ -3458,7 +3472,7 @@ class NativeCodeEmission:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeGeneratedClassFrame:
     """Transient proof inputs for one compiler-generated class wrapper frame."""
 
@@ -3467,7 +3481,7 @@ class NativeGeneratedClassFrame:
     bindings: tuple[NativeGeneratedFrameBinding, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeGeneratedFrameBinding:
     """One exact generated-frame value with its compiler-owned declaration."""
 
@@ -3475,7 +3489,7 @@ class NativeGeneratedFrameBinding:
     declaration: NativeTypeDeclaration
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeDefinitionApplicationObservation:
     """Transient original instructions joined to the emission's selected frame."""
 
@@ -3556,6 +3570,8 @@ class NativeEmissionBinding:
 class NativeCreationOperation(ABC, metaclass=AutoRegisterMeta):
     """Native creation-chain transfers registered from their declarations."""
 
+    __slots__ = ()
+
     __registry__: ClassVar[dict[str, type[NativeCreationOperation]]] = {}
     __registry_key__ = "native_name"
     __skip_if_no_key__ = True
@@ -3593,6 +3609,8 @@ class NativeCreationOperation(ABC, metaclass=AutoRegisterMeta):
 
 class CreatedNativeFunctionOperation(NativeCreationOperation):
     """Transfers that require an existing original function creation."""
+
+    __slots__ = ()
 
     @classmethod
     def advance(
@@ -3633,6 +3651,8 @@ class LoadNativeCode(NativeCreationOperation):
 
 class NativeFunctionCreationOperation(NativeCreationOperation):
     """Original function creation/attachment produces one exact function value."""
+
+    __slots__ = ()
 
     @classmethod
     def capture_prologue(
@@ -3772,6 +3792,8 @@ class ApplyNativeDefinition(CreatedNativeFunctionOperation):
 class InstallNativeFunction(CreatedNativeFunctionOperation):
     """End a contiguous definition-result chain at its declared storage operation."""
 
+    __slots__ = ()
+
     operation: ClassVar[NativePrimitiveOperation] = NativePrimitiveOperation.STORE_NAME
     native_name = operation.name
 
@@ -3800,7 +3822,7 @@ class InstallCellNativeFunction(InstallNativeFunction):
     native_name = operation.name
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeTypeConstructorSlot:
     """One observed live constructor slot, not its calling or effect contract.
 
@@ -3820,6 +3842,8 @@ class NativeTypeConstructorSlot:
 
 class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     """Compiler-owned role evidence with a shared complete-emission inventory."""
+
+    __slots__ = ()
 
     __registry__: ClassVar[
         dict[CompilerIdentity, type[NativeCreationBackend]]
@@ -4360,6 +4384,8 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
 class SpanOnlyCreationBackend(NativeCreationBackend):
     """No compiler-origin body-role claim outside an admitted backend."""
 
+    __slots__ = ()
+
     class_capture_fallback = NativeExecutionUnavailable.UNSUPPORTED_COMPILER
 
     def proves_class_capture(
@@ -4389,7 +4415,7 @@ class NativeAnnotationOrderUnavailable(StrEnum):
     NONUNIFORM_GROUPS = "nonuniform_annotation_groups"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeAnnotationOrder(ABC):
     """Compiler-conditioned annotation-root order, not expression-effect proof."""
 
@@ -4425,7 +4451,7 @@ class NativeAnnotationOrder(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactNativeAnnotationOrder(NativeAnnotationOrder):
     parameter_kinds: tuple[CompactParameterKind, ...]
 
@@ -4452,7 +4478,7 @@ class ExactNativeAnnotationOrder(NativeAnnotationOrder):
         visitor.visit_ordered_annotations(roots)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenNativeAnnotationOrder(NativeAnnotationOrder):
     reason: NativeAnnotationOrderUnavailable
 
@@ -4889,7 +4915,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeTypeDictionaryNormalization:
     """Simultaneous native changes to an admitted copy, not tagged value states.
 
@@ -5238,6 +5264,8 @@ class CPythonFunctionConstruction(NativeCreationBackend):
     No later attribute state, abstractness lookup or callable behavior is proved.
     """
 
+    __slots__ = ()
+
     def require_fresh_function_namespace(
         self, compilation: NativeCompilationIdentity
     ) -> None:
@@ -5284,6 +5312,8 @@ class CPythonValueLifetime:
     object_dealloc forwards to the native free slot (Objects/typeobject.c).
     """
 
+    __slots__ = ()
+
     inert_instance_types: ClassVar[tuple[type, ...]] = (
         str,
         type(None),
@@ -5325,6 +5355,8 @@ class CPythonContainerConstruction(NativeCreationBackend):
     Native sources: CPython v3.11.11 Python/compile.c compiler_dict and
     v3.14.0 Python/codegen.c codegen_dict. No bytecode timing is inferred here.
     """
+
+    __slots__ = ()
 
     generic_alias_origins: ClassVar[tuple[NativeDeclaration, ...]] = tuple(
         NativeDeclaration(origin)
@@ -5437,6 +5469,8 @@ class CPythonTypingConstruction(NativeCreationBackend):
     probe supplies neither cached target result nor base-origin evidence.
     """
 
+    __slots__ = ()
+
     class_variable = NativeDeclaration(ClassVar)
 
     def require_classvar_binding(self, argument: InertNativeArgumentWitness) -> None:
@@ -5458,6 +5492,8 @@ class EagerAnnotationOrderBackend(
     CPythonTypingConstruction,
 ):
     """Admitted eager-annotation CPython backend checked without execution."""
+
+    __slots__ = ()
 
     attribute_flags = frozenset()
     application_prelude: tuple[type[NativeCreationOperation], ...] = ()

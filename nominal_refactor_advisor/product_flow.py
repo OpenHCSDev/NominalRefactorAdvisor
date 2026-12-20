@@ -311,6 +311,8 @@ class CompactFunctionBindingKind(StrEnum):
 class CompactFlowOwnerKind(Case):
     """Executable source scopes represented by compact flow facts."""
 
+    __slots__ = ()
+
     is_module_scope: bool
     is_function_scope: bool
     is_class_body_scope: bool
@@ -490,6 +492,8 @@ NamespaceMemberT = TypeVar("NamespaceMemberT")
 class CompactBindingOperationABC(ABC):
     """Source-kind behaviour owned by the mutation declaration."""
 
+    __slots__ = ()
+
     def update_namespace_members(
         self, names: set[NamespaceMemberT], name: NamespaceMemberT
     ) -> None:
@@ -547,6 +551,8 @@ class CompactBindingOperationABC(ABC):
 
 
 class CompactValueBindingOperation(CompactBindingOperationABC):
+
+    __slots__ = ()
     def resolve_source(
         self,
         resolver: CompactBindingValueResolverABC[TargetResolutionT],
@@ -1719,7 +1725,7 @@ class CompactLexicalBindingTargetABC(CompactAssignmentTargetABC):
         return roots.intersection((self.bound_name,))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactImportTarget(CompactLexicalBindingTargetABC):
     origin: ImportedNameOrigin
 
@@ -1750,7 +1756,7 @@ class CompactBindingTarget(CompactLexicalBindingTargetABC):
     bound_name = AliasProperty[str]("name")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactDefinitionTarget(CompactLexicalBindingTargetABC):
     """Captured header evidence and its exact source body, not final object identity."""
 
@@ -4583,6 +4589,8 @@ class _CompactFlowCollector(
     VariableAnnotationVisitorABC,
 ):
     """Collect one source scope without descending into nested scope bodies."""
+
+    __slots__ = ()
 
     event_index: int
     evaluation_path: tuple[CompactEvaluationBranch, ...]

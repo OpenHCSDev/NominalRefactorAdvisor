@@ -132,6 +132,8 @@ class NativeConstantContentsABC(ABC):
     invokes equality, iteration or conversion on an unadmitted object.
     """
 
+    __slots__ = ()
+
     @staticmethod
     def supports_scalar(value: object) -> bool:
         return id(type(value)) in _NATIVE_SCALAR_TYPE_IDS
@@ -201,7 +203,7 @@ class NativeConstantContentsABC(ABC):
         self.require_constant_contents(other._native_constant_value())
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class NativeParameterDefault(NativeConstantContentsABC):
     """One observed native default association, not source syntax or an effect proof.
 
@@ -260,6 +262,8 @@ class NativeScalarValueABC(NativeConstantContentsABC):
     execute their equality, hashing, conversion or descriptor protocols.
     """
 
+    __slots__ = ()
+
     def _native_constant_value(self) -> object:
         return self.require_native_scalar()
 
@@ -292,6 +296,8 @@ class QualifiedDeclaration(ABC):
 
 class ClassNamespaceDeclaration(QualifiedDeclaration):
     """Names whose class-level binding must be accounted for in member lookup."""
+
+    __slots__ = ()
 
     @property
     @abstractmethod
@@ -390,6 +396,8 @@ class NativeDeclaration(QualifiedDeclaration):
 class NativeDeclarationFamily(ABC):
     """Select a native protocol by captured identity and nominal refinement."""
 
+    __slots__ = ()
+
     native_declarations: ClassVar[tuple[NativeDeclaration, ...]]
 
     @classmethod
@@ -428,6 +436,8 @@ class NativeDeclarationFamily(ABC):
 class OwnerIndependentMethodDecorator(NativeDeclarationFamily):
     """A source-certified decorator whose application is independent of its owner."""
 
+    __slots__ = ()
+
     @classmethod
     def modules(cls) -> tuple[ModuleType, ...]:
         """Cached module associations required by the declared decorators."""
@@ -455,6 +465,8 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
     only when its binding resolves to the member's declaration, never by how it is spelled,
     and only while `require_current_source` finds the running interpreter's code to be the
     code this claim describes."""
+
+    __slots__ = ()
 
     native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
 
@@ -577,6 +589,8 @@ class ContextManagerWrapper(OwnerIndependentMethodWrapper):
     """`contextlib.contextmanager`: the wrapper it returns builds a generator context manager
     from the function it wrapped, each time it is called."""
 
+    __slots__ = ()
+
     value = "contextmanager"
     native_declarations = (NativeDeclaration(contextlib.contextmanager),)
     manager = "_GeneratorContextManager"
@@ -585,6 +599,8 @@ class ContextManagerWrapper(OwnerIndependentMethodWrapper):
 class AsyncContextManagerWrapper(OwnerIndependentMethodWrapper):
     """`contextlib.asynccontextmanager`: the same, building an async generator context
     manager."""
+
+    __slots__ = ()
 
     value = "asynccontextmanager"
     native_declarations = (NativeDeclaration(contextlib.asynccontextmanager),)
