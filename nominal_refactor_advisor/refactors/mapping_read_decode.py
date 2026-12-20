@@ -858,6 +858,276 @@ def _is_pure_hoistable_expr(expr: ast.expr) -> bool:
     return False
 
 
+
+_OBJECT_SAFE_ATTRS: frozenset[str] = frozenset({
+    "__class__",
+    "__dir__",
+    "__doc__",
+    "__eq__",
+    "__format__",
+    "__getstate__",
+    "__hash__",
+    "__ne__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__repr__",
+    "__sizeof__",
+    "__str__",
+})
+_OBJECT_OR_ANY_ANNOTATION_NAMES: frozenset[str] = frozenset({"object", "Any"})
+
+
+def _annotation_terminal_name(ann: ast.expr) -> str | None:
+    chain = ExpressionReference.decoded(ann).attribute_chain
+    return chain[-1] if chain else None
+
+
+def _annotation_is_object_or_any(ann: ast.expr) -> bool:
+    return _annotation_terminal_name(ann) in _OBJECT_OR_ANY_ANNOTATION_NAMES
+
+
+def _return_annotation_requires_narrow_type(
+    function_node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> bool:
+    args_prefix = f"({ast.unparse(function_node.args)})"
+    for line in ast.unparse(function_node).splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("def ", "async def ")) and args_prefix in stripped:
+            tail = stripped.split(args_prefix, 1)[1].strip()
+            if not tail.startswith("->"):
+                return False
+            ret_text = tail[2:].rstrip(":").strip().strip("'\"")
+            if not ret_text:
+                return False
+            return ret_text.rsplit(".", 1)[-1] not in _OBJECT_OR_ANY_ANNOTATION_NAMES
+    return False
+
+
+def _annotation_text_is_object_valued_mapping(ann_text: str) -> bool:
+    text = ann_text.strip().strip("'\"")
+    if "[" not in text or not text.endswith("]"):
+        return False
+    base_text, inner_text = text.split("[", 1)
+    base_name = base_text.strip().rsplit(".", 1)[-1]
+    if base_name not in _MAPPING_ANNOTATION_NAMES:
+        return False
+    parts = [part.strip() for part in inner_text[:-1].split(",")]
+    if len(parts) != 2:
+        return False
+    val_name = parts[1].rsplit(".", 1)[-1]
+    return val_name == "object"
+
+
+def _subject_value_type_is_object(
+    function_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    root_name: str,
+    canonical_subject: str,
+) -> bool:
+    if canonical_subject != root_name:
+        return False
+    args = function_node.args
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        if arg.arg != root_name:
+            continue
+        arg_text = ast.unparse(arg)
+        if ":" in arg_text and _annotation_text_is_object_valued_mapping(
+            arg_text.split(":", 1)[1]
+        ):
+            return True
+    prefix = f"{root_name}: "
+    for stmt in function_node.body:
+        first_line = ast.unparse(stmt).splitlines()[0]
+        if first_line.startswith(prefix):
+            ann_text = first_line[len(prefix) :].split("=", 1)[0].strip()
+            if _annotation_text_is_object_valued_mapping(ann_text):
+                return True
+    return False
+
+
+_ORDERING_COMPARE_OP_NAMES: frozenset[str] = frozenset({"Lt", "LtE", "Gt", "GtE"})
+_MEMBERSHIP_COMPARE_OP_NAMES: frozenset[str] = frozenset({"In", "NotIn"})
+
+
+class _ObjectConsumerCollector(ast.NodeVisitor):
+    """Collect `object`-incompatible expression consumers inside one function body."""
+
+    def __init__(self, *, return_requires_narrow_type: bool) -> None:
+        self.return_requires_narrow_type = return_requires_narrow_type
+        self.narrowed_names: set[str] = set()
+        self.store_counts: dict[str, int] = {}
+        self.loads_by_name: dict[str, list[ast.AST]] = {}
+        self.simple_alias_by_value_id: dict[int, str] = {}
+        self.violations_by_node_id: dict[int, str] = {}
+        self.transparent_parent_id: dict[int, int] = {}
+
+    def _record(self, node: ast.AST, reason: str) -> None:
+        self.violations_by_node_id.setdefault(id(node), reason)
+
+    def violation_for(self, node: ast.AST) -> str | None:
+        current_id = id(node)
+        seen: set[int] = set()
+        while current_id not in seen:
+            seen.add(current_id)
+            reason = self.violations_by_node_id.get(current_id)
+            if reason is not None:
+                return reason
+            parent_id = self.transparent_parent_id.get(current_id)
+            if parent_id is None:
+                return None
+            current_id = parent_id
+        return None
+
+    def _record_store(self, node: ast.Name) -> None:
+        self.store_counts[node.id] = self.store_counts.get(node.id, 0) + 1
+
+    def _record_load(self, node: ast.Name) -> None:
+        self.loads_by_name.setdefault(node.id, []).append(node)
+
+    def is_unnarrowed_single_store(self, name: str) -> bool:
+        return name not in self.narrowed_names and self.store_counts.get(name, 0) == 1
+
+    def visit_Name(self, node: ast.Name) -> None:
+        handler = {ast.Store: self._record_store, ast.Load: self._record_load}.get(
+            type(node.ctx)
+        )
+        if handler is not None:
+            handler(node)
+        self.generic_visit(node)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        node_id = id(node)
+        for val in node.values:
+            self.transparent_parent_id[id(val)] = node_id
+        self.generic_visit(node)
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        node_id = id(node)
+        self.transparent_parent_id[id(node.body)] = node_id
+        self.transparent_parent_id[id(node.orelse)] = node_id
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1 and type(node.targets[0]).__name__ == "Name":
+            self.simple_alias_by_value_id[id(node.value)] = ast.unparse(node.targets[0])
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr not in _OBJECT_SAFE_ATTRS:
+            self._record(node.value, f"attribute access `.{node.attr}`")
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self._record(node.value, "subscripting (`[...]`)")
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if ast.unparse(node.func) == "isinstance" and node.args:
+            first_arg = ast.unparse(node.args[0])
+            if first_arg.isidentifier():
+                self.narrowed_names.add(first_arg)
+        self._record(node.func, "calling (`(...)`)")
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._record(node.iter, "iteration")
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._record(node.iter, "iteration")
+        self.generic_visit(node)
+
+    def visit_comprehension(self, node: ast.comprehension) -> None:
+        self._record(node.iter, "iteration")
+        self.generic_visit(node)
+
+    def visit_Starred(self, node: ast.Starred) -> None:
+        self._record(node.value, "iterable unpacking (`*...`)")
+        self.generic_visit(node)
+
+    def visit_keyword(self, node: ast.keyword) -> None:
+        if ast.unparse(node).startswith("**"):
+            self._record(node.value, "mapping unpacking (`**...`)")
+        self.generic_visit(node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        self._record(node.left, "a binary operator")
+        self._record(node.right, "a binary operator")
+        self.generic_visit(node)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
+        if type(node.op).__name__ != "Not":
+            self._record(node.operand, "a unary operator")
+        self.generic_visit(node)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        for cmp_op, comp in zip(node.ops, node.comparators):
+            op_name = type(cmp_op).__name__
+            if op_name in _ORDERING_COMPARE_OP_NAMES:
+                self._record(node.left, "an ordering comparison")
+                self._record(comp, "an ordering comparison")
+            elif op_name in _MEMBERSHIP_COMPARE_OP_NAMES:
+                self._record(comp, "a membership test (`in`)")
+        self.generic_visit(node)
+
+    def visit_Await(self, node: ast.Await) -> None:
+        self._record(node.value, "`await`")
+        self.generic_visit(node)
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+        self._record(node.value, "`yield from`")
+        self.generic_visit(node)
+
+    def visit_withitem(self, node: ast.withitem) -> None:
+        self._record(node.context_expr, "a `with` context manager")
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if not _annotation_is_object_or_any(node.annotation):
+            for child in ast.iter_child_nodes(node):
+                if child is not node.target and child is not node.annotation:
+                    self._record(
+                        child, f"typed assignment (`{ast.unparse(node.annotation)}`)"
+                    )
+        self.generic_visit(node)
+
+    def visit_Return(self, node: ast.Return) -> None:
+        if self.return_requires_narrow_type:
+            for child in ast.iter_child_nodes(node):
+                self._record(child, "a typed return value")
+        self.generic_visit(node)
+
+
+def _narrowed_consumer_refusal_reason(
+    function_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    occurrences: Sequence[_ReadOccurrence],
+    subject_expr: str,
+) -> str | None:
+
+    collector = _ObjectConsumerCollector(
+        return_requires_narrow_type=_return_annotation_requires_narrow_type(function_node)
+    )
+    collector.visit(function_node)
+
+    for occ in occurrences:
+        direct_violation = collector.violation_for(occ.node)
+        if direct_violation is not None:
+            return (
+                f"decoded read `{subject_expr}[{occ.key!r}]` is consumed by {direct_violation}, "
+                "which requires a narrower static type than `MappingRecord`'s `object` field/accessor"
+            )
+        alias_name = collector.simple_alias_by_value_id.get(id(occ.node))
+        if alias_name is not None and collector.is_unnarrowed_single_store(alias_name):
+            for load_node in collector.loads_by_name.get(alias_name, ()):
+                alias_violation = collector.violation_for(load_node)
+                if alias_violation is not None:
+                    return (
+                        f"decoded read `{subject_expr}[{occ.key!r}]` (bound to `{alias_name}`) "
+                        f"is consumed by {alias_violation}, which requires a narrower static "
+                        "type than `MappingRecord`'s `object` field/accessor"
+                    )
+    return None
+
+
 def _subject_annotation_excludes_get(
     function_node: ast.FunctionDef | ast.AsyncFunctionDef,
     root_name: str,
@@ -2212,6 +2482,7 @@ def _prove_mapping_read_site(
     spec: MappingReadSiteSpec,
     *,
     allow_conditional_required: bool,
+    require_object_safe_consumers: bool = False,
 ) -> _MappingReadSiteProof:
     module_node = snapshot.module_nodes_by_file_path.get(spec.file_path)
     if module_node is None or spec.file_path not in snapshot.sources_by_file_path:
@@ -2257,6 +2528,18 @@ def _prove_mapping_read_site(
             f"fewer than 2 literal-key reads of `{spec.subject_expr}` found in `{spec.function_name}`",
             NeededInput.PROOF,
         )
+    if require_object_safe_consumers and not _subject_value_type_is_object(
+        function_node,
+        root_name,
+        canonical_subject,
+    ):
+        narrowed_reason = _narrowed_consumer_refusal_reason(
+            function_node,
+            occurrences,
+            spec.subject_expr,
+        )
+        if narrowed_reason is not None:
+            raise NeedsInput(narrowed_reason, NeededInput.PROOF)
 
     can_use_conditional_required = allow_conditional_required and not _subject_annotation_excludes_get(
         function_node,
@@ -3159,7 +3442,12 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
 
     def _site_proofs(self, snapshot: CodemodSourceSnapshot) -> tuple[_MappingReadSiteProof, ...]:
         return tuple(
-            _prove_mapping_read_site(snapshot, site, allow_conditional_required=True)
+            _prove_mapping_read_site(
+                snapshot,
+                site,
+                allow_conditional_required=True,
+                require_object_safe_consumers=True,
+            )
             for site in self.sites
         )
 
