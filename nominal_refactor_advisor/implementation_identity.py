@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import ast
+import atexit
+import hashlib
+import keyword
+import os
+import re
+import sys
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import cache
-import hashlib
-import keyword
 from pathlib import Path
-import re
-import sys
 from types import FunctionType, ModuleType
 from typing import Self, get_args
 
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
 _ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -86,15 +90,202 @@ def declaration_implementation_module_names(
     return _declaration_implementation_module_names(tuple(declarations))
 
 
+_PACKAGE_ROOT = Path(__file__).resolve().parent
+_PACKAGE_PREFIX = __package__ or "nominal_refactor_advisor"
+
+
+def _package_tree_fingerprint(package_root: Path) -> str:
+    """Derive a fast stat-based fingerprint of every .py source under package_root."""
+
+    resolved_root = package_root.resolve()
+    entries: list[tuple[str, int, int]] = []
+    for dirpath, dirnames, filenames in os.walk(resolved_root):
+        dirnames[:] = [name for name in dirnames if name != "__pycache__"]
+        for filename in filenames:
+            if not filename.endswith(".py"):
+                continue
+            full_path = os.path.join(dirpath, filename)
+            try:
+                stat_result = os.stat(full_path)
+            except OSError:
+                continue
+            rel = os.path.relpath(full_path, resolved_root)
+            entries.append((rel, stat_result.st_size, stat_result.st_mtime_ns))
+    entries.sort()
+    hasher = hashlib.blake2s(digest_size=16)
+    hasher.update(
+        f"{resolved_root}\0{sys.version_info.major}.{sys.version_info.minor}\n".encode()
+    )
+    for rel, size, mtime_ns in entries:
+        hasher.update(f"{rel}\0{size}\0{mtime_ns}\n".encode())
+    return hasher.hexdigest()
+
+
+def _declaration_cache_key(
+    declaration_tuple: tuple[type[object], ...],
+    package_root: Path,
+    package_prefix: str,
+) -> str | None:
+    """Return a stable cache key iff every declaration lives in a static module under package_root."""
+
+    if not declaration_tuple:
+        return None
+    resolved_root = package_root.resolve()
+    parts: list[str] = []
+    for declaration in declaration_tuple:
+        module_name = declaration.__module__
+        qualname = declaration.__qualname__
+        if "<locals>" in qualname:
+            return None
+        if module_name != package_prefix and not module_name.startswith(
+            f"{package_prefix}."
+        ):
+            return None
+        module = sys.modules.get(module_name)
+        if module is None:
+            return None
+        module_file = module.__file__
+        if module_file is None:
+            return None
+        try:
+            Path(module_file).resolve().relative_to(resolved_root)
+        except ValueError:
+            return None
+        parts.append(f"{module_name}:{qualname}")
+    return ";".join(parts)
+
+
+class _DeclarationIdentityDiskCache:
+    """Fail-closed per-package-tree JSON cache for declaration_implementation_module_names."""
+
+    def __init__(
+        self,
+        *,
+        package_root: Path,
+        package_prefix: str,
+        cache_dir: Path,
+    ) -> None:
+        self._package_root = package_root.resolve()
+        self._package_prefix = package_prefix
+        self._cache_dir = cache_dir
+        self._fingerprint = _package_tree_fingerprint(self._package_root)
+        self._cache_path = (
+            self._cache_dir / f"implementation-identity-{self._fingerprint}.tsv"
+        )
+        self._entries: dict[str, tuple[str, ...]] = {}
+        self._loaded = False
+        self._dirty = False
+
+    @property
+    def cache_path(self) -> Path:
+        return self._cache_path
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            raw_text = self._cache_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        lines = [line for line in raw_text.split("\n") if line]
+        if not lines or lines[0] != self._fingerprint:
+            return
+        loaded: dict[str, tuple[str, ...]] = {}
+        for line in lines[1:]:
+            key, sep, mods = line.partition("\t")
+            if not sep or not key:
+                return
+            loaded[key] = tuple(mods.split(",")) if mods else ()
+        self._entries = loaded
+
+    def get(
+        self,
+        declaration_tuple: tuple[type[object], ...],
+    ) -> tuple[str, ...] | None:
+        cache_key = _declaration_cache_key(
+            declaration_tuple,
+            self._package_root,
+            self._package_prefix,
+        )
+        if cache_key is None:
+            return None
+        self._ensure_loaded()
+        return self._entries.get(cache_key)
+
+    def put(
+        self,
+        declaration_tuple: tuple[type[object], ...],
+        module_names: tuple[str, ...],
+    ) -> None:
+        cache_key = _declaration_cache_key(
+            declaration_tuple,
+            self._package_root,
+            self._package_prefix,
+        )
+        if cache_key is None:
+            return
+        self._ensure_loaded()
+        if self._entries.get(cache_key) == module_names:
+            return
+        self._entries[cache_key] = module_names
+        self._dirty = True
+
+    def flush(self) -> None:
+        if not self._dirty:
+            return
+        self._dirty = False
+        lines = [self._fingerprint]
+        lines.extend(
+            f"{key}\t{','.join(value)}" for key, value in self._entries.items()
+        )
+        payload = "\n".join(lines) + "\n"
+        tmp_path: Path | None = None
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".impl-id-",
+                suffix=".tmp",
+                dir=self._cache_dir,
+            )
+            tmp_path = Path(tmp_name)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_path, self._cache_path)
+            tmp_path = None
+        except OSError:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+@cache
+def _default_declaration_disk_cache() -> _DeclarationIdentityDiskCache:
+    disk_cache = _DeclarationIdentityDiskCache(
+        package_root=_PACKAGE_ROOT,
+        package_prefix=_PACKAGE_PREFIX,
+        cache_dir=advisor_cache_layout.analysis_cache_dir(),
+    )
+    atexit.register(disk_cache.flush)
+    return disk_cache
+
+
 @cache
 def _declaration_implementation_module_names(
     declaration_tuple: tuple[type[object], ...],
 ) -> tuple[str, ...]:
-    """Kept for the process, not the scan: the walk reads only imported declarations, which
-    cannot change under a live process, and the heavy-run server answers only requests whose
-    code identity matches what it imported. Per scan, the server re-walked every detector's
-    closure on each request: 3.3 s of a served gate on NRA's own tree."""
-    return implementation_module_names(declaration_tuple)
+    """Kept for the process and persisted per package-tree fingerprint: the walk reads only
+    imported declarations, which cannot change under a live process, and the package-tree
+    stat fingerprint invalidates on any source edit under nominal_refactor_advisor."""
+    disk_cache = _default_declaration_disk_cache()
+    cached = disk_cache.get(declaration_tuple)
+    if cached is not None:
+        return cached
+    computed = implementation_module_names(declaration_tuple)
+    disk_cache.put(declaration_tuple, computed)
+    return computed
 
 
 @dataclass(frozen=True)
