@@ -720,7 +720,7 @@ class ScopeBindingCollector(ast.NodeVisitor):
 
     def visit(self, node: ast.AST) -> None:
         if type(self) is not ScopeBindingCollector:
-            super().visit(node)
+            super(ScopeBindingCollector, self).visit(node)
             return
         ast_type = ast.AST
         list_type = list
