@@ -19,6 +19,7 @@ from functools import singledispatch
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
@@ -766,6 +767,21 @@ class _CallableLocator(ast.NodeVisitor):
         self.by_qualname: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
 
     @classmethod
+    def from_parsed_module(cls, parsed: ParsedModule) -> _CallableLocator:
+        """Use the retained syntax owner's full lexical names, including nested functions."""
+        locator = cls()
+        syntax = parsed.syntax_index
+        names_by_node = {
+            syntax.depth_first_nodes[scope.owner_node_index]: scope.names
+            for scope in syntax.scopes
+        }
+        for _, function in syntax.named_functions:
+            locator.by_qualname.setdefault(
+                ".".join(names_by_node[function]), function
+            )
+        return locator
+
+    @classmethod
     def from_source_path(cls, src_path: str) -> _CallableLocator:
         locator = cls()
         try:
@@ -902,13 +918,7 @@ def _resolve_scope_ast(
         return None
     cached = locator_cache.get(src_path)
     if cached is None:
-        try:
-            src_text = Path(src_path).read_text(encoding="utf-8")
-            tree = ast.parse(src_text, filename=src_path)
-        except (OSError, SyntaxError):
-            return None
-        loc = _CallableLocator()
-        loc.visit(tree)
+        loc = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         cached = (index.relpath(src_path), loc)
         locator_cache[src_path] = cached
     rel_file, locator = cached

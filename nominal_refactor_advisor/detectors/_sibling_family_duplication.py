@@ -67,7 +67,7 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     SingleFamilyRestatedFactDetector,
 )
 from nominal_refactor_advisor.installed_ancestry import (
-    _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES,
+    _TRIVIAL_EXTERNAL_BASES,
     InstalledAncestry,
     installed_external_ancestry,
 )
@@ -125,8 +125,7 @@ def external_base_qualified_names(
             qualified = base_ref.qualified_name
             if not qualified or qualified in class_index.classes_by_symbol:
                 continue
-            simple = qualified.rsplit(".", 1)[-1]
-            if simple in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
+            if qualified in _TRIVIAL_EXTERNAL_BASES:
                 continue
             names.add(qualified)
     return frozenset(names)
@@ -152,7 +151,7 @@ def _method_owned_by_external_ancestor(
             ancestry = installed_external_ancestry(ext_name, unscanned, ext_members_cache)
             if ancestry is None:
                 return True
-            if method_name in ancestry.member_names or ancestry.dispatches(method_name):
+            if ancestry.may_declare(method_name) or ancestry.dispatches(method_name):
                 return True
     return False
 

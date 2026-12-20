@@ -767,7 +767,9 @@ def _find_parallel_method_contracts(
             cached_loc = shared_locators.get(src_p) if src_p else None
             loc_obj: _CallableLocator | None
             if cached_loc is None and src_p:
-                loc_obj = _CallableLocator.from_source_path(src_p)
+                loc_obj = _CallableLocator.from_parsed_module(
+                    index.module_parsed_source(cls_rec.owner_module)
+                )
                 shared_locators[src_p] = (rel_f, loc_obj)
             else:
                 loc_obj = cached_loc[1] if cached_loc is not None else None

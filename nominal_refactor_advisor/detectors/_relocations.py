@@ -1290,7 +1290,7 @@ class _ZeroOneOverrideContext:
             )
             if ancestry is not None:
                 if (
-                    method_name not in ancestry.member_names
+                    not ancestry.may_declare(method_name)
                     and not ancestry.dispatches(method_name)
                 ):
                     continue

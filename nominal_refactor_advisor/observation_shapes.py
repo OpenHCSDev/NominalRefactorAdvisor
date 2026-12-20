@@ -562,6 +562,16 @@ class ForeignUnionSubject(ForeignSubject):
 
 
 @dataclass(frozen=True)
+class ForeignObjectProducerSubject(ForeignUnionSubject):
+    """An object-typed method result whose receiver resolves to `members`.
+
+    A producer inside the scan leaves the ordinary family finding intact. A
+    resolved foreign receiver supplies raw input for this first admission test;
+    unresolved receivers and unverified free calls never construct this reading.
+    """
+
+
+@dataclass(frozen=True)
 class ImportedTypeAliasSubject(ForeignSubject):
     """A parameter annotated with a single resolved name that may denote a
     `TypeAlias` union declared in another scanned module (`from mod import Value`).

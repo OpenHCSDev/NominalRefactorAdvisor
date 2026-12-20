@@ -4940,16 +4940,20 @@ class PendingTypeErrorsChild:
         finally:
             stdin_file.close()
 
+    def ready(self) -> bool:
+        """Whether an uncollected successful result can be read without waiting."""
+        return not self._finished and self._proc.poll() == 0
+
     def wait_bytes(self) -> bytes:
         if self._finished:
             raise RuntimeError(f"the {self._label} child was already collected")
         self._finished = True
         try:
-            while True:
+            rc = self._proc.poll()
+            while rc is None:
                 ExecutionCancelToken.check(self._label)
                 try:
                     rc = self._proc.wait(timeout=0.25)
-                    break
                 except subprocess.TimeoutExpired:
                     continue
             self._stdout_file.seek(0)

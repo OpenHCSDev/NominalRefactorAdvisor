@@ -33,11 +33,12 @@ from nominal_refactor_advisor.class_index import (
     import_aliases_map,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ImportBoundNameProjection,
+    ScopeBindingCollector,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.export_tools import (
@@ -55,6 +56,7 @@ from nominal_refactor_advisor.observation_shapes import (
     ForeignSubject,
     BinaryOperandSubject,
     ForeignUnionSubject,
+    ForeignObjectProducerSubject,
     NoBranchSubject,
     OwnClassBoundaryCoercerSubject,
     SubjectReading,
@@ -1098,6 +1100,77 @@ class TypeArgumentResolver:
         int, tuple[frozenset[str], dict[str, tuple[str | None, ...]]]
     ] = field(default_factory=dict, init=False, repr=False, compare=False)
 
+    _subject_bindings: dict[int, ScopeBindingCollector] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def subject_bindings(
+        self, function: FunctionDefinition
+    ) -> ScopeBindingCollector:
+        """The lexical authority's bindings, collected once per enclosing function."""
+
+        key = id(function)
+        if key not in self._subject_bindings:
+            collector = ScopeBindingCollector()
+            for statement in function.body:
+                collector.visit(statement)
+            self._subject_bindings[key] = collector
+        return self._subject_bindings[key]
+
+    def expression_ancestors(self, expression: ast.expr) -> tuple[ast.AST, ...]:
+        """An expression's exact lexical path in this module's existing syntax tree."""
+
+        return tuple(reversed(tuple(self._ancestors(
+            self.parsed_module.syntax_index.parent_by_node, expression
+        ))))
+
+    def local_assignment_at(
+        self, read: ast.Name, ancestors: Sequence[ast.AST]
+    ) -> AssignmentStatement | None:
+        """The sole simple local assignment reaching this read, when proved unique.
+
+        `bound_once` owns loop-carried bindings, deferred reads and nonlocal
+        mutation. Its unique reaching binding must also precede this read; a
+        later annotation is not evidence for the earlier value.
+        """
+
+        if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors):
+            return None
+        functions = tuple(FunctionDefinition.within(ancestors))
+        if not functions:
+            return None
+        function = functions[-1]
+        if read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function):
+            return None
+        bindings = self.subject_bindings(function).binding_nodes.get(read.id, ())
+        preceding = tuple(
+            node for node in bindings
+            if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ())
+        )
+        if len(preceding) != 1:
+            return None
+        return self.simple_assignment_for(preceding[0])
+
+    def simple_assignment_for(
+        self, binding: ast.AST
+    ) -> AssignmentStatement | None:
+        """Decode a simple name binding; destructuring and other bindings stay open."""
+
+        parent = self.parsed_module.syntax_index.parent_by_node.get(binding)
+        assignment = AssignmentStatement.decoded(parent)
+        if assignment is not None and assignment.targets == (binding,):
+            return assignment
+        return None
+
+    @cached_property
+    def module_bindings(self) -> ScopeBindingCollector:
+        """One lexical declaration map for module-level callable provenance."""
+
+        collector = ScopeBindingCollector()
+        for statement in self.parsed_module.module.body:
+            collector.visit(statement)
+        return collector
+
     @cached_property
     def snapshot(self) -> ModuleNominalBindingSnapshot:
         return ModuleNominalBindingAuthority(self.parsed_module).snapshot_before(None)
@@ -1572,20 +1645,23 @@ def _resolve_declared_union_type_aliases_from_tables(
 _GET_ARGS_FUNCTIONS = frozenset(("typing.get_args", "typing_extensions.get_args"))
 
 
-def _is_object_annotation(annotation: ast.expr) -> bool:
-    return ast.unparse(annotation).strip("'\"") == object.__name__
+def _is_object_annotation(
+    annotation: ast.expr,
+    resolver: TypeArgumentResolver,
+    ancestors: Sequence[ast.AST],
+) -> bool:
+    return _annotation_member_names(annotation, resolver, ancestors) == (
+        f"{object.__module__}.{object.__qualname__}",
+    )
 
 
 class _ForeignObjectAstProbe(ShallowAstNodeProbe):
-    """Single-node AST extractor for `get_args(...)` iterables, comprehension/for
-    targets, and top-level `-> object` function declarations."""
+    """Single-node extractor for `get_args(...)` iterables and iteration targets."""
 
     def __init__(self, target_name: str = "") -> None:
         self._target_name = target_name
         self.call: ast.Call | None = None
         self.iter_expr: ast.expr | None = None
-        self.found_function = False
-        self.returns_object = False
 
     def extract_call(self, expr: ast.expr) -> ast.Call | None:
         self.call = None
@@ -1643,28 +1719,12 @@ class _ForeignObjectAstProbe(ShallowAstNodeProbe):
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
         self._visit_comprehension(node.generators)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name == self._target_name:
-            self.found_function = True
-            self.returns_object = any(
-                _is_object_annotation(ann) for ann in declared_annotations(node)
-            )
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if node.name == self._target_name:
-            self.found_function = True
-            self.returns_object = any(
-                _is_object_annotation(ann) for ann in declared_annotations(node)
-            )
-
-
 class _LocalObjectBindingsVisitor(ast.NodeVisitor):
     """Inspect all bindings of `target_name` inside one function body without descending
     into nested functions or classes."""
 
     def __init__(self, target_name: str) -> None:
         self._target_name = target_name
-        self.ann_assign_object_count = 0
         self.call_assign_values: list[ast.Call] = []
         self.other_binding_count = 0
 
@@ -1693,10 +1753,7 @@ class _LocalObjectBindingsVisitor(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if self._record_target_name(node.target):
-            if _is_object_annotation(node.annotation):
-                self.ann_assign_object_count += 1
-            else:
-                self.other_binding_count += 1
+            self.other_binding_count += 1
         else:
             self.visit(node.target)
         for assigned_value in optional_values(node):
@@ -1715,13 +1772,16 @@ class _LocalObjectBindingsVisitor(ast.NodeVisitor):
 
 
 def _module_function_returns_object(
-    statements: Sequence[ast.stmt], func_name: str
+    resolver: TypeArgumentResolver, func_name: str
 ) -> bool | None:
-    probe = _ForeignObjectAstProbe(func_name)
-    for stmt in statements:
-        probe.visit(stmt)
-        if probe.found_function:
-            return probe.returns_object
+    bindings = resolver.module_bindings.binding_nodes.get(func_name, ())
+    if len(bindings) != 1:
+        return None
+    for function in FunctionDefinition.within(bindings):
+        return any(
+            _is_object_annotation(annotation, resolver, ())
+            for annotation in declared_annotations(function)
+        )
     return None
 
 
@@ -1740,7 +1800,7 @@ def _installed_function_returns_object(qualified_name: str) -> bool:
         parsed = InstalledModule.parsed(module_name)
         if parsed is None:
             return False
-        answer = _module_function_returns_object(parsed.module.body, func_name)
+        answer = _module_function_returns_object(TypeArgumentResolver(parsed), func_name)
         return bool(answer)
     return False
 
@@ -1755,9 +1815,7 @@ def _callee_returns_object(
         return False
     module_name, sep, func_name = qualified.rpartition(".")
     if sep and module_name == resolver.parsed_module.module_name:
-        local_answer = _module_function_returns_object(
-            resolver.parsed_module.module.body, func_name
-        )
+        local_answer = _module_function_returns_object(resolver, func_name)
         if local_answer is not None:
             return local_answer
     return _installed_function_returns_object(qualified)
@@ -1768,34 +1826,88 @@ def _rebound_or_local_object_reading(
     ancestors: Sequence[ast.AST],
     resolver: TypeArgumentResolver,
 ) -> SubjectReading | None:
-    """`ForeignSubject` when `subject` is locally annotated `: object` (bound once)
-    or is an `: object` parameter reassigned only by `-> object` calls."""
+    """Read the raw-object binding reaching this test, not later unrelated bindings.
 
+    The lexical authority accounts for bindings carried around enclosing loops;
+    an annotation alone does not turn a known constructor result into raw input.
+    Object parameters rebound by object-returning calls keep their existing rule.
+    """
+
+    binding = resolver.local_assignment_at(subject, ancestors)
+    if binding is not None and any(
+        _is_object_annotation(annotation, resolver, ancestors)
+        for annotation in binding.annotations
+    ):
+        for value in binding.values:
+            for call in ExpressionReference.decoded(value).calls:
+                if _callee_returns_object(call, resolver, ancestors):
+                    return ForeignSubject()
+                producers = _object_producer_names(call, resolver)
+                if producers:
+                    return ForeignObjectProducerSubject(producers)
     functions = tuple(FunctionDefinition.within(ancestors))
     if not functions:
         return None
     enclosing = functions[-1]
+    param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
+        enclosing, subject.id
+    )
+    outside = ancestors[: next(i for i, node in enumerate(ancestors) if node is enclosing)]
+    if param_annotation is None or not _is_object_annotation(
+        param_annotation, resolver, outside
+    ):
+        return None
     visitor = _LocalObjectBindingsVisitor(subject.id)
     for stmt in enclosing.body:
         visitor.visit(stmt)
     if visitor.other_binding_count > 0:
-        return None
-    if (
-        visitor.ann_assign_object_count == 1
-        and not visitor.call_assign_values
-        and subject.id not in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(enclosing)
-    ):
-        return ForeignSubject()
-    param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
-        enclosing, subject.id
-    )
-    if param_annotation is None or not _is_object_annotation(param_annotation):
         return None
     if visitor.call_assign_values and all(
         _callee_returns_object(call, resolver, ancestors)
         for call in visitor.call_assign_values
     ):
         return ForeignSubject()
+    return None
+
+
+def _object_producer_names(
+    value: ast.expr,
+    resolver: TypeArgumentResolver,
+) -> tuple[str, ...] | None:
+    """Follow a call's receiver to a resolved declaration without inventing a type.
+
+    Simple local aliases use the same read-point proof as the tested value.
+    Unresolved, multiply bound and cyclic origins supply no boundary evidence.
+    Each origin is visited once; long alias chains copy no growing path sets.
+    Whether a resolved origin belongs to this scan is decided by the reading.
+    """
+
+    pending = [value]
+    seen: set[ast.expr] = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        ancestors = resolver.expression_ancestors(current)
+        reference = ExpressionReference.decoded(current)
+        pending.extend(reference.method_receivers)
+        for name in reference.name_nodes:
+            function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(name, ancestors)
+            if function is not None:
+                annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
+                    function, name.id
+                )
+                outside = ancestors[: next(
+                    i for i, node in enumerate(ancestors) if node is function
+                )]
+                return (
+                    None if annotation is None
+                    else _annotation_member_names(annotation, resolver, outside)
+                )
+            binding = resolver.local_assignment_at(name, ancestors)
+            if binding is not None:
+                pending.extend(binding.values)
     return None
 
 
@@ -1839,7 +1951,8 @@ def _subject_reading(
             return local_reading
         return _element_reading(subject, ancestors, resolver)
     annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)
-    if annotation is not None and _is_object_annotation(annotation):
+    outside = ancestors[: next(i for i, node in enumerate(ancestors) if node is function)]
+    if annotation is not None and _is_object_annotation(annotation, resolver, outside):
         return ForeignSubject()
     match function:
         case ast.FunctionDef(name=name, args=arguments) if (
@@ -1848,7 +1961,6 @@ def _subject_reading(
             == [subject.id]
         ):
             return ForeignSubject()
-    outside = ancestors[: next((i for i, a in enumerate(ancestors) if a is function), len(ancestors))]
     names = (
         None
         if annotation is None

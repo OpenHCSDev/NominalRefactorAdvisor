@@ -100,10 +100,7 @@ from nominal_refactor_advisor.diff_report_inputs import (
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
-from nominal_refactor_advisor.new_type_errors import (
-    TypeErrorsReadyProgress,
-    start_type_errors_written,
-)
+from nominal_refactor_advisor.new_type_errors import start_type_errors_written
 from nominal_refactor_advisor.type_checker_session import SourceTexts
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
@@ -4843,7 +4840,7 @@ def _newly_orphaned_attribute_read_findings(
             if base in index.classes_by_fqn:
                 continue
             ancestry = installed_external_ancestry(base, unscanned, external_cache)
-            if ancestry is None or name in ancestry.member_names:
+            if ancestry is None or ancestry.may_declare(name):
                 return True
         return False
 
@@ -5039,7 +5036,7 @@ def _newly_orphaned_attribute_read_findings(
             if not r_recv or r_recv in index.classes_by_fqn:
                 continue
             ancestry = installed_external_ancestry(r_recv, unscanned, external_cache)
-            if ancestry is None or name in ancestry.member_names:
+            if ancestry is None or ancestry.may_declare(name):
                 external_owner_cache[name] = True
                 return True
         ext_imports, ext_symbol_fqns = ensure_repo_external_catalog()
@@ -5077,7 +5074,7 @@ def _newly_orphaned_attribute_read_findings(
         external_types = tuple(t for t in candidate_types if t not in index.classes_by_fqn)
         for ext_fqn in external_types:
             ancestry = installed_external_ancestry(ext_fqn, unscanned, external_cache)
-            if ancestry is None or name in ancestry.member_names:
+            if ancestry is None or ancestry.may_declare(name):
                 return ()
         if internal_types and not external_types:
             return tuple(
@@ -5551,7 +5548,7 @@ def run_diff_base_analysis(
                     relocated_symbols=relocated_symbols.head_to_base_fqns,
                 )
                 head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
-                try:
+                with pending_type_errors.overlapping():
                     t_head_analysis = time.perf_counter()
                     head_analysis_cache_dir = ParseCacheDirectory(
                         parse_cache_dir=cache_dir,
@@ -5834,9 +5831,6 @@ def run_diff_base_analysis(
                     base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
 
                     type_findings = pending_type_errors.finish()
-                    TypeErrorsReadyProgress(type_findings).publish()
-                finally:
-                    pending_type_errors.terminate()
 
                 StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
                 new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
