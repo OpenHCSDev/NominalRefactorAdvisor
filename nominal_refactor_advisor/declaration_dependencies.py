@@ -963,7 +963,7 @@ class _TypeAliasAnnotatedAssignmentReads(_AnnotatedAssignmentReads):
 class _DeclarationDependencyCollector(
     FunctionAnnotationVisitor,
     LexicalScopeContext,
-    DictionaryEvaluationVisitor,
+    DictionaryEvaluationVisitor[None],
 ):
     """Resolve names against the lexical scopes carried by moved declarations."""
 

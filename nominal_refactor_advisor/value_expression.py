@@ -125,6 +125,12 @@ class ValueExpressionShapeABC(ABC):
         """A declared key in a two-element key/value pair, when known."""
         return None
 
+    def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None:
+        """Use the first literal unless this second member is a string literal."""
+        if self.constant_string is not None:
+            return None
+        return first.constant_string
+
     @property
     def iterated_pair_keys(self) -> frozenset[str]:
         return frozenset()
