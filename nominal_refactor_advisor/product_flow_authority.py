@@ -2180,6 +2180,14 @@ class ProductFlowRepository(
         """Resolve through the target declaration rather than its concrete class."""
         return target.resolve(self, context, position)
 
+    def local_source_binding_for(
+        self, context: CompactFlowContext, name: str, position: CompactFlowPosition
+    ) -> CompactMutation | None:
+        """Select a function-local source without an independently writable capture."""
+        if (context.owner_symbol, name) in self._cross_scope_binding_writes.known:
+            return None
+        return context.flow.owner.local_binding_source_for(context.flow, name, position)
+
     def _runtime_class_member_method_resolution(
         self,
         context: CompactFlowContext,

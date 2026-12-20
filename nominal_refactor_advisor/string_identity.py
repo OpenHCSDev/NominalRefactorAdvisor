@@ -29,6 +29,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
 
+from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -41,21 +42,15 @@ from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.product_flow import (
     CompactFlowPosition,
     CompactFunctionFlow,
-    CompactIterableLiteralValue,
-    CompactMappingLiteralValue,
     CompactMutation,
     CompactMutationKind,
-    CompactTupleValue,
     CompactValueDestinationKind,
 )
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.value_expression import (
-    LiteralKeyExpression,
-    ValueExpressionShapeABC,
-)
+from nominal_refactor_advisor.value_expression import ValueExpressionShapeABC
 
 DECLARED_NAME_ATTRIBUTES = frozenset({"declared_name", "family_name"})
 """Attributes that answer a declaration's own identity name."""
@@ -121,13 +116,6 @@ class TextSite:
 class ReturnedKeyProjection(ABC):
     """Decode the returned value shape supplying one unpacked key."""
 
-    @staticmethod
-    def literal_key(value: ValueExpressionShapeABC) -> str | None:
-        match value:
-            case LiteralKeyExpression(value=str() as key):
-                return key
-        return None
-
     @classmethod
     @abstractmethod
     def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]: ...
@@ -150,12 +138,8 @@ class PairKeyProjection(ReturnedKeyProjection):
 
     @classmethod
     def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
-        match value:
-            case CompactTupleValue(inputs=(first, second)):
-                key = cls.literal_key(first.value)
-                if key is not None and cls.literal_key(second.value) is None:
-                    return frozenset((key,))
-        return frozenset()
+        key = value.pair_key
+        return frozenset() if key is None else frozenset((key,))
 
 
 class IteratedKeyProjection(ReturnedKeyProjection):
@@ -170,27 +154,13 @@ class IteratedKeyProjection(ReturnedKeyProjection):
 class IteratedPairKeyProjection(IteratedKeyProjection):
     @classmethod
     def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
-        match value:
-            case (
-                CompactTupleValue(inputs=items)
-                | CompactIterableLiteralValue(known_items=items)
-            ):
-                return frozenset(
-                    key for item in items for key in PairKeyProjection.keys(item.value)
-                )
-        return frozenset()
+        return value.iterated_pair_keys
 
 
 class IteratedMappingKeyProjection(IteratedKeyProjection):
     @classmethod
     def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
-        match value:
-            case CompactMappingLiteralValue(known_keys=items):
-                return frozenset(
-                    key for item in items
-                    if (key := cls.literal_key(item.value)) is not None
-                )
-        return frozenset()
+        return value.iterated_mapping_keys
 
 
 @dataclass(frozen=True)
@@ -320,15 +290,12 @@ class StringIdentitySites(ast.NodeVisitor):
         value: ast.expr,
         projection: type[ReturnedKeyProjection],
     ) -> None:
-        match target, value:
-            case (
-                ast.Tuple(elts=[ast.Name() as first, _])
-                | ast.List(elts=[ast.Name() as first, _])
-            ), ast.Call():
-                self.record_key_source(first, value, projection)
+        first = AssignmentTargetNameProjection(target).pair_first_target
+        if first is not None:
+            self.record_key_source(first, value, projection)
 
     def record_key_source(
-        self, target: ast.Name, value: ast.Call, projection: type[ReturnedKeyProjection]
+        self, target: ast.Name, value: ast.expr, projection: type[ReturnedKeyProjection]
     ) -> None:
         self.key_bindings.setdefault(target.id, []).append(
             ReturnedKeyBinding(
@@ -338,9 +305,9 @@ class StringIdentitySites(ast.NodeVisitor):
 
     def visit_For(self, node: ast.For) -> None:
         self.record_key_binding(node.target, node.iter, IteratedPairKeyProjection)
-        match node.target, node.iter:
-            case ast.Name() as target, ast.Call() as value:
-                self.record_key_source(target, value, IteratedMappingKeyProjection)
+        target = AssignmentTargetNameProjection(node.target).named_target
+        if target is not None:
+            self.record_key_source(target, node.iter, IteratedMappingKeyProjection)
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
@@ -351,15 +318,15 @@ class StringIdentitySites(ast.NodeVisitor):
                 if not _EqualityOperator.any_of((operator,)):
                     continue
                 for literal_operand, value_operand in ((left, right), (right, left)):
-                    match value_operand:
-                        case ast.Name(id=name):
-                            for literal in _constant_str_values(literal_operand):
-                                self.compared.append(
-                                    ComparedKeySite(
-                                        literal, self.site(node), name,
-                                        SourceByteSpan.require_node(value_operand),
-                                    )
+                    name = AssignmentTargetNameProjection(value_operand).direct_name
+                    if name is not None:
+                        for literal in _constant_str_values(literal_operand):
+                            self.compared.append(
+                                ComparedKeySite(
+                                    literal, self.site(node), name,
+                                    SourceByteSpan.require_node(value_operand),
                                 )
+                            )
             self.flattened_into(node.left, *node.comparators)
         self.generic_visit(node)
 
@@ -382,34 +349,24 @@ class StringIdentitySites(ast.NodeVisitor):
             return
         bindings_by_location: dict[tuple[str, int], list[ReturnedKeyBinding]] = defaultdict(list)
         for bindings in self.key_bindings.values():
-            for binding in bindings:
-                bindings_by_location[(binding.name, binding.line)].append(binding)
+            for source_binding in bindings:
+                bindings_by_location[(source_binding.name, source_binding.line)].append(source_binding)
         unique_bindings = {
             location: bindings[0]
             for location, bindings in bindings_by_location.items()
             if len(bindings) == 1
         }
         returned: dict[tuple[str, type[ReturnedKeyProjection]], frozenset[str]] = {}
-        writes = repository._cross_scope_binding_writes.known
         for context in repository.source_projection(module).compact.flow_contexts:
-            if not context.flow.owner.kind.is_function_scope:
-                continue
             calls = {call.source_span: call for call in context.flow.calls}
             for use in context.flow.callable_reference_uses:
                 items = by_span.get(use.source_span)
                 if items is None:
                     continue
                 item = items[0]
-                if (
-                    item.name in context.flow.global_binding_names
-                    or item.name in context.flow.nonlocal_binding_names
-                    or (context.owner_symbol, item.name) in writes
-                ):
-                    continue
-                selection = context.flow.binding_resolution_for(item.name, use.position)
-                mutation = selection.mutation if selection is not None else None
-                if mutation is None:
-                    mutation = context.flow.iteration_source_for(item.name, use.position)
+                mutation = repository.local_source_binding_for(
+                    context, item.name, use.position
+                )
                 if mutation is None:
                     continue
                 binding = unique_bindings.get((item.name, mutation.line))
@@ -434,7 +391,8 @@ class StringIdentitySites(ast.NodeVisitor):
                                 () if producer is None else producer.flow.evaluated_results
                             )
                             if result.destination.use is CompactValueDestinationKind.RETURNED
-                            for literal in binding.projection.keys(result.value_use.value)
+                            if (value_use := result.value_use) is not None
+                            for literal in binding.projection.keys(value_use.value)
                         )
                         returned[key] = keys
                     for compared in items:
