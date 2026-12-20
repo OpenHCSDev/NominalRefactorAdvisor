@@ -3641,6 +3641,11 @@ class CollectedFamilyCacheContext(ModulePathRecord):
         tuple[type[CollectedFamily[object]], str], CollectedFamilyCacheIdentity
     ] = field(default_factory=dict, init=False, repr=False, compare=False)
 
+    @property
+    def persistence_enabled(self) -> bool:
+        """Whether collected facts have a configured persistent storage destination."""
+        return self.family_cache_dir is not None
+
     @classmethod
     def from_source(
         cls,
