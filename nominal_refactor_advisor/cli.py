@@ -3086,6 +3086,16 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     def requires_source_snapshot(cls) -> bool:
         return False
 
+    @classmethod
+    def resolve_scan_outcome(
+        cls,
+        args: argparse.Namespace,
+        cold_scan_analysis: ColdScanAnalysis,
+        default_outcome: Callable[[], ScanAnalysisOutcome],
+    ) -> ScanAnalysisOutcome:
+        del args, cold_scan_analysis
+        return default_outcome()
+
     @abstractmethod
     def run(self) -> int:
         raise NotImplementedError
@@ -3510,6 +3520,9 @@ class CodemodScanCliCommand(CliCommand):
     parse_cache_dir: Path | None
     semantic_descent_source: SemanticDescentGraphAnalysisSource
     execution_request: CodemodPlanExecutionRequest
+    snapshot_builder: DeferredSourceSnapshotBuilder | None = field(
+        default=None, kw_only=True
+    )
 
     def _existing_declared_names(self) -> set[str]:
         if self.source_snapshot is not None:
@@ -3701,6 +3714,7 @@ class CodemodSourceSnapshotRequired(ABC):
 
     parser: argparse.ArgumentParser
     source_snapshot: CodemodSourceSnapshot | None
+    snapshot_builder: DeferredSourceSnapshotBuilder | None = None
     source_snapshot_error_message: ClassVar[str] = (
         "codemod command requires a source snapshot"
     )
@@ -3708,6 +3722,8 @@ class CodemodSourceSnapshotRequired(ABC):
     def required_source_snapshot(self) -> CodemodSourceSnapshot:
         if self.source_snapshot is not None:
             return self.source_snapshot
+        if self.snapshot_builder is not None:
+            return self.snapshot_builder.build_for_all()
         self.parser.error(self.source_snapshot_error_message)
         raise RuntimeError("argparse.error should have exited")
 
@@ -4482,6 +4498,33 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.codemod_fix_at is not None
 
+    @classmethod
+    def resolve_scan_outcome(
+        cls,
+        args: argparse.Namespace,
+        cold_scan_analysis: ColdScanAnalysis,
+        default_outcome: Callable[[], ScanAnalysisOutcome],
+    ) -> ScanAnalysisOutcome:
+        if args.codemod_fix_at is not None:
+            parsed_anchor = _try_parse_fix_anchor(args.codemod_fix_at)
+            if parsed_anchor is not None:
+                local_outcome = cold_scan_analysis.local_fix_anchor_outcome(
+                    parsed_anchor
+                )
+                if local_outcome is not None:
+                    return local_outcome
+        return default_outcome()
+
+    def snapshot_for_targets(
+        self,
+        targets: tuple[RefactorFinding, ...],
+    ) -> CodemodSourceSnapshot:
+        if self.source_snapshot is not None:
+            return self.source_snapshot
+        if self.snapshot_builder is not None:
+            return self.snapshot_builder.build_for_findings(targets)
+        return self.required_source_snapshot()
+
     def explicit_owner_picks(
         self, findings: tuple[RefactorFinding, ...]
     ) -> OwnerPicks | None:
@@ -4563,7 +4606,7 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
             finding for finding in at_anchor if finding.detector_id == detector_ids[0]
         )
         execution = self.synthesis_execution(
-            self.required_source_snapshot(), self.picked_findings(targets)
+            self.snapshot_for_targets(targets), self.picked_findings(targets)
         )
         exit_code = execution.run()
         if exit_code == 0 and not execution.finding_plan.document.has_recipes:
@@ -5094,8 +5137,24 @@ class ScanAnalysisOutcome(ABC):
         collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
         """The source snapshot for these findings."""
-        del collected_family_cache_dir
-        return CodemodSourceSnapshot.from_modules(self.modules, self.findings)
+        return self.source_snapshot_for_findings(
+            self.findings,
+            eligibility,
+            analysis_cache_dir,
+            collected_family_cache_dir=collected_family_cache_dir,
+        )
+
+    def source_snapshot_for_findings(
+        self,
+        findings: Sequence[RefactorFinding],
+        eligibility: SourceSnapshotCacheEligibility,
+        analysis_cache_dir: Path | None,
+        *,
+        collected_family_cache_dir: Path | None = None,
+    ) -> CodemodSourceSnapshot:
+        """The source snapshot scoped to the supplied findings."""
+        del eligibility, analysis_cache_dir, collected_family_cache_dir
+        return CodemodSourceSnapshot.from_modules(self.modules, findings)
 
 
 @dataclass(frozen=True)
@@ -5135,14 +5194,15 @@ class ReportedScanStatusOutcome(ScanAnalysisOutcome):
     def reporting(self, builder: JsonPayloadBuilder) -> JsonPayloadBuilder:
         return replace(builder, scan_status=self.scan_status)
 
-    def source_snapshot(
+    def source_snapshot_for_findings(
         self,
+        findings: Sequence[RefactorFinding],
         eligibility: SourceSnapshotCacheEligibility,
         analysis_cache_dir: Path | None,
         *,
         collected_family_cache_dir: Path | None = None,
     ) -> CodemodSourceSnapshot:
-        del collected_family_cache_dir
+        del findings, eligibility, analysis_cache_dir, collected_family_cache_dir
         raise RuntimeError(
             f"{type(self).__name__} retains no parsed modules for a source snapshot"
         )
@@ -5159,8 +5219,9 @@ class ServedScanWithSourceContext(ServedScan):
 
     source_context: CodemodSourceContext
 
-    def source_snapshot(
+    def source_snapshot_for_findings(
         self,
+        findings: Sequence[RefactorFinding],
         eligibility: SourceSnapshotCacheEligibility,
         analysis_cache_dir: Path | None,
         *,
@@ -5168,14 +5229,78 @@ class ServedScanWithSourceContext(ServedScan):
     ) -> CodemodSourceSnapshot:
         if eligibility.can_use_cached_source_context:
             return self.source_context.snapshot_for_findings(
-                self.findings,
+                findings,
                 collected_family_cache_dir=collected_family_cache_dir,
             )
-        return super().source_snapshot(
+        return super().source_snapshot_for_findings(
+            findings,
             eligibility,
             analysis_cache_dir,
             collected_family_cache_dir=collected_family_cache_dir,
         )
+
+
+@dataclass(frozen=True)
+class LocalTargetFirstScanOutcome(CacheStatusOutcome):
+    """Single-file PER_MODULE pre-pass outcome for `nra fix FILE:LINE`."""
+
+    cold_scan: ColdScanAnalysis
+
+    def source_snapshot_for_findings(
+        self,
+        findings: Sequence[RefactorFinding],
+        eligibility: SourceSnapshotCacheEligibility,
+        analysis_cache_dir: Path | None,
+        *,
+        collected_family_cache_dir: Path | None = None,
+    ) -> CodemodSourceSnapshot:
+        del eligibility, analysis_cache_dir, collected_family_cache_dir
+        StructuralProgress(
+            f"Parsing repository modules for target fix ({len(findings)} finding(s))"
+        ).publish()
+        return CodemodSourceSnapshot.from_modules(
+            self.cold_scan.parsed().modules,
+            findings,
+        )
+
+
+@dataclass(frozen=True)
+class DeferredSourceSnapshotBuilder:
+    """Build a CodemodSourceSnapshot on demand for selected target findings."""
+
+    scan_outcome: ScanAnalysisOutcome
+    eligibility: SourceSnapshotCacheEligibility
+    analysis_cache_dir: Path | None
+    collected_family_cache_dir: Path | None
+    writable_roots: tuple[Path, ...]
+
+    def build_for_all(self) -> CodemodSourceSnapshot:
+        return self.build_for_findings(self.scan_outcome.findings)
+
+    def build_for_findings(
+        self,
+        findings: Sequence[RefactorFinding],
+    ) -> CodemodSourceSnapshot:
+        modules = self.scan_outcome.modules
+        if len(modules.modules) >= 128:
+            for module in modules.modules:
+                module.release_transient_ast_caches()
+                module.release_family_batches()
+            gc.collect()
+            release_process_heap_pages()
+        StructuralProgress(
+            f"Building source snapshot ({len(modules.modules)} modules, "
+            f"{len(findings)} target finding(s))"
+        ).publish()
+        snapshot = self.scan_outcome.source_snapshot_for_findings(
+            findings,
+            self.eligibility,
+            self.analysis_cache_dir,
+            collected_family_cache_dir=self.collected_family_cache_dir,
+        )
+        if self.writable_roots:
+            return snapshot.with_writable_roots(self.writable_roots)
+        return snapshot
 
 
 @dataclass(frozen=True)
@@ -5245,6 +5370,68 @@ class ColdScanAnalysis:
                 held = self.semantic_descent_cache_context.held_graph()
             return held.answer(CompactGlobalAnalysis(self))
         return self.full()
+
+    def local_fix_anchor_outcome(
+        self,
+        parsed_anchor: FixAnchor,
+    ) -> ScanAnalysisOutcome | None:
+        """Run PER_MODULE detectors on the single anchor file before any global scan."""
+        if not parsed_anchor.file_path.is_file():
+            return None
+        detector_types = default_detector_types_for_analysis()
+        detector_partition = DetectorTypePartition(detector_types)
+        local_detector_types = detector_partition.detector_types_for(
+            DetectorCacheGranularity.PER_MODULE
+        )
+        local_detector_ids = {
+            detector_type.detector_id for detector_type in local_detector_types
+        }
+        requested_ids = self.config.included_detector_ids
+        local_only_request = bool(requested_ids) and set(requested_ids).issubset(
+            local_detector_ids
+        )
+        if requested_ids and not (set(requested_ids) & local_detector_ids):
+            return None
+        parse_started = perf_counter()
+        local_modules = parse_python_module_roots(
+            (parsed_anchor.file_path,),
+            cache_dir=self.parse_cache_dir,
+            use_parse_cache=self.args.use_parse_cache,
+            source_policy=self.source_policy,
+        )
+        parse_seconds = round(perf_counter() - parse_started, 3)
+        if not local_modules.modules:
+            return None
+        analysis_started = perf_counter()
+        findings: list[RefactorFinding] = []
+        module_cache_statuses: list[type[AnalysisCacheStatus]] = []
+        for local_module in local_modules:
+            module_result = analyze_module_detector_types_with_cache(
+                local_module,
+                self.config,
+                detector_types=local_detector_types,
+                presentation_roots=self.roots,
+                analysis_cache_dir=self.analysis_cache_dir,
+            )
+            findings.extend(module_result.findings)
+            module_cache_statuses.append(module_result.cache_status)
+        analysis_seconds = round(perf_counter() - analysis_started, 3)
+        at_anchor = parsed_anchor.findings_at(findings)
+        fixable = codemod_detector_ids()
+        has_fixable_local = any(
+            finding.detector_id in fixable for finding in at_anchor
+        )
+        if not local_only_request and not has_fixable_local:
+            return None
+        return LocalTargetFirstScanOutcome(
+            modules=local_modules,
+            findings=findings,
+            parse_seconds=parse_seconds,
+            analysis_seconds=analysis_seconds,
+            semantic_descent_graph=NO_HELD_GRAPH,
+            analysis_cache_status=AnalysisCacheStatus.combine(module_cache_statuses),
+            cold_scan=self,
+        )
 
     def _focused_local(self) -> ScanAnalysisOutcome:
         detector_types = default_detector_types_for_analysis()
@@ -5624,11 +5811,12 @@ def _scan_main(
         finding_projection=finding_projection,
         drop_failing=args.drop_failing,
     )
-    scan_analysis_required = (
-        selected_command_type.requires_analysis()
-        if selected_command_type is not None
-        else codemod_execution_request.requires_finding_analysis
-    )
+    if selected_command_type is not None:
+        scan_analysis_required = selected_command_type.requires_analysis()
+        resolve_command_scan = selected_command_type.resolve_scan_outcome
+    else:
+        scan_analysis_required = codemod_execution_request.requires_finding_analysis
+        resolve_command_scan = CliCommand.resolve_scan_outcome
     cold_outcome_method: Callable[[ColdScanAnalysis], ScanAnalysisOutcome] = (
         ColdScanAnalysis.compact_or_full
     )
@@ -5721,8 +5909,8 @@ def _scan_main(
         cache_lookup_enabled = (
             preparse_cache_mode.enabled or source_context_cache_lookup_enabled
         )
-        if scan_analysis_required and cache_lookup_enabled:
-            started = perf_counter()
+
+        def _build_fast_cache_authority() -> FastCachedPathAnalysisAuthority:
             fast_semantic_descent_context = fast_preparse_semantic_descent_source_authority_context(preparse_cache_policy, semantic_descent_analysis_source, semantic_descent_cache_context)
             latest_semantic_descent_graph = fast_semantic_descent_context.latest_graph
             fast_semantic_descent_analysis_source = (
@@ -5748,29 +5936,49 @@ def _scan_main(
                     semantic_descent_cache_context, latest_semantic_descent_graph
                 ),
             )
-            fast_cache_authority = FastCachedPathAnalysisAuthority(fast_cache_request)
-            if (
-                args.json
-                and json_payload_profile is JsonPayloadProfile.loop
-                and not path_scope.has_report_filter
-                and not args.include_execution_plan
-                and not args.plans_only
-            ):
-                summary_cache_result = fast_cache_authority.summary_result()
-                if summary_cache_result is not None:
-                    analysis_seconds = round(perf_counter() - started, 3)
-                    timing = ScanTiming(
-                        parse_seconds=0.0,
-                        analysis_seconds=analysis_seconds,
-                        analysis_cache_status=Hit,
+            return FastCachedPathAnalysisAuthority(fast_cache_request)
+
+        def _run_default_scan() -> ScanAnalysisOutcome:
+            if not (scan_analysis_required and cache_lookup_enabled):
+                return cold_scan_analysis.outcome()
+            started = perf_counter()
+            fast_cache_authority = _build_fast_cache_authority()
+            return fast_cache_authority.result().answer(
+                FastCacheScan(
+                    cold=cold_scan_analysis,
+                    started=started,
+                    source_context_cache_lookup_enabled=(
+                        source_context_cache_lookup_enabled
+                    ),
+                )
+            )
+
+        if (
+            scan_analysis_required
+            and preparse_cache_mode.enabled
+            and args.json
+            and json_payload_profile is JsonPayloadProfile.loop
+            and not path_scope.has_report_filter
+            and not args.include_execution_plan
+            and not args.plans_only
+        ):
+            started = perf_counter()
+            fast_cache_authority = _build_fast_cache_authority()
+            summary_cache_result = fast_cache_authority.summary_result()
+            if summary_cache_result is not None:
+                analysis_seconds = round(perf_counter() - started, 3)
+                timing = ScanTiming(
+                    parse_seconds=0.0,
+                    analysis_seconds=analysis_seconds,
+                    analysis_cache_status=Hit,
+                )
+                print(
+                    json.dumps(
+                        json_loop_cache_payload_builder_build(summary_cache_result, timing, cold_scan_analysis.target),
+                        indent=2,
                     )
-                    print(
-                        json.dumps(
-                            json_loop_cache_payload_builder_build(summary_cache_result, timing, cold_scan_analysis.target),
-                            indent=2,
-                        )
-                    )
-                    return 0
+                )
+                return 0
             scan_outcome = fast_cache_authority.result().answer(
                 FastCacheScan(
                     cold=cold_scan_analysis,
@@ -5780,8 +5988,12 @@ def _scan_main(
                     ),
                 )
             )
+        elif scan_analysis_required:
+            scan_outcome = resolve_command_scan(
+                args, cold_scan_analysis, _run_default_scan
+            )
         else:
-            scan_outcome = cold_scan_analysis.outcome()
+            scan_outcome = _run_default_scan()
     else:
         try:
             lean_findings = analyze_lean_export(args.import_lean_export)
@@ -5800,6 +6012,38 @@ def _scan_main(
     execution_plan = None
     planning_seconds = 0.0
     source_index_seconds = 0.0
+    collected_family_cache_dir = (
+        invocation.execution_options.parse_cache.collected_family_cache_dir
+    )
+    if selected_command_type is not None:
+        command_snapshot_builder = (
+            DeferredSourceSnapshotBuilder(
+                scan_outcome=scan_outcome,
+                eligibility=source_snapshot_cache_eligibility,
+                analysis_cache_dir=analysis_cache_dir,
+                collected_family_cache_dir=collected_family_cache_dir,
+                writable_roots=writable_roots,
+            )
+            if source_snapshot_cache_eligibility.needs_source_snapshot
+            else None
+        )
+        return cast(type[CodemodScanCliCommand], selected_command_type)(
+            parser,
+            None,
+            findings,
+            modules,
+            config,
+            roots,
+            path_scope.report_roots,
+            parse_cache_dir,
+            semantic_descent_analysis_source,
+            codemod_execution_request,
+            args=args,
+            argv=invocation.argv,
+            options=invocation.execution_options,
+            snapshot_builder=command_snapshot_builder,
+        ).run()
+
     if args.include_plans or args.plans_only or args.include_execution_plan:
         StructuralProgress(
             f"Building refactor plans ({len(findings)} findings)"
@@ -5823,44 +6067,17 @@ def _scan_main(
     structural_overlap = None
     architecture_guard_report = None
     source_snapshot = None
-    if source_snapshot_cache_eligibility.needs_source_snapshot:
-        if len(modules.modules) >= 128:
-            for module in modules.modules:
-                module.release_transient_ast_caches()
-                module.release_family_batches()
-            gc.collect()
-            release_process_heap_pages()
-        StructuralProgress(
-            f"Building source snapshot ({len(modules.modules)} modules)"
-        ).publish()
-        started = perf_counter()
-        source_snapshot = scan_outcome.source_snapshot(
-            source_snapshot_cache_eligibility,
-            analysis_cache_dir,
-            collected_family_cache_dir=(
-                invocation.execution_options.parse_cache.collected_family_cache_dir
-            ),
-        )
-        if writable_roots:
-            source_snapshot = source_snapshot.with_writable_roots(writable_roots)
-        source_index_seconds = round(perf_counter() - started, 3)
 
-    if selected_command_type is not None:
-        return cast(type[CodemodScanCliCommand], selected_command_type)(
-            parser,
-            source_snapshot,
-            findings,
-            modules,
-            config,
-            roots,
-            path_scope.report_roots,
-            parse_cache_dir,
-            semantic_descent_analysis_source,
-            codemod_execution_request,
-            args=args,
-            argv=invocation.argv,
-            options=invocation.execution_options,
-        ).run()
+    if source_snapshot_cache_eligibility.needs_source_snapshot:
+        started = perf_counter()
+        source_snapshot = DeferredSourceSnapshotBuilder(
+            scan_outcome=scan_outcome,
+            eligibility=source_snapshot_cache_eligibility,
+            analysis_cache_dir=analysis_cache_dir,
+            collected_family_cache_dir=collected_family_cache_dir,
+            writable_roots=writable_roots,
+        ).build_for_all()
+        source_index_seconds = round(perf_counter() - started, 3)
 
     if args.include_structural_overlap:
         source_index = source_snapshot.source_index
