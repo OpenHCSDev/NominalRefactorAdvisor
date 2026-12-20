@@ -2513,10 +2513,10 @@ class CompactMappingLiteralValue(DataclassGraphValue, OpaqueValueExpression):
 class CompactIterableLiteralValue(
     DataclassGraphValue, CompactSequenceKeySource, OpaqueValueExpression
 ):
-    """Known ordinary items of a list or unpacking tuple literal.
+    """Source inputs of a list or unpacking tuple, including opaque expansions.
 
-    Expansion and mutable container identity remain unproved. Retaining literal
-    items supplies source provenance without upgrading opaque value resolution.
+    Expansion and mutable container identity remain unproved. Retaining original
+    inputs supplies provenance without upgrading opaque value resolution.
     """
 
     known_items: tuple[CompactValueUse, ...]
@@ -4580,30 +4580,36 @@ class _CompactFlowCollector(
     def _capture_iterable_literal(
         self, elements: list[ast.expr]
     ) -> CompactIterableLiteralValue:
-        items = tuple(
-            (element, self._capture_value(element)) for element in elements
-        )
         return CompactIterableLiteralValue(
-            tuple(value for element, value in items if not isinstance(element, ast.Starred))
+            tuple(self._capture_value(element) for element in elements)
         )
 
-    def visit_List(self, node: ast.List) -> CompactIterableLiteralValue | None:
+    def _capture_tuple_literal(
+        self, elements: list[ast.expr]
+    ) -> CompactTupleValue | CompactIterableLiteralValue:
+        if any(isinstance(element, ast.Starred) for element in elements):
+            return self._capture_iterable_literal(elements)
+        return CompactTupleValue(
+            tuple(self._capture_value(element) for element in elements)
+        )
+
+    def _capture_sequence[SequenceValueT: ValueExpressionShapeABC](
+        self,
+        node: ast.List | ast.Tuple,
+        capture: Callable[[list[ast.expr]], SequenceValueT],
+    ) -> SequenceValueT | None:
         if not isinstance(node.ctx, ast.Load):
             self.generic_visit(node)
             return None
-        return self._capture_iterable_literal(node.elts)
+        return capture(node.elts)
+
+    def visit_List(self, node: ast.List) -> CompactIterableLiteralValue | None:
+        return self._capture_sequence(node, self._capture_iterable_literal)
 
     def visit_Tuple(
         self, node: ast.Tuple
     ) -> CompactTupleValue | CompactIterableLiteralValue | None:
-        if not isinstance(node.ctx, ast.Load):
-            self.generic_visit(node)
-            return None
-        if any(isinstance(element, ast.Starred) for element in node.elts):
-            return self._capture_iterable_literal(node.elts)
-        return CompactTupleValue(
-            tuple(self._capture_value(element) for element in node.elts)
-        )
+        return self._capture_sequence(node, self._capture_tuple_literal)
 
     def visit_Constant(self, node: ast.Constant) -> CompilerStoredValue | None:
         if (
