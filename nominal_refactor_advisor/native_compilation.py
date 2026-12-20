@@ -778,7 +778,7 @@ class NativeKeywordCallValue(NativeCallValue):
 
     @property
     def graph_children(self) -> tuple[NativeProducedValue, ...]:
-        return (*super().graph_children, self.keyword_names)
+        return (*super(NativeKeywordCallValue, self).graph_children, self.keyword_names)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -4464,7 +4464,7 @@ class ExactNativeAnnotationOrder(NativeAnnotationOrder):
     def parameter_sources(
         self, arguments: ast.arguments
     ) -> tuple[FunctionArgumentSource, ...]:
-        parameters = super().parameter_sources(arguments)
+        parameters = super(ExactNativeAnnotationOrder, self).parameter_sources(arguments)
         return tuple(
             parameter
             for kind in self.parameter_kinds
