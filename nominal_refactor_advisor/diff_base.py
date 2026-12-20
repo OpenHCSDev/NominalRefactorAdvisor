@@ -155,6 +155,7 @@ from nominal_refactor_advisor.diff_compression_gate import (
     YieldGateVerdict,
     compute_changed_code_size_delta,
     detect_uncompressed_hierarchy_split,
+    certify_nominal_composition_compression,
     evaluate_compression_gate,
     evaluate_yield_gate,
     is_low_leverage_micro_finding,
@@ -6111,6 +6112,17 @@ def run_diff_base_analysis(
                     repo_root=repo_root,
                     changed_files=changed_files,
                 )
+                compression_required = require_compression or (
+                    min_net_reduction is not None and min_net_reduction > 0
+                )
+                achieved_composition = (
+                    certify_nominal_composition_compression(
+                        base_modules=base_modules,
+                        head_modules=head_modules,
+                    )
+                    if compression_required
+                    else None
+                )
                 # Shed baseline/detector caches and transient ASTs before recipe proving
                 # so `_build_diff_refactor_frontier` does not stack onto the diff heap.
                 for module in (*head_modules, *base_modules):
@@ -6172,11 +6184,15 @@ def run_diff_base_analysis(
                         evaluate_compression_gate(
                             size_delta,
                             min_net_reduction=min_net_reduction or 0,
-                            certified_mdl_savings=float(diff_frontier.total_certified_savings),
+                            certified_mdl_savings=(
+                                float(achieved_composition.certified_description_length_savings)
+                                if achieved_composition is not None
+                                else 0.0
+                            ),
                             gone_finding_count=len(gone_findings),
                             cross_repo_net_loc=cross_repo_delta,
                         )
-                        if (require_compression or (min_net_reduction is not None and min_net_reduction > 0))
+                        if compression_required
                         else None
                     ),
                     class_complete=class_complete_report,

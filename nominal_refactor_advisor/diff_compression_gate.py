@@ -5,6 +5,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.report_text import LineReport
 
 import ast
+from collections import Counter
 import subprocess
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
@@ -19,6 +20,10 @@ from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.semantic_description_length import (
+    CompressionCertificate,
+    SemanticCostVector,
+)
 
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
     PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT,
@@ -652,6 +657,73 @@ class CompressionGateVerdict(DataclassJsonReport, LineReport):
             )
         lines.append(f"- Verdict: {self.reason}")
         return tuple(lines)
+
+
+def certify_nominal_composition_compression(
+    *,
+    base_modules: Sequence[ParsedModule],
+    head_modules: Sequence[ParsedModule],
+) -> CompressionCertificate | None:
+    """Certify achieved direct-base factoring, not a future recipe's potential.
+
+    The measured projection is nominal ancestry wiring. Generic arguments and
+    behavior still need their independent preservation checks. Only empty,
+    unnested added composition nodes with complete bindings qualify; expanding
+    them must reconstruct every changed original header's nominal base sequence.
+    """
+    base = CompactClassFamilyIndex.from_modules(tuple(base_modules))
+    head = CompactClassFamilyIndex.from_modules(tuple(head_modules))
+    if base.duplicate_file_paths_by_qualname or head.duplicate_file_paths_by_qualname:
+        return None
+    original = base.classes_by_symbol
+    current = head.classes_by_symbol
+    if original.keys() - current.keys():
+        return None
+    added = current.keys() - original.keys()
+    if not added:
+        return None
+    expansions: dict[str, tuple[str, ...]] = {}
+    for symbol in added:
+        declaration = current[symbol]
+        if declaration.direct_member_declarations or declaration.body_declarations:
+            return None
+        if not declaration.base_references_are_complete:
+            return None
+        if not declaration.class_decorators_are_promotion_safe:
+            return None
+        bases = declaration.resolved_base_symbols
+        if len(bases) < 2 or added.intersection(bases):
+            return None
+        expansions[symbol] = bases
+    consumers: Counter[str] = Counter()
+    changed: list[str] = []
+    before_edges = 0
+    after_edges = sum(len(bases) for bases in expansions.values())
+    for symbol, previous in original.items():
+        following = current[symbol]
+        if previous.resolved_base_symbols == following.resolved_base_symbols:
+            continue
+        if not previous.base_references_are_complete or not following.base_references_are_complete:
+            return None
+        expanded = tuple(
+            parent
+            for reference in following.resolved_base_symbols
+            for parent in expansions.get(reference, (reference,))
+        )
+        if expanded != previous.resolved_base_symbols:
+            return None
+        consumers.update(reference for reference in following.resolved_base_symbols if reference in added)
+        changed.append(symbol)
+        before_edges += len(previous.resolved_base_symbols)
+        after_edges += len(following.resolved_base_symbols)
+    if any(consumers[symbol] < 2 for symbol in added):
+        return None
+    certificate = CompressionCertificate(
+        before_cost=SemanticCostVector(wiring_objects=before_edges),
+        after_cost=SemanticCostVector(grammar_objects=len(added), wiring_objects=after_edges),
+        semantic_axes=tuple(sorted(changed)),
+    )
+    return certificate if certificate.pays_rent else None
 
 
 def evaluate_compression_gate(
