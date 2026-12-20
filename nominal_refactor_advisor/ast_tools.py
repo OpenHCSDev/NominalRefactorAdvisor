@@ -6152,13 +6152,34 @@ def walk_function_body_nodes(body: list[ast.stmt]) -> tuple[ast.AST, ...]:
     """Walk a function body without entering nested definition bodies."""
 
     nodes: list[ast.AST] = []
-    stack = list(reversed(statements_without_docstring(body)))
+    append = nodes.append
+    stack: list[ast.AST] = list(reversed(statements_without_docstring(body)))
+    pop = stack.pop
+    push = stack.append
+    fields_map = _AST_FIELDS_BY_TYPE
+    ast_type = ast.AST
+    list_type = list
+    nested_defs = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     while stack:
-        node = stack.pop()
-        nodes.append(node)
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        node = pop()
+        append(node)
+        if isinstance(node, nested_defs):
             continue
-        stack.extend(reversed(tuple(ast.iter_child_nodes(node))))
+        node_type = type(node)
+        try:
+            field_names = fields_map[node_type]
+        except KeyError:
+            field_names = node_type._fields
+            fields_map[node_type] = field_names
+        node_dict = node.__dict__
+        for field_name in reversed(field_names):
+            value = node_dict.get(field_name)
+            if isinstance(value, ast_type):
+                push(value)
+            elif isinstance(value, list_type):
+                for item in reversed(value):
+                    if isinstance(item, ast_type):
+                        push(item)
     return tuple(nodes)
 
 
