@@ -5,6 +5,7 @@ from nominal_refactor_advisor.report_text import HeadlineReport
 from dataclasses import replace, dataclass
 from functools import cached_property
 from collections.abc import Callable, Sequence
+import gc
 import hashlib
 from pathlib import Path
 import pickle
@@ -12,7 +13,7 @@ import shlex
 from typing import Self
 
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
-from nominal_refactor_advisor.ast_tools import _replace_atomically, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import _replace_atomically, release_process_heap_pages, suspend_cyclic_gc
 from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableLocator
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_runtime import (
@@ -699,6 +700,7 @@ def collect_horizontal_unification_candidates(
             _record(*entry)
     finally:
         shared_locator_cache.clear()
+        index.release_transient_ast_caches()
 
     def _dto_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         dto_rows = find_dto_overlap_clusters(index, subtrees, target_filter="")
@@ -844,6 +846,7 @@ def collect_horizontal_unification_candidates(
         if first_exec is not None and top_slice:
             top_slice[-1] = first_exec
             top_slice.sort(key=_frontier_sort_key)
+    index.release_transient_ast_caches()
     return tuple(top_slice)
 
 
@@ -918,10 +921,14 @@ def collect_horizontal_unification_candidates_for_root(
                 return _rewrite_unification_candidates_root(normalized, _UNIFICATION_ROOT_TOKEN, root_text)
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
             pass
-    with suspend_cyclic_gc():
+    try:
         computed = collect_horizontal_unification_candidates(
             prod_index, limit=limit, analysis_cache_dir=cache_root
         )
+    finally:
+        prod_index.release_transient_ast_caches()
+        gc.collect()
+        release_process_heap_pages()
     normalized = _rewrite_unification_candidates_root(computed, root_text, _UNIFICATION_ROOT_TOKEN)
     ResidentRepoStore.put_unification("", prod_digest, code, limit, normalized)
     try:

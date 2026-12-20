@@ -51,6 +51,7 @@ from nominal_refactor_advisor.query_verbs.family_shared_work import (
     NO_STATEMENT_REGION_MATCH,
     StatementRegionMatch,
     _CallableLocator,
+    _store_locator_cache_entry,
     is_pure_literal_data_callable,
     match_cluster_statement_regions_cached,
 )
@@ -768,7 +769,7 @@ def _find_parallel_method_contracts(
                 loc_obj = _CallableLocator.from_parsed_module(
                     index.module_parsed_source(cls_rec.owner_module)
                 )
-                shared_locators[src_p] = (rel_f, loc_obj)
+                _store_locator_cache_entry(shared_locators, src_p, (rel_f, loc_obj))
             else:
                 loc_obj = cached_loc[1] if cached_loc is not None else None
             fn_ast = loc_obj.by_qualname.get(f"{cls_rec.local_qualname}.{m_name}") if loc_obj is not None else None

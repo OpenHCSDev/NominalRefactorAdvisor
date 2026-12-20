@@ -10,7 +10,7 @@ import threading
 import time
 import zlib
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -388,7 +388,7 @@ class _ModuleSummaries:
         self.compiled_count = 0
         self.parsed_count = 0
         self._syntax: dict[str, bytes] = {}
-        self._trees: dict[str, ast.Module] = {}
+        self._trees: OrderedDict[str, ast.Module] = OrderedDict()
 
     def get(self, inputs: SummaryInput) -> ModuleSummary | None:
         return None
@@ -410,12 +410,24 @@ class _ModuleSummaries:
         """Recover the original positioned syntax only when context changes."""
         return self._syntax[inputs.cache_key]
 
+    _MAX_RETAINED_TREES: ClassVar[int] = 64
+
     def tree_for(self, snapshot: QuerySourceSnapshot) -> ast.Module:
-        """Retain only syntax explicitly requested for source rendering."""
+        """Retain a bounded LRU window of syntax trees requested for rendering or inspection."""
         key = snapshot.syntax_input.cache_key
-        if key not in self._trees:
-            self._trees[key] = snapshot.recover_snapshot_tree(self.syntax_for)
-        return self._trees[key]
+        tree = self._trees.get(key)
+        if tree is not None:
+            self._trees.move_to_end(key)
+            return tree
+        tree = snapshot.recover_snapshot_tree(self.syntax_for)
+        self._trees[key] = tree
+        if len(self._trees) > self._MAX_RETAINED_TREES:
+            self._trees.popitem(last=False)
+        return tree
+
+    def clear_transient_trees(self) -> None:
+        """Drop cached ASTs so resident summary authorities do not retain bulk parse pools."""
+        self._trees.clear()
 
     def source_inputs_for(
         self, identity: PythonModulePathIdentity, roots: frozenset[str], *, source_digest: str
