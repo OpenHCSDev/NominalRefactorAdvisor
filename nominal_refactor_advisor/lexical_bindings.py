@@ -70,7 +70,7 @@ class CompactParameterKind(StrEnum):
         return self._variadic
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FunctionArgumentSource:
     """Actual argument nodes and kinds, independent of default alignment."""
 
@@ -132,7 +132,7 @@ class ParameterDefaultQuestion(ABC, Generic[DefaultAnswerT]):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FunctionParameterSource(FunctionArgumentSource, ABC):
     """Actual argument/default nodes in signature order, not execution evidence."""
 
@@ -167,7 +167,7 @@ class FunctionParameterSource(FunctionArgumentSource, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DefaultedParameterSource(FunctionParameterSource):
     """A parameter declared with a default expression."""
 
@@ -177,7 +177,7 @@ class DefaultedParameterSource(FunctionParameterSource):
         return question.defaulted(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UndefaultedParameterSource(FunctionParameterSource):
     """A parameter declared without a default."""
 
@@ -214,6 +214,8 @@ class AsyncCompoundStatementVisitor(ast.NodeVisitor):
 
 class FunctionDefaultVisitor(ast.NodeVisitor):
     """Visit defaults when a function is created, without entering its lambda body."""
+
+    __slots__ = ()
 
     @staticmethod
     def default_roots(arguments: ast.arguments) -> tuple[ast.expr, ...]:
@@ -262,7 +264,7 @@ def _member_order(name: str) -> tuple[int, str, str]:
     return kind, name.lower(), name
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImportAlias:
     """One import alias spelled without an `as` clause."""
 
@@ -333,7 +335,7 @@ class ImportAlias:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RenamedImportAlias(ImportAlias):
     """One import alias spelled with an `as` clause."""
 
@@ -376,7 +378,7 @@ class RenamedImportAlias(ImportAlias):
         return ((self.name, self.asname),)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StarImportAlias(ImportAlias):
     """`from m import *`: it binds whatever `m` exports, no one name of its own."""
 
@@ -387,7 +389,7 @@ class StarImportAlias(ImportAlias):
         return ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImportFromModuleName:
     """Canonical source spelling for an ImportFrom module."""
 
@@ -455,7 +457,7 @@ class ImportOriginResolverABC(ABC, Generic[ImportContextT, ImportResolutionT]):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImportDeclarationABC(ABC):
     """One AST-free import request; binding views derive from its aliases."""
 
@@ -571,7 +573,7 @@ class ModuleImportDeclaration(ImportDeclarationABC):
         return alias.module_reference_in(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FromImportDeclaration(ImportDeclarationABC):
     module_name: ImportFromModuleName
 
@@ -614,7 +616,7 @@ class FromImportDeclaration(ImportDeclarationABC):
         return None if module_name is None else f"{module_name}.{alias.name}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImportedNameOrigin:
     """A selected source position in the actual import declaration."""
 
@@ -701,7 +703,7 @@ class ImportBoundNameProjection:
         return "".join(ImportAlias.from_alias(alias).bound_names_in(self.declaration))
 
 
-@dataclass
+@dataclass(slots=True)
 class ScopeBindingCollector(ast.NodeVisitor):
     """Collect compile-time bindings without descending into child scopes."""
 
@@ -915,7 +917,7 @@ class ScopeBindingCollector(ast.NodeVisitor):
     visit_GeneratorExp = visit_ListComp
 
 
-@dataclass
+@dataclass(slots=True)
 class ImportSeparatingScopeBindingCollector(ScopeBindingCollector):
     """The same bindings, with import statements kept apart from every other form."""
 

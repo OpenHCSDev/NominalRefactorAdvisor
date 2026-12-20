@@ -62,7 +62,7 @@ class CompactKeywordArgument(Generic[CallValueT], DataclassGraphValue):
         return self.name is None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactFunctionParameter(ABC):
     """One declared parameter.
 
@@ -127,7 +127,7 @@ class CompactFunctionParameter(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DefaultedFunctionParameter(CompactFunctionParameter, ABC):
     """A parameter a call may omit: its declared default supplies it."""
 
@@ -136,7 +136,7 @@ class DefaultedFunctionParameter(CompactFunctionParameter, ABC):
         return frozenset()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UndefaultedFunctionParameter(CompactFunctionParameter, ABC):
     """A parameter without a default: a call supplies it unless it is variadic."""
 
@@ -145,7 +145,7 @@ class UndefaultedFunctionParameter(CompactFunctionParameter, ABC):
         return frozenset({self.name})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AnnotatedParameter(CompactFunctionParameter, ABC):
     """A parameter that declares an annotation, kept as its unparsed source."""
 
@@ -170,7 +170,7 @@ class AnnotatedParameter(CompactFunctionParameter, ABC):
         return {self.name: self.annotation_expression}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnannotatedParameter(CompactFunctionParameter, ABC):
     """A parameter that declares no annotation."""
 
@@ -194,17 +194,17 @@ class DefaultedAnnotatedParameter(DefaultedFunctionParameter, AnnotatedParameter
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DefaultedUnannotatedParameter(DefaultedFunctionParameter, UnannotatedParameter):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParameter):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UndefaultedUnannotatedParameter(
     UndefaultedFunctionParameter, UnannotatedParameter
 ):
@@ -228,14 +228,14 @@ class ParameterRecord(ParameterDefaultQuestion[CompactFunctionParameter]):
 PARAMETER_RECORD = ParameterRecord()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactBoundCallArgument(Generic[CallValueT]):
     parameter_name: str
     values: tuple[CallValueT, ...]
     keyword_names: tuple[str | None, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactCallBinding(ABC, Generic[CallValueT]):
     """Nominal binding result retaining the supplied value type and objects."""
 
@@ -262,7 +262,7 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
     arguments: tuple[CompactBoundCallArgument[CallValueT], ...]
 
@@ -290,7 +290,7 @@ class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
         return self
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
     violation_kind: CompactCallBindingViolation
 
