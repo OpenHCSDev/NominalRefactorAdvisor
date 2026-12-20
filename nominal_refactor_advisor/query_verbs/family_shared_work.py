@@ -905,6 +905,22 @@ def _split_scope_module_and_qualname(
     return "", ""
 
 
+_MAX_LOCATOR_CACHE_ENTRIES = 64
+
+
+def _store_locator_cache_entry(
+    locator_cache: dict[str, tuple[str, _CallableLocator]],
+    src_path: str,
+    entry: tuple[str, _CallableLocator],
+) -> None:
+    """Keep cross-cluster callable-AST caches bounded so bulk scans cannot pin whole-repo ASTs."""
+    if src_path in locator_cache:
+        locator_cache.pop(src_path, None)
+    elif len(locator_cache) >= _MAX_LOCATOR_CACHE_ENTRIES:
+        locator_cache.pop(next(iter(locator_cache)), None)
+    locator_cache[src_path] = entry
+
+
 def _resolve_scope_ast(
     index: RepositoryQueryIndex,
     scope_fqn: str,
@@ -920,7 +936,7 @@ def _resolve_scope_ast(
     if cached is None:
         loc = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         cached = (index.relpath(src_path), loc)
-        locator_cache[src_path] = cached
+        _store_locator_cache_entry(locator_cache, src_path, cached)
     rel_file, locator = cached
     fn_node = locator.by_qualname.get(local_qn)
     if fn_node is None:
@@ -1078,7 +1094,7 @@ def _callable_source_digests_for_module(
     else:
         locator = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         if locator_cache is not None:
-            locator_cache[src_path] = (index.relpath(src_path), locator)
+            _store_locator_cache_entry(locator_cache, src_path, (index.relpath(src_path), locator))
     snapshot = index.module_source_snapshot(mod_name)
     source_lines = snapshot.source_text.text.splitlines()
     digests: dict[str, str] = {}

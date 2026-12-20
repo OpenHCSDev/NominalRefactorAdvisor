@@ -12,7 +12,7 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from bisect import bisect_left
-from collections import Counter, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -2180,21 +2180,36 @@ class RepositoryQueryIndex(_QueryIndexScope):
             )
         return self._member_source_spans_memo[key][member_line]
 
+    _MAX_RETAINED_PARSED_SOURCES: ClassVar[int] = 64
+
     @cached_property
-    def _module_parsed_sources_memo(self) -> dict[str, ParsedModule]:
-        return {}
+    def _module_parsed_sources_memo(self) -> OrderedDict[str, ParsedModule]:
+        return OrderedDict()
 
     def module_parsed_source(self, module_name: str) -> ParsedModule:
         """One canonical parse/fact owner over this index's authenticated snapshot."""
-        if module_name not in self._module_parsed_sources_memo:
-            snapshot = self.module_source_snapshot(module_name)
-            self._module_parsed_sources_memo[module_name] = ParsedModule(
-                path=Path(self.module_source_path(module_name)),
-                module_name=module_name,
-                module=self.module_source_tree(snapshot),
-                source=snapshot.source_text.text,
-            )
-        return self._module_parsed_sources_memo[module_name]
+        memo = self._module_parsed_sources_memo
+        parsed = memo.get(module_name)
+        if parsed is not None:
+            memo.move_to_end(module_name)
+            return parsed
+        snapshot = self.module_source_snapshot(module_name)
+        parsed = ParsedModule(
+            path=Path(self.module_source_path(module_name)),
+            module_name=module_name,
+            module=self.module_source_tree(snapshot),
+            source=snapshot.source_text.text,
+        )
+        memo[module_name] = parsed
+        if len(memo) > self._MAX_RETAINED_PARSED_SOURCES:
+            memo.popitem(last=False)
+        return parsed
+
+    def release_transient_ast_caches(self) -> None:
+        """Drop transient AST/ParsedModule memos so resident query indexes stay bounded in RSS."""
+        if "_module_parsed_sources_memo" in self.__dict__:
+            self._module_parsed_sources_memo.clear()
+        self._summary_authority.clear_transient_trees()
 
     @cached_property
     def _module_product_contexts_memo(self) -> dict[str, Mapping[str, CompactFlowContext]]:
