@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-from nominal_refactor_advisor.foreign_family import NestedScope, StatementBlock
+from nominal_refactor_advisor.foreign_family import LiteralSequence, NestedScope
 from nominal_refactor_advisor.audit.family import Family
 
 from nominal_refactor_advisor.ast_projection import (
@@ -21,7 +21,6 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     LoadContextProbe,
     ShallowAstNodeProbe,
-    SpelledReference,
 )
 from nominal_refactor_advisor.ast_tools import (
     FunctionDefinitionNode,
@@ -458,7 +457,7 @@ class GlobalTypeVariableSources(ParsedModuleFact):
     """Declaration and lexical-shadow evidence for plain module-level TypeVars."""
 
     bindings: Mapping[str, tuple[ast.stmt, ...]]
-    scope_bindings: Mapping[tuple[int, int], frozenset[str]]
+    scope_bindings: Mapping[ast.AST, frozenset[str]]
 
     @classmethod
     def derive(cls, module: ParsedModule) -> GlobalTypeVariableSources:
@@ -468,13 +467,13 @@ class GlobalTypeVariableSources(ParsedModuleFact):
             for name in authority.bound_names([statement]):
                 declarations.setdefault(name, []).append(statement)
         bindings = {name: tuple(statements) for name, statements in declarations.items()}
-        scopes: dict[tuple[int, int], frozenset[str]] = {}
+        scopes: dict[ast.AST, frozenset[str]] = {}
         for children in module.syntax_index.named_scope_children.values():
             for node in children:
                 names = authority.bound_names(node.body) | authority.type_parameter_names(node)
                 if isinstance(node, FunctionDefinitionNode):
                     names |= authority.argument_names(node)
-                scopes[(node.lineno, node.col_offset)] = names
+                scopes[node] = names
         return cls(bindings, scopes)
 
 
@@ -1241,9 +1240,8 @@ class ClassAttributeReaders:
         while parent is not None:
             if parent is index.module:
                 break
-            if isinstance(parent, StatementBlock):
-                if parameter_node.id in sources.scope_bindings[(parent.lineno, parent.col_offset)]:
-                    return None
+            if parameter_node.id in sources.scope_bindings.get(parent, ()):
+                return None
             parent = parents.get(parent)
         statements = sources.bindings.get(parameter_node.id, ())
         if len(statements) != 1:
@@ -1261,13 +1259,16 @@ class ClassAttributeReaders:
         if len(bounds) != 1:
             return None
         bound = bounds[0]
-        if isinstance(bound, ast.Constant) and isinstance(bound.value, str):
+        bound_literals = LiteralSequence.decoded(ast.Tuple(elts=[bound])).literals
+        if bound_literals is not None:
             try:
-                bound = ast.copy_location(ast.parse(bound.value, mode="eval").body, bound)
+                bound = ast.copy_location(
+                    ast.parse(str(bound_literals[0].value), mode="eval").body, bound
+                )
             except SyntaxError:
                 return None
         reference = ExpressionReference.decoded(bound)
-        if not isinstance(reference, SpelledReference):
+        if reference.qualified_name is None:
             return None
         for bound_name in reference.name_nodes:
             if len(sources.bindings.get(bound_name.id, ())) != 1:

@@ -1332,14 +1332,7 @@ class LexicalScopeBindingAuthority:
         node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> frozenset[str]:
         """Names bound by a PEP695 declaration's type-parameter scope."""
-        names: set[str] = set()
-        for parameter in node.type_params:
-            match parameter:
-                case ast.TypeVar(name=name) | ast.ParamSpec(name=name) | ast.TypeVarTuple(name=name):
-                    names.add(name)
-                case _:
-                    raise TypeError(f"Unknown AST type parameter: {type(parameter).__name__}")
-        return frozenset(names)
+        return frozenset(parameter.name for parameter in node.type_params)
 
     @staticmethod
     def argument_names(
