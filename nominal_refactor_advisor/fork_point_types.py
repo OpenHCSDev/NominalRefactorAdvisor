@@ -11,6 +11,7 @@ import fcntl
 import functools
 import hashlib
 import importlib
+import inspect
 import json
 import logging
 import os
@@ -229,12 +230,19 @@ class ForkPointKey(ForkPointIdentity):
             options["python_executable"] = f"nra-runtime-env:{env_digest}"
         return options
 
+    @staticmethod
+    @functools.cache
+    def _diagnostic_producer_digest() -> str:
+        """Fingerprint the compiler producer without checkout or runtime paths."""
+        source = Path(inspect.getfile(TypeErrors)).read_bytes()
+        return hashlib.blake2s(source, digest_size=16).hexdigest()
+
     @property
     def lineage_scope(self) -> str:
         """Repo/compiler-scoped virtual namespace shared across fork-point commits and worktrees."""
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-lineage-v3",
+            self._diagnostic_producer_digest(),
             repository_common_root(self.repo_root),
             self.mypy_options,
             PythonVersion.running(),
@@ -246,13 +254,13 @@ class ForkPointKey(ForkPointIdentity):
     def cache_digest(self) -> str:
         """Content-addressed 32-hex identifier for the persisted baseline diagnostics & DB.
 
-        Independent of NRA's own `code`, worktree checkout path, `working_directory`,
-        and `fork_point` SHA so identical source snapshots share one cached baseline
-        across worktrees and non-Python commits.
+        Independent of the broad NRA `code` identity, checkout path,
+        `working_directory` and `fork_point` SHA. The diagnostic producer's own
+        source participates separately, so unrelated changes retain shared baselines.
         """
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-v3",
+            self._diagnostic_producer_digest(),
             repository_common_root(self.repo_root),
             self.base_sources,
             self.mypy_options,
