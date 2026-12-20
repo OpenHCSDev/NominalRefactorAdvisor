@@ -26,6 +26,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import CallKeywords, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -3312,6 +3313,239 @@ def _intervening_mro_refusal(
     return ""
 
 
+
+_COMPATIBLE_KWARGS_PARAM_ANNOTATIONS: frozenset[str] = frozenset(
+    {"Any", "typing.Any", "object", "builtins.object"}
+)
+_UNTYPED_KWARGS_ANNOTATIONS: frozenset[str] = frozenset({"Any", "typing.Any"})
+
+
+class _SuperKwargsCallCollector(NonNestedScopeVisitor):
+    """Collect `super().<method>(..., **kwargs)` calls inside one method body."""
+
+    def __init__(self) -> None:
+        self._probe = _CollapseAstProbe()
+        self.calls: list[tuple[str, int, frozenset[str], tuple[str, ...]]] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        attr = self._probe.as_attribute(node.func)
+        if attr is not None:
+            recv = self._probe.as_call(attr.value)
+            if recv is not None and self._probe.name_id(recv.func) == "super":
+                kw_info = CallKeywords.of(node.keywords)
+                unpacked_names = tuple(
+                    unpacked
+                    for splat in kw_info.splats
+                    if (unpacked := self._probe.name_id(splat.value)) is not None
+                )
+                if unpacked_names:
+                    pos_count = 0
+                    for arg in node.args:
+                        if self._probe.is_starred(arg):
+                            break
+                        pos_count += 1
+                    self.calls.append(
+                        (attr.attr, pos_count, frozenset(kw_info.names), unpacked_names)
+                    )
+        self.generic_visit(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        return
+
+
+def _arg_annotation_text(arg: ast.arg) -> str:
+    """Return unparsed annotation text for an AST parameter, or empty string when unannotated."""
+    rendered = ast.unparse(arg)
+    if ":" not in rendered:
+        return ""
+    return rendered.split(":", 1)[1].strip()
+
+
+def _class_method_def(
+    cls_node: ast.ClassDef,
+    method_name: str,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """Return the concrete implementation AST node for `method_name` on `cls_node`, if any."""
+    probe = _CollapseAstProbe()
+    matched: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for stmt in cls_node.body:
+        fn = probe.as_function_def(stmt)
+        if fn is not None and fn.name == method_name:
+            matched = fn
+    return matched
+
+
+def _first_mro_method_owner(
+    snapshot: CodemodSourceSnapshot,
+    mro_tail: Sequence[str],
+    method_name: str,
+) -> tuple[str, OverlapClass, ast.FunctionDef | ast.AsyncFunctionDef] | None:
+    """Return `(symbol, OverlapClass, fn_node)` for the first ancestor defining `method_name`."""
+    for anc_sym in mro_tail:
+        if anc_sym == "builtins.object":
+            break
+        anc_cls = OverlapClass.for_symbol(snapshot, anc_sym)
+        if anc_cls is None:
+            continue
+        fn = _class_method_def(anc_cls.node, method_name)
+        if fn is not None:
+            return (anc_sym, anc_cls, fn)
+    return None
+
+
+def _post_collapse_owner_mro(
+    snapshot: CodemodSourceSnapshot,
+    owner: OverlapClass,
+    rebuilt_base_symbols: Sequence[str],
+) -> tuple[str, ...]:
+    """Compute `owner`'s post-collapse MRO using C3 linearization with partial fallback."""
+    verdicts = snapshot.class_overlap_verdicts
+    try:
+        listed_owner = verdicts.bases(owner.symbol)
+        implicit_owner = listed_owner[len(owner.node.bases) :]
+    except (ValueError, NeedsInput):
+        implicit_owner = ()
+    owner_override = tuple(
+        sym
+        for sym in (*rebuilt_base_symbols, *implicit_owner)
+        if sym and sym != "builtins.object"
+    )
+    overrides = {owner.symbol: owner_override}
+    try:
+        return verdicts.linearized_with(owner.symbol, overrides)
+    except (InconsistentDeclaredC3, ValueError, NeedsInput):
+        partial = _partial_c3_mro(snapshot, owner.symbol, overrides, {}, set())
+        return partial if partial is not None else (owner.symbol, *owner_override)
+
+
+def _pre_collapse_mro(
+    snapshot: CodemodSourceSnapshot,
+    cls_symbol: str,
+) -> tuple[str, ...]:
+    """Compute pre-collapse MRO for `cls_symbol` with partial fallback."""
+    verdicts = snapshot.class_overlap_verdicts
+    try:
+        return verdicts.linearized(cls_symbol)
+    except (InconsistentDeclaredC3, ValueError, NeedsInput):
+        partial = _partial_c3_mro(snapshot, cls_symbol, {}, {}, set())
+        return partial if partial is not None else (cls_symbol,)
+
+
+def _incompatible_kwargs_target_param(
+    target_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    pos_count: int,
+    explicit_kw: frozenset[str],
+    kwarg_ann: str,
+) -> tuple[str, str]:
+    """Return `(param_name, param_ann)` if `**kwargs: kwarg_ann` fails mypy against `target_fn`."""
+    probe = _CollapseAstProbe()
+    is_static = any(probe.leaf_name(dec) == "staticmethod" for dec in target_fn.decorator_list)
+    posonly = list(target_fn.args.posonlyargs)
+    regular = list(target_fn.args.args)
+    if not is_static:
+        if posonly:
+            posonly = posonly[1:]
+        elif regular:
+            regular = regular[1:]
+    pos_consumed_from_regular = max(0, pos_count - len(posonly))
+    candidate_params = (*regular[pos_consumed_from_regular:], *target_fn.args.kwonlyargs)
+    for param in candidate_params:
+        if param.arg in explicit_kw:
+            continue
+        param_ann = _arg_annotation_text(param)
+        if not param_ann:
+            continue
+        if param_ann in _COMPATIBLE_KWARGS_PARAM_ANNOTATIONS or param_ann == kwarg_ann:
+            continue
+        return (param.arg, param_ann)
+    return ("", "")
+
+
+def _super_kwargs_typing_refusal(
+    snapshot: CodemodSourceSnapshot,
+    mixin: OverlapClass,
+    owner: OverlapClass,
+    *,
+    rebuilt_base_symbols: Sequence[str],
+    kept_stmts: Sequence[ast.stmt],
+    inlined_super_stmts: Sequence[ast.stmt],
+) -> str:
+    """Refuse when collapsing `mixin` redirects typed `super().<m>(**kwargs)` to a narrower base."""
+    probe = _CollapseAstProbe()
+    post_mro = _post_collapse_owner_mro(snapshot, owner, rebuilt_base_symbols)
+    post_tail = post_mro[1:]
+    if not post_tail:
+        return ""
+    pre_mro_cache: dict[str, tuple[str, ...]] = {}
+
+    def _check_body(
+        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        body_stmts: Sequence[ast.stmt],
+        pre_origin_sym: str,
+    ) -> str:
+        kwarg_param = enclosing_fn.args.kwarg
+        if kwarg_param is None:
+            return ""
+        kwarg_ann = _arg_annotation_text(kwarg_param)
+        if not kwarg_ann or kwarg_ann in _UNTYPED_KWARGS_ANNOTATIONS:
+            return ""
+        collector = _SuperKwargsCallCollector()
+        for stmt in body_stmts:
+            collector.visit(stmt)
+        if not collector.calls:
+            return ""
+        pre_mro = pre_mro_cache.get(pre_origin_sym)
+        if pre_mro is None:
+            pre_mro = _pre_collapse_mro(snapshot, pre_origin_sym)
+            pre_mro_cache[pre_origin_sym] = pre_mro
+        pre_tail = pre_mro[1:]
+        for method_name, pos_count, explicit_kw, unpacked_names in collector.calls:
+            if kwarg_param.arg not in unpacked_names:
+                continue
+            post_owner = _first_mro_method_owner(snapshot, post_tail, method_name)
+            if post_owner is None:
+                continue
+            post_sym, post_cls, post_fn = post_owner
+            pre_owner = _first_mro_method_owner(snapshot, pre_tail, method_name)
+            if pre_owner is not None and pre_owner[0] == post_sym:
+                continue
+            bad_param, bad_ann = _incompatible_kwargs_target_param(
+                post_fn,
+                pos_count=pos_count,
+                explicit_kw=explicit_kw,
+                kwarg_ann=kwarg_ann,
+            )
+            if bad_param:
+                return (
+                    f"collapsing `{mixin.qualname}` into `{owner.qualname}` redirects "
+                    f"`super().{method_name}(**{kwarg_param.arg})` (`dict[str, {kwarg_ann}]`) "
+                    f"directly to `{post_cls.qualname}.{method_name}({bad_param}: {bad_ann})`, "
+                    f"which is incompatible with `**{kwarg_param.arg}: {kwarg_ann}`."
+                )
+        return ""
+
+    for stmt in kept_stmts:
+        folded_fn = probe.as_function_def(stmt)
+        if folded_fn is not None:
+            reason = _check_body(folded_fn, folded_fn.body, mixin.symbol)
+            if reason:
+                return reason
+
+    for stmt in owner.node.body:
+        owner_fn = probe.as_function_def(stmt)
+        if owner_fn is None:
+            continue
+        reason = _check_body(owner_fn, owner_fn.body, owner.symbol)
+        if reason:
+            return reason
+        if inlined_super_stmts:
+            reason = _check_body(owner_fn, inlined_super_stmts, owner.symbol)
+            if reason:
+                return reason
+
+    return ""
+
 def _base_symbol_map(
     resolved_base_symbols: Sequence[str],
     bases: Sequence[ast.expr],
@@ -4141,6 +4375,16 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         )
         if mro_inversion_reason:
             raise NeedsInput(mro_inversion_reason, NeededInput.PROOF)
+        super_kwargs_reason = _super_kwargs_typing_refusal(
+            snapshot,
+            mixin,
+            owner,
+            rebuilt_base_symbols=rebuilt_base_symbols,
+            kept_stmts=kept_stmts,
+            inlined_super_stmts=inlined_super_stmts,
+        )
+        if super_kwargs_reason:
+            raise NeedsInput(super_kwargs_reason, NeededInput.PROOF)
         is_dc_hierarchy = _is_or_has_dataclass_descendant(
             snapshot, owner, owner_becomes_dataclass=transferred_dataclass
         )
