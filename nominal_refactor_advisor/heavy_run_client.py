@@ -491,10 +491,15 @@ class RunsHere(HeavyOutcome):
                         journal.change(self.request.operation, lambda receipt: receipt.local_started(owner))
                         with journal.read_activated_inputs(self.request.operation).activated():
                             answer = LocalHeavyAnswer.capture(own)
-                except (KeyboardInterrupt, ExecutionCancelled):
+                except ExecutionCancelled:
                     terminal = journal.change(
                         self.request.operation, lambda receipt: receipt.local_cancelled()
                     )
+                except KeyboardInterrupt:
+                    journal.change(
+                        self.request.operation, lambda receipt: receipt.local_interrupted()
+                    )
+                    raise
                 else:
                     terminal = journal.change(
                         self.request.operation, lambda receipt: receipt.local_completed(answer)

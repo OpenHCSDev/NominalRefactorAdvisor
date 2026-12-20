@@ -91,6 +91,10 @@ class RunReceipt:
         del owner
         raise RuntimeError('Only an operation waiting for local admission may start locally')
 
+    def local_interrupted(self) -> RunReceipt:
+        """An interrupt alone proves neither completion nor child cleanup."""
+        return self
+
     def local_cancelled(self) -> RunReceipt:
         raise RuntimeError('Only an operation that has not started may cancel before admission')
 
@@ -195,6 +199,9 @@ class NoRemoteWork(RunReceipt):
 
 class LocalAdmissionPending(RunReceipt):
     """Local execution has not started; interruption here needs no worker reaping."""
+
+    def local_interrupted(self) -> RunReceipt:
+        return self.local_cancelled()
 
     def local_cancelled(self) -> RunReceipt:
         return CancelledBeforeAdmission(self.request, self.inputs)
