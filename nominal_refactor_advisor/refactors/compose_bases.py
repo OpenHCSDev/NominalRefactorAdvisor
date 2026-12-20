@@ -673,10 +673,9 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
         )
         MixinCreation.require_pickable(self.composite_name, self.docstring, bound, anchor.file_path)
         listed = ListedBases.of(snapshot, anchor)
+        nodes_by_symbol = dict(zip(listed.symbols, listed.nodes, strict=True))
         spelled = tuple(
-            ClassHeaderSpanSourceAuthority.item_source_in(
-                source, listed.nodes[listed.symbols.index(symbol)]
-            )
+            ClassHeaderSpanSourceAuthority.item_source_in(source, nodes_by_symbol[symbol])
             for symbol in self.bases
         )
         first_line = anchor.header_line
