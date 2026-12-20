@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import nominal_refactor_advisor.diff_base as diff_base_mod
+import nominal_refactor_advisor.diff_base_reuse as reuse_mod
 from nominal_refactor_advisor import ast_tools
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
@@ -861,3 +862,127 @@ def test_reclaim_diff_base_memory_fails_closed_to_full_gc_at_floor_or_unknown_rs
         _reclaim_diff_base_memory()
         assert gc_calls == [()]
         assert heap_releases == [1]
+
+
+
+def test_formatting_fast_reject_skips_tokenizer_on_semantic_edit_and_caches_hits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lane C Slice 7: semantic edits fast-reject without tokenizing; hits cache by signature."""
+
+    reuse_mod._FORMATTING_HASH_BY_SIGNATURE.clear()
+    calls = 0
+    orig_hash = reuse_mod.carry_forward_formatting_hash
+
+    def _counting_hash(source: str) -> str:
+        nonlocal calls
+        calls += 1
+        return orig_hash(source)
+
+    monkeypatch.setattr(reuse_mod, "carry_forward_formatting_hash", _counting_hash)
+
+    base_src = "def f(x: int) -> int:\n    return x + 1\n"
+    semantic_src = "def f(x: int) -> int:\n    return x + 2\n"
+    comment_src = "# top comment\n\ndef f(x: int) -> int:\n    return x + 1\n"
+
+    m_base = _parsed_module(tmp_path / "base.py", "base", base_src)
+    m_sem = _parsed_module(tmp_path / "sem.py", "sem", semantic_src)
+    m_com = _parsed_module(tmp_path / "com.py", "com", comment_src)
+
+    assert reuse_mod._have_same_carry_forward_formatting(m_base, m_sem) is False
+    assert calls == 0
+
+    assert reuse_mod._have_same_carry_forward_formatting(m_base, m_com) is True
+    assert calls == 2
+
+    # Second call with same source_signatures hits the signature cache (0 new tokenizations).
+    assert reuse_mod._have_same_carry_forward_formatting(m_base, m_com) is True
+    assert calls == 2
+
+
+def test_formatting_fast_reject_fails_closed_on_hash_in_string_backslash_and_body_blank(
+    tmp_path: Path,
+) -> None:
+    """Lane C Slice 7 fail-closed: `#` in strings, body blank lines, and `\\` continuations defer to exact tokenizer."""
+
+    reuse_mod._FORMATTING_HASH_BY_SIGNATURE.clear()
+
+    def _pair(src_a: str, src_b: str, prefix: str) -> tuple[ParsedModule, ParsedModule]:
+        return (
+            _parsed_module(tmp_path / f"{prefix}_a.py", f"{prefix}_a", src_a),
+            _parsed_module(tmp_path / f"{prefix}_b.py", f"{prefix}_b", src_b),
+        )
+
+    # 1. Difference after `#` inside a string literal must NOT be treated as formatting-only.
+    ma, mb = _pair('X = "hello # world"\n', 'X = "hello # mars"\n', "str_hash")
+    assert reuse_mod._have_same_carry_forward_formatting(ma, mb) is False
+
+    # 2. Blank line inside an indented function body changes line_delta -> must return False.
+    ma, mb = _pair(
+        "def f() -> int:\n    x = 1\n    return x\n",
+        "def f() -> int:\n    x = 1\n\n    return x\n",
+        "body_blank",
+    )
+    assert reuse_mod._have_same_carry_forward_formatting(ma, mb) is False
+
+    # 3. Backslash line continuation defers to exact tokenizer (no unsound fast-reject).
+    ma, mb = _pair("X = 1\n", "X = \\\n    1\n", "backslash")
+    assert reuse_mod._have_same_carry_forward_formatting(ma, mb) == (
+        reuse_mod.carry_forward_formatting_hash(ma.source)
+        == reuse_mod.carry_forward_formatting_hash(mb.source)
+    )
+
+
+def test_family_items_match_prioritizes_in_memory_and_smallest_pairs_before_large_uncached(
+    tmp_path: Path,
+) -> None:
+    """Lane C Slice 7: mismatching small or in-memory pairs short-circuit before collecting large uncached files."""
+
+    large_body = "\n".join(f"class Big{i}:\n    x: int = {i}" for i in range(40)) + "\n"
+    m_large_a = _parsed_module(tmp_path / "a_large.py", "a_large", large_body)
+    m_large_b = _parsed_module(tmp_path / "a_large_b.py", "a_large", large_body)
+    m_small_a = _parsed_module(
+        tmp_path / "z_small.py", "z_small", "class Small:\n    a: int = 1\n"
+    )
+    m_small_b = _parsed_module(
+        tmp_path / "z_small_b.py",
+        "z_small",
+        "class Small:\n    a: int = 1\n    b: int = 2\n",
+    )
+
+    matched = reuse_mod._family_items_match_across_diff(
+        CompactModuleClassProjectionFamily,
+        [(m_large_a, m_large_b), (m_small_a, m_small_b)],
+        skip_disk_cache_read=True,
+    )
+    assert matched is False
+    # Small pair mismatched first -> huge pair was NEVER collected.
+    assert m_large_a.in_memory_family_batch(CompactModuleClassProjectionFamily) is None
+    assert m_large_b.in_memory_family_batch(CompactModuleClassProjectionFamily) is None
+    assert m_small_a.in_memory_family_batch(CompactModuleClassProjectionFamily) is not None
+
+    # Preload a mismatching large pair into memory and verify it runs BEFORE an uncached small pair.
+    m_large_b2 = _parsed_module(
+        tmp_path / "a_large_b2.py",
+        "a_large",
+        large_body + "class Extra:\n    pass\n",
+    )
+    m_large_a.family_batch(CompactModuleClassProjectionFamily, skip_disk_cache_read=True)
+    m_large_b2.family_batch(CompactModuleClassProjectionFamily, skip_disk_cache_read=True)
+
+    m_small_a2 = _parsed_module(
+        tmp_path / "z_small2.py", "z_small", "class Small:\n    a: int = 1\n"
+    )
+    m_small_b2 = _parsed_module(
+        tmp_path / "z_small_b2.py",
+        "z_small",
+        "class Small:\n    a: int = 1\n    b: int = 2\n",
+    )
+    matched2 = reuse_mod._family_items_match_across_diff(
+        CompactModuleClassProjectionFamily,
+        [(m_small_a2, m_small_b2), (m_large_a, m_large_b2)],
+        skip_disk_cache_read=True,
+    )
+    assert matched2 is False
+    assert m_small_a2.in_memory_family_batch(CompactModuleClassProjectionFamily) is None

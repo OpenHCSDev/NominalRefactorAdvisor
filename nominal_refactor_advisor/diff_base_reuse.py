@@ -292,6 +292,10 @@ def _eligible_carry_forward_detectors(
     return tuple(eligible)
 
 
+_FORMATTING_HASH_CACHE_LIMIT = 2048
+_FORMATTING_HASH_BY_SIGNATURE: dict[str, str] = {}
+
+
 def carry_forward_formatting_hash(source: str) -> str:
     """Hash lexical structure while tolerating top-level comment and blank-line shifts.
 
@@ -337,19 +341,113 @@ def carry_forward_formatting_hash(source: str) -> str:
     return digest.hexdigest()
 
 
+def _non_comment_code_lines_might_match(source_a: str, source_b: str) -> bool:
+    """Sound fast-reject before full tokenization for formatting-only equality.
+
+    Every non-ignored token hashes its exact column span and text verbatim, so two
+    sources without backslash line-continuations can only share a formatting hash if
+    their non-empty lines stripped of `#` comments and trailing spaces are identical.
+    """
+
+    lines_a: list[str] = []
+    for raw_line in source_a.splitlines():
+        if raw_line.endswith("\\"):
+            return True
+        stripped = raw_line.split("#", 1)[0].rstrip()
+        if stripped:
+            lines_a.append(stripped)
+    lines_b: list[str] = []
+    for raw_line in source_b.splitlines():
+        if raw_line.endswith("\\"):
+            return True
+        stripped = raw_line.split("#", 1)[0].rstrip()
+        if stripped:
+            lines_b.append(stripped)
+    return lines_a == lines_b
+
+
+def _carry_forward_formatting_hash_for_module(module: ParsedModule) -> str:
+    cached = _FORMATTING_HASH_BY_SIGNATURE.get(module.source_signature)
+    if cached is not None:
+        return cached
+    computed = carry_forward_formatting_hash(module.source)
+    if len(_FORMATTING_HASH_BY_SIGNATURE) >= _FORMATTING_HASH_CACHE_LIMIT:
+        _FORMATTING_HASH_BY_SIGNATURE.clear()
+    _FORMATTING_HASH_BY_SIGNATURE[module.source_signature] = computed
+    return computed
+
+
+def _have_same_carry_forward_formatting(
+    source_module: ParsedModule, target_module: ParsedModule
+) -> bool:
+    if not _non_comment_code_lines_might_match(
+        source_module.source, target_module.source
+    ):
+        return False
+    return _carry_forward_formatting_hash_for_module(
+        source_module
+    ) == _carry_forward_formatting_hash_for_module(target_module)
+
+
+def _pair_check_priority(
+    family: type[CollectedFamily],
+    pair: tuple[ParsedModule | None, ParsedModule | None],
+) -> tuple[int, int]:
+    head_module, base_module = pair
+    if head_module is None or base_module is None:
+        present = head_module if head_module is not None else base_module
+        if present is None:
+            return (0, 0)
+        in_mem = 0 if present.in_memory_family_batch(family) is not None else 1
+        return (in_mem, len(present.source))
+    both_in_mem = (
+        0
+        if head_module.in_memory_family_batch(family) is not None
+        and base_module.in_memory_family_batch(family) is not None
+        else 1
+    )
+    return (both_in_mem, len(head_module.source) + len(base_module.source))
+
+
 def _family_items_match_across_diff(
     family: type[CollectedFamily],
     differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
+    *,
+    skip_disk_cache_read: bool = False,
 ) -> bool:
-    for head_module, base_module in differing_pairs:
+    ordered_pairs = (
+        differing_pairs
+        if len(differing_pairs) <= 1
+        else sorted(
+            differing_pairs,
+            key=lambda pair: _pair_check_priority(family, pair),
+        )
+    )
+    for head_module, base_module in ordered_pairs:
         if head_module is not None and base_module is not None:
-            if not head_module.family_batch(family).matches_batch(
-                base_module.family_batch(family)
+            if not head_module.family_batch(
+                family, skip_disk_cache_read=skip_disk_cache_read
+            ).matches_batch(
+                base_module.family_batch(
+                    family, skip_disk_cache_read=skip_disk_cache_read
+                )
             ):
                 return False
             continue
-        head_items = () if head_module is None else head_module.family_batch(family).items
-        base_items = () if base_module is None else base_module.family_batch(family).items
+        head_items = (
+            ()
+            if head_module is None
+            else head_module.family_batch(
+                family, skip_disk_cache_read=skip_disk_cache_read
+            ).items
+        )
+        base_items = (
+            ()
+            if base_module is None
+            else base_module.family_batch(
+                family, skip_disk_cache_read=skip_disk_cache_read
+            ).items
+        )
         if head_items != base_items:
             return False
     return True
@@ -409,8 +507,7 @@ def carry_forward_pure_compact_detector_findings(
             continue
         if (
             source_module.has_same_known_semantic_hash(target_module)
-            or carry_forward_formatting_hash(source_module.source)
-            == carry_forward_formatting_hash(target_module.source)
+            or _have_same_carry_forward_formatting(source_module, target_module)
         ):
             formatting_only_list.append((source_module, target_module))
             continue
@@ -458,7 +555,11 @@ def carry_forward_pure_compact_detector_findings(
                         target_diff_modules, tuple(report_local_families)
                     )
                 for family in report_local_families:
-                    if _family_items_match_across_diff(family, target_semantic_pairs):
+                    if _family_items_match_across_diff(
+                        family,
+                        target_semantic_pairs,
+                        skip_disk_cache_read=bool(target_diff_modules),
+                    ):
                         semantic_clean_families.add(family)
         surviving_eligible = tuple(
             (detector_type, detector_families)
@@ -475,9 +576,9 @@ def carry_forward_pure_compact_detector_findings(
             for module in pair
             if module is not None
         )
-        # Gate on the highest-fan-out repo-wide family first so a mismatch
-        # immediately eliminates gated-out detectors before preloading or
-        # collecting their exclusive families.
+        # Gate on high-fan-out repo-wide families first (descending fan-out),
+        # pruning eliminated detectors immediately on every mismatch so dead
+        # exclusive families are never preloaded or collected.
         checked_repo_wide: set[type[CollectedFamily]] = set()
         repo_wide_fanout: Counter[type[CollectedFamily]] = Counter(
             family
@@ -493,7 +594,9 @@ def carry_forward_pure_compact_detector_findings(
                 )
                 checked_repo_wide.add(gate_family)
                 if _family_items_match_across_diff(
-                    gate_family, semantic_differing_pairs
+                    gate_family,
+                    semantic_differing_pairs,
+                    skip_disk_cache_read=True,
                 ):
                     semantic_clean_families.add(gate_family)
                 else:
@@ -501,6 +604,42 @@ def carry_forward_pure_compact_detector_findings(
                         (detector_type, detector_families)
                         for detector_type, detector_families in surviving_eligible
                         if gate_family not in detector_families
+                    )
+        shared_fanout: Counter[type[CollectedFamily]] = Counter(
+            family
+            for _, detector_families in surviving_eligible
+            for family in detector_families
+            if family not in report_local_families
+            and family not in checked_repo_wide
+        )
+        shared_repo_wide = tuple(
+            family
+            for family, count in shared_fanout.most_common()
+            if count >= 2
+        )
+        if shared_repo_wide:
+            if diff_modules:
+                CollectedFamilyCacheContext.preload_families_batches(
+                    diff_modules, shared_repo_wide
+                )
+            for family in shared_repo_wide:
+                if not any(
+                    family in detector_families
+                    for _, detector_families in surviving_eligible
+                ):
+                    continue
+                checked_repo_wide.add(family)
+                if _family_items_match_across_diff(
+                    family,
+                    semantic_differing_pairs,
+                    skip_disk_cache_read=bool(diff_modules),
+                ):
+                    semantic_clean_families.add(family)
+                else:
+                    surviving_eligible = tuple(
+                        (detector_type, detector_families)
+                        for detector_type, detector_families in surviving_eligible
+                        if family not in detector_families
                     )
         remaining_repo_wide = tuple(
             dict.fromkeys(
@@ -517,8 +656,23 @@ def carry_forward_pure_compact_detector_findings(
                     diff_modules, remaining_repo_wide
                 )
             for family in remaining_repo_wide:
-                if _family_items_match_across_diff(family, semantic_differing_pairs):
+                if not any(
+                    family in detector_families
+                    for _, detector_families in surviving_eligible
+                ):
+                    continue
+                if _family_items_match_across_diff(
+                    family,
+                    semantic_differing_pairs,
+                    skip_disk_cache_read=bool(diff_modules),
+                ):
                     semantic_clean_families.add(family)
+                else:
+                    surviving_eligible = tuple(
+                        (detector_type, detector_families)
+                        for detector_type, detector_families in surviving_eligible
+                        if family not in detector_families
+                    )
     semantic_unchanged_by_id: dict[str, tuple[type[CollectedFamily], ...]] = {
         detector_id: detector_families
         for detector_type, detector_families in surviving_eligible
