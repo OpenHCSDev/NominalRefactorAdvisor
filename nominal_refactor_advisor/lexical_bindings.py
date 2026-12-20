@@ -185,14 +185,15 @@ class UndefaultedParameterSource(FunctionParameterSource):
         return question.undefaulted(self)
 
 
-class DictionaryEvaluationVisitor(ast.NodeVisitor):
-    """Visit each original key before its value, including unpack operands."""
+class DictionaryEvaluationVisitor[DictionaryResultT = None](ast.NodeVisitor):
+    """Visit keys before values; specialized visitors may project a result."""
 
-    def visit_Dict(self, node: ast.Dict) -> None:
+    def visit_Dict(self, node: ast.Dict) -> DictionaryResultT | None:
         for key, value in zip(node.keys, node.values):
             if key is not None:
                 self.visit(key)
             self.visit(value)
+        return None
 
 
 class AsyncCompoundStatementVisitor(ast.NodeVisitor):

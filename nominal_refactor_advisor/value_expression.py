@@ -116,6 +116,23 @@ class ValueExpressionShapeABC(ABC):
     def lexical_reference(self) -> LexicalValueReference | None:
         return None
 
+    @property
+    def constant_string(self) -> str | None:
+        return None
+
+    @property
+    def pair_key(self) -> str | None:
+        """A declared key in a two-element key/value pair, when known."""
+        return None
+
+    @property
+    def iterated_pair_keys(self) -> frozenset[str]:
+        return frozenset()
+
+    @property
+    def iterated_mapping_keys(self) -> frozenset[str]:
+        return frozenset()
+
 
 class NonLexicalValueShape(ValueExpressionShapeABC):
     """A value without an exact lexical reference."""
@@ -141,10 +158,6 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
 
         del resolver, context
         return self.require_mapping_key()
-
-    @property
-    def constant_string(self) -> str | None:
-        return None
 
     @property
     def constant_strings(self) -> tuple[str, ...]:
