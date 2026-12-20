@@ -1879,12 +1879,25 @@ def _cross_module_import_lines(
 
 
 def _require_structural_mro_owner_safe(owner: IndexedClass) -> None:
+    location = f"{owner.symbol!r} ({owner.file_path}:{owner.line})"
     if owner.node.keywords:
-        raise ValueError("Source class creation remains unproved")
+        raise ValueError(
+            f"Source class creation remains unproved for {location}: "
+            "class keywords require class-creation evidence"
+        )
     if not owner.class_decorators_are_promotion_safe:
-        raise ValueError("Source class creation remains unproved")
+        raise ValueError(
+            f"Source class creation remains unproved for {location}: "
+            "class decorators require class-creation evidence"
+        )
     if not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(owner.member_binding_names):
-        raise ValueError("Source class creation remains unproved")
+        hooks = sorted(
+            CLASS_METHOD_OWNERSHIP_HOOK_NAMES.intersection(owner.member_binding_names)
+        )
+        raise ValueError(
+            f"Source class creation remains unproved for {location}: "
+            f"declared ownership hooks {hooks!r} require class-creation evidence"
+        )
 
 
 def _structural_declaration_mro_type(

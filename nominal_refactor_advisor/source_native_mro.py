@@ -132,7 +132,16 @@ class SourceNativeClassMro:
                 or not owner.class_decorators_are_promotion_safe
                 or (not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(namespace))
             ):
-                raise ValueError("Source class creation remains unproved")
+                hooks = sorted(
+                    CLASS_METHOD_OWNERSHIP_HOOK_NAMES.intersection(namespace)
+                )
+                raise ValueError(
+                    f"Source class creation remains unproved for {owner.symbol!r} "
+                    f"({owner.file_path}:{owner.line}): "
+                    f"keywords={[keyword.arg for keyword in owner.node.keywords]!r}, "
+                    f"promotion_safe_decorators={owner.class_decorators_are_promotion_safe!r}, "
+                    f"ownership_hooks={hooks!r}; class-creation evidence is required"
+                )
             bases = []
             for base in owner.node.bases:
                 base_symbol = self.required_base_symbol(owner, base)
