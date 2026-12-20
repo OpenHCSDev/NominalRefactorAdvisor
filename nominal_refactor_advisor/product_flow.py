@@ -939,23 +939,27 @@ class CompactCallArguments(Generic[CallValueT], DataclassGraphValue):
     def from_call(
         cls, node: ast.Call, project_value: Callable[[ast.expr], CallValueT]
     ) -> Self:
-        return cls(
-            positional=tuple(
-                CompactCallArgument(
-                    project_value(
-                        argument.value
-                        if isinstance(argument, ast.Starred)
-                        else argument
-                    ),
-                    is_unpacked=isinstance(argument, ast.Starred),
-                )
-                for argument in node.args
-            ),
-            keywords=tuple(
-                CompactKeywordArgument(keyword.arg, project_value(keyword.value))
-                for keyword in node.keywords
-            ),
+        args = node.args
+        keywords = node.keywords
+        positional = (
+            tuple(
+                CompactCallArgument(project_value(argument.value), is_unpacked=True)
+                if isinstance(argument, ast.Starred)
+                else CompactCallArgument(project_value(argument), is_unpacked=False)
+                for argument in args
+            )
+            if args
+            else ()
         )
+        keyword_args = (
+            tuple(
+                CompactKeywordArgument(keyword.arg, project_value(keyword.value))
+                for keyword in keywords
+            )
+            if keywords
+            else ()
+        )
+        return cls(positional=positional, keywords=keyword_args)
 
     @property
     def values(self) -> tuple[CallValueT, ...]:
@@ -4044,6 +4048,26 @@ class _ClassContext:
     current_class_qualname = AliasProperty[str]("declaration.qualname")
 
 
+_DECLARATION_LEAF_STATEMENTS: frozenset[type[ast.AST]] = frozenset(
+    (
+        ast.Return,
+        ast.Delete,
+        ast.Assign,
+        ast.TypeAlias,
+        ast.AugAssign,
+        ast.AnnAssign,
+        ast.Raise,
+        ast.Assert,
+        ast.Import,
+        ast.ImportFrom,
+        ast.Global,
+        ast.Nonlocal,
+        ast.Expr,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+    )
+)
 class _DeclarationCollector(ast.NodeVisitor):
     """Collect declaration identities while preserving Python scope nesting."""
 
@@ -4075,6 +4099,8 @@ class _DeclarationCollector(ast.NodeVisitor):
     def generic_visit(self, node: ast.AST) -> None:
         """Traverse declaration-bearing statement suites, not expressions."""
 
+        if type(node) in _DECLARATION_LEAF_STATEMENTS:
+            return
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.stmt):
                 self.visit(child)
@@ -4565,6 +4591,29 @@ class _CompactFlowCollector(
     declaration_collector_type: ClassVar[type[_DeclarationCollector]] = (
         _DeclarationCollector
     )
+    _visit_dispatch_cache: ClassVar[
+        dict[type[ast.AST], Callable[[_CompactFlowCollector, ast.AST], CompactResolvableValue | None]]
+    ] = {}
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._visit_dispatch_cache = {}
+
+    def visit(self, node: ast.AST) -> CompactResolvableValue | None:
+        node_type = type(node)
+        cache = self.__class__._visit_dispatch_cache
+        method = cache.get(node_type)
+        if method is None:
+            resolved: Callable[
+                [_CompactFlowCollector, ast.AST], CompactResolvableValue | None
+            ] = getattr(
+                self.__class__,
+                "visit_" + node_type.__name__,
+                self.__class__.generic_visit,
+            )
+            cache[node_type] = resolved
+            return resolved(self, node)
+        return method(self, node)
     event_index: int
     evaluation_path: tuple[CompactEvaluationBranch, ...]
     mutation_targets: _CompactMutationTargetCollector
@@ -4639,7 +4688,7 @@ class _CompactFlowCollector(
 
     def _cursor_position(self) -> CompactFlowPosition:
         """Snapshot the shared event cursor without inventing a source event."""
-        return CompactFlowPosition(
+        return _intern_compact_flow_position(
             self.branch_path,
             self.statement_index,
             self.event_index,
@@ -4843,8 +4892,14 @@ class _CompactFlowCollector(
         self.branch_path = saved_path
 
     def _position(self) -> CompactFlowPosition:
-        position = self._cursor_position()
-        self.event_index += 1
+        event_index = self.event_index
+        position = _intern_compact_flow_position(
+            self.branch_path,
+            self.statement_index,
+            event_index,
+            self.evaluation_path,
+        )
+        self.event_index = event_index + 1
         return position
 
     def _record_mutation(
