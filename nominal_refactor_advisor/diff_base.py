@@ -100,10 +100,7 @@ from nominal_refactor_advisor.diff_report_inputs import (
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
-from nominal_refactor_advisor.new_type_errors import (
-    TypeErrorsReadyProgress,
-    start_type_errors_written,
-)
+from nominal_refactor_advisor.new_type_errors import start_type_errors_written
 from nominal_refactor_advisor.type_checker_session import SourceTexts
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
@@ -5551,7 +5548,7 @@ def run_diff_base_analysis(
                     relocated_symbols=relocated_symbols.head_to_base_fqns,
                 )
                 head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
-                try:
+                with pending_type_errors.overlapping():
                     t_head_analysis = time.perf_counter()
                     head_analysis_cache_dir = ParseCacheDirectory(
                         parse_cache_dir=cache_dir,
@@ -5834,9 +5831,6 @@ def run_diff_base_analysis(
                     base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
 
                     type_findings = pending_type_errors.finish()
-                    TypeErrorsReadyProgress(type_findings).publish()
-                finally:
-                    pending_type_errors.terminate()
 
                 StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
                 new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
