@@ -11,9 +11,11 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import (
     AccessMode,
+    ReadAccess,
     matches_subtrees,
     normalize_subtree_prefixes,
 )
+from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 
 
@@ -213,8 +215,28 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                 f"  [excluded other typed receivers] ({other_total}): {other_summary}{extra}"
             )
 
+        inspector = StaleReferences(index)
+        coverage_reads = [
+            inspector.read_coverage(
+                field_name, (path, line, scope, ReadAccess.label, owner, loop, receiver),
+            )
+            for path, line, scope, owner, loop, receiver in by_mode.get(ReadAccess.label, ())
+        ]
+        coverage_reads.extend(
+            inspector.read_coverage(
+                field_name, (path, line, scope, mode, owner, loop, ""),
+            )
+            for path, line, scope, mode, owner, loop in untyped_sites
+            if mode == ReadAccess.label
+        )
+        coverage = SourceMemberReadCoverage(
+            location=f"{index.root} field {field_name}", indexed=True,
+            reads=tuple(coverage_reads),
+        )
+        lines.extend(coverage.lines(limit))
         payload: dict[str, object] = {
             "field": field_name,
+            "member_read_coverage": coverage.to_payload(),
             "constructor_keyword_coverage": cls.constructor_keyword_coverage,
             "receiver": receiver_filter[0] if receiver_filter is not None else "",
             "in_subtrees": list(subtrees),

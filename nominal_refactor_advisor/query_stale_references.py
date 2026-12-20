@@ -17,7 +17,12 @@ from nominal_refactor_advisor.installed_ancestry import (
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
+from nominal_refactor_advisor.query_limit import AllRows, ResultLimit
+from nominal_refactor_advisor.query_records import (
+    ReadAccess,
+    ResolvedFieldAccessTuple,
+    WriteAccess,
+)
 from nominal_refactor_advisor.query_report_rows import (
     CallSiteRow,
     QueryPayload,
@@ -302,17 +307,20 @@ class SourceMemberReadCoverage(QueryPayload):
     indexed: bool
     reads: tuple[MemberReadCoverage, ...]
     scope_note: str = field(init=False, default=(
-        "Ordinary reads in this source span, using indexed receivers and existing family checks; "
-        "no runtime lookup or complete union-arm proof. OPEN is not clean."
+        "Ordinary reads selected by this query, using indexed receivers and existing family checks; "
+        "no runtime lookup or complete union-arm proof. OPEN is not clean. "
+        "Untyped parameters need an indexed caller or annotation. "
+        "A clean type check does not prove member coverage."
     ))
 
-    def lines(self) -> list[str]:
+    def lines(self, limit: ResultLimit = AllRows()) -> list[str]:
         if not self.indexed:
             return ["  member-read coverage: OPEN (source lies outside the indexed modules)"]
         return [
             f"  member-read coverage ({len(self.reads)} ordinary indexed reads):",
             f"    {self.scope_note}",
-            *(read.line() for read in self.reads),
+            *(read.line() for read in limit.take(self.reads)),
+            *limit.more(len(self.reads), "    "),
         ]
 
 
@@ -506,6 +514,25 @@ class StaleReferences:
             return False
         return not self._has_dynamic_assigned_hook(static.scanned)
 
+    def read_coverage(
+        self, member: str, site: ResolvedFieldAccessTuple,
+    ) -> MemberReadCoverage:
+        """Classify one resolved read for source-span and field-query views alike."""
+        path, line, scope, _mode, hint, _loop, receiver = site
+        coverage: ReadCoverage = UnresolvedReceiverReadCoverage()
+        mro: tuple[str, ...] = ()
+        if receiver in self.index.classes_by_fqn:
+            if self._is_class_descriptor_member_read(hint, member):
+                coverage = DeclaredFamilyReadCoverage()
+            else:
+                coverage = self._family_read_coverage(receiver, member)
+            mro = self.index.c3_mro(receiver)
+        return MemberReadCoverage(
+            location=f"{self.index.relpath(path)}:{line}", scope=scope,
+            expr=f"{hint}.{member}", member=member, receiver=receiver,
+            mro=mro, coverage=coverage,
+        )
+
     def source_coverage(
         self, path: str, first_line: int, last_line: int,
     ) -> SourceMemberReadCoverage:
@@ -519,19 +546,8 @@ class StaleReferences:
                 continue
             if name.startswith("__") and name.endswith("__"):
                 continue
-            receiver = index.resolve_access_receiver(site)
-            coverage: ReadCoverage = UnresolvedReceiverReadCoverage()
-            mro: tuple[str, ...] = ()
-            if receiver in index.classes_by_fqn:
-                if self._is_class_descriptor_member_read(hint, name):
-                    coverage = DeclaredFamilyReadCoverage()
-                else:
-                    coverage = self._family_read_coverage(receiver, name)
-                mro = index.c3_mro(receiver)
-            reads.append(MemberReadCoverage(
-                location=f"{index.relpath(path)}:{line}", scope=scope,
-                expr=f"{hint}.{name}", member=name, receiver=receiver,
-                mro=mro, coverage=coverage,
+            reads.append(self.read_coverage(
+                name, (path, line, scope, _mode, hint, _loop, index.resolve_access_receiver(site)),
             ))
         return SourceMemberReadCoverage(
             location=f"{index.relpath(path)}:{first_line}-{last_line}",
