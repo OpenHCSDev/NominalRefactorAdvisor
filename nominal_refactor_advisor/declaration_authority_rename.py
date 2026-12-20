@@ -418,9 +418,13 @@ class DeclarationAuthorityRenameBindingClosure(RepositoryModuleBindingProof):
         module: ParsedModule,
     ) -> tuple[DeclarationAuthorityImportReference, ...]:
         renamed_module_names = self.renamed_module_names
+        # Resolving the repository closure can evict this module's AST. Bind the
+        # consumer proof to its current tree, not aliases cached before eviction.
         return tuple(
             reference
-            for reference in self._imports_by_module[module.file_path]
+            for reference in DeclarationAuthorityImportReference.for_name(
+                module, self.target.declaration.name
+            )
             if reference.imported_module_name in renamed_module_names
         )
 

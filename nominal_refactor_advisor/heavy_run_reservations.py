@@ -77,6 +77,36 @@ class HostMemory:
 
 
 @dataclass(frozen=True)
+class AdmissionBudget:
+    """An enforced bound needs its entire amount free before admission."""
+
+    def required_spare_kib(
+        self,
+        lane: AdmissionLane,
+        requested_kib: int,
+        *,
+        has_active_counted: bool,
+    ) -> int:
+        return requested_kib
+
+
+@dataclass(frozen=True)
+class ForecastAdmissionBudget(AdmissionBudget):
+    """Estimated NRA peaks retain the lane's idle-host forecast policy."""
+
+    def required_spare_kib(
+        self,
+        lane: AdmissionLane,
+        requested_kib: int,
+        *,
+        has_active_counted: bool,
+    ) -> int:
+        return lane.required_budget_kib(
+            requested_kib, has_active_counted=has_active_counted
+        )
+
+
+@dataclass(frozen=True)
 class AdmissionLane(ABC):
     """Scheduling lane owning slot pool, channel isolation, RAM reserve, and queue priority."""
 
@@ -181,6 +211,8 @@ class AdmissionLane(ABC):
         forecast_kib: int,
         live: tuple[MemoryReservation, ...],
         memory: HostMemory,
+        *,
+        budget: AdmissionBudget = ForecastAdmissionBudget(),
     ) -> bool:
         """Decide whether live host leases and memory admit one new claim in this lane."""
         same_pool = tuple(item for item in live if self.shares_slot_pool_with(item.lane))
@@ -189,7 +221,9 @@ class AdmissionLane(ABC):
         if any(item.channel == channel for item in same_pool):
             return False
         has_active_counted = bool(live)
-        required = self.required_budget_kib(forecast_kib, has_active_counted=has_active_counted)
+        required = budget.required_spare_kib(
+            self, forecast_kib, has_active_counted=has_active_counted
+        )
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
 
@@ -415,12 +449,15 @@ class HostMemoryReservations:
         lane: AdmissionLane = HeavyAuditLane(),
         directory: str = "",
         read_memory: Callable[[], HostMemory] = HostMemory.read,
+        budget: AdmissionBudget = ForecastAdmissionBudget(),
     ) -> bool:
         with self._locked():
             live = self._live()
             effective_lane = lane.effective_for(forecast_kib)
             channel = effective_lane.channel_for(repository, directory or repository)
-            if not effective_lane.permits_claim(channel, forecast_kib, live, read_memory()):
+            if not effective_lane.permits_claim(
+                channel, forecast_kib, live, read_memory(), budget=budget
+            ):
                 return False
             if self._path(execution_id).exists():
                 raise RuntimeError(f'Execution {execution_id} already owns a memory reservation')
