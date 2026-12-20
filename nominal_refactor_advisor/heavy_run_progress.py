@@ -128,6 +128,11 @@ class HeavyRunProgress:
     def description(self) -> str:
         return 'No admission phase has been recorded'
 
+    @property
+    def display_key(self) -> object:
+        """Facts whose change warrants another live progress line."""
+        return self
+
     def summary(self) -> dict[str, object]:
         return {'phase': self.label, 'description': self.description, **asdict(self)}
 
@@ -173,6 +178,11 @@ class ResidentQueueBlocker(ABC):
     def describe(self) -> str:
         """Human-readable explanation of why admission is currently blocked."""
 
+    @property
+    def display_key(self) -> object:
+        """A new reason matters; fluctuating capacity figures remain in the receipt."""
+        return type(self)
+
     def _extra_summary_fields(self) -> dict[str, object]:
         return {}
 
@@ -191,6 +201,10 @@ class ResidentAdmissionUnavailableBlocker(ResidentQueueBlocker):
     blocker_kind: ClassVar[str] = "admission_unavailable"
 
     error: str
+
+    @property
+    def display_key(self) -> object:
+        return self
 
     def describe(self) -> str:
         return f"host admission evidence unavailable: {self.error}"
@@ -271,7 +285,7 @@ class ResidentBudgetMemoryBlocker(ResidentQueueBlocker):
 
 @dataclass(frozen=True)
 class ResidentSlotHolder:
-    """Identity of one active operation occupying a resident slot or host reservation."""
+    """Execution identity reported by a resident slot or the host reservation ledger."""
 
     execution_id: str
     worker_pid: int
@@ -301,18 +315,31 @@ class ResidentQueuedProgress(QueuedProgress):
     lane: AdmissionLane = ResidentDiffLane()
     blocker: ResidentQueueBlocker = ResidentSlotsBusyBlocker()
     occupying: tuple[ResidentSlotHolder, ...] = ()
+    memory_reservations: tuple[ResidentSlotHolder, ...] = ()
+
+    @property
+    def display_key(self) -> object:
+        return (
+            type(self), self.ahead, self.active_workers, self.worker_count,
+            self.lane, self.blocker.display_key, self.occupying,
+            self.memory_reservations,
+        )
 
     @property
     def description(self) -> str:
-        base = (
-            f"Waiting for a resident worker [{self.lane.lane_name}] "
-            f"({self.ahead} ahead; {self.active_workers}/{self.worker_count} active; "
-            f"{self.blocker.describe()}"
-        )
+        parts = [
+            f"queue position {self.ahead}",
+            f"{self.active_workers}/{self.worker_count} resident slots occupied",
+            self.blocker.describe(),
+        ]
         if self.occupying:
             holders = ", ".join(holder.format_inline() for holder in self.occupying)
-            return f"{base}; occupying: {holders})"
-        return f"{base})"
+            parts.append(f"resident slot holders: {holders}")
+        if self.memory_reservations:
+            holders = ", ".join(holder.format_inline() for holder in self.memory_reservations)
+            parts.append(f"host memory reservations (separate from resident slots): {holders}")
+        parts.append("latest capacity snapshot retained in the operation receipt")
+        return f"Waiting for resident admission [{self.lane.lane_name}] ({'; '.join(parts)})"
 
     def summary(self) -> dict[str, object]:
         return {
@@ -323,6 +350,7 @@ class ResidentQueuedProgress(QueuedProgress):
             "worker_count": self.worker_count,
             **self.blocker.summary_fields(),
             "occupying": [holder.summary() for holder in self.occupying],
+            "memory_reservations": [holder.summary() for holder in self.memory_reservations],
         }
 
 

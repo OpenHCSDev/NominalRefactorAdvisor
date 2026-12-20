@@ -773,16 +773,10 @@ class _ResidentPool(_WorkerTarget):
         active = self._active_count()
         total = len(self._slots)
         slot_holders = self._slot_holders()
-        seen_slot_ids = {holder.execution_id for holder in slot_holders}
         for index, pending_job in enumerate(self._pending, start=1):
             _slot, blocker, reservation_holders = self._select_slot_or_blocker(pending_job)
             effective_blocker: ResidentQueueBlocker = (
                 blocker if blocker is not None else ResidentSlotsBusyBlocker()
-            )
-            occupying = slot_holders + tuple(
-                holder
-                for holder in reservation_holders
-                if holder.execution_id not in seen_slot_ids
             )
             progress = ResidentQueuedProgress(
                 ahead=index,
@@ -790,12 +784,14 @@ class _ResidentPool(_WorkerTarget):
                 worker_count=total,
                 lane=pending_job.admission_lane,
                 blocker=effective_blocker,
-                occupying=occupying,
+                occupying=slot_holders,
+                memory_reservations=reservation_holders,
             )
-            if self._last_reported_progress.get(pending_job.job_id) == progress:
+            previous = self._last_reported_progress.get(pending_job.job_id, HeavyRunProgress())
+            if previous == progress:
                 continue
             self._last_reported_progress[pending_job.job_id] = progress
-            self._server.job_progressed(pending_job.job_id, progress)
+            self._server.job_progressed(pending_job.job_id, progress, previous=previous)
 
     def _enqueue_pending(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None:
         priority = job.admission_lane.priority
@@ -1537,12 +1533,20 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def worker_ready(self, job_id: str) -> None:
         self._commands.put(partial(self._dispatch_worker_ready, job_id))
 
-    def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None:
+    def job_progressed(
+        self,
+        job_id: str,
+        progress: HeavyRunProgress,
+        *,
+        previous: HeavyRunProgress = HeavyRunProgress(),
+    ) -> None:
         record = self.active_executions.get(job_id)
         if record is None:
             return
         operation = OperationIdentity.parse(record.subject_id)
         ReceiptJournal.default().progressed(operation, progress)
+        if progress.display_key == previous.display_key:
+            return
         self.send_progress_update(TaskProgress(
             execution_id=job_id,
             subject_id=record.subject_id,
