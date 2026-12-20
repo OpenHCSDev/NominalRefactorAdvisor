@@ -1111,7 +1111,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         The capture owner supplies already-absolute logical identities, the full
         filtered primary/context roster, and its known vendored source bases.
         Overlay modules replace matching paths in place and append new paths in
-        overlay order before the single compilation pass.
+        overlay order before the single compilation pass. Primary module namespaces
+        bind to the owned source rather than another root's copy; distinct context
+        modules remain readers.
         """
         started = time.perf_counter()
         if not root.is_absolute():
@@ -1131,6 +1133,38 @@ class RepositoryQueryIndex(_QueryIndexScope):
             include_tests=include_tests, started=started, source_bases=source_bases,
         )
 
+    @staticmethod
+    def _primary_namespace_sources(
+        root: Path,
+        sources: Sequence[_QuerySource],
+        source_bases: tuple[Path, ...],
+    ) -> tuple[_QuerySource, ...]:
+        """Bind owned module namespaces before building any definition or reader view."""
+        vendored_roots = frozenset(source_bases)
+        owned_paths: set[str] = set()
+        owned_names: set[str] = set()
+        for source in sources:
+            path = Path(source.source_path)
+            ancestors = (path, *path.parents)
+            if root not in ancestors:
+                continue
+            if not vendored_roots.isdisjoint(ancestors):
+                continue
+            owned_paths.add(source.source_path)
+            owned_names.add(source.identity.import_name)
+        admitted = tuple(
+            source
+            for source in sources
+            if source.source_path in owned_paths
+            or source.identity.import_name not in owned_names
+        )
+        shadowed_count = len(sources) - len(admitted)
+        if shadowed_count:
+            CliProgress.phase(
+                f"Primary module sources shadow {shadowed_count} context copies"
+            )
+        return admitted
+
     @classmethod
     def _from_sources(
         cls, root: Path, sources: Sequence[_QuerySource], roots: frozenset[str],
@@ -1139,7 +1173,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
     ) -> RepositoryQueryIndex:
         hits_before = summaries.hit_count
         parsed_before = summaries.parsed_count
-        admitted_sources = tuple(sources)
+        admitted_sources = cls._primary_namespace_sources(root, sources, source_bases)
         CliProgress.phase(f"Checking summary cache: {len(admitted_sources)} modules")
         with suspend_cyclic_gc():
             preparations = summaries.prepare_all(admitted_sources, roots)
