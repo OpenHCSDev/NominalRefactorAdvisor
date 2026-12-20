@@ -10,7 +10,7 @@ its type map, keyed by the receiver's exact source span.
 from __future__ import annotations
 
 import logging
-from functools import cached_property
+from functools import singledispatchmethod, cached_property
 
 _MYPY_INCREMENTAL_ICE_LOGGER = logging.getLogger(__name__)
 _MYPY_INCREMENTAL_ICE_ERRORS = (RuntimeError, AssertionError, KeyError, TypeError, AttributeError)
@@ -78,7 +78,6 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
     ModuleImportFromTargets,
     ModuleImportStatements,
-    ModuleNodeIndex,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore
@@ -1974,33 +1973,115 @@ def _ancestor_modules(module_name: str) -> tuple[str, ...]:
     return tuple(".".join(parts[:end]) for end in range(1, len(parts)))
 
 
-class _ImportedAttrChainProbe(ast.NodeVisitor):
-    """Single-node visitor checking `Load` context and peeling enclosing `Attribute` parents."""
+class _ImportedReachVisitor(ast.NodeVisitor):
+    """Single-pass AST visitor collecting imported attribute chains, bare module loads,
+    and dotted string constants without materializing ``ModuleNodeIndex``."""
 
-    def __init__(self) -> None:
-        self.is_load = False
-        self.attr_match: tuple[ast.Attribute, str] | None = None
-        self._expected_base: ast.AST | None = None
-
-    def check_load(self, ctx: ast.expr_context) -> bool:
-        self.is_load = False
-        self.visit(ctx)
-        return self.is_load
-
-    def visit_Load(self, _node: ast.Load) -> None:
-        self.is_load = True
-
-    def peel_attribute(
-        self, parent: ast.AST, base: ast.AST
-    ) -> tuple[ast.Attribute, str] | None:
-        self.attr_match = None
-        self._expected_base = base
-        self.visit(parent)
-        return self.attr_match
+    def __init__(
+        self,
+        bound_targets: Mapping[str, set[str]],
+        modules: set[str],
+        packages: set[str],
+    ) -> None:
+        self._bound_targets = bound_targets
+        self._modules = modules
+        self._packages = packages
+        self._load_probe = _LoadContextProbe()
+        self._chain_probe = _AttrRootProbe()
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.value is self._expected_base:
-            self.attr_match = (node, node.attr)
+        attrs: list[str] = [node.attr]
+        cur: ast.expr = node.value
+        while True:
+            nested = self._chain_probe.peel(cur)
+            if nested is None:
+                break
+            cur, attr = nested
+            attrs.append(attr)
+        root_name = self._chain_probe.load_name(cur, self._load_probe)
+        if root_name is not None:
+            prefixes = self._bound_targets.get(root_name)
+            if prefixes:
+                attrs.reverse()
+                for prefix in prefixes:
+                    acc = prefix
+                    for attr in attrs:
+                        acc = f"{acc}.{attr}"
+                        self._modules.add(acc)
+                return
+        self.visit(cur)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        prefixes = self._bound_targets.get(node.id)
+        if prefixes and self._load_probe.is_load(node.ctx):
+            self._packages.update(prefixes)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self._scan_constant(node.value)
+
+    @singledispatchmethod
+    def _scan_constant(self, _value: object) -> None:
+        return
+
+    @_scan_constant.register
+    def _(self, value: str) -> None:
+        if "." not in value:
+            return
+        for token in _DOTTED_IDENT_RE.findall(value):
+            head, _, tail = token.partition(".")
+            matched_prefixes = self._bound_targets.get(head)
+            if not matched_prefixes:
+                continue
+            for prefix in matched_prefixes:
+                acc = prefix
+                for attr in tail.split("."):
+                    acc = f"{acc}.{attr}"
+                    self._modules.add(acc)
+
+
+class _LoadContextProbe(ast.NodeVisitor):
+    """Check whether an ``ast.expr_context`` is ``ast.Load`` via visitor dispatch."""
+
+    def __init__(self) -> None:
+        self._matched = False
+
+    def is_load(self, ctx: ast.expr_context) -> bool:
+        self._matched = False
+        self.visit(ctx)
+        return self._matched
+
+    def visit_Load(self, _node: ast.Load) -> None:
+        self._matched = True
+
+    def generic_visit(self, _node: ast.AST) -> None:
+        return
+
+
+class _AttrRootProbe(ast.NodeVisitor):
+    """Peel nested ``ast.Attribute`` nodes and identify root ``ast.Name`` loads."""
+
+    def __init__(self) -> None:
+        self._nested: tuple[ast.expr, str] | None = None
+        self._name: ast.Name | None = None
+
+    def peel(self, node: ast.expr) -> tuple[ast.expr, str] | None:
+        self._nested = None
+        self.visit(node)
+        return self._nested
+
+    def load_name(self, node: ast.expr, load_probe: _LoadContextProbe) -> str | None:
+        self._name = None
+        self.visit(node)
+        name_node = self._name
+        if name_node is None or not load_probe.is_load(name_node.ctx):
+            return None
+        return name_node.id
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._nested = (node.value, node.attr)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self._name = node
 
     def generic_visit(self, _node: ast.AST) -> None:
         return
@@ -2052,46 +2133,10 @@ class MypyImportReach(ParsedModuleFact):
                 bound_targets.setdefault(local, set()).add(fq)
 
         if bound_targets:
-            node_index = parsed_module.fact(ModuleNodeIndex)
-            parents = node_index.parents
-            probe = _ImportedAttrChainProbe()
-            for local, prefixes in bound_targets.items():
-                for name_node in node_index.names_by_id.get(local, ()):
-                    if not probe.check_load(name_node.ctx):
-                        continue
-                    cur: ast.AST = name_node
-                    attrs: list[str] = []
-                    while True:
-                        parent = parents.get(cur)
-                        if parent is None:
-                            break
-                        matched = probe.peel_attribute(parent, cur)
-                        if matched is None:
-                            break
-                        cur, attr = matched
-                        attrs.append(attr)
-                    if attrs:
-                        for prefix in prefixes:
-                            acc = prefix
-                            for attr in attrs:
-                                acc = f"{acc}.{attr}"
-                                modules.add(acc)
-                    else:
-                        packages.update(prefixes)
-            for const in node_index.string_constants:
-                text = str(const.value)
-                if "." not in text:
-                    continue
-                for token in _DOTTED_IDENT_RE.findall(text):
-                    head, _, tail = token.partition(".")
-                    matched_prefixes = bound_targets.get(head)
-                    if not matched_prefixes:
-                        continue
-                    for prefix in matched_prefixes:
-                        acc = prefix
-                        for attr in tail.split("."):
-                            acc = f"{acc}.{attr}"
-                            modules.add(acc)
+            with parsed_module.transient_ast() as module_ast:
+                _ImportedReachVisitor(bound_targets, modules, packages).visit(
+                    module_ast
+                )
         return cls(frozenset(modules), frozenset(packages))
 
 
@@ -3022,25 +3067,31 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         for path, source in unique:
             text_by_module[source.module] = source.text or ""
             path_by_module[source.module] = path
-        build_scope = request.settled(sources, path_by_module, text_by_module)
-        for path, source in unique:
-            if build_scope.holds(source.module):
-                build_sources.append(build_source(path, source.module, None))
-        CodemodProgress.phase(
-            f"typing receivers: mypy over {len(build_sources)} of {len(sources.modules)} files"
-        )
-
         started = perf_counter()
-        disk_loaded = _FineGrainedSessionDiskCache.default().load_or_seed(
+        disk_cache = _FineGrainedSessionDiskCache.default()
+        disk_loaded = disk_cache.load_or_seed(
             unique,
             options,
-            allow_seed=(
+            allow_seed=False,
+        )
+        if disk_loaded is None:
+            build_scope = request.settled(sources, path_by_module, text_by_module)
+            for path, source in unique:
+                if build_scope.holds(source.module):
+                    build_sources.append(build_source(path, source.module, None))
+            CodemodProgress.phase(
+                f"typing receivers: mypy over {len(build_sources)} of {len(sources.modules)} files"
+            )
+            if (
                 build_scope.covers_whole_scan()
                 or len(build_sources) * 4 >= len(unique) * 3
                 or len(build_sources) >= 64
-            )
-            and _host_has_seed_headroom(len(unique)),
-        )
+            ) and _host_has_seed_headroom(len(unique)):
+                disk_loaded = disk_cache.load_or_seed(
+                    unique,
+                    options,
+                    allow_seed=True,
+                )
         if disk_loaded is not None:
             (
                 manager,
