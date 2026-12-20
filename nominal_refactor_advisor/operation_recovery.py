@@ -183,6 +183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     action.add_argument('--capacity', action='store_true', help='Read the original endpoint, memory forecast and host reservations; execute nothing')
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
     args = parser.parse_args(argv)
+    wait_requested = args.wait is not None
+    wait_seconds = args.wait if wait_requested else HeavyRunClient.connect_seconds
     journal = ReceiptJournal(args.receipt_home)
     binding = journal.recorded_runtime(args.operation)
     if binding.needs_reexec():
@@ -199,8 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.append('--cancel')
         if args.capacity:
             arguments.append('--capacity')
-        if args.wait is not None:
-            arguments.extend(('--wait', str(args.wait)))
+        if wait_requested:
+            arguments.extend(('--wait', str(wait_seconds)))
         # Keep the current observer, but use the interpreter that owns the original receipt.
         # No receipt fields or original request/source artifacts are rewritten.
         return binding.run_recovery_subprocess(main.__module__, main.__name__, arguments)
@@ -231,12 +233,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         return 0
-    wait_seconds = args.wait if args.wait is not None else HeavyRunClient.connect_seconds
     with ExitStack() as observation:
         observer_exit = 0
         capacity: OriginalCapacity | None = None
         observed: ExecutionRecord | None = None
-        if args.capacity or args.cancel or args.wait is not None or args.show_output:
+        if args.capacity or args.cancel or wait_requested or args.show_output:
             receipt = journal.read(args.operation)
             try:
                 if args.capacity:
@@ -261,10 +262,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                             wait_seconds,
                         ),
                     )
-                elif args.wait is not None:
+                elif wait_requested:
                     observed = receipt.wait_for_terminal(
                         lambda execution_id: observation.enter_context(
-                            OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
+                            OriginalOperationClient.read_terminal(receipt.request, wait_seconds, execution_id)
                         ),
                     )
             except TimeoutError as error:
