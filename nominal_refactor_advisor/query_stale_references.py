@@ -42,7 +42,9 @@ _ABC_META_MEMBERS = frozenset(
 """Non-dunder members `abc.ABCMeta` provides on every `ABC` class object (e.g. `register`)."""
 
 
-_ABC_BASE_SIMPLE_NAMES = frozenset({"ABC", "ABCMeta"})
+_ABC_BASE_QUALIFIED_NAMES = frozenset(
+    f"{base.__module__}.{base.__qualname__}" for base in (ABC, ABCMeta)
+)
 
 
 _DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset(
@@ -236,16 +238,19 @@ class _FamilyMembers:
 
     names: frozenset[str]
     open_ended: bool
+    scanned: frozenset[str]
 
     def lacks(self, member: str) -> bool:
         return not self.open_ended and member not in self.names
 
-    def read_coverage(self, member: str) -> ReadCoverage:
-        if self.open_ended:
+    def read_coverage(
+        self, member: str, *, assigned: bool = False, dynamic: bool = False,
+    ) -> ReadCoverage:
+        if member in self.names or assigned:
+            return DeclaredFamilyReadCoverage()
+        if self.open_ended or dynamic:
             return OpenFamilyReadCoverage()
-        if self.lacks(member):
-            return MissingFamilyReadCoverage()
-        return DeclaredFamilyReadCoverage()
+        return MissingFamilyReadCoverage()
 
 
 @dataclass(frozen=True)
@@ -319,7 +324,7 @@ class StaleReferences:
         self.index = index
         self._unscanned = CompactRepositoryPublicExposureIndex(())
         self._external: dict[str, InstalledAncestry | None] = {}
-        self._static_families: dict[str, tuple[frozenset[str], _FamilyMembers]] = {}
+        self._static_families: dict[str, _FamilyMembers] = {}
         self._families: dict[str, _FamilyMembers] = {}
         self._assigned_by_name: dict[str, frozenset[str]] = {}
 
@@ -354,7 +359,7 @@ class StaleReferences:
             )
         )
 
-    def _static_family(self, receiver: str) -> tuple[frozenset[str], _FamilyMembers]:
+    def _static_family(self, receiver: str) -> _FamilyMembers:
         cached = self._static_families.get(receiver)
         if cached is not None:
             return cached
@@ -365,8 +370,12 @@ class StaleReferences:
             for ancestor in index.c3_mro(cls)
         }
         scanned = frozenset(related & index.classes_by_fqn.keys())
+        names: set[str] = {
+            *_TYPE_OBJECT_MEMBERS,
+            *(name for cls in scanned for name in self._own_static_names(cls)),
+        }
         if any(index.gains_members_outside_body(cls) for cls in scanned):
-            entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
+            entry = _FamilyMembers(frozenset(names), open_ended=True, scanned=scanned)
             self._static_families[receiver] = entry
             return entry
         external = {
@@ -375,28 +384,26 @@ class StaleReferences:
             for base in index.classes_by_fqn[cls].resolved_bases
             if base not in index.classes_by_fqn
         }
-        names: set[str] = {
-            *_TYPE_OBJECT_MEMBERS,
-            *(name for cls in scanned for name in self._own_static_names(cls)),
-        }
+        open_ended = False
         for cls in external:
             ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
-            if ancestry is None or any(
+            if ancestry is None:
+                open_ended = True
+                continue
+            names |= ancestry.member_names
+            open_ended |= not ancestry.proves_member_absence or any(
                 ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES
                 for ancestor in ancestry.qualified_names
-            ):
-                entry = (scanned, _FamilyMembers(frozenset(), open_ended=True))
-                self._static_families[receiver] = entry
-                return entry
-            names |= ancestry.member_names
+            )
             if any(
-                ancestor.rsplit(".", 1)[-1] in _ABC_BASE_SIMPLE_NAMES
+                ancestor in _ABC_BASE_QUALIFIED_NAMES
                 for ancestor in ancestry.qualified_names
             ):
                 names |= _ABC_META_MEMBERS
-        entry = (
-            scanned,
-            _FamilyMembers(frozenset(names), open_ended=bool(names & _DYNAMIC_ATTRIBUTE_HOOKS)),
+        entry = _FamilyMembers(
+            frozenset(names),
+            open_ended=open_ended or bool(names & _DYNAMIC_ATTRIBUTE_HOOKS),
+            scanned=scanned,
         )
         self._static_families[receiver] = entry
         return entry
@@ -407,16 +414,27 @@ class StaleReferences:
         return self._families[receiver]
 
     def _family(self, receiver: str) -> _FamilyMembers:
-        scanned, static = self._static_family(receiver)
-        if static.open_ended:
-            return static
+        static = self._static_family(receiver)
         assigned_names = {
-            name for cls in scanned for name in self._assigned.get(cls, ())
+            name for cls in static.scanned for name in self._assigned.get(cls, ())
         }
         if not assigned_names:
             return static
         merged = static.names | assigned_names
-        return _FamilyMembers(merged, open_ended=bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS))
+        return _FamilyMembers(
+            merged,
+            open_ended=static.open_ended or bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS),
+            scanned=static.scanned,
+        )
+
+    def _family_read_coverage(self, receiver: str, name: str) -> ReadCoverage:
+        """Combine static and per-name write evidence without copying a namespace per read."""
+        static = self._static_family(receiver)
+        return static.read_coverage(
+            name,
+            assigned=not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)),
+            dynamic=self._has_dynamic_assigned_hook(static.scanned),
+        )
 
     def _assigned_receivers_for_name(self, name: str) -> frozenset[str]:
         """Resolve only the `WriteAccess` sites for `name`, avoiding a full-repo write scan."""
@@ -481,12 +499,12 @@ class StaleReferences:
     def _family_lacks(self, receiver: str, name: str) -> bool:
         """Check static declarations first, then per-name `WriteAccess` sites without
         materializing repo-wide `_assigned` across thousands of unrelated write names."""
-        scanned, static = self._static_family(receiver)
+        static = self._static_family(receiver)
         if not static.lacks(name):
             return False
-        if not scanned.isdisjoint(self._assigned_receivers_for_name(name)):
+        if not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)):
             return False
-        return not self._has_dynamic_assigned_hook(scanned)
+        return not self._has_dynamic_assigned_hook(static.scanned)
 
     def source_coverage(
         self, path: str, first_line: int, last_line: int,
@@ -508,7 +526,7 @@ class StaleReferences:
                 if self._is_class_descriptor_member_read(hint, name):
                     coverage = DeclaredFamilyReadCoverage()
                 else:
-                    coverage = self.family(receiver).read_coverage(name)
+                    coverage = self._family_read_coverage(receiver, name)
                 mro = index.c3_mro(receiver)
             reads.append(MemberReadCoverage(
                 location=f"{index.relpath(path)}:{line}", scope=scope,

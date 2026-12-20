@@ -918,13 +918,7 @@ def _resolve_scope_ast(
         return None
     cached = locator_cache.get(src_path)
     if cached is None:
-        try:
-            src_text = Path(src_path).read_text(encoding="utf-8")
-            tree = ast.parse(src_text, filename=src_path)
-        except (OSError, SyntaxError):
-            return None
-        loc = _CallableLocator()
-        loc.visit(tree)
+        loc = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         cached = (index.relpath(src_path), loc)
         locator_cache[src_path] = cached
     rel_file, locator = cached
