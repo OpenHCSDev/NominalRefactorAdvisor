@@ -38,6 +38,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactProductFlowModuleProjectionFamily,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.query_ast import member_source_spans
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
@@ -2115,6 +2116,21 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module:
         """The original positioned syntax admitted with this particular snapshot."""
         return self._summary_authority.tree_for(source)
+
+    @cached_property
+    def _member_source_spans_memo(self) -> dict[str, dict[int, tuple[int, int]]]:
+        return {}
+
+    def member_source_span(
+        self, source: QuerySourceSnapshot, member_line: int,
+    ) -> tuple[int, int]:
+        """One range index per captured syntax, including external source snapshots."""
+        key = source.syntax_input.cache_key
+        if key not in self._member_source_spans_memo:
+            self._member_source_spans_memo[key] = member_source_spans(
+                self.module_source_tree(source), source.source_text.text,
+            )
+        return self._member_source_spans_memo[key][member_line]
 
     @cached_property
     def _module_parsed_sources_memo(self) -> dict[str, ParsedModule]:

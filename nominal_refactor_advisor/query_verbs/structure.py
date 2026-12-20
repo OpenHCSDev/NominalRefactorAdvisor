@@ -23,7 +23,6 @@ from nominal_refactor_advisor.codemod_arguments import (
     RenameMemberArguments,
     RenameParamArguments,
 )
-from nominal_refactor_advisor.query_ast import member_source_span
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_fast_absent import ABSENT_SYMBOL_PRECHECK
 from nominal_refactor_advisor.query_index import (
@@ -305,7 +304,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         source_snippet = ""
         if args.source and mod_path:
             numbered = index.module_source_snapshot(sym.owner_module).source_text.numbered_lines(
-                sym.start_line, sym.stop_line
+                sym.source_start_line, sym.stop_line
             )
             source_snippet = "\n".join(numbered)
             lines.append("  source:")
@@ -336,7 +335,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if args.source:
             payload["source"] = source_snippet
         return cls._source_result(
-            StaleReferences(index), args.source, mod_path, sym.start_line, sym.stop_line, lines, payload,
+            StaleReferences(index), args.source, mod_path, sym.source_start_line, sym.stop_line, lines, payload,
         )
 
     @staticmethod
@@ -444,6 +443,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         lines: list[str], payload: dict[str, object],
     ) -> QueryResult:
         if include_source:
+            payload["source_start_line"] = first_line
             coverage = inspector.source_coverage(path, first_line, last_line)
             lines.extend(coverage.lines())
             payload["member_read_coverage"] = coverage.to_payload()
@@ -462,17 +462,17 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         cls_file: str,
         m_line: int,
         include_source: bool,
-    ) -> tuple[str, int, str]:
+    ) -> tuple[str, int, int, str]:
         if include_source:
-            start_line, end_line = member_source_span(index.module_source_tree(source), m_line)
+            start_line, end_line = index.member_source_span(source, m_line)
             numbered = source.source_text.numbered_lines(start_line, end_line)
             source_snippet = "\n".join(numbered)
             loc_str = (
                 f"{cls_file}:{start_line}-{end_line} "
                 f"({end_line - start_line + 1} lines)"
             )
-            return loc_str, end_line, source_snippet
-        return f"{cls_file}:{m_line}", m_line, ""
+            return loc_str, start_line, end_line, source_snippet
+        return f"{cls_file}:{m_line}", m_line, m_line, ""
 
     @staticmethod
     def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]:
@@ -655,7 +655,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if requested_cls.fqn != owner_cls.fqn:
             header = f"{header} (inherited by {requested_cls.fqn})"
         include_source = bool(args.source) or bool(args.all_sources)
-        loc_str, end_line, source_snippet = cls._format_member_source(
+        loc_str, source_start_line, end_line, source_snippet = cls._format_member_source(
             index, source, cls_file, m_line, include_source
         )
 
@@ -752,17 +752,17 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         override_payloads: list[dict[str, object]] = []
         shown_override_sources = limit.take(overrides)
         inspector = StaleReferences(index)
-        override_source_map: dict[tuple[str, int], tuple[str, SourceMemberReadCoverage]] = {}
+        override_source_map: dict[tuple[str, int], tuple[str, int, SourceMemberReadCoverage]] = {}
         if args.all_sources and shown_override_sources:
             for ov_cls, ov_row in shown_override_sources:
                 ov_mod_path = index.module_source_path(ov_cls.owner_module)
                 ov_rel = index.relpath(ov_mod_path)
-                ov_loc, _ov_end, ov_snippet = cls._format_member_source(
+                ov_loc, ov_start, ov_end, ov_snippet = cls._format_member_source(
                     index, index.module_source_snapshot(ov_cls.owner_module), ov_rel, ov_row[2], True
                 )
                 if ov_snippet:
-                    coverage = inspector.source_coverage(ov_mod_path, ov_row[2], _ov_end)
-                    override_source_map[(ov_cls.fqn, ov_row[2])] = (ov_snippet, coverage)
+                    coverage = inspector.source_coverage(ov_mod_path, ov_start, ov_end)
+                    override_source_map[(ov_cls.fqn, ov_row[2])] = (ov_snippet, ov_start, coverage)
                     lines.append(
                         f"  override source {ov_cls.fqn}.{ov_row[0]} ({ov_loc}):"
                     )
@@ -779,8 +779,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             }
             shown_source = override_source_map.get((ov_cls.fqn, ov_row[2]))
             if shown_source is not None:
-                ov_src, coverage = shown_source
+                ov_src, ov_start, coverage = shown_source
                 ov_entry["source"] = ov_src
+                ov_entry["source_start_line"] = ov_start
                 ov_entry["member_read_coverage"] = coverage.to_payload()
             override_payloads.append(ov_entry)
 
@@ -845,7 +846,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if include_source:
             payload["source"] = source_snippet
         return cls._source_result(
-            inspector, include_source, mod_path, m_line, end_line, lines, payload,
+            inspector, include_source, mod_path, source_start_line, end_line, lines, payload,
         )
 
     @classmethod
@@ -938,7 +939,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         header = f"EXTERNAL MEMBER {owner_ext_cls.fqn}.{m_name} [{m_kind}]"
         if requested_ext_cls.fqn != owner_ext_cls.fqn:
             header = f"{header} (inherited by {requested_ext_cls.fqn})"
-        loc_str, end_line, source_snippet = cls._format_member_source(
+        loc_str, source_start_line, end_line, source_snippet = cls._format_member_source(
             index, index.external_module_source_snapshot(owner_ext_cls.owner_module),
             owner_source_path, m_line, bool(args.source)
         )
@@ -1034,7 +1035,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if args.source:
             payload["source"] = source_snippet
         return cls._source_result(
-            StaleReferences(index), args.source, owner_source_path, m_line, end_line, lines, payload,
+            StaleReferences(index), args.source, owner_source_path, source_start_line, end_line, lines, payload,
         )
 
     @staticmethod
