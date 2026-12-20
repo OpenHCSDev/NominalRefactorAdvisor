@@ -31,7 +31,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     kwarg_parameters,
     vararg_parameters,
 )
-from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
 
 
 class CompactParameterKind(StrEnum):
@@ -420,7 +420,7 @@ class ImportFromModuleName:
     def level(self) -> int:
         return len(self.source) - len(self.module_name)
 
-    def resolve(self, module_identity: PythonModulePathIdentity) -> str | None:
+    def resolve(self, module_identity: PythonImportNamespace) -> str | None:
         return module_identity.resolve_import_from_module(
             imported_module=self.module_name or None,
             level=self.level,
@@ -492,7 +492,7 @@ class ImportDeclarationABC(ABC):
     def requested_module_name(
         self,
         alias: ImportAlias,
-        module_identity: PythonModulePathIdentity,
+        module_identity: PythonImportNamespace,
     ) -> str | None:
         raise NotImplementedError
 
@@ -500,7 +500,7 @@ class ImportDeclarationABC(ABC):
     def qualified_name(
         self,
         alias: ImportAlias,
-        module_identity: PythonModulePathIdentity,
+        module_identity: PythonImportNamespace,
     ) -> str | None:
         """A source catalogue path, not a claim about the imported runtime object."""
         raise NotImplementedError
@@ -558,14 +558,14 @@ class ModuleImportDeclaration(ImportDeclarationABC):
     def requested_module_name(
         self,
         alias: ImportAlias,
-        module_identity: PythonModulePathIdentity,
+        module_identity: PythonImportNamespace,
     ) -> str:
         return alias.name
 
     def qualified_name(
         self,
         alias: ImportAlias,
-        module_identity: PythonModulePathIdentity,
+        module_identity: PythonImportNamespace,
     ) -> str:
         return alias.module_reference_in(self)
 
@@ -600,14 +600,14 @@ class FromImportDeclaration(ImportDeclarationABC):
     def requested_module_name(
         self,
         alias: ImportAlias,
-        module_identity: PythonModulePathIdentity,
+        module_identity: PythonImportNamespace,
     ) -> str | None:
         return self.module_name.resolve(module_identity)
 
     def qualified_name(
         self,
         alias: ImportAlias,
-        module_identity: PythonModulePathIdentity,
+        module_identity: PythonImportNamespace,
     ) -> str | None:
         module_name = self.requested_module_name(alias, module_identity)
         return None if module_name is None else f"{module_name}.{alias.name}"
@@ -647,11 +647,6 @@ class ImportedNameOrigin:
     def qualified_name(self) -> str | None:
         return self.declaration.qualified_name(self.alias, self.module_identity)
 
-    def record_qualified_binding(self, out: list[tuple[str, str]]) -> None:
-        qualified = self.qualified_name
-        if qualified is not None:
-            out.append((self.bound_name, qualified))
-
     @property
     def requested_module_name(self) -> str | None:
         return self.declaration.requested_module_name(self.alias, self.module_identity)
@@ -687,12 +682,15 @@ class ImportBoundNameProjection:
         return self.declaration.origins(module_identity)
 
     def qualified_origins(
-        self, module_identity: PythonModulePathIdentity
+        self, module_identity: PythonImportNamespace
     ) -> tuple[tuple[str, str], ...]:
-        resolved: list[tuple[str, str]] = []
-        for origin in self.origins(module_identity):
-            origin.record_qualified_binding(resolved)
-        return tuple(resolved)
+        """Project namespace bindings without requiring a filesystem-positioned origin."""
+        return tuple(
+            (name, qualified)
+            for alias in self.declaration.aliases
+            for name in alias.bound_names_in(self.declaration)
+            if (qualified := self.declaration.qualified_name(alias, module_identity)) is not None
+        )
 
     def name_sources(self) -> tuple[tuple[str, str], ...]:
         return self.declaration.name_sources()

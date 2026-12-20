@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import cached_property
+from pathlib import Path
 
 from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
 from nominal_refactor_advisor.query_stale_references import (
@@ -240,6 +241,10 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             if scoped:
                 matches = scoped
         if not matches:
+            if index.is_module_namespace(target_name.rpartition(".")[0]):
+                refs = index.references_to(target_name, short_name="")
+                if refs:
+                    return cls._referenced_symbol_result(index, target_name, args, refs)
             return cls._execute_method_fallback(index, target_name, args)
         if len(matches) > 1:
             return QueryResult.ambiguous_symbols(index, target_name, matches)
@@ -337,6 +342,47 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         return cls._source_result(
             StaleReferences(index), args.source, mod_path, sym.source_start_line, sym.stop_line, lines, payload,
         )
+
+    @staticmethod
+    def _referenced_symbol_result(
+        index: RepositoryQueryIndex,
+        target: str,
+        args: argparse.Namespace,
+        refs: Sequence[tuple[str, int, str, str, str]],
+    ) -> QueryResult:
+        """Expose resolved external uses without inventing a local declaration."""
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
+        refs = tuple(ref for ref in refs if matches_subtrees(index.relpath(ref[0]), subtrees))
+        lines = [
+            f"REFERENCED SYMBOL {target} (no declaration in indexed roots)",
+            f"  resolved references ({len(refs)}):",
+        ]
+        shown = args.limit.take(refs)
+        source_lines: list[str] = []
+        for path, line, scope, role, expr in shown:
+            location = f"{index.relpath(path)}:{line}"
+            lines.append(f"    {location} in {scope} [{role}] :: {expr}")
+            if args.source:
+                module = index.modules_by_source_path[Path(path)]
+                snapshot = index.module_source_snapshot(module.import_name)
+                snippet = snapshot.source_text.numbered_lines(line, line)
+                source_lines.append(f"  {location}")
+                source_lines.extend(f"    {text}" for text in snippet)
+        lines.extend(args.limit.more(len(refs), "    "))
+        payload: dict[str, object] = {
+            "fqn": target,
+            "kind": "referenced_symbol",
+            "in_subtrees": list(subtrees),
+            "references": [
+                {"file": index.relpath(path), "line": line, "scope": scope, "role": role, "expr": expr}
+                for path, line, scope, role, expr in refs
+            ],
+        }
+        if args.source:
+            lines.append("  source (indexed use sites; declaration is outside these roots):")
+            lines.extend(source_lines)
+            payload["source"] = "\n".join(source_lines)
+        return QueryResult.from_lines(lines, payload)
 
     @staticmethod
     def _callee_self_mutations(

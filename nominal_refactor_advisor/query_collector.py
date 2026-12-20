@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
+from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
+
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
@@ -1079,13 +1082,14 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
     @classmethod
     def for_external(
         cls,
-        module_name: str,
+        namespace: PythonImportNamespace,
         top_bindings: Mapping[str, str],
         local_names: frozenset[str],
         tree: ast.Module,
     ) -> _ReferenceAndFieldCollector:
         return cls(
-            module_name=module_name,
+            module_name=namespace.import_name,
+            module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, namespace),
             top_bindings=top_bindings,
             local_top_level=local_names,
             local_class_names=local_names,
@@ -1096,6 +1100,7 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
         self,
         *,
         module_name: str,
+        module_bindings: ModuleNominalBindingTimeline,
         top_bindings: Mapping[str, str],
         local_top_level: frozenset[str],
         local_class_names: frozenset[str] = frozenset(),
@@ -1103,6 +1108,8 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
     ) -> None:
         self._first_uses = first_uses
         self._module_name = module_name
+        self._module_bindings = module_bindings
+        self._module_snapshot = module_bindings.final_snapshot
         self._top_bindings = top_bindings
         self._local_top_level = local_top_level
         self._local_class_names = local_class_names
@@ -1154,7 +1161,9 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
         self.nested_functions: list[_NestedFunctionDeclaration] = []
 
     def visit_Module(self, node: ast.Module) -> None:
-        self.generic_visit(node)
+        for position, statement in enumerate(node.body):
+            self._module_snapshot = self._module_bindings.snapshots[position]
+            self.visit(statement)
         self.constructions.extend(
             use.resolve(self._first_uses) for use in self._construction_uses
         )
@@ -1283,8 +1292,13 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
             return self._local_imports[name]
         if any(name in frame for frame in self._local_bound_stack):
             return ""
-        if name in self._top_bindings:
-            return self._top_bindings[name]
+        snapshot = (
+            self._module_bindings.final_snapshot
+            if self._local_bound_stack else self._module_snapshot
+        )
+        binding = snapshot.binding_for(name)
+        if binding is not None:
+            return binding.qualified_name
         if name in self._local_top_level:
             return f"{self._module_name}.{name}"
         return ""
@@ -1401,6 +1415,7 @@ class _ReferenceAndFieldCollector(ForLoopVisitor, ComprehensionVisitor, AstNodeV
         `result = BenchmarkResult(...)` leaves `result` untyped, not still a `BenchmarkResult`.
         Recording `""` in the innermost frame also shadows any enclosing frame's binding."""
 
+        self._local_imports.pop(name, None)
         self._var_type_stack[-1][name] = resolved_type
         for frame, value in (
             (self._var_chain_stack[-1], "" if resolved_type else expr_chain),

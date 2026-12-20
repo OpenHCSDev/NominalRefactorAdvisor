@@ -2034,6 +2034,19 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return {k: tuple(v) for k, v in grouped.items()}
 
     @cached_property
+    def imported_module_names(self) -> frozenset[str]:
+        """Module identities declared by indexed imports, including external modules."""
+        return frozenset(
+            module_name
+            for module in self.modules
+            for module_name, _names, _line, _conditional in module.import_edges
+        )
+
+    def is_module_namespace(self, name: str) -> bool:
+        """Whether indexed declarations/imports identify this name as a module."""
+        return name in self.imported_module_names or name in self.modules_by_name
+
+    @cached_property
     def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]:
         return {path: summary.call_sites for path, summary in self._summaries.items()}
 

@@ -10,6 +10,7 @@ from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_root import has_root, reject_directory_as_target
 from nominal_refactor_advisor.query_records import (
     ReadAccess,
+    ResolvedFieldAccessTuple,
     UseAccess,
     matches_subtrees,
     normalize_subtree_prefixes,
@@ -18,7 +19,35 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 
 @dataclass(frozen=True)
-class _TypedMemberTarget:
+class _QualifiedReferenceTarget:
+    """A module-qualified target whose uses require resolved binding evidence."""
+
+    token: str
+    head: str
+    member: str
+
+    @classmethod
+    def parse(cls, index: RepositoryQueryIndex, token: str) -> _QualifiedReferenceTarget:
+        head, _, member = token.rpartition(".")
+        if index.is_module_namespace(head):
+            return cls(token, head, member)
+        return _TypedMemberTarget.parse(index, token)
+
+    def matches_spelling(self, full_chain: str) -> bool:
+        return False
+
+    def receiver_reads(self, index: RepositoryQueryIndex) -> Sequence[ResolvedFieldAccessTuple]:
+        return ()
+
+    def admits_receiver(self, index: RepositoryQueryIndex, receiver_fqn: str) -> bool:
+        return False
+
+    def scope_text(self) -> str:
+        return ""
+
+
+@dataclass(frozen=True)
+class _TypedMemberTarget(_QualifiedReferenceTarget):
     """A dotted `Class.member` call target, matched through resolved receiver types.
 
     `x.member(...)` counts when `x`'s resolved type has `Class` in its MRO, so a call made
@@ -26,9 +55,6 @@ class _TypedMemberTarget:
     found even though its source text never spells `Class`.
     """
 
-    token: str
-    head: str
-    member: str
     class_fqn: str
     scope_note: str
 
@@ -56,6 +82,15 @@ class _TypedMemberTarget:
             f"scope: this repo only. {head} is declared outside {index.root}: receivers typed "
             f"{head} are matched, but subclasses and callers in other repos are not seen",
         )
+
+    def matches_spelling(self, full_chain: str) -> bool:
+        return full_chain == self.token or full_chain.endswith(f".{self.token}")
+
+    def receiver_reads(self, index: RepositoryQueryIndex) -> Sequence[ResolvedFieldAccessTuple]:
+        return index.accesses_by_name(ReadAccess).get(self.member, ())
+
+    def scope_text(self) -> str:
+        return self.scope_note
 
     def admits_receiver(self, index: RepositoryQueryIndex, receiver_fqn: str) -> bool:
         if self.class_fqn:
@@ -104,10 +139,6 @@ class CallsQueryVerb(SubtreeScoped):
     def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
         return tuple(part.strip() for part in args.target.split(",") if part.strip())
 
-    @staticmethod
-    def _matches_dotted(full_chain: str, token: str) -> bool:
-        return full_chain == token or full_chain.endswith(f".{token}")
-
     @classmethod
     def execute(
         cls,
@@ -121,7 +152,15 @@ class CallsQueryVerb(SubtreeScoped):
             return QueryResult.not_found("call target", args.target, index.root)
 
         bare_targets = frozenset(tok for tok in targets if "." not in tok)
-        dotted_targets = tuple(tok for tok in targets if "." in tok)
+        dotted_targets = tuple(
+            _QualifiedReferenceTarget.parse(index, token)
+            for token in targets if "." in token
+        )
+        resolved_calls: dict[tuple[str, int, str, str], str] = {}
+        for target in dotted_targets:
+            for path, line, scope, role, expr in index.references_to(target.token, short_name=""):
+                if role == "call":
+                    resolved_calls.setdefault((path, line, scope, expr), target.token)
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         in_loop_only = bool(args.in_loop)
 
@@ -143,11 +182,14 @@ class CallsQueryVerb(SubtreeScoped):
                 if callee_leaf in bare_targets:
                     matched_target = callee_leaf
                 else:
-                    for tok in dotted_targets:
-                        if cls._matches_dotted(callee_dotted, tok):
-                            matched_target = tok
-                            called_dotted_keys.add((rel_path, lineno, callee_dotted))
-                            break
+                    matched_target = resolved_calls.get((mod.source_path, lineno, scope, expr), "")
+                    if not matched_target:
+                        for target in dotted_targets:
+                            if target.matches_spelling(callee_dotted):
+                                matched_target = target.token
+                                break
+                    if matched_target:
+                        called_dotted_keys.add((rel_path, lineno, callee_dotted))
                 if matched_target:
                     hits.append(
                         (rel_path, lineno, scope, matched_target, "call", loop_depth, expr)
@@ -169,14 +211,14 @@ class CallsQueryVerb(SubtreeScoped):
                     full_chain = f"{owner_hint}.{fname}"
                     if (rel_path, lineno, full_chain) in called_dotted_keys:
                         continue
-                    for tok in dotted_targets:
-                        if cls._matches_dotted(full_chain, tok):
+                    for target in dotted_targets:
+                        if target.matches_spelling(full_chain):
                             hits.append(
                                 (
                                     rel_path,
                                     lineno,
                                     scope,
-                                    tok,
+                                    target.token,
                                     f"attr:{mode}",
                                     loop_depth,
                                     full_chain,
@@ -184,9 +226,7 @@ class CallsQueryVerb(SubtreeScoped):
                             )
                             break
 
-        typed_targets = tuple(
-            _TypedMemberTarget.parse(index, tok) for tok in dotted_targets
-        )
+        typed_targets = dotted_targets
         hit_sites = {(item[0], item[1], item[3]) for item in hits}
         unresolved_receivers: dict[str, int] = {}
         for typed in typed_targets:
@@ -199,7 +239,7 @@ class CallsQueryVerb(SubtreeScoped):
                 owner_hint,
                 loop_depth,
                 receiver_fqn,
-            ) in index.accesses_by_name(ReadAccess).get(typed.member, ()):
+            ) in typed.receiver_reads(index):
                 rel_path = index.relpath(src_path)
                 if not matches_subtrees(rel_path, subtrees):
                     continue
@@ -239,8 +279,8 @@ class CallsQueryVerb(SubtreeScoped):
             f"({len(hits)} sites, {in_loop_count} in-loop; {breakdown})"
         ]
         for typed in typed_targets:
-            if typed.scope_note:
-                lines.append(f"  {typed.token}: {typed.scope_note}")
+            if note := typed.scope_text():
+                lines.append(f"  {typed.token}: {note}")
             if unresolved_receivers.get(typed.token):
                 lines.append(
                     f"  {typed.token}: unresolved receivers: {unresolved_receivers[typed.token]} "
@@ -266,9 +306,9 @@ class CallsQueryVerb(SubtreeScoped):
                 "counts_by_target": counts_by_target,
                 "unresolved_receivers": unresolved_receivers,
                 "scope_notes": {
-                    typed.token: typed.scope_note
+                    typed.token: note
                     for typed in typed_targets
-                    if typed.scope_note
+                    if (note := typed.scope_text())
                 },
                 "sites": [
                     {

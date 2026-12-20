@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
+from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
 from nominal_refactor_advisor.class_creation_store import (
     CreatedClassStore,
     module_callees,
@@ -1640,6 +1641,7 @@ def _summarize_module(
     runtime_bases = _ModuleSyntaxFacts.of(tree)
     collector = _ReferenceAndFieldCollector(
         module_name=module_name,
+        module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs),
         top_bindings=top_bindings,
         local_top_level=local_top_level,
         local_class_names=local_class_names,

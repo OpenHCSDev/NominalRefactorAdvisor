@@ -54,7 +54,7 @@ def parse_external_module_classes(
     class_defs = cls_probe.class_defs
     local_names = frozenset(cls_node.name for cls_node in class_defs)
     collector = _ReferenceAndFieldCollector.for_external(
-        module_name, top_bindings, local_names, tree
+        identity, top_bindings, local_names, tree
     )
     cls_map: dict[str, QueryClassRecord] = {}
     for stmt in class_defs:
