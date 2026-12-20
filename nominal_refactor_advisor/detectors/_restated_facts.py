@@ -42,6 +42,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
+    CollectedFamilyCacheContext,
     ParsedModuleSet,
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -1843,6 +1844,10 @@ class ForeignAbsenceProbeDetector(
         )
         if not any(item.sites for item in target_sites):
             return []
+        CollectedFamilyCacheContext.preload_families_batches(
+            modules,
+            (CompactModuleClassProjectionFamily, ModuleReferenceFamily),
+        )
         projections_by_family: CompactProjectionGroups = {
             ForeignAbsenceSiteFamily: target_sites,
             CompactModuleClassProjectionFamily: tuple(
