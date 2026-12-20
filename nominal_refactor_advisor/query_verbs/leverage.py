@@ -267,6 +267,33 @@ class SingleConsumerCollapseRow(ClassCollapseRow):
 
 
 @dataclass(frozen=True)
+class SingleConsumerCollapseExclusion(QueryPayload):
+    """A single-owner lead withheld by existing indexed references or preflight."""
+
+    location: str
+    cls_fqn: str
+    known_child_fqns: tuple[str, ...]
+    external_ref_count: int
+    base_ref_count: int
+    reason: str
+
+    def line(self) -> str:
+        return (
+            f"    {self.location} {self.cls_fqn}: {self.reason} "
+            f"(external refs={self.external_ref_count}, base refs={self.base_ref_count}, "
+            f"resolved children={len(self.known_child_fqns)})"
+        )
+
+
+@dataclass(frozen=True)
+class SingleConsumerCollapseMap(QueryPayload):
+    """Eligible collapse leads and the indexed evidence withholding other leads."""
+
+    candidates: tuple[SingleConsumerCollapseRow, ...]
+    excluded: tuple[SingleConsumerCollapseExclusion, ...]
+
+
+@dataclass(frozen=True)
 class PhantomAbcCollapseRow(ClassCollapseRow):
     """Dead, single-implementer, or 0-subclass typing-only ABC/Protocol husk (`-1` class)."""
 
@@ -1879,12 +1906,10 @@ def _find_single_consumer_collapses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
     siblings: Sequence[RepositoryQueryIndex],
-) -> list[SingleConsumerCollapseRow]:
-    """Find single-consumer mixin/wrapper bases whose collapse deletes a class (`-1` class)."""
+) -> SingleConsumerCollapseMap:
+    """Find single-owner collapse leads without losing indexed class/member references."""
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
     constructed_fqns: set[str] = set()
-    called_class_names: set[str] = set()
-    non_base_ref_scopes: dict[str, set[str]] = {}
     importers_by_fqn: dict[str, set[str]] = {}
     super_methods_by_class: dict[str, set[str]] = {}
     imports_by_module: dict[str, frozenset[str]] = {}
@@ -1901,26 +1926,14 @@ def _find_single_consumer_collapses(
             super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
         for _local_name, target_fqn in mod.top_import_bindings:
             importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
-    for calls in index.call_sites_by_path.values():
-        for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
-            if callee_leaf and callee_leaf[0].isupper():
-                called_class_names.add(callee_leaf)
-            if dotted and "." in dotted:
-                dotted_head = dotted.split(".", 1)[0]
-                if dotted_head and dotted_head[0].isupper():
-                    called_class_names.add(dotted_head)
-    for _path, refs in index.references_by_path.items():
-        for sym_fqn, _line, scope, kind, _ctx in refs:
-            if kind != "base":
-                non_base_ref_scopes.setdefault(sym_fqn, set()).add(scope)
-
     rows: list[SingleConsumerCollapseRow] = []
+    excluded: list[SingleConsumerCollapseExclusion] = []
     for cls_rec in index.classes_by_fqn.values():
         if _class_has_non_collapsible_ancestor(index, cls_rec):
             continue
         if any(member[0] in ("__init_subclass__", "__registry__") for member in cls_rec.members):
             continue
-        if cls_rec.fqn in constructed_fqns or cls_rec.short_name in called_class_names:
+        if cls_rec.fqn in constructed_fqns:
             continue
         if any(marker in cls_rec.short_name for marker in _OPEN_COLLAPSE_EXCLUSION_MARKERS):
             continue
@@ -1929,15 +1942,42 @@ def _find_single_consumer_collapses(
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and not matches_subtrees(rel, subtrees):
             continue
-        direct_subclasses = [
-            sub
-            for sub in index.all_subclasses(cls_rec.fqn)
-            if cls_rec.fqn in sub.resolved_bases
-        ]
-        if len(direct_subclasses) != 1:
+        direct_subclasses = index.direct_subclasses.get(cls_rec.fqn, ())
+        if not direct_subclasses:
+            continue
+        # Report the multi-owner leads that the old raw-spelling filter mistook
+        # for single-owner. Other ordinary multi-owner classes were never leads.
+        if len(direct_subclasses) > 1 and sum(
+            cls_rec.fqn in child.resolved_bases for child in direct_subclasses
+        ) != 1:
             continue
         sole_child = direct_subclasses[0]
-        if _single_consumer_preflight_incompatible(
+        is_collapsible_shape = (
+            len(sole_child.raw_bases) >= 2
+            or any(base in index.classes_by_fqn for base in cls_rec.resolved_bases)
+            or any(marker in cls_rec.short_name for marker in _WRAPPER_COLLAPSE_MARKERS)
+        )
+        if not is_collapsible_shape:
+            continue
+        # Reuse the symbol index's dotted-member, re-export and script-local import
+        # evidence. Exact raw keys lose inherited factories and prefixed base uses.
+        references = index.references_to(cls_rec.fqn, short_name="")
+        own_class_prefixes = (cls_rec.fqn, *(child.fqn for child in direct_subclasses))
+        non_base_refs = sum(
+            1
+            for _path, _line, scope, kind, _expr in references
+            if kind != "base"
+            and not any(scope == prefix or scope.startswith(f"{prefix}.") for prefix in own_class_prefixes)
+        )
+        base_ref_count = sum(kind == "base" for _path, _line, _scope, kind, _expr in references)
+        reason = ""
+        if len(direct_subclasses) != 1:
+            reason = "multiple indexed direct owners; base spelling is not consumer identity"
+        elif non_base_refs:
+            reason = "external class/member references need a native rewrite proof"
+        elif base_ref_count > len(direct_subclasses):
+            reason = "additional indexed base uses; single-owner import/base coverage is unproved"
+        elif _single_consumer_preflight_incompatible(
             index,
             cls_rec,
             sole_child,
@@ -1946,21 +1986,14 @@ def _find_single_consumer_collapses(
             importers_by_fqn=importers_by_fqn,
             reach_cache=reach_cache,
         ):
-            continue
-        own_class_prefixes = (cls_rec.fqn, sole_child.fqn)
-        non_base_refs = sum(
-            1
-            for scope in non_base_ref_scopes.get(cls_rec.fqn, ())
-            if not any(scope == prefix or scope.startswith(f"{prefix}.") for prefix in own_class_prefixes)
-        )
-        if non_base_refs > 0:
-            continue
-        is_collapsible_shape = (
-            len(sole_child.raw_bases) >= 2
-            or any(base in index.classes_by_fqn for base in cls_rec.resolved_bases)
-            or any(marker in cls_rec.short_name for marker in _WRAPPER_COLLAPSE_MARKERS)
-        )
-        if not is_collapsible_shape:
+            reason = "existing indexed collapse preflight excludes this lead"
+        if reason:
+            excluded.append(SingleConsumerCollapseExclusion(
+                location=f"{rel}:{cls_rec.start_line}", cls_fqn=cls_rec.fqn,
+                known_child_fqns=tuple(child.fqn for child in direct_subclasses),
+                external_ref_count=non_base_refs, base_ref_count=base_ref_count,
+                reason=reason,
+            ))
             continue
         same_file = cls_rec.owner_module == sole_child.owner_module
         abs_path = str(index.module_source_path(cls_rec.owner_module))
@@ -1990,7 +2023,8 @@ def _find_single_consumer_collapses(
             row.cls_fqn,
         )
     )
-    return rows
+    excluded.sort(key=lambda row: row.cls_fqn)
+    return SingleConsumerCollapseMap(tuple(rows), tuple(excluded))
 
 
 def _with_same_repo_sibling_indexes(
@@ -5610,7 +5644,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             else []
         )
         single_consumer_collapses = (
-            _find_single_consumer_collapses(index, normalized_subtrees, siblings)
+            _find_single_consumer_collapses(index, normalized_subtrees, siblings).candidates
             if "collapse-mixin" in allowed_verbs
             else []
         )
@@ -6149,10 +6183,11 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             "phantom_abc_collapses",
             lambda: _find_phantom_abc_collapses(index, subtrees, siblings),
         )
-        single_consumer_collapses = timer.measure(
+        single_consumer_map = timer.measure(
             "single_consumer_collapses",
             lambda: _find_single_consumer_collapses(index, subtrees, siblings),
         )
+        single_consumer_collapses = single_consumer_map.candidates
         namespace_class_collapses = timer.measure(
             "namespace_class_collapses",
             lambda: _find_namespace_class_collapses(index, subtrees, siblings),
@@ -6851,6 +6886,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 f"dead_private_methods={len(dead_private_methods)} | "
                 f"phantom_abc_collapses={len(phantom_abc_collapses)} | "
                 f"single_consumer_collapses={len(single_consumer_collapses)} | "
+                f"single_consumer_excluded={len(single_consumer_map.excluded)} | "
                 f"namespace_class_collapses={len(namespace_class_collapses)} | "
                 f"single_caller_wrappers={len(single_caller_wrappers)} | "
                 f"wrapper_tower_collapses={len(wrapper_tower_collapses)} | "
@@ -6891,6 +6927,10 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             )
 
         shown = limit.or_first(1000)
+        if single_consumer_map.excluded:
+            lines.append("  Single-owner leads withheld by indexed evidence:")
+            lines.extend(row.line() for row in shown.take(single_consumer_map.excluded))
+            lines.extend(shown.more(len(single_consumer_map.excluded), "    "))
         with_flags = "".join(f" --with {root}" for root in explicit_with_roots)
         fast_chain_cmd = (
             f"nra query leverage {index.root}{with_flags} --emit-chain --fast-only "
@@ -7140,6 +7180,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 ],
                 "single_consumer_collapses": [
                     row.to_payload() for row in shown.take(single_consumer_collapses)
+                ],
+                "single_consumer_exclusions": [
+                    row.to_payload() for row in shown.take(single_consumer_map.excluded)
                 ],
                 "namespace_class_collapses": [
                     row.to_payload() for row in shown.take(namespace_class_collapses)

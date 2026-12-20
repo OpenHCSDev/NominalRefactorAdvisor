@@ -2479,13 +2479,67 @@ class CompactResolvableValue(ValueExpressionShapeABC):
         raise NotImplementedError
 
 
+class CompactSequenceKeySource(ValueExpressionShapeABC):
+    """Known sequence items answer their own declared pair-key question."""
+
+    __slots__ = ()
+
+    @property
+    @abstractmethod
+    def key_items(self) -> tuple[CompactValueUse, ...]: ...
+
+    @property
+    def iterated_pair_keys(self) -> frozenset[str]:
+        return frozenset(
+            key for item in self.key_items if (key := item.value.pair_key) is not None
+        )
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class CompactMappingLiteralValue(DataclassGraphValue, OpaqueValueExpression):
+    """Known literal mapping keys without proving mapping identity or values."""
+
+    known_keys: tuple[CompactValueUse, ...]
+
+    @property
+    def iterated_mapping_keys(self) -> frozenset[str]:
+        return frozenset(
+            key for item in self.known_keys
+            if (key := item.value.constant_string) is not None
+        )
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class CompactIterableLiteralValue(
+    DataclassGraphValue, CompactSequenceKeySource, OpaqueValueExpression
+):
+    """Source inputs of a list or unpacking tuple, including opaque expansions.
+
+    Expansion and mutable container identity remain unproved. Retaining original
+    inputs supplies provenance without upgrading opaque value resolution.
+    """
+
+    known_items: tuple[CompactValueUse, ...]
+
+    key_items = AliasProperty[tuple["CompactValueUse", ...]]("known_items")
+
+
 @dataclass(frozen=True, eq=False, slots=True)
 class CompactTupleValue(
-    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
+    DataclassGraphValue, CompactSequenceKeySource, NonLexicalValueShape, CompactResolvableValue
 ):
     """Ordered original inputs of one non-unpacking tuple production."""
 
     inputs: tuple[CompactValueUse, ...]
+
+    key_items = AliasProperty[tuple["CompactValueUse", ...]]("inputs")
+
+    @property
+    def pair_key(self) -> str | None:
+        if len(self.inputs) != 2:
+            return None
+        first, second = self.inputs
+        return second.value.pair_key_from(first.value)
 
     def resolve_value(
         self,
@@ -3053,6 +3107,11 @@ class CompactFlowOwner(ABC):
     def initial_binding_for(self, root_name: str) -> CompactBindingSource | None:
         return None
 
+    def local_binding_source_for(
+        self, flow: CompactFunctionFlow, name: str, position: CompactFlowPosition
+    ) -> CompactMutation | None:
+        return None
+
     @property
     def declaration(self) -> CompactFunctionDeclaration | None:
         return None
@@ -3304,6 +3363,11 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
             ),
             None,
         )
+
+    def local_binding_source_for(
+        self, flow: CompactFunctionFlow, name: str, position: CompactFlowPosition
+    ) -> CompactMutation | None:
+        return flow.local_binding_source_for(name, position)
 
     @property
     def declaration(self) -> CompactFunctionDeclaration:
@@ -3675,6 +3739,49 @@ class CompactFunctionFlow(StoredDataclassState, DataclassGraphValue):
         return self._binding_resolution_for_mutations(
             self.mutations_by_root_name.get(root_name, ()), use_position, root_name
         )
+
+    @cached_property
+    def external_binding_names(self) -> frozenset[str]:
+        """Bindings whose writes belong to another namespace."""
+        return frozenset((*self.global_binding_names, *self.nonlocal_binding_names))
+
+    def local_binding_source_for(
+        self, name: str, position: CompactFlowPosition
+    ) -> CompactMutation | None:
+        if name in self.external_binding_names:
+            return None
+        selection = self.binding_resolution_for(name, position)
+        mutation = selection.mutation if selection is not None else None
+        return self.iteration_source_for(name, position) if mutation is None else mutation
+
+    def iteration_source_for(
+        self, root_name: str, use_position: CompactFlowPosition
+    ) -> CompactMutation | None:
+        """Prove a sole loop-target source for a read inside that loop's body.
+
+        The value may differ on every iteration: this supplies neither an exact
+        value nor a callable target. Rebinding, a read after the loop, and its
+        iterable/header evaluation do not qualify.
+        """
+        mutations = self.mutations_by_root_name.get(root_name, ())
+        if len(mutations) != 1:
+            return None
+        mutation = mutations[0]
+        if mutation.kind is not CompactMutationKind.ITERATION_BINDING:
+            return None
+        source_path = mutation.position.branch_path
+        if (
+            len(use_position.branch_path) <= len(source_path)
+            or use_position.branch_path[: len(source_path)] != source_path
+        ):
+            return None
+        branch = use_position.branch_path[len(source_path)]
+        if (
+            branch.kind is CompactControlBranchKind.LOOP_BODY
+            and branch.parent_statement_index == mutation.position.statement_index
+        ):
+            return mutation
+        return None
 
     @cached_property
     def _exact_aliases_by_binding_identity(
@@ -4446,7 +4553,7 @@ class _CompactDeclarationCollector(_DeclarationCollector):
 class _CompactFlowCollector(
     EagerFunctionAnnotationVisitor,
     AsyncCompoundStatementVisitor,
-    DictionaryEvaluationVisitor,
+    DictionaryEvaluationVisitor[CompactMappingLiteralValue],
     VariableAnnotationVisitorABC,
 ):
     """Collect one source scope without descending into nested scope bodies."""
@@ -4462,15 +4569,47 @@ class _CompactFlowCollector(
     evaluation_path: tuple[CompactEvaluationBranch, ...]
     mutation_targets: _CompactMutationTargetCollector
 
-    def visit_Tuple(self, node: ast.Tuple) -> CompactTupleValue | None:
-        if not isinstance(node.ctx, ast.Load) or any(
-            isinstance(element, ast.Starred) for element in node.elts
-        ):
+    def visit_Dict(self, node: ast.Dict) -> CompactMappingLiteralValue:
+        keys: list[CompactValueUse] = []
+        for key, value in zip(node.keys, node.values):
+            if key is not None:
+                keys.append(self._capture_value(key))
+            self._capture_value(value)
+        return CompactMappingLiteralValue(tuple(keys))
+
+    def _capture_iterable_literal(
+        self, elements: list[ast.expr]
+    ) -> CompactIterableLiteralValue:
+        return CompactIterableLiteralValue(
+            tuple(self._capture_value(element) for element in elements)
+        )
+
+    def _capture_tuple_literal(
+        self, elements: list[ast.expr]
+    ) -> CompactTupleValue | CompactIterableLiteralValue:
+        if any(isinstance(element, ast.Starred) for element in elements):
+            return self._capture_iterable_literal(elements)
+        return CompactTupleValue(
+            tuple(self._capture_value(element) for element in elements)
+        )
+
+    def _capture_sequence[SequenceValueT: ValueExpressionShapeABC](
+        self,
+        node: ast.List | ast.Tuple,
+        capture: Callable[[list[ast.expr]], SequenceValueT],
+    ) -> SequenceValueT | None:
+        if not isinstance(node.ctx, ast.Load):
             self.generic_visit(node)
             return None
-        return CompactTupleValue(
-            tuple(self._capture_value(element) for element in node.elts)
-        )
+        return capture(node.elts)
+
+    def visit_List(self, node: ast.List) -> CompactIterableLiteralValue | None:
+        return self._capture_sequence(node, self._capture_iterable_literal)
+
+    def visit_Tuple(
+        self, node: ast.Tuple
+    ) -> CompactTupleValue | CompactIterableLiteralValue | None:
+        return self._capture_sequence(node, self._capture_tuple_literal)
 
     def visit_Constant(self, node: ast.Constant) -> CompilerStoredValue | None:
         if (

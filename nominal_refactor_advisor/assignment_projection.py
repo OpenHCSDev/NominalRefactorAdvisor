@@ -15,15 +15,31 @@ class AssignmentTargetNameProjection:
     target: ast.expr
 
     @property
+    def sequence_targets(self) -> tuple[ast.expr, ...] | None:
+        """The immediate unpack targets, without flattening nested sequences."""
+        if isinstance(self.target, ast.Tuple | ast.List):
+            return tuple(self.target.elts)
+        return None
+
+    @property
+    def pair_first_target(self) -> ast.Name | None:
+        """A direct first name in a fixed two-element unpack."""
+        targets = self.sequence_targets
+        if targets is None or len(targets) != 2:
+            return None
+        return AssignmentTargetNameProjection(targets[0]).named_target
+
+    @property
     def leaf_targets(self) -> tuple[ast.expr, ...]:
         """Flatten unpacking once, retaining non-name writes as explicit leaves."""
 
         if isinstance(self.target, ast.Starred):
             return AssignmentTargetNameProjection(self.target.value).leaf_targets
-        if isinstance(self.target, ast.Tuple | ast.List):
+        items = self.sequence_targets
+        if items is not None:
             return tuple(
                 target
-                for item in self.target.elts
+                for item in items
                 for target in AssignmentTargetNameProjection(item).leaf_targets
             )
         return (self.target,)
@@ -37,10 +53,15 @@ class AssignmentTargetNameProjection:
         return all(isinstance(target, ast.Name) for target in self.leaf_targets)
 
     @property
-    def direct_name(self) -> str | None:
+    def named_target(self) -> ast.Name | None:
         if isinstance(self.target, ast.Name):
-            return self.target.id
+            return self.target
         return None
+
+    @property
+    def direct_name(self) -> str | None:
+        target = self.named_target
+        return None if target is None else target.id
 
 
 @dataclass(frozen=True)

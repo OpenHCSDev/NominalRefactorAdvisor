@@ -10,9 +10,11 @@ pm-nra-zero 29819, personal-model #3011, which `--diff-base` reported as NEW 0:
 - **A family spelled as dict keys across modules.** `companions["val_kl_text"] = HeldOutSample.of(...)`
   in `held_out_stop.py`, `probe_sinks.py` and `integrated_vision_stage.py`: one kind of value
   stored under literal keys in several modules is a family nobody declared (MEMB-4).
-- **A comparison against a key another function hands out.** `if name != "primary"` in
-  `HeldOutSample.with_companions`, where `"primary"` is the key `metric_samples()` returns in
+- **A comparison against a key its producer hands out.** `for name, value in metric_samples():`
+  followed by `if name != "primary"`, where the resolved producer returns
   `(("primary", self), *self.companions)`: the member's identity restated as a string (IDEN-3).
+  Local unpack/iteration source and returned-pair shape must agree; identical text in an
+  unrelated return payload proves nothing. Other value origins remain unscored.
 
 Each site counts as this diff's when its line's text is absent from the base copy of its file.
 """
@@ -21,11 +23,13 @@ from __future__ import annotations
 
 import ast
 import builtins
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
+from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -35,10 +39,18 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
+from nominal_refactor_advisor.product_flow import (
+    CompactFlowPosition,
+    CompactFunctionFlow,
+    CompactMutation,
+    CompactMutationKind,
+    CompactValueDestinationKind,
+)
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.value_expression import ValueExpressionShapeABC
 
 DECLARED_NAME_ATTRIBUTES = frozenset({"declared_name", "family_name"})
 """Attributes that answer a declaration's own identity name."""
@@ -101,23 +113,72 @@ class TextSite:
         return SourceLocation(self.path, self.line, symbol)
 
 
-class _ReturnedKeys(ast.NodeVisitor):
-    """String keys a return value hands out: `("key", value)` pairs whose value is not itself a
-    string, and dict-literal keys."""
+class ReturnedKeyProjection(ABC):
+    """Decode the returned value shape supplying one unpacked key."""
 
-    def __init__(self) -> None:
-        self.keys: set[str] = set()
+    @classmethod
+    @abstractmethod
+    def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]: ...
 
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if len(node.elts) == 2 and not _constant_str_values(node.elts[1]):
-            self.keys.update(_constant_str_values(node.elts[0]))
-        self.generic_visit(node)
+    @classmethod
+    @abstractmethod
+    def permits_source(
+        cls, flow: CompactFunctionFlow, name: str,
+        mutation: CompactMutation, position: CompactFlowPosition,
+    ) -> bool: ...
 
-    def visit_Dict(self, node: ast.Dict) -> None:
-        for key in node.keys:
-            if key is not None:
-                self.keys.update(_constant_str_values(key))
-        self.generic_visit(node)
+
+class PairKeyProjection(ReturnedKeyProjection):
+    @classmethod
+    def permits_source(
+        cls, flow: CompactFunctionFlow, name: str,
+        mutation: CompactMutation, position: CompactFlowPosition,
+    ) -> bool:
+        return mutation.kind is CompactMutationKind.ASSIGNMENT
+
+    @classmethod
+    def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
+        key = value.pair_key
+        return frozenset() if key is None else frozenset((key,))
+
+
+class IteratedKeyProjection(ReturnedKeyProjection):
+    @classmethod
+    def permits_source(
+        cls, flow: CompactFunctionFlow, name: str,
+        mutation: CompactMutation, position: CompactFlowPosition,
+    ) -> bool:
+        return flow.iteration_source_for(name, position) is mutation
+
+
+class IteratedPairKeyProjection(IteratedKeyProjection):
+    @classmethod
+    def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
+        return value.iterated_pair_keys
+
+
+class IteratedMappingKeyProjection(IteratedKeyProjection):
+    @classmethod
+    def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
+        return value.iterated_mapping_keys
+
+
+@dataclass(frozen=True)
+class ReturnedKeyBinding:
+    """Source shape of an unpack, joined later to its selected flow write."""
+
+    name: str
+    line: int
+    call_span: SourceByteSpan
+    projection: type[ReturnedKeyProjection]
+
+
+@dataclass(frozen=True)
+class ComparedKeySite:
+    literal: str
+    site: TextSite
+    name: str
+    operand_span: SourceByteSpan
 
 
 class _FlattenedName(ast.NodeVisitor):
@@ -161,31 +222,27 @@ class NominalKeyedValue:
 
 @dataclass
 class StringIdentitySites(ast.NodeVisitor):
-    """One module's sites for the three rules, and the keys its functions return."""
+    """One module's sites and source projections for the three rules."""
 
     path: str
     lines: list[str]
     keyed: list[KeyedValueSite]
-    compared: list[tuple[str, TextSite]]
+    compared: list[ComparedKeySite]
     flattened: dict[TextSite, str]
-    returned_keys: set[str]
+    key_bindings: dict[str, list[ReturnedKeyBinding]] = field(default_factory=dict)
 
     @classmethod
     def of(cls, path: str, module: ParsedModule) -> StringIdentitySites:
-        sites = cls(path, module.source.splitlines(), [], [], {}, set())
+        sites = cls(path, module.source.splitlines(), [], [], {})
         sites.visit(module.module)
         return sites
 
     def site(self, node: ast.stmt | ast.expr) -> TextSite:
         return TextSite(self.path, node.lineno, self.lines[node.lineno - 1].strip())
 
-    def visit_Return(self, node: ast.Return) -> None:
-        keys = _ReturnedKeys()
-        keys.visit(node)
-        self.returned_keys |= keys.keys
-        self.generic_visit(node)
-
     def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1:
+            self.record_key_binding(node.targets[0], node.value, PairKeyProjection)
         if isinstance(node.value, ast.Call):
             root = _call_root_name(node.value.func)
             for target in node.targets:
@@ -227,13 +284,120 @@ class StringIdentitySites(ast.NodeVisitor):
                 if value_class is not None:
                     yield from (NominalKeyedValue(value, value_class) for value in values)
 
+    def record_key_binding(
+        self,
+        target: ast.expr,
+        value: ast.expr,
+        projection: type[ReturnedKeyProjection],
+    ) -> None:
+        first = AssignmentTargetNameProjection(target).pair_first_target
+        if first is not None:
+            self.record_key_source(first, value, projection)
+
+    def record_key_source(
+        self, target: ast.Name, value: ast.expr, projection: type[ReturnedKeyProjection]
+    ) -> None:
+        self.key_bindings.setdefault(target.id, []).append(
+            ReturnedKeyBinding(
+                target.id, target.lineno, SourceByteSpan.require_node(value), projection
+            )
+        )
+
+    def visit_For(self, node: ast.For) -> None:
+        self.record_key_binding(node.target, node.iter, IteratedPairKeyProjection)
+        target = AssignmentTargetNameProjection(node.target).named_target
+        if target is not None:
+            self.record_key_source(target, node.iter, IteratedMappingKeyProjection)
+        self.generic_visit(node)
+
     def visit_Compare(self, node: ast.Compare) -> None:
         if _EqualityOperator.any_of(node.ops):
-            for operand in (node.left, *node.comparators):
-                for literal in _constant_str_values(operand):
-                    self.compared.append((literal, self.site(node)))
+            for left, operator, right in zip(
+                (node.left, *node.comparators), node.ops, node.comparators
+            ):
+                if not _EqualityOperator.any_of((operator,)):
+                    continue
+                for literal_operand, value_operand in ((left, right), (right, left)):
+                    name = AssignmentTargetNameProjection(value_operand).direct_name
+                    if name is not None:
+                        for literal in _constant_str_values(literal_operand):
+                            self.compared.append(
+                                ComparedKeySite(
+                                    literal, self.site(node), name,
+                                    SourceByteSpan.require_node(value_operand),
+                                )
+                            )
             self.flattened_into(node.left, *node.comparators)
         self.generic_visit(node)
+
+    def returned_key_comparisons(
+        self,
+        module: ParsedModule,
+        repository: SourceProductFlowRepository,
+        comparisons: Iterable[ComparedKeySite],
+    ) -> Iterator[ComparesReturnedKey]:
+        """Join a local key read to its flow write, call, and actual returned pair.
+
+        Unproved origins remain unscored. In particular, identical literals in
+        another function's nested metadata do not establish key ownership.
+        """
+        by_span: dict[SourceByteSpan, list[ComparedKeySite]] = defaultdict(list)
+        for item in comparisons:
+            if item.name in self.key_bindings:
+                by_span[item.operand_span].append(item)
+        if not by_span:
+            return
+        bindings_by_location: dict[tuple[str, int], list[ReturnedKeyBinding]] = defaultdict(list)
+        for bindings in self.key_bindings.values():
+            for source_binding in bindings:
+                bindings_by_location[(source_binding.name, source_binding.line)].append(source_binding)
+        unique_bindings = {
+            location: bindings[0]
+            for location, bindings in bindings_by_location.items()
+            if len(bindings) == 1
+        }
+        returned: dict[tuple[str, type[ReturnedKeyProjection]], frozenset[str]] = {}
+        for context in repository.source_projection(module).compact.flow_contexts:
+            calls = {call.source_span: call for call in context.flow.calls}
+            for use in context.flow.callable_reference_uses:
+                items = by_span.get(use.source_span)
+                if items is None:
+                    continue
+                item = items[0]
+                mutation = repository.local_source_binding_for(
+                    context, item.name, use.position
+                )
+                if mutation is None:
+                    continue
+                binding = unique_bindings.get((item.name, mutation.line))
+                if binding is None or binding.call_span not in calls:
+                    continue
+                if not binding.projection.permits_source(
+                    context.flow, item.name, mutation, use.position
+                ):
+                    continue
+                call = calls[binding.call_span]
+                target = call.target_use.resolve(repository, context)
+                for symbol in target.possible_symbols:
+                    if not target.declares_symbol(symbol):
+                        continue
+                    key = (symbol, binding.projection)
+                    keys = returned.get(key)
+                    if keys is None:
+                        producer = repository.flow_context_for_symbol(symbol)
+                        keys = frozenset(
+                            literal
+                            for result in (
+                                () if producer is None else producer.flow.evaluated_results
+                            )
+                            if result.destination.use is CompactValueDestinationKind.RETURNED
+                            if (value_use := result.value_use) is not None
+                            for literal in binding.projection.keys(value_use.value)
+                        )
+                        returned[key] = keys
+                    for compared in items:
+                        if compared.literal in keys:
+                            yield ComparesReturnedKey(compared.site, compared.literal, (symbol,))
 
     def flattened_into(self, *slots: ast.expr) -> None:
         """Record each slot that is an f-string joining a declared name with other text: a
@@ -394,10 +558,9 @@ class ComparesReturnedKey(TextSiteFinding):
 
 @dataclass(frozen=True)
 class StringIdentityModuleFacts:
-    """Disk-cached per-module keyed call writes and returned string keys."""
+    """Disk-cached per-module keyed call writes."""
 
     keyed: tuple[KeyedValueSite, ...]
-    returned_keys: frozenset[str]
 
 
 class StringIdentityModuleFamily(CollectedFamily[StringIdentityModuleFacts]):
@@ -409,10 +572,7 @@ class StringIdentityModuleFamily(CollectedFamily[StringIdentityModuleFacts]):
     def collect(cls, parsed_module: ParsedModule) -> list[StringIdentityModuleFacts]:
         sites = StringIdentitySites.of(parsed_module.module_name, parsed_module)
         return [
-            StringIdentityModuleFacts(
-                keyed=tuple(sites.keyed),
-                returned_keys=frozenset(sites.returned_keys),
-            )
+            StringIdentityModuleFacts(keyed=tuple(sites.keyed))
         ]
 
 
@@ -536,12 +696,10 @@ def string_identity_written(
     written_keyed_by_changed = [
         entry for entry in written_keyed_by_changed if entry[2]
     ]
-    written_compared_literals = frozenset(
-        literal
-        for _, sites in changed_sites
-        for literal, site in sites.compared
-        if written(site)
-    )
+    written_compared_by_changed = [
+        (module, sites, [item for item in sites.compared if written(item.site)])
+        for module, sites in changed_sites
+    ]
 
     unchanged_facts: dict[ParsedModule, StringIdentityModuleFacts] | None = None
 
@@ -587,7 +745,7 @@ def string_identity_written(
                 if not resolvable:
                     continue
                 scoped_repo = _scoped_repository(seed_mods, scanned_by_name)
-                stub = StringIdentitySites(path, [], resolvable, [], {}, set())
+                stub = StringIdentitySites(path, [], resolvable, [], {})
                 for keyed in stub.nominal_keyed_values(module, scoped_repo, resolvable):
                     if keyed.value_class in target_classes:
                         keys_by_class[keyed.value_class][keyed.value.key].add(path)
@@ -606,29 +764,11 @@ def string_identity_written(
                             )
                         )
 
-    if written_compared_literals:
-        returners: dict[str, set[str]] = defaultdict(set)
-        for _, sites in changed_sites:
-            for key in sites.returned_keys:
-                if key in written_compared_literals:
-                    returners[key].add(sites.path)
-        candidate_unchanged = [
-            (path, module)
-            for path, module in unchanged_modules
-            if any(literal in module.source for literal in written_compared_literals)
-        ]
-        if candidate_unchanged:
-            if unchanged_facts is None:
-                unchanged_facts = _cached_module_facts(module for _, module in candidate_unchanged)
-            for path, module in candidate_unchanged:
-                for key in unchanged_facts[module].returned_keys:
-                    if key in written_compared_literals:
-                        returners[key].add(path)
-        for _, sites in changed_sites:
-            findings.extend(
-                ComparesReturnedKey(site, literal, tuple(sorted(returners[literal])))
-                for literal, site in sites.compared
-                if literal in returners and written(site)
-            )
+    scanned_by_name = {module.module_name: module for _, module in all_modules}
+    for module, sites, comparisons in written_compared_by_changed:
+        candidates = [item for item in comparisons if item.name in sites.key_bindings]
+        if candidates:
+            repository = _scoped_repository((module,), scanned_by_name)
+            findings.extend(sites.returned_key_comparisons(module, repository, candidates))
 
     return tuple(findings)

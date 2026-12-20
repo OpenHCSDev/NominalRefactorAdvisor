@@ -7,10 +7,10 @@ from abc import (
 )
 from dataclasses import dataclass
 from functools import cached_property
-from types import FunctionType
 from typing import (
     ClassVar,
     Generic,
+    Protocol,
     TypeVar,
     cast,
 )
@@ -425,13 +425,22 @@ class SourceReprovedLineWitnessFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
+class NamedPythonDeclaration(Protocol):
+    """Python declaration metadata shared by imported classes and functions."""
+
+    __module__: str
+
+    @property
+    def __name__(self) -> str: ...
+
+
 @dataclass(frozen=True, kw_only=True)
 class CollectorDeclarationOperation(
     LineWitnessSourceReprovedOperation[SourceRecipeCandidateT, SourceRecipeNodeT],
 ):
     """Derive a declaration rewrite and its import from current collector source."""
 
-    declaration_factory: ClassVar[type | FunctionType]
+    declaration_factory: ClassVar[NamedPythonDeclaration]
 
     def source_edits_for_witness(
         self,
