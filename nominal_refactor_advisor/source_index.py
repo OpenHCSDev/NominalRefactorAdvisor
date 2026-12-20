@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
-from typing import Generic, TypeAlias, TypeVar
+from typing import ClassVar, Generic, TypeAlias, TypeVar
 
 from nominal_refactor_advisor.ast_tools import (
     ClassFunctionStackNodeVisitor,
@@ -1079,58 +1079,62 @@ class SourceIndexBuildAuthority:
             node_index=target_artifacts.node_index,
         )
 
+    _LAZY_ARTIFACT_WAVE_SIZE: ClassVar[int] = 128
+
     def build_lazy_artifacts(self) -> SourceIndexBuildArtifacts:
-        """Build SourceIndex using SQLite-cached AstTargetDigestFamily without eager AST parsing."""
+        """Build SourceIndex using bounded-wave SQLite-cached AstTargetDigestFamily."""
 
         files = self._file_digests()
-        CollectedFamilyCacheContext.preload_family_batches(
-            self.modules,
-            AstTargetDigestFamily,
-        )
         targets: list[AstTargetDigest] = []
-        cold_parsed = 0
-        with frozen_gc_scope():
-            for module, file_digest in zip(self.modules, files, strict=True):
-                had_ast = "module" in module.__dict__
-                had_batch = module.has_family_batch(AstTargetDigestFamily)
-                cached = module.family_batch(AstTargetDigestFamily).items
-                if not had_ast and "module" in module.__dict__:
-                    module.release_transient_ast_caches()
-                    cold_parsed += 1
-                if not had_batch:
-                    module.release_family_batch(AstTargetDigestFamily)
-                if cached and cached[0].file_id != file_digest.file_id:
-                    file_id = file_digest.file_id
-                    file_path = file_digest.file_path
-                    targets.extend(
-                        AstTargetDigest(
-                            target_id=STABLE_ID_AUTHORITY.ast_target_id(
+        wave_size = self._LAZY_ARTIFACT_WAVE_SIZE
+        module_count = len(self.modules)
+        for start in range(0, module_count, wave_size):
+            end = min(start + wave_size, module_count)
+            wave_modules = self.modules[start:end]
+            wave_files = files[start:end]
+            CollectedFamilyCacheContext.preload_family_batches(
+                wave_modules,
+                AstTargetDigestFamily,
+            )
+            cold_parsed = 0
+            with frozen_gc_scope():
+                for module, file_digest in zip(wave_modules, wave_files, strict=True):
+                    had_ast = "module" in module.__dict__
+                    had_batch = module.has_family_batch(AstTargetDigestFamily)
+                    cached = module.family_batch(AstTargetDigestFamily).items
+                    if not had_ast and "module" in module.__dict__:
+                        module.release_transient_ast_caches()
+                        cold_parsed += 1
+                    if not had_batch:
+                        module.release_family_batch(AstTargetDigestFamily)
+                    if cached and cached[0].file_id != file_digest.file_id:
+                        file_id = file_digest.file_id
+                        file_path = file_digest.file_path
+                        targets.extend(
+                            AstTargetDigest(
+                                target_id=STABLE_ID_AUTHORITY.ast_target_id(
+                                    file_path=file_path,
+                                    node_kind=item.node_kind,
+                                    qualname=item.qualname,
+                                    line=item.line,
+                                    end_line=item.end_line,
+                                ),
+                                file_id=file_id,
                                 file_path=file_path,
                                 node_kind=item.node_kind,
+                                name=item.name,
                                 qualname=item.qualname,
                                 line=item.line,
                                 end_line=item.end_line,
-                            ),
-                            file_id=file_id,
-                            file_path=file_path,
-                            node_kind=item.node_kind,
-                            name=item.name,
-                            qualname=item.qualname,
-                            line=item.line,
-                            end_line=item.end_line,
-                            parameters=item.parameters,
-                            decorators=item.decorators,
-                            base_names=item.base_names,
+                                parameters=item.parameters,
+                                decorators=item.decorators,
+                                base_names=item.base_names,
+                            )
+                            for item in cached
                         )
-                        for item in cached
-                    )
-                else:
-                    targets.extend(cached)
-                if cold_parsed and cold_parsed % 128 == 0:
-                    flush_family_sqlite_stores()
-                    gc.collect()
-                    release_process_heap_pages()
-            if cold_parsed >= 32:
+                    else:
+                        targets.extend(cached)
+            if cold_parsed > 0 or module_count > wave_size:
                 flush_family_sqlite_stores()
                 gc.collect()
                 release_process_heap_pages()
