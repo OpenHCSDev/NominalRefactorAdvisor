@@ -65,6 +65,7 @@ Read each operation's configured proof and every resulting diff before applying 
 | Move a module or package, rewriting importers | `nra codemod move SRC DST` / `move-package SRC_DIR DST_DIR` |
 | Carve symbols out of a monolith | `nra codemod extract SRC DST --roots A,B` |
 | Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
+| Correct an import namespace without moving the provider | `nra codemod requalify-module-imports pkg/provider.py --from old_namespace` |
 | Delete a whole top-level declaration, including decorators | Native `DeleteTargetOperation` + `SourceRewriteTarget`; see the [catalog](docs/source/api/codemod_catalog.rst). `delete-member` selects a class member instead. |
 | Give a family a shared base or mixin | `nra codemod hoist-base FILE Cls BASE_FILE Base` / `adopt-mixin` |
 | Move one class's selected members, or factor identical members from several classes, into a new mixin | `nra codemod extract-mixin --members a,b --from A --to FILE:Mixin` (use `--from A,B` for identical peers) |
@@ -158,6 +159,21 @@ Each record freezes its revision and reads the tracked module and package identi
 For a split provider, use `ReconcileGitDeclarationImportsOperation` instead of declaring a whole-module move. Each `RecordedGitDeclarationMove` pairs `GitDeclarationSource(module=GitModuleSource(...), name="SessionOperation")` endpoints. Only that recorded name moves; neighboring imports remain owned by their original modules. Several names from one source can have separate recorded destinations.
 
 Both endpoints must own one unambiguous declaration with the same name. Imported aliases, missing declarations, duplicate cutovers, overlapping namespaces and historical stars fail loudly. Declaration renaming is outside this operation. It reuses the whole-module operation's immutable source snapshot and the existing selective import surgery; it does not establish provider execution or registration equivalence. Exercise the actual target consumer after its source lease is released; a successful private-copy rewrite is not that acceptance.
+
+### Correct an import namespace without moving files
+
+`requalify-module-imports eval/llm.py --from llm --root . --diff` declares that
+imports naming `llm` should use the indexed provider `eval/llm.py`. It preserves
+bound aliases and original import execution points through the shared import
+redirect machinery; it does not rename the provider file. Use it only when that
+provider choice is the intended correction. An unindexed old namespace remains
+unresolved, not proved absent or identical to the chosen module at runtime.
+
+The current provider must supply every referenced binding. A conflicting indexed
+old provider, unsupported star import, ambiguous module identity or unsafe
+package-cycle transition still needs its existing proof input. The operation does
+not prove arbitrary provider initialization, registration or runtime-identity
+equivalence. Preview the whole caller surface and exercise its real consumer.
 
 ### Batch against the right source state
 
