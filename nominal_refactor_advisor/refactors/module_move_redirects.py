@@ -1353,9 +1353,8 @@ class _ModuleObjectBinding(ABC):
     alias: ast.alias
 
     @property
-    @abstractmethod
     def binding(self) -> str:
-        raise NotImplementedError
+        return self.alias.asname or self.alias.name
 
     def follows(self, owner: str, owners: _AliasOwners) -> bool:
         """Whether this binding names `owner`, the one module all its uses reach."""
@@ -1391,10 +1390,6 @@ class _ImportedModuleAlias(_ModuleObjectBinding):
             return None
         return cls(alias)
 
-    @property
-    def binding(self) -> str:
-        return self.alias.asname or self.alias.name
-
     def replacements(
         self, geometry: SourceTextGeometry, owner: str
     ) -> tuple[SourceTextSpanReplacement, ...]:
@@ -1412,10 +1407,6 @@ class _FromImportedModule(_ModuleObjectBinding):
     imports the owner from the owner's package, under the same name."""
 
     statement: ast.ImportFrom
-
-    @property
-    def binding(self) -> str:
-        return self.alias.asname or self.alias.name
 
     def follows(self, owner: str, owners: _AliasOwners) -> bool:
         """Only to the module the source becomes whole: a name the move takes from a

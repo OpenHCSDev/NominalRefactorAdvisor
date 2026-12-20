@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -12,10 +13,17 @@ from nominal_refactor_advisor.codemod_payload import (
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
+from nominal_refactor_advisor.module_node_index import ModuleImportStatements
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.module_history import (
     _HistoryModuleRedirect,
     _MovedProviderBindings,
+)
+from nominal_refactor_advisor.refactors.module_move_redirects import (
+    FilesReachingModule,
+    _ImportedModuleAlias,
 )
 
 
@@ -24,6 +32,28 @@ class QualifiedImportNamespaceRedirect(_HistoryModuleRedirect):
     """Match the declared reference spelling, not a fabricated old provider."""
 
     reference_namespace: str
+
+    def _validate_consumer_edits(
+        self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
+    ) -> None:
+        super()._validate_consumer_edits(context, excluded_paths=excluded_paths)
+        for source_file, parsed in FilesReachingModule(context, self.reference_namespace):
+            if source_file.file_path in excluded_paths:
+                continue
+            for statement in parsed.fact(ModuleImportStatements).imports:
+                if not isinstance(statement, ast.Import):
+                    continue
+                for alias in statement.names:
+                    if alias.name != self.reference_namespace:
+                        continue
+                    if _ImportedModuleAlias.for_source(alias, self.reference_namespace) is None:
+                        raise NeedsInput(
+                            f"{source_file.file_path}:{statement.lineno}: importing "
+                            f"{self.reference_namespace!r} binds its package head, not the "
+                            "selected module object; requalification needs a source-level "
+                            "package-binding change, not a partial member-read rewrite",
+                            NeededInput.SOURCE_CHANGE,
+                        )
 
     def source_module_name(self, import_graph: SourceModuleImportGraph) -> str:
         del import_graph

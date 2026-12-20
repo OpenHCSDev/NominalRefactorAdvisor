@@ -171,9 +171,12 @@ unresolved, not proved absent or identical to the chosen module at runtime.
 
 The current provider must supply every referenced binding. A conflicting indexed
 old provider, unsupported star import, ambiguous module identity or unsafe
-package-cycle transition still needs its existing proof input. The operation does
-not prove arbitrary provider initialization, registration or runtime-identity
-equivalence. Preview the whole caller surface and exercise its real consumer.
+package-cycle transition still needs its existing proof input. An unaliased dotted
+import binds its package head rather than the selected module object; it needs a
+source-level package-binding change instead of a partial member-read rewrite.
+Explicit module aliases and bare one-component module bindings retain their names.
+The operation does not prove arbitrary provider initialization, registration or
+runtime-identity equivalence. Preview the whole caller surface and exercise its real consumer.
 
 ### Batch against the right source state
 
