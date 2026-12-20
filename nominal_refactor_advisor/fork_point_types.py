@@ -120,6 +120,8 @@ class ForkPointIdentity(CommitCodeIdentity):
 class ForkPointKey(ForkPointIdentity):
     """The lineage and exact native compiler inputs, including its import directory."""
 
+    _DIAGNOSTIC_CACHE_VERSION: ClassVar[int] = 4
+
     working_directory: Path
     base_sources: str
     mypy_options: str
@@ -234,7 +236,7 @@ class ForkPointKey(ForkPointIdentity):
         """Repo/compiler-scoped virtual namespace shared across fork-point commits and worktrees."""
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-lineage-v3",
+            self._DIAGNOSTIC_CACHE_VERSION,
             repository_common_root(self.repo_root),
             self.mypy_options,
             PythonVersion.running(),
@@ -252,7 +254,7 @@ class ForkPointKey(ForkPointIdentity):
         """
         mypy_version = importlib.import_module("mypy.version").__version__
         payload = (
-            "fg-v3",
+            self._DIAGNOSTIC_CACHE_VERSION,
             repository_common_root(self.repo_root),
             self.base_sources,
             self.mypy_options,

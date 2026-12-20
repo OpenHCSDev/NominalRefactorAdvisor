@@ -36,7 +36,6 @@ import subprocess
 import sys
 import tempfile
 import weakref
-import threading
 import tokenize
 import traceback
 from abc import ABC, abstractmethod
@@ -5157,33 +5156,15 @@ class TypeErrors:
             os.replace(staged_db, destination_db)
         return errors
 
-    @staticmethod
-    def _target_module_id(target: str, graph: Mapping[str, State]) -> str | None:
-        candidate = target
-        while candidate:
-            if candidate in graph:
-                return candidate
-            dot = candidate.rfind(".")
-            if dot < 0:
-                return None
-            candidate = candidate[:dot]
-        return None
-
     @classmethod
     def _coarse_incremental_from_baseline(
         cls,
         head: SourceState,
-        base: SourceState,
         baseline_db: Path,
         *,
-        namespace_scope: str,
+        cache_policy: IncrementalCacheBuildPolicy,
     ) -> TypeErrors:
-        """Coarse-grained incremental fallback against a writable copy of `baseline_db`."""
-
-        base_by_path = {path: text for path, _module, text in base.state}
-        head_paths = frozenset(path for path, _module, _text in head.state)
-        mtimes = _head_mtimes(head, base_by_path)
-        absent_paths = frozenset(base_by_path) - head_paths
+        """Build source diagnostics with an isolated writable copy of the cache."""
         with tempfile.TemporaryDirectory(
             prefix="nra-mypy-head-", dir=str(baseline_db.parent)
         ) as head_dir:
@@ -5194,455 +5175,16 @@ class TypeErrors:
             target_db.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(baseline_db, target_db)
             os.chmod(target_db, 0o644)
-            policy = IncrementalCacheBuildPolicy(
-                namespace_scope=namespace_scope,
-                mtimes=mtimes,
-                default_mtime=1,
-                absent_paths=absent_paths,
-            )
-            return cls._built(
-                head,
-                options=options,
-                cache_policy=policy,
-                extra_plugins=_deserialized_builtins_plugins(options),
-            )
-
-    _FINE_GRAINED_MAX_CHANGED_MODULES: ClassVar[int] = 64
-    _FINE_GRAINED_TIMEOUT_SECONDS: ClassVar[int] = 30
-
-    @staticmethod
-    def _run_fine_grained_update(
-        fg: FineGrainedBuildManager,
-        changed_modules: list[tuple[str, str]],
-        removed_modules: list[tuple[str, str]],
-    ) -> list[str]:
-        """Run `FineGrainedBuildManager.update` without re-checking untouched baseline errors.
-
-        Mypy's stock `update()` reprocesses every target in `previous_targets_with_errors`
-        once `changed_modules` empties — which on repos with thousands of pre-existing
-        baseline errors (e.g. `personal-model`: 2,920) burns 10-26s re-checking untouched
-        files (and could spin forever on skipped stdlib cache skeletons like `typing`).
-        Because `_fine_grained_from_baseline` merges into `base_errors`, we collect each
-        `update_one` step's messages directly, skip stdlib/sensitive no-ops, and re-verify
-        only modules that recorded errors before a later step updated another module.
-        """
-        update_mod = importlib.import_module("mypy.server.update")
-        util_mod = importlib.import_module("mypy.util")
-        typeshed = fg.manager.options.abs_custom_typeshed_dir
-        sensitive = update_mod.SENSITIVE_INTERNAL_MODULES
-
-        def _drop_skipped(mods: list[tuple[str, str]]) -> list[tuple[str, str]]:
-            return [
-                (mid, path)
-                for mid, path in mods
-                if mid not in sensitive and not util_mod.is_stdlib_file(typeshed, path)
-            ]
-
-        fg.processed_targets.clear()
-        combined = changed_modules + removed_modules
-        removed_set = {module for module, _ in removed_modules}
-        fg.changed_modules = combined
-        if not combined:
-            return fg.previous_messages
-
-        fg.manager.find_module_cache.clear()
-        fg.triggered = []
-        fg.updated_modules = []
-        pending = _drop_skipped(update_mod.dedupe_modules(combined + fg.stale))
-        if not pending:
-            return fg.previous_messages
-        initial_set = {mid for mid, _ in pending}
-
-        blocking_error: str | None = None
-        if fg.blocking_error:
-            pending = update_mod.dedupe_modules([fg.blocking_error] + pending)
-            blocking_error = fg.blocking_error[0]
-            fg.blocking_error = None
-
-        msgs_by_file: dict[str, list[str]] = {}
-        step_index = 0
-        last_id = ""
-        errored_targets_by_mod: dict[str, tuple[int, set[str]]] = {}
-
-        def _record_step(next_id: str, next_path: str, step_msgs: list[str]) -> bool:
-            msgs_by_file.pop(next_path, None)
-            step_by_file: dict[str, list[str]] = {}
-            for msg in step_msgs:
-                fpath = msg.split(":", 1)[0]
-                step_by_file.setdefault(fpath, []).append(msg)
-            for fpath, flines in step_by_file.items():
-                msgs_by_file[fpath] = flines
-            return next_path in step_by_file
-
-        while pending:
-            pending, (next_id, next_path), blocker_messages = fg.update_one(
-                pending, initial_set, removed_set, blocking_error, False,
-            )
-            if blocker_messages is not None:
-                fg.blocking_error = (next_id, next_path)
-                fg.stale = pending
-                messages: list[str] = blocker_messages
-                messages = update_mod.sort_messages_preserving_file_order(
-                    messages, fg.previous_messages,
+            try:
+                return cls._built(
+                    head,
+                    options=options,
+                    cache_policy=cache_policy,
+                    extra_plugins=_deserialized_builtins_plugins(options),
                 )
-                fg.previous_messages = messages.copy()
-                return messages
-            step_index += 1
-            last_id = next_id
-            step_targets = set(fg.manager.errors.targets())
-            if _record_step(next_id, next_path, fg.manager.errors.new_messages()):
-                errored_targets_by_mod[next_id] = (step_index, step_targets)
-            else:
-                errored_targets_by_mod.pop(next_id, None)
-            pending = _drop_skipped(pending)
-
-        # If a multi-file edit updated module A before module B (which defines a symbol A
-        # uses), A's earlier step could record a transient error that B resolved. Re-check
-        # only those earlier-errored targets via mypy's target propagator (never touching
-        # unrelated pre-existing baseline errors from base.db).
-        earlier_targets: set[str] = set()
-        earlier_paths: set[str] = set()
-        for mid, (err_step, targets) in errored_targets_by_mod.items():
-            if err_step < step_index and mid in initial_set and mid not in removed_set:
-                earlier_targets.update(targets)
-                state = fg.graph.get(mid)
-                if state is not None and state.path is not None:
-                    earlier_paths.add(state.path)
-        if earlier_targets:
-            fg.manager.errors.reset()
-            update_mod.propagate_changes_using_dependencies(
-                fg.manager,
-                fg.graph,
-                fg.deps,
-                set(),
-                {last_id} if last_id else set(),
-                earlier_targets,
-                [],
-            )
-            for path in earlier_paths:
-                msgs_by_file.pop(path, None)
-            rechecked_by_file: dict[str, list[str]] = {}
-            for msg in fg.manager.errors.new_messages():
-                fpath = msg.split(":", 1)[0]
-                rechecked_by_file.setdefault(fpath, []).append(msg)
-            for fpath, flines in rechecked_by_file.items():
-                msgs_by_file[fpath] = flines
-
-        messages = [line for flines in msgs_by_file.values() for line in flines]
-        messages = update_mod.sort_messages_preserving_file_order(
-            messages, fg.previous_messages,
-        )
-        fg.previous_messages = messages.copy()
-        return messages
-
-    @classmethod
-    def _run_fine_grained_from_db(
-        cls,
-        *,
-        target: SourceState,
-        baseline_db: Path,
-        namespace_scope: str,
-        anchor_errors: TypeErrors,
-        changed_paths: list[str],
-        removed_mod_and_path: list[tuple[str, str]],
-        added_mod_ids: frozenset[str],
-        mtimes: Mapping[str, int],
-        max_changed: int,
-    ) -> TypeErrors | None:
-        """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB."""
-        if not changed_paths and not removed_mod_and_path:
-            return anchor_errors
-        if len(changed_paths) + len(removed_mod_and_path) > max_changed:
-            return None
-        target_by_path = {path: text for path, _module, text in target.state}
-        target_mod_by_path = {path: module for path, module, _text in target.state}
-        absent_paths = frozenset(path for _mod, path in removed_mod_and_path)
-
-        build = importlib.import_module("mypy.build")
-        update_mod = importlib.import_module("mypy.server.update")
-        with tempfile.TemporaryDirectory(
-            prefix="nra-mypy-fg-head-", dir=str(baseline_db.parent)
-        ) as head_dir:
-            options = TypeErrors.options()
-            options.cache_dir = head_dir
-            options.fine_grained_incremental = True
-            options.use_fine_grained_cache = True
-            options.cache_fine_grained = False
-            target_db = Path(head_dir) / _mypy_cache_db_relative_path(options)
-            target_db.parent.mkdir(parents=True, exist_ok=True)
-            linked = False
-            try:
-                if not os.access(baseline_db, os.W_OK):
-                    os.chmod(baseline_db, 0o644)
-                os.symlink(baseline_db, target_db)
-                linked = True
-            except OSError:
-                shutil.copyfile(baseline_db, target_db)
-                os.chmod(target_db, 0o644)
-
-            policy = IncrementalCacheBuildPolicy(
-                namespace_scope=namespace_scope,
-                mtimes=mtimes,
-                default_mtime=1,
-                absent_paths=absent_paths,
-            )
-            unique, _shared = TypeCheckerSession.unique_sources(target, options)
-            compiler_sources = CompilerNamespaceSources.prepared(
-                unique, [source for _path, source in unique],
-                TypeCheckerSession.compiler_filesystem(), options,
-                cache_policy=policy,
-            )
-            try:
-                with suspend_cyclic_gc(), _quiet_mypy():
-                    result = build.build(
-                        compiler_sources.entries, options,
-                        fscache=compiler_sources.filesystem,
-                        extra_plugins=list(_deserialized_builtins_plugins(options)),
-                    )
-            except sqlite3.OperationalError:
-                if not linked:
-                    raise
-                target_db.unlink(missing_ok=True)
-                shutil.copyfile(baseline_db, target_db)
-                os.chmod(target_db, 0o644)
-                with suspend_cyclic_gc(), _quiet_mypy():
-                    result = build.build(
-                        compiler_sources.entries, options,
-                        fscache=compiler_sources.filesystem,
-                        extra_plugins=list(_deserialized_builtins_plugins(options)),
-                    )
-            if not result.used_cache:
-                return None
-            _finalize_deserialized_builtins_repair(result.manager)
-
-            try:
-                fg = update_mod.FineGrainedBuildManager(result)
             except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
-                _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained manager ICE: %s', exc)
-                return None
-            orig_to_state = compiler_sources.canonical_states(fg.graph)
-            entry_path_by_module = {
-                entry.module: entry.path
-                for entry in compiler_sources.entries
-                if entry.path is not None
-            }
-            changed_args: list[tuple[str, str]] = []
-            changed_mod_ids: set[str] = set()
-            for orig in changed_paths:
-                state = orig_to_state.get(orig)
-                if state is not None and state.path is not None:
-                    changed_args.append((state.id, state.path))
-                    changed_mod_ids.add(state.id)
-                else:
-                    mod = target_mod_by_path[orig]
-                    changed_args.append((mod, entry_path_by_module.get(mod, orig)))
-                    changed_mod_ids.add(mod)
-
-            removed_args: list[tuple[str, str]] = []
-            for mod_id, orig in removed_mod_and_path:
-                state = orig_to_state.get(orig) or fg.graph.get(mod_id)
-                state_path = "" if state is None else (state.path or "")
-                if state is not None and state_path:
-                    removed_args.append((state.id, state_path))
-                else:
-                    removed_args.append((mod_id, orig))
-
-            for state in fg.graph.values():
-                state_path = state.path
-                if not state_path or state.id in changed_mod_ids:
-                    continue
-                if not state.is_fresh() or (
-                    added_mod_ids and any(dep in added_mod_ids for dep in state.suppressed)
-                ):
-                    changed_args.append((state.id, state_path))
-                    changed_mod_ids.add(state.id)
-
-            if len(changed_args) > max_changed:
-                return None
-
-            class _FineGrainedUpdateTimeout(Exception):
-                pass
-
-            @contextmanager
-            def _bounded_fg_update() -> Iterator[None]:
-                if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGALRM"):
-                    yield
-                    return
-                previous_handler = signal.getsignal(signal.SIGALRM)
-                previous_alarm = signal.alarm(0)
-
-                def _on_alarm(_signum: int, _frame: object) -> None:
-                    raise _FineGrainedUpdateTimeout()
-
-                signal.signal(signal.SIGALRM, _on_alarm)
-                signal.alarm(cls._FINE_GRAINED_TIMEOUT_SECONDS)
-                try:
-                    yield
-                finally:
-                    signal.alarm(0)
-                    signal.signal(signal.SIGALRM, previous_handler)
-                    if previous_alarm:
-                        signal.alarm(previous_alarm)
-
-            try:
-                with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
-                    messages = cls._run_fine_grained_update(fg, changed_args, removed_args)
-            except (_FineGrainedUpdateTimeout, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
-                _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained update ICE: %s', exc)
-                return None
-            if fg.blocking_error:
-                return None
-
-            explicit_origs = frozenset(target_by_path)
-            silent_imports = options.follow_imports == "silent"
-
-            def _filter_silent(
-                errors_by_file: dict[str, tuple[str, ...]],
-            ) -> dict[str, tuple[str, ...]]:
-                if not silent_imports:
-                    return errors_by_file
-                return {
-                    orig: errs
-                    for orig, errs in errors_by_file.items()
-                    if orig in explicit_origs
-                }
-
-            parsed = _filter_silent(
-                compiler_sources.paths.original_files(cls._parse_error_lines(messages))
-            )
-            orig_by_mod = {
-                state.id: orig for orig, state in compiler_sources.canonical_states(fg.graph).items()
-            }
-            whole_checked_mods = set(fg.updated_modules)
-            target_touched_mods = {
-                target_mod
-                for target_sym in fg.processed_targets
-                if (target_mod := cls._target_module_id(target_sym, fg.graph)) is not None
-            }
-            partial_dep_mods = [
-                mod
-                for mod in target_touched_mods
-                if mod not in whole_checked_mods
-                and mod in fg.graph
-                and bool(fg.graph[mod].path)
-                and (not silent_imports or orig_by_mod.get(mod, "") in explicit_origs)
-                and (
-                    orig_by_mod.get(mod, "") in anchor_errors.by_file
-                    or orig_by_mod.get(mod, "") in parsed
-                )
-            ]
-            if partial_dep_mods:
-                recheck_args = [
-                    (mod, dep_path)
-                    for mod in partial_dep_mods
-                    if (dep_path := fg.graph[mod].path)
-                ]
-                try:
-                    with suspend_cyclic_gc(), _quiet_mypy(), _bounded_fg_update():
-                        messages = cls._run_fine_grained_update(fg, recheck_args, [])
-                except (_FineGrainedUpdateTimeout, *_MYPY_INCREMENTAL_ICE_ERRORS) as exc:
-                    _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy fine-grained recheck ICE: %s', exc)
-                    return None
-                if fg.blocking_error:
-                    return None
-                parsed = _filter_silent(
-                    compiler_sources.paths.original_files(cls._parse_error_lines(messages))
-                )
-                whole_checked_mods.update(fg.updated_modules)
-
-            merged = {
-                path: errs
-                for path, errs in anchor_errors.by_file.items()
-                if path not in absent_paths
-                and (not silent_imports or path in explicit_origs)
-            }
-            fully_checked_origs = {
-                orig_by_mod[mod]
-                for mod in whole_checked_mods
-                if mod in orig_by_mod
-                and (not silent_imports or orig_by_mod[mod] in explicit_origs)
-            } | set(changed_paths)
-            for orig in fully_checked_origs:
-                new_errs = parsed.get(orig)
-                if new_errs:
-                    merged[orig] = new_errs
-                else:
-                    merged.pop(orig, None)
-            for orig, new_errs in parsed.items():
-                if orig not in fully_checked_origs and new_errs:
-                    merged[orig] = new_errs
-            return cls(merged)
-
-    @classmethod
-    def _fine_grained_from_baseline(
-        cls,
-        head: SourceState,
-        base: SourceState,
-        baseline_db: Path,
-        *,
-        namespace_scope: str,
-        base_errors: TypeErrors,
-    ) -> TypeErrors | None:
-        """Zero-copy fine-grained incremental update against an immutable baseline SQLite DB."""
-        base_by_path = {path: text for path, _module, text in base.state}
-        head_by_path = {path: text for path, _module, text in head.state}
-        head_mod_by_path = {path: module for path, module, _text in head.state}
-        base_mod_by_path = {path: module for path, module, _text in base.state}
-        changed_paths = [
-            path for path, text in head_by_path.items() if text != base_by_path.get(path)
-        ]
-        removed_mod_and_path = [
-            (base_mod_by_path[path], path) for path in base_by_path if path not in head_by_path
-        ]
-        added_mod_ids = frozenset(
-            head_mod_by_path[path] for path in changed_paths if path not in base_by_path
-        )
-        mtimes = _head_mtimes(head, base_by_path)
-        return cls._run_fine_grained_from_db(
-            target=head,
-            baseline_db=baseline_db,
-            namespace_scope=namespace_scope,
-            anchor_errors=base_errors,
-            changed_paths=changed_paths,
-            removed_mod_and_path=removed_mod_and_path,
-            added_mod_ids=added_mod_ids,
-            mtimes=mtimes,
-            max_changed=cls._FINE_GRAINED_MAX_CHANGED_MODULES,
-        )
-
-    @classmethod
-    def fine_grained_from_anchor(
-        cls,
-        target: SourceState,
-        repo_root: Path,
-        anchor: AnchorBaselineMeta,
-        *,
-        max_changed: int = 64,
-    ) -> tuple[TypeErrors | None, frozenset[str], TypeErrors]:
-        """Run fine-grained incremental update for `target` directly against `anchor.db_path`."""
-        changed_paths, removed_mod_and_path, mtimes, target_paths_by_rel = anchor.diff_target(
-            repo_root, target
-        )
-        anchor_errors = cls(anchor.remap_errors_by_file(repo_root, target_paths_by_rel))
-        target_mod_by_path = {path: mod for path, mod, _text in target.state}
-        anchor_mods = frozenset(mod for mod, _h, _mt in anchor.module_fingerprints.values())
-        added_mod_ids = frozenset(
-            target_mod_by_path[path]
-            for path in changed_paths
-            if target_mod_by_path[path] not in anchor_mods
-        )
-        result = cls._run_fine_grained_from_db(
-            target=target,
-            baseline_db=Path(anchor.db_path),
-            namespace_scope=anchor.namespace_scope,
-            anchor_errors=anchor_errors,
-            changed_paths=changed_paths,
-            removed_mod_and_path=removed_mod_and_path,
-            added_mod_ids=added_mod_ids,
-            mtimes=mtimes,
-            max_changed=max_changed,
-        )
-        return result, frozenset(changed_paths), anchor_errors
+                _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy coarse incremental ICE: %s', exc)
+                return cls.of(head)
 
     @classmethod
     def advance_baseline_from_anchor(
@@ -5653,17 +5195,21 @@ class TypeErrors:
         *,
         max_changed: int = 48,
     ) -> TypeErrors | None:
-        """Advance `base_errors` from an immutable lineage anchor DB without a 25-120s rebuild."""
+        """Check current source against a private copy of the lineage anchor."""
         cls.require_available()
-        result, changed_paths, anchor_errors = cls.fine_grained_from_anchor(
-            base, repo_root, anchor, max_changed=max_changed
-        )
-        if result is None:
+        changed_paths, removed, mtimes, target_paths = anchor.diff_target(repo_root, base)
+        if not changed_paths and not removed:
+            return cls(anchor.remap_errors_by_file(repo_root, target_paths))
+        if len(changed_paths) + len(removed) > max_changed:
             return None
-        introduced = result.introduced_since(anchor_errors)
-        if not introduced or all(site.path in changed_paths for site in introduced):
-            return result
-        return None
+        policy = IncrementalCacheBuildPolicy(
+            namespace_scope=anchor.namespace_scope,
+            mtimes=mtimes,
+            absent_paths=frozenset(path for _module, path in removed),
+        )
+        return cls._coarse_incremental_from_baseline(
+            base, Path(anchor.db_path), cache_policy=policy,
+        )
 
     @staticmethod
     def _state_unchanged(head: SourceState, base: SourceState) -> bool:
@@ -5680,34 +5226,14 @@ class TypeErrors:
         base_errors: TypeErrors | None = None,
         max_changed: int = 64,
     ) -> TypeErrors:
-        """Build `head` incrementally against an anchor DB, confirming untouched errors via coarse."""
+        """Check `head` source using the anchor cache without modifying the anchor."""
         cls.require_available()
         if base_errors is not None and cls._state_unchanged(head, base):
             return base_errors
-        fine_grained, changed_from_anchor, anchor_errors = cls.fine_grained_from_anchor(
-            head, repo_root, anchor, max_changed=max_changed
+        result = cls.advance_baseline_from_anchor(
+            head, repo_root, anchor, max_changed=max_changed,
         )
-        if fine_grained is not None:
-            compare_against = base_errors if base_errors is not None else anchor_errors
-            introduced = fine_grained.introduced_since(compare_against)
-            if not introduced:
-                return fine_grained
-            base_by_path = {path: text for path, _m, text in base.state}
-            changed_from_base = {
-                path for path, _m, text in head.state if text != base_by_path.get(path)
-            }
-            if all(
-                site.path in changed_from_base and site.path in changed_from_anchor
-                for site in introduced
-            ):
-                return fine_grained
-        try:
-            return cls._coarse_incremental_from_baseline(
-                head, base, Path(anchor.db_path), namespace_scope=anchor.namespace_scope,
-            )
-        except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
-            _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy coarse incremental ICE: %s', exc)
-            return cls._built(head)
+        return cls.of(head) if result is None else result
 
     @classmethod
     def start_child_from_anchor(
@@ -5801,42 +5327,24 @@ class TypeErrors:
         namespace_scope: str,
         base_errors: TypeErrors | None = None,
     ) -> TypeErrors:
-        """Build `head` incrementally against an immutable baseline `cache.db`.
+        """Check current source against a writable copy of the immutable baseline.
 
-        Uses zero-copy fine-grained cached incremental updates (`use_fine_grained_cache`)
-        so single-file edits inside large import cycles avoid re-checking the entire SCC,
-        falling back to coarse incremental mode if the cache is declined, a syntax error
-        blocks fine-grained update, or fine-grained reports an introduced error in an
-        untouched file (confirming `partial_dep_mods` against `mypy.build.build` semantic
-        analysis without penalizing diffs whose introduced errors are all in changed files).
+        Fine-grained graphs support inference, not diagnostic receipts: cached or
+        partially refreshed bodies can invent or lose errors even in changed files.
         """
-
         cls.require_available()
-        if base_errors is not None:
-            fine_grained = cls._fine_grained_from_baseline(
-                head, base, baseline_db,
-                namespace_scope=namespace_scope,
-                base_errors=base_errors,
-            )
-            if fine_grained is not None:
-                introduced = fine_grained.introduced_since(base_errors)
-                if not introduced:
-                    return fine_grained
-                base_by_path = {path: text for path, _module, text in base.state}
-                changed_paths = {
-                    path
-                    for path, _module, text in head.state
-                    if text != base_by_path.get(path)
-                }
-                if all(site.path in changed_paths for site in introduced):
-                    return fine_grained
-        try:
-            return cls._coarse_incremental_from_baseline(
-                head, base, baseline_db, namespace_scope=namespace_scope,
-            )
-        except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
-            _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy coarse incremental ICE: %s', exc)
-            return cls._built(head)
+        if base_errors is not None and cls._state_unchanged(head, base):
+            return base_errors
+        base_by_path = {path: text for path, _module, text in base.state}
+        head_paths = frozenset(path for path, _module, _text in head.state)
+        policy = IncrementalCacheBuildPolicy(
+            namespace_scope=namespace_scope,
+            mtimes=_head_mtimes(head, base_by_path),
+            absent_paths=frozenset(base_by_path) - head_paths,
+        )
+        return cls._coarse_incremental_from_baseline(
+            head, baseline_db, cache_policy=policy,
+        )
 
     @classmethod
     def in_child_baseline(
