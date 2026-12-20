@@ -527,6 +527,7 @@ def collect_horizontal_unification_candidates(
                 edge_scope=_CrossModuleEdgeScope,
                 profiles=precomputed_motif_profiles,
                 locator_cache=shared_locator_cache,
+                cache_dir=analysis_cache_dir,
             )
         rows_out: list[tuple[str, str, int, int, str, str]] = []
         scopes_out: set[str] = set()

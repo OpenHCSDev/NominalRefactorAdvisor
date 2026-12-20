@@ -11,7 +11,9 @@ Implements:
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
+import pickle
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -23,6 +25,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
+from nominal_refactor_advisor.query_summary_cache import load_many, store_many
 from nominal_refactor_advisor.refactors.converter_chain import (
     _is_load_ctx,
     _node_end_line,
@@ -768,17 +771,10 @@ class _CallableLocator(ast.NodeVisitor):
 
     @classmethod
     def from_parsed_module(cls, parsed: ParsedModule) -> _CallableLocator:
-        """Use the retained syntax owner's full lexical names, including nested functions."""
+        """Index callables by lexical qualname via statement-only traversal without building syntax_index."""
         locator = cls()
-        syntax = parsed.syntax_index
-        names_by_node = {
-            syntax.depth_first_nodes[scope.owner_node_index]: scope.names
-            for scope in syntax.scopes
-        }
-        for _, function in syntax.named_functions:
-            locator.by_qualname.setdefault(
-                ".".join(names_by_node[function]), function
-            )
+        with parsed.transient_ast() as tree:
+            locator.visit(tree)
         return locator
 
     @classmethod
@@ -897,20 +893,24 @@ def resolve_common_family_owner(
     return unique_mods[0] if unique_mods else ""
 
 
+def _split_scope_module_and_qualname(
+    index: RepositoryQueryIndex,
+    scope_fqn: str,
+) -> tuple[str, str]:
+    parts = scope_fqn.split(".")
+    for k in range(len(parts) - 1, 0, -1):
+        cand = ".".join(parts[:k])
+        if cand in index.modules_by_name:
+            return cand, ".".join(parts[k:])
+    return "", ""
+
+
 def _resolve_scope_ast(
     index: RepositoryQueryIndex,
     scope_fqn: str,
     locator_cache: dict[str, tuple[str, _CallableLocator]],
 ) -> tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
-    parts = scope_fqn.split(".")
-    mod_name = ""
-    local_qn = ""
-    for k in range(len(parts) - 1, 0, -1):
-        cand = ".".join(parts[:k])
-        if cand in index.modules_by_name:
-            mod_name = cand
-            local_qn = ".".join(parts[k:])
-            break
+    mod_name, local_qn = _split_scope_module_and_qualname(index, scope_fqn)
     if not mod_name or not local_qn:
         return None
     src_path = index.module_source_path(mod_name)
@@ -1047,6 +1047,166 @@ def match_cluster_statement_region(
         live_outs=live_outs,
         divergent_branches=tuple(div_notes[:8]),
     )
+
+
+_STATEMENT_REGION_MEMORY_CACHE_LIMIT = 4096
+_STATEMENT_REGION_MEMORY_CACHE: dict[str, StatementRegionMatch] = {}
+_STATEMENT_REGION_CACHE_BUCKET = "statement_region_match_v1"
+_STATEMENT_REGION_CODE_DIGEST = hashlib.blake2b(
+    Path(__file__).read_bytes(), digest_size=8
+).hexdigest()
+
+
+def _statement_region_cluster_cache_key(
+    index: RepositoryQueryIndex,
+    member_scope_fqns: Sequence[str],
+) -> str:
+    entries: list[tuple[str, str, str, str, str]] = []
+    for fqn in member_scope_fqns:
+        mod_name, local_qn = _split_scope_module_and_qualname(index, fqn)
+        if not mod_name or not local_qn:
+            entries.append((fqn, "", "", "", ""))
+            continue
+        src_path = index.module_source_path(mod_name)
+        if not src_path:
+            entries.append((fqn, mod_name, local_qn, "", ""))
+            continue
+        snapshot = index.module_source_snapshot(mod_name)
+        entries.append(
+            (fqn, mod_name, local_qn, index.relpath(src_path), snapshot.source_text.digest)
+        )
+    return hashlib.blake2b(
+        pickle.dumps(
+            (_STATEMENT_REGION_CODE_DIGEST, tuple(entries)),
+            protocol=pickle.HIGHEST_PROTOCOL,
+        ),
+        digest_size=16,
+    ).hexdigest()
+
+
+def _remember_statement_region(cache_key: str, match: StatementRegionMatch) -> None:
+    if len(_STATEMENT_REGION_MEMORY_CACHE) >= _STATEMENT_REGION_MEMORY_CACHE_LIMIT:
+        _STATEMENT_REGION_MEMORY_CACHE.pop(next(iter(_STATEMENT_REGION_MEMORY_CACHE)))
+    _STATEMENT_REGION_MEMORY_CACHE[cache_key] = match
+
+
+def _encode_cached_statement_region(
+    cache_key: str,
+    match: StatementRegionMatch,
+) -> bytes:
+    return pickle.dumps(
+        (
+            cache_key,
+            match.matched_statements,
+            match.shared_loc,
+            match.removable_loc,
+            match.member_spans,
+            match.common_owner,
+            match.live_ins,
+            match.live_outs,
+            match.divergent_branches,
+        ),
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
+
+
+def _decode_cached_statement_region(
+    cache_key: str,
+    payload: bytes,
+) -> StatementRegionMatch | None:
+    try:
+        (
+            saved_key,
+            matched_statements,
+            shared_loc,
+            removable_loc,
+            member_spans,
+            common_owner,
+            live_ins,
+            live_outs,
+            divergent_branches,
+        ) = pickle.loads(payload)
+    except (
+        OSError,
+        EOFError,
+        pickle.UnpicklingError,
+        AttributeError,
+        TypeError,
+        ValueError,
+    ):
+        return None
+    if saved_key != cache_key:
+        return None
+    return StatementRegionMatch(
+        matched_statements=int(matched_statements),
+        shared_loc=int(shared_loc),
+        removable_loc=int(removable_loc),
+        member_spans=tuple(member_spans),
+        common_owner=str(common_owner),
+        live_ins=tuple(live_ins),
+        live_outs=tuple(live_outs),
+        divergent_branches=tuple(divergent_branches),
+    )
+
+
+def match_cluster_statement_regions_cached(
+    index: RepositoryQueryIndex,
+    cluster_member_fqns_list: Sequence[Sequence[str]],
+    *,
+    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
+    cache_dir: Path | None = None,
+) -> tuple[StatementRegionMatch, ...]:
+    """Batched per-cluster statement-region matching keyed by member module digests."""
+    if not cluster_member_fqns_list:
+        return ()
+    keys = [
+        _statement_region_cluster_cache_key(index, fqns)
+        for fqns in cluster_member_fqns_list
+    ]
+    resolved: dict[str, StatementRegionMatch] = {}
+    disk_lookup_keys: list[str] = []
+    seen_disk: set[str] = set()
+    for key in keys:
+        mem_hit = _STATEMENT_REGION_MEMORY_CACHE.get(key)
+        if mem_hit is not None:
+            resolved[key] = mem_hit
+        elif key not in seen_disk:
+            seen_disk.add(key)
+            disk_lookup_keys.append(key)
+
+    if disk_lookup_keys and cache_dir is not None:
+        blobs = load_many(
+            cache_dir,
+            [(_STATEMENT_REGION_CACHE_BUCKET, key) for key in disk_lookup_keys],
+        )
+        for key in disk_lookup_keys:
+            blob = blobs.get((_STATEMENT_REGION_CACHE_BUCKET, key))
+            if blob is None:
+                continue
+            decoded = _decode_cached_statement_region(key, blob)
+            if decoded is not None:
+                _remember_statement_region(key, decoded)
+                resolved[key] = decoded
+
+    cache = locator_cache if locator_cache is not None else {}
+    rows_to_store: list[tuple[str, str, bytes]] = []
+    for key, fqns in zip(keys, cluster_member_fqns_list, strict=True):
+        if key in resolved:
+            continue
+        computed = match_cluster_statement_region(index, fqns, locator_cache=cache)
+        _remember_statement_region(key, computed)
+        resolved[key] = computed
+        if cache_dir is not None:
+            rows_to_store.append(
+                (
+                    _STATEMENT_REGION_CACHE_BUCKET,
+                    key,
+                    _encode_cached_statement_region(key, computed),
+                )
+            )
+    if rows_to_store and cache_dir is not None:
+        store_many(cache_dir, rows_to_store)
+    return tuple(resolved[key] for key in keys)
 
 
 # ---------------------------------------------------------------------------
