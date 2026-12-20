@@ -195,14 +195,32 @@ import pickle
 
 
 _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
+_DIFF_BASE_FULL_GC_GROWTH_KIB = 64 * 1024
+_DIFF_BASE_FULL_GC_EMERGENCY_RSS_KIB = 1400 * 1024
+_LAST_DIFF_BASE_FULL_GC_RSS_KIB = 0
 
 
 def _reclaim_diff_base_memory() -> None:
-    """Reclaim transient diff-base objects without full gen-2 GC sweeps below the RSS floor."""
+    """Reclaim transient diff-base objects without redundant back-to-back gen-2 GC sweeps."""
 
+    global _LAST_DIFF_BASE_FULL_GC_RSS_KIB
     rss_kib = NraHostProcesses.current_rss_kib()
-    if rss_kib == 0 or rss_kib >= _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB:
+    should_full_gc = (
+        rss_kib == 0
+        or rss_kib >= _DIFF_BASE_FULL_GC_EMERGENCY_RSS_KIB
+        or (
+            rss_kib >= _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB
+            and (
+                _LAST_DIFF_BASE_FULL_GC_RSS_KIB == 0
+                or rss_kib - _LAST_DIFF_BASE_FULL_GC_RSS_KIB
+                >= _DIFF_BASE_FULL_GC_GROWTH_KIB
+            )
+        )
+    )
+    if should_full_gc:
         gc.collect()
+        post_rss_kib = NraHostProcesses.current_rss_kib()
+        _LAST_DIFF_BASE_FULL_GC_RSS_KIB = post_rss_kib or rss_kib
     else:
         gc.collect(1)
     release_process_heap_pages()
@@ -3455,7 +3473,10 @@ def _build_diff_refactor_frontier(
     query_index: RepositoryQueryIndex | None = None,
     analysis_cache_dir: Path | None = None,
     prove_recipes: bool = True,
+    include_unification: bool = False,
 ) -> RefactorPlanFrontier:
+    if not actionable_findings and not include_unification:
+        return _EMPTY_FRONTIER
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
     )
@@ -3468,6 +3489,7 @@ def _build_diff_refactor_frontier(
         query_index=query_index,
         analysis_cache_dir=analysis_cache_dir,
         prove_recipes=prove_recipes,
+        include_unification=include_unification,
     )
 
 
@@ -5878,7 +5900,8 @@ def run_diff_base_analysis(
                         base_graph=base_import_graph,
                     )
                     StructuralProgress('Checking orphaned attribute readers').publish()
-                    if eager_head_query_index is None:
+                    head_query_index: RepositoryQueryIndex | None = eager_head_query_index
+                    if head_query_index is None and changed_files:
                         for module in head_modules.modules:
                             if _relative_posix(module.resolved_file_path, repo_root) not in changed_file_set:
                                 module.release_transient_ast_caches()
@@ -5889,23 +5912,25 @@ def run_diff_base_analysis(
                         _reclaim_diff_base_memory()
                         head_query_index = _load_head_query_index()
                         deferred_query_readers.append(head_query_index.captured_identity())
+                    if head_query_index is not None:
+                        orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
+                            head_modules,
+                            base_modules,
+                            index=head_query_index,
+                            changed_files=changed_files,
+                        )
+                        StructuralProgress('Checking newly written member references').publish()
+                        stale_read_findings = _newly_written_index_findings(
+                            head_modules,
+                            base_modules,
+                            index=head_query_index,
+                            changed_files=changed_files,
+                            renamed=git_changes.renamed,
+                            relocated=relocated_symbols,
+                        )
                     else:
-                        head_query_index = eager_head_query_index
-                    orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
-                        head_modules,
-                        base_modules,
-                        index=head_query_index,
-                        changed_files=changed_files,
-                    )
-                    StructuralProgress('Checking newly written member references').publish()
-                    stale_read_findings = _newly_written_index_findings(
-                        head_modules,
-                        base_modules,
-                        index=head_query_index,
-                        changed_files=changed_files,
-                        renamed=git_changes.renamed,
-                        relocated=relocated_symbols,
-                    )
+                        orphaned_reader_findings = ()
+                        stale_read_findings = ()
                     StructuralProgress('Checking newly written expressions and declarations').publish()
                     existed_at_base = frozenset(submitted.base_sources)
                     moved_from = git_changes.base_path_of
@@ -6108,11 +6133,12 @@ def run_diff_base_analysis(
                     analysis_cache_dir=head_analysis_cache_dir,
                     prove_recipes=effective_prove_recipes,
                 )
-                for module in head_modules:
-                    module.release_transient_ast_caches()
-                ScanCache.clear_active()
-                ResidentRepoStore.trim_post_job(run_gc=False)
-                _reclaim_diff_base_memory()
+                if diff_frontier is not _EMPTY_FRONTIER:
+                    for module in head_modules:
+                        module.release_transient_ast_caches()
+                    ScanCache.clear_active()
+                    ResidentRepoStore.trim_post_job(run_gc=False)
+                    _reclaim_diff_base_memory()
 
                 return DiffBaseReport(
                     base_ref=base_ref,

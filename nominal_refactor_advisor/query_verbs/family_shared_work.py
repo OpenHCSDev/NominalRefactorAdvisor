@@ -1057,9 +1057,50 @@ _STATEMENT_REGION_CODE_DIGEST = hashlib.blake2b(
 ).hexdigest()
 
 
+_CALLABLE_SOURCE_DIGEST_CACHE_LIMIT = 2048
+_CALLABLE_SOURCE_DIGEST_CACHE: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def _callable_source_digests_for_module(
+    index: RepositoryQueryIndex,
+    mod_name: str,
+    src_path: str,
+    file_digest: str,
+    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
+) -> dict[str, str]:
+    cache_id = (src_path, file_digest)
+    cached = _CALLABLE_SOURCE_DIGEST_CACHE.get(cache_id)
+    if cached is not None:
+        return cached
+    locator_entry = locator_cache.get(src_path) if locator_cache is not None else None
+    if locator_entry is not None:
+        locator = locator_entry[1]
+    else:
+        locator = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
+        if locator_cache is not None:
+            locator_cache[src_path] = (index.relpath(src_path), locator)
+    snapshot = index.module_source_snapshot(mod_name)
+    source_lines = snapshot.source_text.text.splitlines()
+    digests: dict[str, str] = {}
+    for local_qn, fn_node in locator.by_qualname.items():
+        start = max(int(fn_node.lineno) - 1, 0)
+        end = int(fn_node.end_lineno or fn_node.lineno)
+        segment = "\n".join(source_lines[start:end])
+        digests[local_qn] = hashlib.blake2b(
+            f"{fn_node.lineno}:{end}:{segment}".encode("utf-8"),
+            digest_size=12,
+        ).hexdigest()
+    if len(_CALLABLE_SOURCE_DIGEST_CACHE) >= _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT:
+        _CALLABLE_SOURCE_DIGEST_CACHE.pop(next(iter(_CALLABLE_SOURCE_DIGEST_CACHE)))
+    _CALLABLE_SOURCE_DIGEST_CACHE[cache_id] = digests
+    return digests
+
+
 def _statement_region_cluster_cache_key(
     index: RepositoryQueryIndex,
     member_scope_fqns: Sequence[str],
+    *,
+    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
 ) -> str:
     entries: list[tuple[str, str, str, str, str]] = []
     for fqn in member_scope_fqns:
@@ -1072,8 +1113,16 @@ def _statement_region_cluster_cache_key(
             entries.append((fqn, mod_name, local_qn, "", ""))
             continue
         snapshot = index.module_source_snapshot(mod_name)
+        callable_digests = _callable_source_digests_for_module(
+            index,
+            mod_name,
+            src_path,
+            snapshot.source_text.digest,
+            locator_cache=locator_cache,
+        )
+        member_digest = callable_digests.get(local_qn) or snapshot.source_text.digest
         entries.append(
-            (fqn, mod_name, local_qn, index.relpath(src_path), snapshot.source_text.digest)
+            (fqn, mod_name, local_qn, index.relpath(src_path), member_digest)
         )
     return hashlib.blake2b(
         pickle.dumps(
@@ -1159,8 +1208,9 @@ def match_cluster_statement_regions_cached(
     """Batched per-cluster statement-region matching keyed by member module digests."""
     if not cluster_member_fqns_list:
         return ()
+    cache = locator_cache if locator_cache is not None else {}
     keys = [
-        _statement_region_cluster_cache_key(index, fqns)
+        _statement_region_cluster_cache_key(index, fqns, locator_cache=cache)
         for fqns in cluster_member_fqns_list
     ]
     resolved: dict[str, StatementRegionMatch] = {}
@@ -1188,7 +1238,6 @@ def match_cluster_statement_regions_cached(
                 _remember_statement_region(key, decoded)
                 resolved[key] = decoded
 
-    cache = locator_cache if locator_cache is not None else {}
     rows_to_store: list[tuple[str, str, bytes]] = []
     for key, fqns in zip(keys, cluster_member_fqns_list, strict=True):
         if key in resolved:
