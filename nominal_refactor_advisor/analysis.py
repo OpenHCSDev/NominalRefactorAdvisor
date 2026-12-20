@@ -6403,6 +6403,32 @@ class IncrementalAnalysisCacheResolver:
                 GlobalDetectorAnalysisCacheIdentity | None,
             ]
         ] = []
+        if local_modules is not None:
+            promotion_modules = ParsedModuleSet.of(
+                module
+                for module in local_modules
+                if module.collected_family_cache.persistence_enabled
+            )
+            promotion_families = tuple(dict.fromkeys(
+                family
+                for detector_type in detector_types
+                if detector_type.effective_detector_id() not in self._carried_detector_findings
+                for family in detector_type.compact_projection_families()
+            ))
+            promotion_tasks, missing_promotion_families = _missing_disk_family_tasks(
+                promotion_modules,
+                tuple((index, promotion_families) for index in range(len(promotion_modules))),
+            )
+            # Scope promotion consumes every selected module for each family.
+            # Batch cold families by module before the per-detector pass, so
+            # the bounded AST LRU does not reparse the report for every family.
+            _prewarm_module_family_tasks(
+                promotion_modules,
+                promotion_tasks,
+                f"scope promotion: {len(missing_promotion_families)} families",
+                self._analysis_workers,
+                release_batches_after_collect=self._skip_bulk_serial_prewarm(promotion_modules),
+            )
         for detector_type in detector_types:
             det_id = detector_type.effective_detector_id()
             if det_id is not None and det_id in self._carried_detector_findings:
