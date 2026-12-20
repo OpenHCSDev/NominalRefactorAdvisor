@@ -5959,6 +5959,38 @@ def _cached_detector_identity_findings(
     return detector_cache_lookup.status.cached_findings(detector_cache_lookup.findings)
 
 
+def _group_contextual_entries_by_shared_families(
+    entries: Sequence[_MissingContextualGlobalDetector],
+) -> list[tuple[_MissingContextualGlobalDetector, ...]]:
+    """Co-locate sibling contextual detectors that share heavy projection families."""
+    ordered = sorted(
+        entries,
+        key=lambda item: (not item.focused_scope_detector,),
+    )
+    groups_by_key: dict[
+        tuple[type[CollectedFamily], ...], list[_MissingContextualGlobalDetector]
+    ] = {}
+    groups: list[list[_MissingContextualGlobalDetector]] = []
+    for entry in ordered:
+        families = tuple(
+            sorted(
+                entry.detector_type.compact_projection_families(),
+                key=lambda fam: (fam.__module__, fam.__qualname__),
+            )
+        )
+        if not families:
+            groups.append([entry])
+            continue
+        bucket = groups_by_key.get(families)
+        if bucket is None:
+            bucket = [entry]
+            groups_by_key[families] = bucket
+            groups.append(bucket)
+        else:
+            bucket.append(entry)
+    return [tuple(group) for group in groups]
+
+
 def _evaluate_contextual_global_entry_readonly(
     entry: _MissingContextualGlobalDetector,
     modules: ParsedModuleSet,
@@ -6846,7 +6878,7 @@ class IncrementalAnalysisCacheResolver:
         self,
         module_context: ParsedModuleSet,
     ) -> bool:
-        return self._analysis_workers <= 1 and len(module_context) >= 128
+        return len(module_context) >= 128
 
     def _focused_narrowings_for_detectors(
         self,
@@ -7471,12 +7503,12 @@ class IncrementalAnalysisCacheResolver:
             worker_plan = self._detector_worker_plan(len(parallel_entries))
             can_fork = worker_plan.uses_process_pool
         if can_fork:
-            # Place focused-scope detectors first so round-robin batching puts
-            # the heaviest overlap/conveyor/descent detectors on separate cores.
-            ordered_parallel = sorted(
-                parallel_entries,
-                key=lambda item: (not item.focused_scope_detector,),
+            grouped_parallel = _group_contextual_entries_by_shared_families(
+                parallel_entries
             )
+            ordered_parallel = [
+                entry for group in grouped_parallel for entry in group
+            ]
             module_context = self._modules
             config = self._config
             analysis_cache = self._analysis_cache
@@ -7484,38 +7516,52 @@ class IncrementalAnalysisCacheResolver:
             large_repo_ctx = len(module_context.modules) >= 128
 
             def _run_contextual_fork_batch(
-                batch: Sequence[_MissingContextualGlobalDetector],
+                batch: Sequence[tuple[_MissingContextualGlobalDetector, ...]],
             ) -> list[
-                tuple[
-                    GlobalDetectorAnalysisCacheIdentity,
-                    GlobalDetectorAnalysisCacheIdentity,
-                    list[RefactorFinding],
-                    bool,
-                ]
-            ]:
-                batch_out: list[
+                list[
                     tuple[
                         GlobalDetectorAnalysisCacheIdentity,
                         GlobalDetectorAnalysisCacheIdentity,
                         list[RefactorFinding],
                         bool,
                     ]
+                ]
+            ]:
+                batch_out: list[
+                    list[
+                        tuple[
+                            GlobalDetectorAnalysisCacheIdentity,
+                            GlobalDetectorAnalysisCacheIdentity,
+                            list[RefactorFinding],
+                            bool,
+                        ]
+                    ]
                 ] = []
                 ctx_fork_gc = _MidJobGcBudget()
-                for batch_idx, entry in enumerate(batch, start=1):
-                    batch_out.append(
-                        _evaluate_contextual_global_entry_readonly(
-                            entry,
-                            module_context,
-                            config,
-                            analysis_cache,
-                            presentation_roots,
+                for group in batch:
+                    group_out: list[
+                        tuple[
+                            GlobalDetectorAnalysisCacheIdentity,
+                            GlobalDetectorAnalysisCacheIdentity,
+                            list[RefactorFinding],
+                            bool,
+                        ]
+                    ] = []
+                    for entry in group:
+                        group_out.append(
+                            _evaluate_contextual_global_entry_readonly(
+                                entry,
+                                module_context,
+                                config,
+                                analysis_cache,
+                                presentation_roots,
+                            )
                         )
-                    )
-                    if large_repo_ctx and _trim_worker_transient_ast_caches(
-                        module_context.modules
-                    ):
-                        ctx_fork_gc.reclaim()
+                        if large_repo_ctx and _trim_worker_transient_ast_caches(
+                            module_context.modules
+                        ):
+                            ctx_fork_gc.reclaim()
+                    batch_out.append(group_out)
                 if large_repo_ctx and _trim_worker_transient_ast_caches(
                     module_context.modules,
                     min_parsed_modules=1,
@@ -7526,16 +7572,15 @@ class IncrementalAnalysisCacheResolver:
             StructuralProgress(
                 f"Running contextual global detectors ({len(missing_entries)} detectors)"
             ).publish()
-            evaluated.extend(
-                _fork_map_batches(
-                    ordered_parallel,
-                    worker_plan.effective_worker_count,
-                    _run_contextual_fork_batch,
-                    memory_cost=worker_plan.memory_cost,
-                    progress_label="Running contextual global detectors",
-                    item_label=lambda entry: entry.detector_type.detector_id or entry.detector_type.__name__,
-                )
-            )
+            for group_results in _fork_map_batches(
+                grouped_parallel,
+                worker_plan.effective_worker_count,
+                _run_contextual_fork_batch,
+                memory_cost=worker_plan.memory_cost,
+                progress_label="Running contextual global detectors",
+                item_label=lambda group: group[0].detector_type.detector_id or group[0].detector_type.__name__,
+            ):
+                evaluated.extend(group_results)
         else:
             pinned_ctx_families: frozenset[type[CollectedFamily]] = frozenset(
                 (
