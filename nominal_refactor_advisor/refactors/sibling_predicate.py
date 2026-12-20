@@ -27,8 +27,8 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.codemod_payload import (
+    EmptyDefaultStringPayloadValueCodec,
     OptionalStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -626,7 +626,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
     """Extract a non-trivial boolean predicate repeated across >=3 sibling methods on one class."""
 
     predicate_key: str = codemod_payload_field(
-        RequiredStringPayloadValueCodec(),
+        EmptyDefaultStringPayloadValueCodec(),
         default="",
     )
     helper_name: str | None = codemod_payload_field(
