@@ -891,6 +891,41 @@ def _common_ancestor_field_names(
     return inherited
 
 
+def _prefix_filter_shared_name_pairs(
+    name_sets: list[frozenset[str]],
+    min_shared: int,
+) -> list[tuple[int, int, int]]:
+    """Return ``(idx_a, idx_b, shared_count)`` for all pairs with ``>= min_shared`` common names.
+
+    Uses exact frequency-ordered prefix filtering: sorting each set's names by ascending
+    corpus frequency guarantees that any pair sharing at least ``min_shared`` names must
+    collide on at least one name in both prefixes of length ``len(names) - min_shared + 1``,
+    avoiding quadratic ``combinations`` over ultra-common field names.
+    """
+    eff_min = max(min_shared, 1)
+    field_freq: Counter[str] = Counter()
+    for names in name_sets:
+        field_freq.update(names)
+    prefix_postings: dict[str, list[int]] = defaultdict(list)
+    for idx_c, names in enumerate(name_sets):
+        prefix_len = len(names) - eff_min + 1
+        if prefix_len <= 0:
+            continue
+        ordered = sorted(names, key=lambda fn: (field_freq[fn], fn))
+        for fname in ordered[:prefix_len]:
+            prefix_postings[fname].append(idx_c)
+    candidate_pairs: set[tuple[int, int]] = set()
+    for ids in prefix_postings.values():
+        if len(ids) >= 2:
+            candidate_pairs.update(combinations(ids, 2))
+    matched: list[tuple[int, int, int]] = []
+    for idx_a, idx_b in sorted(candidate_pairs):
+        shared_name_count = len(name_sets[idx_a] & name_sets[idx_b])
+        if shared_name_count >= min_shared:
+            matched.append((idx_a, idx_b, shared_name_count))
+    return matched
+
+
 def find_dto_overlap_clusters(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str] = (),
@@ -918,19 +953,9 @@ def find_dto_overlap_clusters(
     loc_by_fqn = {fqn: span_loc for fqn, _fields, span_loc in candidates}
 
     name_sets = [frozenset(n for n, _t in fields) for _fqn, fields, _loc in candidates]
-    postings: dict[str, list[int]] = defaultdict(list)
-    for idx_c, names in enumerate(name_sets):
-        for fname in names:
-            postings[fname].append(idx_c)
-    pair_shared_names: Counter[tuple[int, int]] = Counter()
-    for ids in postings.values():
-        if len(ids) >= 2:
-            pair_shared_names.update(combinations(ids, 2))
     mro_cache: dict[int, frozenset[str]] = {}
     anc_field_cache: dict[str, frozenset[str]] = {}
-    for (idx_a, idx_b), shared_name_count in pair_shared_names.items():
-        if shared_name_count < min_shared:
-            continue
+    for idx_a, idx_b, shared_name_count in _prefix_filter_shared_name_pairs(name_sets, min_shared):
         fqn_a, fields_a, _loc_a = candidates[idx_a]
         fqn_b, fields_b, _loc_b = candidates[idx_b]
         mro_a = mro_cache.get(idx_a)

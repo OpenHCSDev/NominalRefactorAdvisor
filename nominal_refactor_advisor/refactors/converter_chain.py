@@ -1111,14 +1111,12 @@ def _build_module_default_context(
             top_defs=top_defs,
             top_imports=top_imports,
         )
-    finder = _TopClassDefFinder()
-    finder.visit(tree)
     return _CachedModuleDefaultContext(
         module_name=module_name,
         is_package_init=is_pkg,
         top_defs=frozenset(top_defs),
         top_imports=top_imports,
-        classes_by_qualname=finder.by_qualname,
+        classes_by_qualname=_collect_class_defs_by_qualname(tree),
     )
 
 
@@ -1314,16 +1312,89 @@ class _FunctionTargetLocator(ast.NodeVisitor):
         return tuple(locator.matches)
 
 
-class _TopClassDefFinder(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._stack: list[str] = []
-        self.by_qualname: dict[str, ast.ClassDef] = {}
+def _collect_class_defs_from_body(
+    stmts: list[ast.stmt],
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    for stmt in stmts:
+        _collect_class_defs_from_stmt(stmt, stack, by_qualname)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._stack.append(node.name)
-        self.by_qualname[".".join(self._stack)] = node
-        self.generic_visit(node)
-        self._stack.pop()
+
+@singledispatch
+def _collect_class_defs_from_stmt(
+    stmt: ast.stmt,
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    _ = (stmt, stack, by_qualname)
+
+
+@_collect_class_defs_from_stmt.register(ast.ClassDef)
+def _collect_class_defs_from_classdef(
+    stmt: ast.ClassDef,
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    stack.append(stmt.name)
+    by_qualname[".".join(stack)] = stmt
+    _collect_class_defs_from_body(stmt.body, stack, by_qualname)
+    stack.pop()
+
+
+@_collect_class_defs_from_stmt.register(ast.FunctionDef)
+@_collect_class_defs_from_stmt.register(ast.AsyncFunctionDef)
+@_collect_class_defs_from_stmt.register(ast.With)
+@_collect_class_defs_from_stmt.register(ast.AsyncWith)
+def _collect_class_defs_from_body_only(
+    stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.With | ast.AsyncWith,
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    _collect_class_defs_from_body(stmt.body, stack, by_qualname)
+
+
+@_collect_class_defs_from_stmt.register(ast.If)
+@_collect_class_defs_from_stmt.register(ast.For)
+@_collect_class_defs_from_stmt.register(ast.AsyncFor)
+@_collect_class_defs_from_stmt.register(ast.While)
+def _collect_class_defs_from_body_orelse(
+    stmt: ast.If | ast.For | ast.AsyncFor | ast.While,
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    _collect_class_defs_from_body(stmt.body, stack, by_qualname)
+    _collect_class_defs_from_body(stmt.orelse, stack, by_qualname)
+
+
+@_collect_class_defs_from_stmt.register(ast.Try)
+@_collect_class_defs_from_stmt.register(ast.TryStar)
+def _collect_class_defs_from_try(
+    stmt: ast.Try | ast.TryStar,
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    _collect_class_defs_from_body(stmt.body, stack, by_qualname)
+    for handler in stmt.handlers:
+        _collect_class_defs_from_body(handler.body, stack, by_qualname)
+    _collect_class_defs_from_body(stmt.orelse, stack, by_qualname)
+    _collect_class_defs_from_body(stmt.finalbody, stack, by_qualname)
+
+
+@_collect_class_defs_from_stmt.register(ast.Match)
+def _collect_class_defs_from_match(
+    stmt: ast.Match,
+    stack: list[str],
+    by_qualname: dict[str, ast.ClassDef],
+) -> None:
+    for case in stmt.cases:
+        _collect_class_defs_from_body(case.body, stack, by_qualname)
+
+
+def _collect_class_defs_by_qualname(tree: ast.Module) -> dict[str, ast.ClassDef]:
+    by_qualname: dict[str, ast.ClassDef] = {}
+    _collect_class_defs_from_body(tree.body, [], by_qualname)
+    return by_qualname
 
 
 def _lookup_class_or_installed(
@@ -1567,9 +1638,7 @@ def _collect_class_mro_iterable_field_elems(
         anc_parsed = parsed_by_path.get(anc.file_path)
         if anc_parsed is None:
             continue
-        finder = _TopClassDefFinder()
-        finder.visit(anc_parsed.module)
-        cls_node = finder.by_qualname.get(anc.qualname)
+        cls_node = _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)
         if cls_node is None:
             continue
         result.update(collect_class_body_field_facts(cls_node).field_iterable_elems)
@@ -1590,9 +1659,7 @@ def _resolve_field_type_on_class(
         anc_parsed = parsed_by_path.get(anc.file_path)
         if anc_parsed is None:
             continue
-        finder = _TopClassDefFinder()
-        finder.visit(anc_parsed.module)
-        cls_node = finder.by_qualname.get(anc.qualname)
+        cls_node = _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)
         if cls_node is None:
             continue
         ann_parts = collect_class_body_field_facts(cls_node).field_types.get(attr_name)
