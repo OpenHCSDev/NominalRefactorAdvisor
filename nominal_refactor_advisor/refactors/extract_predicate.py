@@ -17,13 +17,16 @@ from nominal_refactor_advisor.ast_field_decoders import (
     end_line_numbers,
     variadic_parameters,
 )
+from nominal_refactor_advisor.codemod_payload import (
+    OptionalStringArrayPayloadValueCodec,
+    OptionalStringPayloadValueCodec,
+    RequiredStringPayloadValueCodec,
+    codemod_payload_field,
+)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourceRewriteTarget,
-)
 from nominal_refactor_advisor.codemod_selection_context import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
 )
@@ -565,11 +568,13 @@ def _shared_param_annotations(
 class ExtractPredicateOperation(RepositorySourceReprovedOperation):
     """Extract a repeated predicate expression across sibling methods into a class helper."""
 
-    target: SourceRewriteTarget
-    class_qualname: str
-    predicate_expr: str
-    helper_name: str
-    method_names: tuple[str, ...] = ()
+    class_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    predicate_expr: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    helper_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_names: tuple[str, ...] = codemod_payload_field(
+        OptionalStringArrayPayloadValueCodec(),
+        default=(),
+    )
 
     def _parse_predicate(self) -> tuple[ast.expr, str]:
         try:
@@ -1286,13 +1291,21 @@ def _resolve_owner_class(
 class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
     """Move a foreign-receiver predicate onto its proved declared owner class atomically."""
 
-    target: SourceRewriteTarget
-    owner_qualname: str
-    predicate_expr: str
-    helper_name: str
-    receiver_name: str | None = None
-    consumer_symbols: tuple[str, ...] = ()
-    owner_file_path: str | None = None
+    owner_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    predicate_expr: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    helper_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    receiver_name: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(),
+        default=None,
+    )
+    consumer_symbols: tuple[str, ...] = codemod_payload_field(
+        OptionalStringArrayPayloadValueCodec(),
+        default=(),
+    )
+    owner_file_path: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(),
+        default=None,
+    )
 
     def _parse_predicate(self) -> tuple[ast.expr, str]:
         try:

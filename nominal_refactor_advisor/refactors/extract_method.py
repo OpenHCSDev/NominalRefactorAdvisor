@@ -16,8 +16,11 @@ from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourceRewriteTarget,
+from nominal_refactor_advisor.codemod_payload import (
+    EmptyDefaultStringPayloadValueCodec,
+    RequiredIntegerPayloadValueCodec,
+    RequiredStringPayloadValueCodec,
+    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
@@ -519,13 +522,11 @@ def _dedent_and_reindent(lines: Sequence[str], target_indent: str) -> str:
 class ExtractMethodOperation(RepositorySourceReprovedOperation):
     """Extract a contiguous statement span in a method or function into a named helper."""
 
-    target: SourceRewriteTarget
-    owner_qualname: str
-    method_name: str
-    start_line: int
-    end_line: int
-    helper_name: str
-    rationale: str = ""
+    owner_qualname: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec())
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    start_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    end_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    helper_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     def source_edits_from_snapshot(
         self,
