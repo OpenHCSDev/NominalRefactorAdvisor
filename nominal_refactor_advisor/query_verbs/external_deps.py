@@ -71,6 +71,7 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
         paths = index.shortest_internal_paths(
             mod.import_name,
             include_local=args.include_local,
+            include_package_inits=True,
         )
         pkg_chains: dict[str, list[tuple[str, ...]]] = defaultdict(list)
         for reachable_mod, chain in paths.items():
@@ -131,7 +132,10 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
                     )
                     break
 
-        _, downstream = index.internal_graph(include_local=args.include_local)
+        _, downstream = index.internal_graph(
+            include_local=args.include_local,
+            include_package_inits=True,
+        )
         tainted: set[str] = {m[0] for m in direct_importers}
         queue: deque[str] = deque(tainted)
         while queue:

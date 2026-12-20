@@ -2513,29 +2513,49 @@ class RepositoryQueryIndex(_QueryIndexScope):
         memo[fqn] = out
         return out
 
+    @staticmethod
+    def _package_ancestor_names(module_name: str) -> tuple[str, ...]:
+        parts = module_name.split(".")
+        return tuple(".".join(parts[:idx]) for idx in range(1, len(parts)))
+
     def internal_graph(
         self,
         *,
         include_local: bool = False,
+        include_package_inits: bool = False,
     ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         """Return `(upstream_by_mod, downstream_by_mod)` across internal modules."""
 
         known = set(self.modules_by_name)
         upstream: dict[str, set[str]] = {m: set() for m in known}
         downstream: dict[str, set[str]] = {m: set() for m in known}
+
+        def _add_edge(src_mod: str, dst_mod: str) -> None:
+            if dst_mod in known and dst_mod != src_mod:
+                upstream[src_mod].add(dst_mod)
+                downstream[dst_mod].add(src_mod)
+            if include_package_inits:
+                for anc in self._package_ancestor_names(dst_mod):
+                    if anc in known and anc != src_mod:
+                        upstream[src_mod].add(anc)
+                        downstream[anc].add(src_mod)
+
         for mod in self.modules:
+            if include_package_inits:
+                for anc in self._package_ancestor_names(mod.import_name):
+                    if anc in known and anc != mod.import_name:
+                        upstream[mod.import_name].add(anc)
+                        downstream[anc].add(mod.import_name)
             targets = (
                 mod.all_internal_imports if include_local else mod.internal_imports
             )
             for tgt in targets:
                 if tgt in known and tgt != mod.import_name:
-                    upstream[mod.import_name].add(tgt)
-                    downstream[tgt].add(mod.import_name)
+                    _add_edge(mod.import_name, tgt)
                 else:
                     parent = tgt.rsplit(".", 1)[0] if "." in tgt else ""
                     if parent in known and parent != mod.import_name:
-                        upstream[mod.import_name].add(parent)
-                        downstream[parent].add(mod.import_name)
+                        _add_edge(mod.import_name, parent)
             for target_mod, imported_names, _lineno, is_top_level in mod.import_edges:
                 if not include_local and not is_top_level:
                     continue
@@ -2544,8 +2564,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                         continue
                     submod = f"{target_mod}.{imported_name}"
                     if submod in known and submod != mod.import_name:
-                        upstream[mod.import_name].add(submod)
-                        downstream[submod].add(mod.import_name)
+                        _add_edge(mod.import_name, submod)
         return (
             {k: tuple(sorted(v)) for k, v in upstream.items()},
             {k: tuple(sorted(v)) for k, v in downstream.items()},
@@ -2556,8 +2575,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
         start: str,
         *,
         include_local: bool = False,
+        include_package_inits: bool = False,
     ) -> dict[str, tuple[str, ...]]:
-        upstream, _ = self.internal_graph(include_local=include_local)
+        upstream, _ = self.internal_graph(
+            include_local=include_local,
+            include_package_inits=include_package_inits,
+        )
         paths: dict[str, tuple[str, ...]] = {start: (start,)}
         queue: deque[str] = deque([start])
         while queue:
