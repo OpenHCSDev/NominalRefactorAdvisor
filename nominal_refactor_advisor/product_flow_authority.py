@@ -14,7 +14,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, field
 from enum import StrEnum
 from functools import cache, cached_property
 from pathlib import Path
@@ -1229,10 +1229,9 @@ class ProductFlowRepository(
             CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
         )
 
-    @abstractmethod
     def captured_value(self, value: CompactFlowValue) -> CapturedReferenceResolution:
         """Require actual source/runtime evidence independently of lexical selection."""
-        raise NotImplementedError
+        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)
 
     @property
     @abstractmethod
@@ -3199,8 +3198,6 @@ class CompactProductFlowRepository(ProductFlowRepository):
             returns_by_mod=returns_by_mod,
         )
 
-    def captured_value(self, value: CompactFlowValue) -> CapturedReferenceResolution:
-        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)
 
     @classmethod
     def from_projection_groups(
@@ -3228,6 +3225,134 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 tuple(source.module for source in sources)
             ),
         )
+
+
+_LAZY_COMPACT_STREAM_CHUNK_SIZES: tuple[int | None, ...] = (1, 4, 16, None)
+
+
+@dataclass(frozen=True, slots=True)
+class LazyCompactProductFlowRepository(ProductFlowRepository):
+    """Stream focused compact product-flow projections on demand.
+
+    Preserves exact `CompactProductFlowRepository` semantics while avoiding bulk
+    SQLite unpickling and cold AST collection of remaining focused modules when
+    `product_authorities_by_symbol` already eliminates every candidate early.
+    """
+
+    focused_modules: tuple[ParsedModule, ...]
+    class_projections: Sequence[CompactModuleClassHeader]
+    _projections_by_module: dict[
+        ParsedModule, tuple[CompactProductFlowModuleProjection, ...]
+    ] = field(default_factory=dict, init=False, repr=False, compare=False, hash=False)
+
+    @cached_property
+    def _modules_by_name(self) -> dict[str, tuple[ParsedModule, ...]]:
+        grouped: dict[str, list[ParsedModule]] = defaultdict(list)
+        for module in self.focused_modules:
+            grouped[module.module_name].append(module)
+        return {name: tuple(mods) for name, mods in grouped.items()}
+
+    def _load_modules(self, modules: Sequence[ParsedModule]) -> None:
+        missing = tuple(
+            module
+            for module in modules
+            if module not in self._projections_by_module
+        )
+        if not missing:
+            return
+        to_preload = tuple(
+            module
+            for module in missing
+            if not module.has_family_batch(CompactProductFlowModuleProjectionFamily)
+        )
+        if to_preload:
+            with suspend_cyclic_gc():
+                CollectedFamilyCacheContext.preload_family_batches(
+                    to_preload, CompactProductFlowModuleProjectionFamily
+                )
+        for module in missing:
+            self._projections_by_module[module] = tuple(
+                collect_family_items(
+                    module, CompactProductFlowModuleProjectionFamily
+                )
+            )
+
+    def iter_product_projections(
+        self, *, file_paths: frozenset[str] | None = None
+    ) -> Iterator[CompactProductFlowModuleProjection]:
+        if file_paths is not None:
+            selected = tuple(
+                module
+                for module in self.focused_modules
+                if module.file_path in file_paths
+            )
+            self._load_modules(selected)
+            for module in selected:
+                yield from self._projections_by_module[module]
+            return
+        if len(self._projections_by_module) == len(self.focused_modules):
+            for module in self.focused_modules:
+                yield from self._projections_by_module[module]
+            return
+        ordered = sorted(
+            self.focused_modules,
+            key=lambda module: (
+                0
+                if (
+                    module in self._projections_by_module
+                    or module.has_family_batch(
+                        CompactProductFlowModuleProjectionFamily
+                    )
+                )
+                else 1,
+                len(module.source),
+            ),
+        )
+        cursor = 0
+        total = len(ordered)
+        for chunk_size in _LAZY_COMPACT_STREAM_CHUNK_SIZES:
+            if cursor >= total:
+                break
+            end = total if chunk_size is None else min(total, cursor + chunk_size)
+            chunk = ordered[cursor:end]
+            cursor = end
+            self._load_modules(chunk)
+            for module in chunk:
+                yield from self._projections_by_module[module]
+
+    def product_projection_for_module(
+        self, module_name: str
+    ) -> CompactProductFlowModuleProjection | None:
+        modules = self._modules_by_name.get(module_name)
+        if modules is None or len(modules) != 1:
+            return None
+        module = modules[0]
+        self._load_modules((module,))
+        items = self._projections_by_module[module]
+        return items[0] if len(items) == 1 else None
+
+    def module_flow_context_for_name(
+        self, module_name: str
+    ) -> CompactFlowContext | None:
+        projection = self.product_projection_for_module(module_name)
+        if projection is None:
+            return None
+        matches = [
+            context
+            for context in projection.flow_contexts
+            if context.owner_symbol == module_name
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    @cached_property
+    def product_projections(self) -> tuple[CompactProductFlowModuleProjection, ...]:
+        self._load_modules(self.focused_modules)
+        return tuple(
+            item
+            for module in self.focused_modules
+            for item in self._projections_by_module[module]
+        )
+
 
 
 @dataclass(frozen=True)
