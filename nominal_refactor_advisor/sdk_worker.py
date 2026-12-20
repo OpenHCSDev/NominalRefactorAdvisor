@@ -20,7 +20,7 @@ def main() -> int:
     sys.path[:0] = sys.argv[1:]
     sdk = import_module("nominal_refactor_advisor.sdk")
     request = sdk.SdkScriptRequest.from_source(sys.stdin.read())
-    with sdk.HeavyRun.entered():
+    with sdk.HeavyRun.entered(operation=request.operation):
         return request.execute_script()
 
 

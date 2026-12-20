@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import io
 import os
 import sys
 import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from contextlib import AbstractContextManager, redirect_stderr, redirect_stdout
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
@@ -299,30 +298,22 @@ class HeavyAnswer:
     @classmethod
     def capture(cls, run: Callable[[], int]) -> HeavyAnswer:
         """Capture the real CLI outcome once, in either a resident thread or forked worker."""
-        if ContextStreamCapture.is_installed():
-            with ContextStreamCapture.capture() as (out, err):
-                try:
-                    code = run()
-                except ExecutionCancelled:
-                    return cls.failed("cancelled")
-                except SystemExit as exit:
-                    code = ExitStatus.of(exit)
-                except Exception:
-                    traceback.print_exc()
-                    code = 1
-            return cls(code, out.getvalue(), err.getvalue())
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
+        with ContextStreamCapture.capture() as (out, err):
             try:
                 code = run()
-            except ExecutionCancelled:
-                return cls.failed("cancelled")
+            except ExecutionCancelled as error:
+                return cls.cancelled(error)
             except SystemExit as exit:
                 code = ExitStatus.of(exit)
             except Exception:
                 traceback.print_exc()
                 code = 1
         return cls(code, out.getvalue(), err.getvalue())
+
+    @classmethod
+    def cancelled(cls, error: ExecutionCancelled) -> HeavyAnswer:
+        del error
+        return cls.failed("cancelled")
 
     @classmethod
     def message(cls, exit_code: int, text: str) -> HeavyAnswer:
@@ -352,3 +343,11 @@ class HeavyAnswer:
         sys.stdout.flush()
         sys.stderr.flush()
         return self.exit_code
+
+
+class LocalHeavyAnswer(HeavyAnswer):
+    """Local cancellation unwinds admission before recording a terminal receipt."""
+
+    @classmethod
+    def cancelled(cls, error: ExecutionCancelled) -> HeavyAnswer:
+        raise error

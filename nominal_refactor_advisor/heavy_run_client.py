@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import partial, wraps
 import hashlib
 import os
 from pathlib import Path
@@ -48,10 +48,11 @@ from nominal_refactor_advisor.deadline import (
     resume_active_scan_deadline_from_queue,
     suspend_active_scan_deadline_for_queue,
 )
-from nominal_refactor_advisor.heavy_run_progress import QueuedProgress
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
 from nominal_refactor_advisor.heavy_run_envelope import (
     HeavyAnswer,
+    LocalHeavyAnswer,
     HeavyRequest,
     HeavyRequestOwner,
     code_identity,
@@ -65,7 +66,9 @@ from nominal_refactor_advisor.heavy_run_reservations import (
     AdmissionLane,
     HostMemoryReservations,
 )
+from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
+from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionCancelToken
 from nominal_refactor_advisor.operation_journal import (
     HeavyOutcome,
     OperationJournal,
@@ -424,13 +427,16 @@ class _LocalAdmissionLease:
         announced = False
         suspend_active_scan_deadline_for_queue()
         try:
-            while not self.reservations.claim(
-                self.execution_id,
-                self.repository,
-                self.forecast_kib,
-                lane=self.lane,
-                directory=self.directory,
-            ):
+            while True:
+                ExecutionCancelToken.check("local admission")
+                if self.reservations.claim(
+                    self.execution_id,
+                    self.repository,
+                    self.forecast_kib,
+                    lane=self.lane,
+                    directory=self.directory,
+                ):
+                    break
                 if not announced:
                     print(
                         f"nra: waiting for host admission slot ({self.lane.lane_name}, "
@@ -463,28 +469,42 @@ class RunsHere(HeavyOutcome):
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = OperationJournal.default()
         owner = ProcessIdentity.current()
-        with HeavyRunClient._sigterm_as_interrupt(), ExitStack() as admission:
-            try:
-                waiting = journal.change(
-                    self.request.operation,
-                    lambda receipt: receipt.local_waiting(owner),
-                )
-                lease = _LocalAdmissionLease.for_request(
-                    self.request,
-                    waiting.inputs,
-                    HostMemoryReservations.here(),
-                )
-                admission.enter_context(lease.held())
-                admission.enter_context(self.request.admission_lane.local_guard())
-                admission.enter_context(HeavyRun.entered(operation=self.request.operation))
-            except KeyboardInterrupt:
-                cancelled = journal.change(self.request.operation, lambda receipt: receipt.local_cancelled())
-                return cancelled.answer().replay()
-            journal.change(self.request.operation, lambda receipt: receipt.local_started(owner))
-            with journal.read_activated_inputs(self.request.operation).activated():
-                answer = HeavyAnswer.capture(own)
-            journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
-            return answer.replay()
+        waiting = journal.change(
+            self.request.operation,
+            lambda receipt: receipt.local_waiting(owner),
+        )
+        with LocalOperationCancellation(self.request.operation).receiving() as cancellation:
+            with ExecutionCancelToken.activated(cancellation):
+                try:
+                    with HeavyRunClient._sigterm_as_interrupt(), ExitStack() as admission:
+                        lease = _LocalAdmissionLease.for_request(
+                            self.request,
+                            waiting.inputs,
+                            HostMemoryReservations.here(),
+                        )
+                        admission.enter_context(lease.held())
+                        admission.enter_context(self.request.admission_lane.local_guard())
+                        admission.enter_context(HeavyRun.entered(operation=self.request.operation))
+                        admission.enter_context(HeavyRunProgress.retaining_to(
+                            partial(journal.progressed, self.request.operation)
+                        ))
+                        journal.change(self.request.operation, lambda receipt: receipt.local_started(owner))
+                        with journal.read_activated_inputs(self.request.operation).activated():
+                            answer = LocalHeavyAnswer.capture(own)
+                except ExecutionCancelled:
+                    terminal = journal.change(
+                        self.request.operation, lambda receipt: receipt.local_cancelled()
+                    )
+                except KeyboardInterrupt:
+                    journal.change(
+                        self.request.operation, lambda receipt: receipt.local_interrupted()
+                    )
+                    raise
+                else:
+                    terminal = journal.change(
+                        self.request.operation, lambda receipt: receipt.local_completed(answer)
+                    )
+                return terminal.answer().replay()
 
 
 def heavy_run[Invocation: HeavyRequestOwner](

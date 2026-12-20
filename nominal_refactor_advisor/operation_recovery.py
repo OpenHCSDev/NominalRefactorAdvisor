@@ -15,7 +15,6 @@ from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import (
-    ProcessIdentity,
     ExecutionRecord,
     ExecutionStatus,
     ExecutionStatusSnapshot,
@@ -27,6 +26,7 @@ from zmqruntime.timeouts import OperationDeadline
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
+from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import (
     RetainedPreviewPatch,
@@ -158,13 +158,9 @@ class OriginalOperationClient(HeavyRunClient):
         request: HeavyRequest,
         journal: ReceiptJournal,
         seconds: float,
-        owner: ProcessIdentity,
     ) -> RunReceipt:
-        if not owner.terminate(timeout=seconds):
-            raise TimeoutError(
-                f'Local operation {request.operation.hex} (pid {owner.pid}) did not exit within {seconds:g}s'
-            )
-        return journal.change(request.operation, lambda receipt: receipt.local_cancelled())
+        acknowledged = LocalOperationCancellation(request.operation).request(seconds)
+        return journal.read(request.operation).after_local_cancellation(acknowledged)
 
 
 def _wait_seconds(value: str) -> float:
@@ -183,10 +179,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     action.add_argument('--show-request', action='store_true', help='Print source generated from the retained request; execute nothing')
     action.add_argument('--show-diff', action='store_true', help='Print the retained validated preview unified diff; execute nothing')
     action.add_argument('--apply', action='store_true', help='Apply the retained validated preview patch after verifying every file sha256; execute no proof')
-    action.add_argument('--cancel', action='store_true', help='Cancel the original execution and return only with removal/reaping proof; never resubmit')
+    action.add_argument('--cancel', action='store_true', help='Wait for the original operation to finish cancelling; never resubmit')
     action.add_argument('--capacity', action='store_true', help='Read the original endpoint, memory forecast and host reservations; execute nothing')
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
     args = parser.parse_args(argv)
+    wait_requested = args.wait is not None
+    wait_seconds = args.wait if wait_requested else HeavyRunClient.connect_seconds
     journal = ReceiptJournal(args.receipt_home)
     binding = journal.recorded_runtime(args.operation)
     if binding.needs_reexec():
@@ -203,8 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.append('--cancel')
         if args.capacity:
             arguments.append('--capacity')
-        if args.wait is not None:
-            arguments.extend(('--wait', str(args.wait)))
+        if wait_requested:
+            arguments.extend(('--wait', str(wait_seconds)))
         # Keep the current observer, but use the interpreter that owns the original receipt.
         # No receipt fields or original request/source artifacts are rewritten.
         return binding.run_recovery_subprocess(main.__module__, main.__name__, arguments)
@@ -239,19 +237,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         observer_exit = 0
         capacity: OriginalCapacity | None = None
         observed: ExecutionRecord | None = None
-        if args.capacity or args.cancel or args.wait is not None or args.show_output:
+        if args.capacity or args.cancel or wait_requested or args.show_output:
             receipt = journal.read(args.operation)
             try:
                 if args.capacity:
                     capacity = receipt.read_capacity(
                         lambda execution_id: OriginalOperationClient.read_capacity(
                             receipt.request,
-                            args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
+                            wait_seconds,
                             execution_id,
                         ),
                     )
                 elif args.cancel:
-                    wait_seconds = args.wait if args.wait is not None else HeavyRunClient.connect_seconds
                     receipt = receipt.cancel(
                         lambda execution_id: OriginalOperationClient.cancel_original(
                             receipt.request,
@@ -259,17 +256,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                             wait_seconds,
                             execution_id,
                         ),
-                        cancel_local=lambda owner: OriginalOperationClient.cancel_local(
+                        cancel_local=lambda: OriginalOperationClient.cancel_local(
                             receipt.request,
                             journal,
                             wait_seconds,
-                            owner,
                         ),
                     )
-                elif args.wait is not None:
+                elif wait_requested:
                     observed = receipt.wait_for_terminal(
                         lambda execution_id: observation.enter_context(
-                            OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
+                            OriginalOperationClient.read_terminal(receipt.request, wait_seconds, execution_id)
                         ),
                     )
             except TimeoutError as error:

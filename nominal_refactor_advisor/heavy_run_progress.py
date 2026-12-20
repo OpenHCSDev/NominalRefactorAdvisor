@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -83,6 +83,28 @@ class HeavyRunProgress:
         finally:
             _CONTEXT_OBSERVER.reset(token)
             observe_here()
+
+    @classmethod
+    @contextmanager
+    def retaining_to(
+        cls, write: Callable[[HeavyRunProgress], object]
+    ) -> Iterator[None]:
+        """Retain this operation's updates while preserving its current display."""
+        previous = _CONTEXT_PUBLISHER.get()
+        if previous is None:
+            previous = cls._publisher
+        execution_pid = os.getpid()
+        display_context = copy_context()
+
+        def retain_and_publish(progress: HeavyRunProgress) -> None:
+            if os.getpid() == execution_pid:
+                write(progress)
+                # Keep the selected display outside the body's stdio capture,
+                # without discarding the caller's own outer capture/context.
+                display_context.copy().run(previous, progress)
+
+        with cls.scoped_publisher(retain_and_publish):
+            yield
 
     def publish(self) -> None:
         """Publish partial progress, without completing or reaping the operation."""
@@ -160,6 +182,18 @@ class ResidentQueueBlocker(ABC):
             result[field_info.name] = getattr(self, field_info.name)
         result.update(self._extra_summary_fields())
         return result
+
+
+@dataclass(frozen=True)
+class ResidentAdmissionUnavailableBlocker(ResidentQueueBlocker):
+    """The host memory or reservation observation failed before admission."""
+
+    blocker_kind: ClassVar[str] = "admission_unavailable"
+
+    error: str
+
+    def describe(self) -> str:
+        return f"host admission evidence unavailable: {self.error}"
 
 
 @dataclass(frozen=True)
