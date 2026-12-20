@@ -250,7 +250,12 @@ class ModuleNameRedirect:
                 )
                 for binding, scope in module_reads.unread_bindings
             )
-            run_only = _RunOnlyImports.of(parsed, consumer_path, source_module_name)
+            run_only = _RunOnlyImports.of(
+                parsed,
+                consumer_path,
+                source_module_name,
+                retargeted_aliases=retargets.alias_positions,
+            )
             if run_only.statements:
                 edits.extend(
                     self.run_import_edits(
@@ -1014,12 +1019,29 @@ class _RunOnlyImports:
     module: ast.Module
 
     @classmethod
-    def of(cls, parsed: ParsedModule, file_path: str, module_name: str) -> _RunOnlyImports:
+    def of(
+        cls,
+        parsed: ParsedModule,
+        file_path: str,
+        module_name: str,
+        *,
+        retargeted_aliases: frozenset[tuple[int, int]] = frozenset(),
+    ) -> _RunOnlyImports:
+        """Run-only imports remaining after any proved alias retargets.
+
+        Original alias positions preserve scope identity across AST cache loads;
+        another import using the same bound name is not the same alias.
+        """
         statements = tuple(
             statement
             for statement in parsed.fact(ModuleImportStatements).imports
             if isinstance(statement, ast.Import)
-            and any(not alias_names(alias) and alias.name == module_name for alias in statement.names)
+            and any(
+                not alias_names(alias)
+                and alias.name == module_name
+                and (alias.lineno, alias.col_offset) not in retargeted_aliases
+                for alias in statement.names
+            )
         )
         if not statements or _reads_dotted_path(parsed.module, module_name):
             return cls(file_path, (), parsed.module)
@@ -1356,11 +1378,22 @@ class _ModuleObjectBinding(ABC):
 
 @dataclass(frozen=True)
 class _ImportedModuleAlias(_ModuleObjectBinding):
-    """`import source as s`: the alias names the owner, `owner as s`."""
+    """`import source [as s]`: preserve its module-object bound name."""
+
+    @classmethod
+    def for_source(
+        cls, alias: ast.alias, source_module_name: str
+    ) -> _ImportedModuleAlias | None:
+        if alias.name != source_module_name:
+            return None
+        if not alias_names(alias) and "." in alias.name:
+            # An unaliased dotted import binds its package head, not this module.
+            return None
+        return cls(alias)
 
     @property
     def binding(self) -> str:
-        return self.alias.asname or ""
+        return self.alias.asname or self.alias.name
 
     def replacements(
         self, geometry: SourceTextGeometry, owner: str
@@ -1462,7 +1495,7 @@ def _module_import_scope(
 
 @dataclass(frozen=True)
 class _SourceModuleAliasRetargets:
-    """`import source as s` whose every load of `s` reaches a name in one module
+    """`import source [as s]` whose bound name reaches one module on every load
     binds that module where it stands: the same scope, the same alias, the uses
     as written. A load reaches its name's owner by `s.Name`, and the module a
     by-name access targets by `getattr(s, "Name")` or `monkeypatch.setattr(s,
@@ -1480,6 +1513,14 @@ class _SourceModuleAliasRetargets:
     def bindings(self) -> frozenset[str]:
         return frozenset(binding.binding for binding, _owner in self.aliases)
 
+    @property
+    def alias_positions(self) -> frozenset[tuple[int, int]]:
+        """The original aliases this plan rewrites, independent of bound spelling."""
+        return frozenset(
+            (binding.alias.lineno, binding.alias.col_offset)
+            for binding, _owner in self.aliases
+        )
+
     @classmethod
     def of(
         cls,
@@ -1494,7 +1535,7 @@ class _SourceModuleAliasRetargets:
             (
                 isinstance(node, ast.Import)
                 and any(
-                    bool(alias_names(alias)) and alias.name == source_module_name
+                    _ImportedModuleAlias.for_source(alias, source_module_name) is not None
                     for alias in node.names
                 )
             )
@@ -1512,11 +1553,11 @@ class _SourceModuleAliasRetargets:
         index = parsed.fact(ModuleNodeIndex)
         candidates: tuple[_ModuleObjectBinding, ...] = (
             *(
-                _ImportedModuleAlias(alias)
+                binding
                 for node in index.imports
                 if isinstance(node, ast.Import)
                 for alias in node.names
-                if alias_names(alias) and alias.name == source_module_name
+                if (binding := _ImportedModuleAlias.for_source(alias, source_module_name)) is not None
             ),
             *(
                 _FromImportedModule(node.names[0], node)
