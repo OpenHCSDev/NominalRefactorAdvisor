@@ -129,6 +129,21 @@ class CompactClassMemberDeclaration(NamedTuple):
             return False
         return _is_non_callable_literal_source(self.expression)
 
+    def for_member_public_boolean_class_member(self, node, module, caller) -> bool | None:
+        """Handle member presence for SourceProductFlowRepository.public_boolean_class_member."""
+        if self.annotation_expression is None:
+            return False
+        annotation = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(ast.parse(self.annotation_expression, mode='eval').body)
+        if annotation is None:
+            return False
+        class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
+        wrapper = caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)
+        if wrapper is None:
+            return None
+        if wrapper.qualified_name != 'typing.ClassVar':
+            return False
+        return caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
+
 
 @singledispatch
 def _is_lambda_ast(node: ast.AST) -> bool:

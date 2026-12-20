@@ -25,6 +25,7 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.binding_proofs import (
     FunctionNominalParameterBindingAuthority,
     RepositoryModuleBindingProof,
@@ -1542,21 +1543,9 @@ class ProductFlowRepository(
     ) -> CompactCallTargetResolution:
         declaration = context.declaration
         names = {symbol.rpartition(".")[2] for symbol in resolution.possible_symbols}
-        if declaration is None or declaration.nominal_receiver_name is None:
-            return self._receiver_attribute_target(
-                names,
-                resolution.possible_symbols,
-                CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-            )
-        reference = LexicalValueReference(declaration.nominal_receiver_name)
-        origin = context.flow.value_origin_for(reference, position)
-        if origin.exact_origin != reference:
-            return self._receiver_attribute_target(
-                names,
-                resolution.possible_symbols,
-                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
-            )
-        return resolution
+        if declaration is None:
+            return self._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
+        return declaration.for_declaration_through_receiver_binding(names, self, resolution, position, context)
 
     def _receiver_attribute_target(
         self,
@@ -2524,17 +2513,7 @@ class ProductFlowRepository(
                 root_name,
             )
         ):
-            star_import_symbols = tuple(
-                ".".join(
-                    (
-                        origin.module_name,
-                        root_name,
-                        *reference.attribute_path,
-                    )
-                )
-                for origin in origins
-                if origin.module_name is not None
-            )
+            star_import_symbols = tuple(_item for origin in origins for _item in origin.for_origin_scope_binding_resolution(root_name, reference))
             return OpenCompactFunctionTarget(
                 tuple(
                     dict.fromkeys(
@@ -2745,6 +2724,8 @@ def _private_multi_param_names_cache() -> dict[int, tuple[str, frozenset[str]]]:
 
 def _private_multi_param_names_from_source(source: str) -> frozenset[str]:
     """Conservative linear scan for non-dunder `def _name(a, b, ...)` names without AST parsing."""
+    if "def _" not in source:
+        return frozenset()
     if ScanCache.active() is not None:
         cache = _private_multi_param_names_cache()
         cached = cache.get(id(source))
@@ -2779,6 +2760,94 @@ def _private_multi_param_names_from_source(source: str) -> frozenset[str]:
     return result
 
 
+_TOP_LEVEL_DEF_RE = re.compile(
+    r"^(?:async[ \t]+)?def[ \t]+([A-Za-z_]\w*)(?:\[[^\]]*\])?[ \t]*\(",
+    re.MULTILINE,
+)
+
+
+@ScanCache.cached
+def _top_level_return_tokens_cache() -> (
+    dict[int, tuple[str, dict[str, frozenset[str]]]]
+):
+    return {}
+
+
+_HEADER_SEGMENT_TOKEN_RE = re.compile(
+    r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|#[^\n]*|[()\[\]{}:]'
+)
+_HEADER_BRACKET_DELTA: Mapping[str, int] = {
+    "(": 1,
+    "[": 1,
+    "{": 1,
+    ")": -1,
+    "]": -1,
+    "}": -1,
+}
+
+
+def _skip_balanced_header_segment(
+    source: str,
+    index: int,
+    *,
+    stop_at_colon: bool,
+) -> int:
+    """Advance past a balanced parenthesized parameter list or return annotation."""
+    depth = 0
+    for match in _HEADER_SEGMENT_TOKEN_RE.finditer(source, index):
+        tok = match.group(0)
+        delta = _HEADER_BRACKET_DELTA.get(tok)
+        if delta is not None:
+            depth += delta
+            if not stop_at_colon and depth == 0:
+                return match.end()
+        elif tok == ":" and depth == 0:
+            if stop_at_colon:
+                return match.start()
+    return len(source)
+
+def _top_level_return_tokens_from_source(source: str) -> dict[str, frozenset[str]]:
+    """Linear scan of top-level `def name(...) -> Ret:` return annotation tokens."""
+    if "->" not in source or "def " not in source:
+        return {}
+    if ScanCache.active() is not None:
+        cache = _top_level_return_tokens_cache()
+        cached = cache.get(id(source))
+        if cached is not None and cached[0] is source:
+            return cached[1]
+    else:
+        cache = None
+    collected: dict[str, list[str]] = {}
+    length = len(source)
+    for match in _TOP_LEVEL_DEF_RE.finditer(source):
+        fn_name = match.group(1)
+        idx = _skip_balanced_header_segment(
+            source, match.end() - 1, stop_at_colon=False
+        )
+        while idx < length:
+            ch = source[idx]
+            if ch in " \t\r\n\\":
+                idx += 1
+            elif ch == "#":
+                newline = source.find("\n", idx)
+                idx = length if newline == -1 else newline + 1
+            else:
+                break
+        if source[idx : idx + 2] != "->":
+            continue
+        ret_start = idx + 2
+        ret_end = _skip_balanced_header_segment(
+            source, ret_start, stop_at_colon=True
+        )
+        tokens = [t for t in _IDENT_RE.findall(source[ret_start:ret_end]) if t not in ("None", "True", "False")]
+        if tokens:
+            collected.setdefault(fn_name, []).extend(tokens)
+    result = {name: frozenset(tokens) for name, tokens in collected.items()}
+    if cache is not None:
+        cache[id(source)] = (source, result)
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class ModuleTopLevelReturnAnnotations:
     """Top-level function names paired with identifiers appearing in their return annotation."""
@@ -2799,32 +2868,30 @@ class TopLevelReturnAnnotationsFamily(
     ) -> list[ModuleTopLevelReturnAnnotations]:
         entries: list[tuple[str, tuple[str, ...]]] = []
         for stmt in module.module.body:
-            if (
-                isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and stmt.returns is not None
-            ):
-                tokens: set[str] = set()
-                stack: list[ast.AST] = [stmt.returns]
-                while stack:
-                    cur = stack.pop()
-                    cur_type = type(cur)
-                    if cur_type is ast.Name:
-                        tokens.add(cur.id)  # type: ignore[attr-defined]
-                    elif cur_type is ast.Attribute:
-                        tokens.add(cur.attr)  # type: ignore[attr-defined]
-                    elif cur_type is ast.Constant and isinstance(cur.value, str):  # type: ignore[attr-defined]
-                        tokens.update(_IDENT_RE.findall(cur.value))  # type: ignore[attr-defined]
-                    node_dict = cur.__dict__
-                    for field_name in cur_type._fields:
-                        child = node_dict.get(field_name)
-                        if isinstance(child, list):
-                            for item in child:
-                                if isinstance(item, ast.AST):
-                                    stack.append(item)
-                        elif isinstance(child, ast.AST):
-                            stack.append(child)
-                if tokens:
-                    entries.append((stmt.name, tuple(sorted(tokens))))
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for declared_annotation in declared_annotations(stmt):
+                    tokens: set[str] = set()
+                    stack: list[ast.AST] = [declared_annotation]
+                    while stack:
+                        cur = stack.pop()
+                        cur_type = type(cur)
+                        if cur_type is ast.Name:
+                            tokens.add(cur.id)  # type: ignore[attr-defined]
+                        elif cur_type is ast.Attribute:
+                            tokens.add(cur.attr)  # type: ignore[attr-defined]
+                        elif cur_type is ast.Constant and isinstance(cur.value, str):  # type: ignore[attr-defined]
+                            tokens.update(_IDENT_RE.findall(cur.value))  # type: ignore[attr-defined]
+                        node_dict = cur.__dict__
+                        for field_name in cur_type._fields:
+                            child = node_dict.get(field_name)
+                            if isinstance(child, list):
+                                for item in child:
+                                    if isinstance(item, ast.AST):
+                                        stack.append(item)
+                            elif isinstance(child, ast.AST):
+                                stack.append(child)
+                    if tokens:
+                        entries.append((stmt.name, tuple(sorted(tokens))))
         return [ModuleTopLevelReturnAnnotations(tuple(entries))]
 
 
@@ -2893,20 +2960,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
         all_auth_simple_names = frozenset(
             name for names in auth_names_by_mod.values() for name in names
         )
-        parsed_cache: dict[str, ast.Module | None] = {}
-
-        def _module_ast(mod_name: str) -> ast.Module | None:
-            if parsed_by_mod is not None:
-                parsed = parsed_by_mod.get(mod_name)
-                return parsed.module if parsed is not None else None
-            if mod_name not in parsed_cache:
-                src = sources_by_mod.get(mod_name, "")
-                try:
-                    parsed_cache[mod_name] = ast.parse(src)
-                except SyntaxError:
-                    parsed_cache[mod_name] = None
-            return parsed_cache[mod_name]
-
+        del parsed_by_mod
         priv_cache: dict[str, frozenset[str]] = {}
 
         def _priv_names(mod_name: str) -> frozenset[str]:
@@ -2922,41 +2976,6 @@ class CompactProductFlowRepository(ProductFlowRepository):
             return result
 
         factory_cache: dict[str, frozenset[str]] = {}
-        preloaded_return_mods: set[str] = set()
-
-        def _preload_return_annotations(mod_names: Sequence[str] | set[str]) -> None:
-            if (
-                not include_return_factories
-                or not all_auth_simple_names
-                or parsed_by_mod is None
-            ):
-                return
-            to_load: list[ParsedModule] = []
-            for mod_name in mod_names:
-                if mod_name in factory_cache or mod_name in preloaded_return_mods:
-                    continue
-                mod_source = sources_by_mod.get(mod_name, "")
-                if "->" not in mod_source or "def " not in mod_source:
-                    factory_cache[mod_name] = frozenset()
-                    continue
-                has_return_hit = False
-                for part in mod_source.split("->")[1:]:
-                    ret_head = part.split(":", 1)[0]
-                    if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret_head)):
-                        has_return_hit = True
-                        break
-                if not has_return_hit:
-                    factory_cache[mod_name] = frozenset()
-                    continue
-                parsed = parsed_by_mod.get(mod_name)
-                if parsed is not None:
-                    preloaded_return_mods.add(mod_name)
-                    to_load.append(parsed)
-            if to_load:
-                with suspend_cyclic_gc():
-                    CollectedFamilyCacheContext.preload_family_batches(
-                        to_load, TopLevelReturnAnnotationsFamily
-                    )
 
         def _factory_names(mod_name: str) -> frozenset[str]:
             if not include_return_factories or not all_auth_simple_names:
@@ -2987,64 +3006,12 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 )
                 factory_cache[mod_name] = found_projected
                 return found_projected
-            if parsed_by_mod is not None:
-                parsed = parsed_by_mod.get(mod_name)
-                if parsed is None:
-                    factory_cache[mod_name] = frozenset()
-                    return frozenset()
-                found_cached: set[str] = set()
-                for fact in collect_family_items(
-                    parsed, TopLevelReturnAnnotationsFamily
-                ):
-                    for func_name, tokens in fact.entries:
-                        if not all_auth_simple_names.isdisjoint(tokens):
-                            found_cached.add(func_name)
-                result_cached = frozenset(found_cached)
-                factory_cache[mod_name] = result_cached
-                return result_cached
-            tree = _module_ast(mod_name)
-            if tree is None:
-                factory_cache[mod_name] = frozenset()
-                return frozenset()
-            found: set[str] = set()
-            for stmt in tree.body:
-                if (
-                    isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and stmt.returns is not None
-                ):
-                    stack: list[ast.AST] = [stmt.returns]
-                    matched = False
-                    while stack:
-                        cur = stack.pop()
-                        cur_type = type(cur)
-                        if cur_type is ast.Name and cur.id in all_auth_simple_names:  # type: ignore[attr-defined]
-                            matched = True
-                            break
-                        if cur_type is ast.Attribute and cur.attr in all_auth_simple_names:  # type: ignore[attr-defined]
-                            matched = True
-                            break
-                        if (
-                            cur_type is ast.Constant
-                            and isinstance(cur.value, str)  # type: ignore[attr-defined]
-                            and any(
-                                tok in all_auth_simple_names
-                                for tok in _IDENT_RE.findall(cur.value)  # type: ignore[attr-defined]
-                            )
-                        ):
-                            matched = True
-                            break
-                        node_dict = cur.__dict__
-                        for field_name in cur_type._fields:
-                            child = node_dict.get(field_name)
-                            if isinstance(child, list):
-                                for item in child:
-                                    if isinstance(item, ast.AST):
-                                        stack.append(item)
-                            elif isinstance(child, ast.AST):
-                                stack.append(child)
-                    if matched:
-                        found.add(stmt.name)
-            result = frozenset(found)
+            ret_tokens = _top_level_return_tokens_from_source(mod_source)
+            result = frozenset(
+                fn_name
+                for fn_name, tokens in ret_tokens.items()
+                if not all_auth_simple_names.isdisjoint(tokens)
+            )
             factory_cache[mod_name] = result
             return result
 
@@ -3059,13 +3026,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
             return bindings_by_mod.get(mod_name, empty_bindings)
 
         selected_names: set[str] = set(target_names)
-        target_dep_candidates = {
-            dep
-            for mod_name in target_names
-            for dep in direct_import_bindings(mod_name)[0]
-            if dep not in selected_names and not auth_names_by_mod.get(dep)
-        }
-        _preload_return_annotations(target_dep_candidates | set(target_names))
+        target_dep_names: set[str] = set()
         for mod_name in target_names:
             down_mods, _down_names = direct_import_bindings(mod_name)
             for dep in down_mods:
@@ -3077,7 +3038,10 @@ class CompactProductFlowRepository(ProductFlowRepository):
                     or _priv_names(dep)
                 ):
                     selected_names.add(dep)
+                    target_dep_names.add(dep)
 
+        priv_callers: set[str] = set()
+        auth_only_callers: set[str] = set()
         for mod_name, mod_source in sources_by_mod.items():
             if mod_name in selected_names:
                 continue
@@ -3086,7 +3050,8 @@ class CompactProductFlowRepository(ProductFlowRepository):
             if not touched_targets:
                 continue
             has_priv_syntax: bool | None = None
-            hit = False
+            hit_priv = False
+            hit_auth = False
             for target_mod in touched_targets:
                 t_privs = _priv_names(target_mod)
                 t_auths = auth_names_by_mod.get(
@@ -3097,7 +3062,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 names = imported_names.get(target_mod, frozenset())
                 if "*" in names:
                     if any(sym in mod_source for sym in t_privs):
-                        hit = True
+                        hit_priv = True
                         break
                     if any(sym in mod_source for sym in t_auths):
                         if has_priv_syntax is None:
@@ -3105,11 +3070,10 @@ class CompactProductFlowRepository(ProductFlowRepository):
                                 _PRIVATE_CALL_OR_DEF_RE.search(mod_source)
                             )
                         if has_priv_syntax:
-                            hit = True
-                            break
+                            hit_auth = True
                 else:
                     if names & t_privs:
-                        hit = True
+                        hit_priv = True
                         break
                     if names & t_auths:
                         if has_priv_syntax is None:
@@ -3117,20 +3081,21 @@ class CompactProductFlowRepository(ProductFlowRepository):
                                 _PRIVATE_CALL_OR_DEF_RE.search(mod_source)
                             )
                         if has_priv_syntax:
-                            hit = True
-                            break
-            if hit:
+                            hit_auth = True
+            if hit_priv:
                 selected_names.add(mod_name)
+                priv_callers.add(mod_name)
+            elif hit_auth:
+                selected_names.add(mod_name)
+                auth_only_callers.add(mod_name)
 
-        added_callers = tuple(selected_names - target_names)
-        caller_dep_candidates = {
-            dep
-            for caller_name in added_callers
-            for dep in direct_import_bindings(caller_name)[0]
-            if dep not in selected_names
-        }
-        _preload_return_annotations(caller_dep_candidates)
-        for caller_name in added_callers:
+        # Target deps and callers of target private conveyors may pair a target
+        # conveyor with an authority or factory from their own imports, so they
+        # need both dep_privs and dep_auths. Callers that only import a target
+        # authority/factory can only emit a report-scope finding via that target
+        # authority (plus any private conveyor they call in a dependency), never
+        # via an unrelated product authority from another dependency.
+        for caller_name in tuple(target_dep_names | priv_callers):
             caller_source = sources_by_mod.get(caller_name, "")
             dep_mods, dep_names = direct_import_bindings(caller_name)
             for dep in dep_mods:
@@ -3152,6 +3117,22 @@ class CompactProductFlowRepository(ProductFlowRepository):
                         "*" in names
                         and any(sym in caller_source for sym in dep_auths)
                     )
+                ):
+                    selected_names.add(dep)
+
+        for caller_name in tuple(auth_only_callers):
+            caller_source = sources_by_mod.get(caller_name, "")
+            dep_mods, dep_names = direct_import_bindings(caller_name)
+            for dep in dep_mods:
+                if dep in selected_names:
+                    continue
+                dep_privs = _priv_names(dep)
+                if not dep_privs:
+                    continue
+                names = dep_names.get(dep, frozenset())
+                if (names & dep_privs) or (
+                    "*" in names
+                    and any(sym in caller_source for sym in dep_privs)
                 ):
                     selected_names.add(dep)
 
@@ -3519,27 +3500,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
                 if name in owner.method_names:
                     return False
                 continue
-            if member.annotation_expression is None:
-                return False
-            annotation = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(
-                ast.parse(member.annotation_expression, mode="eval").body
-            )
-            if annotation is None:
-                return False
-            class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-            wrapper = self.reference_or_builtin_witness_at(
-                module,
-                annotation.value,
-                line=member.line,
-                preceding_class_bound_names=class_names,
-            )
-            if wrapper is None:
-                return None
-            if wrapper.qualified_name != "typing.ClassVar":
-                return False
-            return self._boolean_annotation(
-                module, annotation.slice, line=member.line, class_names=class_names
-            )
+            return member.for_member_public_boolean_class_member(node, module, self)
         return None
 
     def receiver_field_type_name(self, symbol: str, field_name: str) -> str | None:

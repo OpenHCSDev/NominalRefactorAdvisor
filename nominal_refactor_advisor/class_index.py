@@ -2279,6 +2279,11 @@ class CompactModuleStarImportOrigin(ABC):
         """An unknown origin in a consumer that does not close the name over."""
         raise NotImplementedError
 
+    def for_origin_scope_binding_resolution(self, root_name, reference: LexicalValueReference):
+        """Handle origin presence for ProductFlowRepository._scope_binding_resolution."""
+        if self.module_name is not None:
+            yield '.'.join((self.module_name, root_name, *reference.attribute_path))
+
 
 @dataclass(frozen=True)
 class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):

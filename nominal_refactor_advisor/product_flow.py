@@ -3400,6 +3400,16 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
         assert signature is not None
         return signature.bind(positional_arguments, keyword_arguments)
 
+    def for_declaration_through_receiver_binding(self, names, owner, resolution, position: CompactFlowPosition, context: CompactFlowContext):
+        """Handle declaration presence for ProductFlowRepository._through_receiver_binding."""
+        if self.nominal_receiver_name is None:
+            return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
+        reference = LexicalValueReference(self.nominal_receiver_name)
+        origin = context.flow.value_origin_for(reference, position)
+        if origin.exact_origin != reference:
+            return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING)
+        return resolution
+
 
 @dataclass(frozen=True, slots=True)
 class CompactNativeCapture(DataclassGraphNode):
