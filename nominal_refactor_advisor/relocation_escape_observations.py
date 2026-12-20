@@ -18,7 +18,8 @@ import re
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
@@ -27,7 +28,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     PresenceSiteModuleFamilyMixin,
 )
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
@@ -256,11 +257,53 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
 
 
 @dataclass(frozen=True)
+class FamilyMethodRead:
+    """One attribute read and its lexical function and top-level class."""
+
+    name: str
+    consumer: str
+    owner: str
+
+
+@dataclass(frozen=True)
+class FamilyMethodReads:
+    """Reads grouped once by owning class, so excluding a family needs no rescan."""
+
+    consumers_by_owner: dict[str, tuple[str, ...]]
+    count: int
+
+    def outside_count(self, owners: frozenset[str]) -> int:
+        return self.count - sum(len(self.consumers_by_owner.get(owner, ())) for owner in owners)
+
+    def outside_consumers(self, owners: frozenset[str]) -> tuple[str, ...]:
+        return tuple(
+            consumer
+            for owner, consumers in self.consumers_by_owner.items()
+            if owner not in owners
+            for consumer in consumers
+        )
+
+
+@dataclass(frozen=True)
 class SingleSiteModuleUses:
-    """Names imported or read as attributes in one module, plus per-attribute read counts."""
+    """Module names and attribute reads, including the scopes needed by inherited interfaces."""
 
     named: tuple[str, ...]
     attr_read_counts: tuple[tuple[str, int], ...]
+    method_reads: tuple[FamilyMethodRead, ...]
+
+    @cached_property
+    def reads_by_method(self) -> dict[str, FamilyMethodReads]:
+        grouped: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        for read in self.method_reads:
+            grouped[read.name][read.owner].append(read.consumer)
+        return {
+            name: FamilyMethodReads(
+                consumers_by_owner={owner: tuple(consumers) for owner, consumers in owners.items()},
+                count=sum(len(consumers) for consumers in owners.values()),
+            )
+            for name, owners in grouped.items()
+        }
 
 
 @dataclass(frozen=True)
@@ -273,6 +316,22 @@ class SingleSiteFamilySite(RestatingSite):
     selector: str
     asked: tuple[str, ...]
     consumers: tuple[str, ...]
+
+    def projected(
+        self, interface: frozenset[str], uses: SingleSiteModuleUses
+    ) -> SingleSiteFamilySite | None:
+        """Apply the local-use rule to the interface selected by the repository MRO."""
+
+        if not interface:
+            return None
+        owners = frozenset((self.group, *self.detail))
+        consumers: list[str] = []
+        for name in sorted(interface):
+            reads = uses.reads_by_method.get(name)
+            if reads is None or reads.outside_count(owners) != 1:
+                return None
+            consumers.extend(reads.outside_consumers(owners))
+        return replace(self, asked=tuple(sorted(interface)), consumers=tuple(sorted(set(consumers))))
 
     @property
     def confined_names(self) -> tuple[str, ...]:
@@ -319,6 +378,14 @@ class RegistrySingleSiteFamilySite(SingleSiteFamilySite):
     query_count: int = 0
     empty_key_siblings: tuple[str, ...] = ()
 
+    def projected(
+        self, interface: frozenset[str], uses: SingleSiteModuleUses
+    ) -> SingleSiteFamilySite | None:
+        del uses
+        if not interface:
+            return None
+        return replace(self, asked=tuple(sorted(interface)))
+
     @property
     def confined_names(self) -> tuple[str, ...]:
         return (self.group, *self.detail)
@@ -345,6 +412,23 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
     interface methods are read at most twice across the entire repository."""
 
     MAX_REPO_INTERFACE_READS: ClassVar[int] = 2
+
+    def projected(
+        self, interface: frozenset[str], uses: SingleSiteModuleUses
+    ) -> SingleSiteFamilySite | None:
+        if not interface or len(interface) > 2:
+            return None
+        owners = frozenset((self.group, *self.detail))
+        consumers: set[str] = set()
+        for name in interface:
+            reads = uses.reads_by_method.get(name)
+            if reads is not None:
+                if reads.count > self.MAX_REPO_INTERFACE_READS:
+                    return None
+                consumers.update(reads.outside_consumers(owners))
+        return replace(
+            self, asked=tuple(sorted(interface)), consumers=tuple(sorted(consumers)) or (MODULE_SYMBOL,)
+        )
 
     def record_focused_needs(
         self,
@@ -630,9 +714,19 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
     def facts(cls, parsed_module: ParsedModule) -> SingleSiteModuleUses:
         collector = _ModuleUseCollector()
         collector.visit(parsed_module.module)
+        index = parsed_module.syntax_index
+        classes = frozenset(node.name for node in ClassDefinition.within(parsed_module.module.body))
+        reads: list[FamilyMethodRead] = []
+        for node_index, node in index.indexed_nodes_of_type(ast.Attribute):
+            if not isinstance(node.ctx, ast.Load):
+                continue
+            consumer = index.lexical_symbol(node_index)
+            prefix = consumer.partition(".")[0]
+            reads.append(FamilyMethodRead(node.attr, consumer, prefix if prefix in classes else ""))
         return SingleSiteModuleUses(
             named=tuple(sorted(collector.named)),
             attr_read_counts=tuple(sorted(collector.attr_counts.items())),
+            method_reads=tuple(reads),
         )
 
     @classmethod
@@ -675,15 +769,8 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
         for node_index, node in index.indexed_nodes_of_type(ast.Name):
             if isinstance(node.ctx, ast.Load):
                 name_loads[node.id].append((id(node), index.lexical_symbol(node_index)))
-        attribute_reads = tuple(
-            (node_index, node)
-            for node_index, node in index.indexed_nodes_of_type(ast.Attribute)
-            if isinstance(node.ctx, ast.Load)
-        )
         for family in families:
             interface = family.interface
-            if not interface:
-                continue
             own_nodes = family.own_nodes
 
             # 1. Registry-backed (`AutoRegisterMeta` / `__registry__`) cheat dispatch families:
@@ -722,14 +809,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
                     continue
 
             # 2. Synthetic 2-member `(0-field absent, 1-field held)` `from_optional` wrappers.
-            if family.is_two_member_optional_wrapper and len(interface) <= 2:
-                local_consumers = sorted(
-                    {
-                        index.lexical_symbol(node_index)
-                        for node_index, node in attribute_reads
-                        if node.attr in interface and id(node) not in own_nodes
-                    }
-                )
+            if family.is_two_member_optional_wrapper:
                 yield OptionalWrapperFamilySite(
                     file_path=parsed_module.file_path,
                     lineno=family.base.lineno,
@@ -739,7 +819,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
                     module_name=parsed_module.module_name,
                     selector=f"{family.base.name}.from_optional",
                     asked=tuple(sorted(interface)),
-                    consumers=tuple(local_consumers) or (MODULE_SYMBOL,),
+                    consumers=(MODULE_SYMBOL,),
                 )
                 continue
 
@@ -748,12 +828,8 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
             selectors = {symbol for symbols in built.values() for symbol in symbols}
             if any(len(symbols) != 1 for symbols in built.values()) or len(selectors) != 1:
                 continue
-            asked: dict[str, list[str]] = defaultdict(list)
-            for node_index, node in attribute_reads:
-                if node.attr in interface and id(node) not in own_nodes:
-                    asked[node.attr].append(index.lexical_symbol(node_index))
-            if asked.keys() != interface or any(len(symbols) != 1 for symbols in asked.values()):
-                continue
+            # Interface/use admission follows the repository's effective MRO, not
+            # the subset of methods still declared in these class bodies.
             (selector,) = selectors
             yield SingleSiteFamilySite(
                 file_path=parsed_module.file_path,
@@ -764,7 +840,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
                 module_name=parsed_module.module_name,
                 selector=selector,
                 asked=tuple(sorted(interface)),
-                consumers=tuple(sorted({symbols[0] for symbols in asked.values()})),
+                consumers=(),
             )
 
 

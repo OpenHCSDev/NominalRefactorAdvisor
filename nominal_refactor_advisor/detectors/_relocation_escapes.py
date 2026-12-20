@@ -27,8 +27,15 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     suspend_cyclic_gc,
 )
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.class_index import (
+    CompactCallableMemberDeclaration,
+    CompactClassFamilyIndex,
+    CompactIndexedClass,
+    CompactModuleClassProjectionFamily,
+    DefinedOrAbsent,
+)
 from nominal_refactor_advisor.detectors._base import (
+    CompactClassIndexMultiProjectionDetector,
     CompactModuleProjectionDetectorMixin,
     CompactProjectionGroups,
     DetectorConfig,
@@ -279,13 +286,75 @@ class NamedElsewhere:
         return site.admitted_by(self.modules_by_name, self.attr_reads_by_name)
 
 
+class _CallableFamilyOwner(DefinedOrAbsent[str]):
+    """The declaration whose callable binding the canonical MRO lookup selected."""
+
+    def defined(
+        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
+    ) -> tuple[str, ...]:
+        del declaration
+        return (owner.symbol,)
+
+
 class SingleSiteFamilyDetector(
-    ScanJoinedEscapeDetector[SingleSiteFamilySite, SingleSiteModuleUses, NamedElsewhere],
+    CompactClassIndexMultiProjectionDetector,
+    RestatedFactDetector[NamedElsewhere, SingleSiteFamilySite],
 ):
     """A class family built and queried at 1–2 sites (direct, registry-backed, or `from_optional` wrapper)."""
 
     module_projection_family = SingleSiteFamilySiteFamily
+    module_projection_families = (SingleSiteFamilySiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
+
+    @staticmethod
+    def _interface(
+        site: SingleSiteFamilySite, class_index: CompactClassFamilyIndex
+    ) -> frozenset[str]:
+        symbols = tuple(f"{site.module_name}.{name}" for name in (site.group, *site.detail))
+        providers: dict[str, set[str]] = defaultdict(set)
+        seen: set[str] = set()
+        for symbol in symbols:
+            for declaration in class_index.declared_mro_authority.lookup_prefix(symbol):
+                if declaration.symbol in seen:
+                    continue
+                seen.add(declaration.symbol)
+                owner = class_index.class_for(declaration.symbol)
+                if owner is not None:
+                    for name in owner.method_names:
+                        if not (name.startswith("__") and name.endswith("__")):
+                            providers[name].add(owner.symbol)
+        candidates = tuple(name for name, owners in providers.items() if len(owners) >= 2)
+        selected: dict[str, set[str]] = defaultdict(set)
+        answers = _CallableFamilyOwner()
+        for symbol in symbols:
+            for name in candidates:
+                selected[name].update(class_index.member_in_mro(symbol, name).answer(answers))
+        return frozenset(name for name, owners in selected.items() if len(owners) >= 2)
+
+    def _projected_sites(
+        self,
+        modules: Sequence[ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]],
+        class_index: CompactClassFamilyIndex,
+    ) -> list[SingleSiteFamilySite]:
+        return [
+            projected
+            for module in modules
+            for site in module.sites
+            if (projected := site.projected(self._interface(site, class_index), module.facts)) is not None
+        ]
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        modules = SingleSiteFamilySiteFamily.modules_in(projections_by_family)
+        return self.findings_from_sites(
+            self._projected_sites(modules, CompactClassFamilyIndex.require(context)),
+            self.joined(modules),
+        )
 
     def detect_focused_report_scope(
         self,
@@ -294,12 +363,17 @@ class SingleSiteFamilyDetector(
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
         del config
-        target_sites = [
-            site
+        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        target_modules = tuple(
+            SingleSiteFamilySiteFamily.item_type(
+                module_name=module.module_name,
+                sites=tuple(SingleSiteFamilySiteFamily.sites(module)),
+                facts=SingleSiteFamilySiteFamily.facts(module),
+            )
             for module in modules
             if includes_path(module.path) and "class " in module.source
-            for site in SingleSiteFamilySiteFamily.sites(module)
-        ]
+        )
+        target_sites = self._projected_sites(target_modules, class_index)
         if not target_sites:
             return []
         needed_confined: set[str] = set()
