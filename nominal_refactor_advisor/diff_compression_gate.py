@@ -322,10 +322,9 @@ def _filter_related_cleared_findings(
     class_index: CompactClassFamilyIndex,
     repo_root: Path,
 ) -> list[RefactorFinding]:
-    added_rel_paths = {_rel_posix(rel, repo_root) for rel, _cls, _ln in added_classes}
     added_pairs = {(_rel_posix(rel, repo_root), cls_name) for rel, cls_name, _ln in added_classes}
-    related_files = set(added_rel_paths)
-    related_symbols: set[str] = {cls_name for _rel, cls_name, _ln in added_classes}
+    # A shared file or short name alone does not establish shared class ownership.
+    related_owners = set(added_pairs)
 
     matched_syms = [
         sym
@@ -339,19 +338,19 @@ def _filter_related_cleared_findings(
             *class_index.descendant_symbols(sym),
         )
         for fam_sym in family_syms:
-            related_symbols.add(fam_sym)
             fam_decl = class_index.classes_by_symbol.get(fam_sym)
             if fam_decl is not None:
-                related_symbols.add(fam_decl.simple_name)
-                related_files.add(_rel_posix(fam_decl.file_path, repo_root))
+                path = _rel_posix(fam_decl.file_path, repo_root)
+                related_owners.add((path, fam_sym))
+                related_owners.add((path, fam_decl.simple_name))
 
     return [
         finding
         for finding in low_mdl_cleared
         if any(
-            _rel_posix(loc.file_path, repo_root) in related_files
-            or any(tok in related_symbols for tok in _symbol_class_tokens(loc.symbol))
+            (_rel_posix(loc.file_path, repo_root), token) in related_owners
             for loc in finding.evidence
+            for token in _symbol_class_tokens(loc.symbol)
         )
     ]
 
