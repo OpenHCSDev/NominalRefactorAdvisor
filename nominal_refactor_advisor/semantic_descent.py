@@ -30,7 +30,7 @@ from enum import Flag, StrEnum, auto
 from functools import cached_property, lru_cache
 from itertools import groupby
 from pathlib import Path
-from typing import ClassVar, Generic, TypeAlias, TypeVar
+from typing import ClassVar, Generic, TypeAlias, TypeVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
@@ -47,7 +47,14 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
-from nominal_refactor_advisor.foreign_family import ElementDisplay, FunctionDefinition, NestedScope
+from nominal_refactor_advisor.foreign_family import (
+    CallExpression,
+    ElementDisplay,
+    FunctionDefinition,
+    NameExpression,
+    NestedScope,
+    ReturnStatement,
+)
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
@@ -85,9 +92,10 @@ from nominal_refactor_advisor.cache_checkout import (
 from nominal_refactor_advisor.cache_paths import default_semantic_descent_cache_dir
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.class_index import (
-    NotStandardDataclass,
     ClassDeclaration,
     ClassDeclarationIndex,
+    CompactCallableMemberDeclaration,
+    DefinedOrAbsent,
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
     CompactIndexedClass,
@@ -119,7 +127,6 @@ from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     SemanticRecord,
     json_report_alias,
-    json_report_property,
 )
 from nominal_refactor_advisor.models import (
     FindingMetrics,
@@ -2085,6 +2092,43 @@ class SemanticClassSupplement:
     declared_type_names: tuple[str, ...]
     constructed_type_names: tuple[str, ...]
     declares_registry_shape: bool
+    receiver_constructor_factories: tuple[tuple[str, int], ...] = ()
+
+    @staticmethod
+    def _receiver_constructor_factory(node: FunctionDefinition) -> tuple[str, int] | None:
+        """A plain classmethod forwarding its untouched keyword bag to its receiver."""
+        if len(node.decorator_list) != 1 or not any(
+            name.id == classmethod.__name__ for name in NameExpression.within(node.decorator_list)
+        ):
+            return None
+        parameters = (*node.args.posonlyargs, *node.args.args)
+        keyword_bag = node.args.kwarg
+        if not parameters or keyword_bag is None:
+            return None
+        function = cast(ast.FunctionDef | ast.AsyncFunctionDef, node)
+        body = node.body[1:] if ast.get_docstring(function, clean=False) is not None else node.body
+        if len(body) != 1:
+            return None
+        for returned in ReturnStatement.within(body):
+            for call in CallExpression.within((returned.value,)):
+                if not any(
+                    name.id == parameters[0].arg for name in NameExpression.within((call.func,))
+                ):
+                    continue
+                forwarded = tuple(
+                    name
+                    for keyword in call.keywords
+                    if keyword.arg is None
+                    for name in NameExpression.within((keyword.value,))
+                    if name.id == keyword_bag.arg
+                )
+                references = tuple(
+                    name for name in NameExpression.within(ast.walk(node))
+                    if name.id == keyword_bag.arg
+                )
+                if len(forwarded) == 1 and references == forwarded:
+                    return node.name, node.lineno
+        return None
 
     @classmethod
     def from_class_declaration(
@@ -2136,11 +2180,17 @@ class SemanticClassSupplement:
                         )
         else:
             collected_constructed_type_names = set(constructed_type_names)
+        receiver_constructor_factories = sorted_tuple(
+            factory
+            for statement in FunctionDefinition.within(node.body)
+            if (factory := cls._receiver_constructor_factory(statement)) is not None
+        )
         if not (
             constant_assignments
             or declared_type_names
             or collected_constructed_type_names
             or authority.declared_registry_shape
+            or receiver_constructor_factories
         ):
             return None
         return cls(
@@ -2149,6 +2199,41 @@ class SemanticClassSupplement:
             declared_type_names=declared_type_names,
             constructed_type_names=sorted_tuple(collected_constructed_type_names),
             declares_registry_shape=authority.declared_registry_shape,
+            receiver_constructor_factories=receiver_constructor_factories,
+        )
+
+
+@dataclass(frozen=True)
+class ReceiverConstructorAuthority(DefinedOrAbsent[bool]):
+    """Resolve constructor calls through source-proved classmethod forwarding."""
+
+    class_index: CompactClassFamilyIndex
+    supplements: Mapping[str, SemanticClassSupplement]
+
+    def defined(
+        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
+    ) -> tuple[bool, ...]:
+        supplement = self.supplements.get(owner.symbol)
+        if supplement is None or declaration.is_coroutine:
+            return ()
+        return ((declaration.name, declaration.line) in supplement.receiver_constructor_factories,)
+
+    def constructor_symbol(
+        self,
+        parts: tuple[str, ...],
+        resolve_class: Callable[[tuple[str, ...]], str | None],
+    ) -> str | None:
+        direct = resolve_class(parts)
+        if direct is not None or len(parts) < 2:
+            return direct
+        receiver = resolve_class(parts[:-1])
+        if receiver is None:
+            return None
+        method = parts[-1]
+        return (
+            receiver
+            if any(self.class_index.member_in_mro(receiver, method).answer(self))
+            else None
         )
 
 
@@ -4666,10 +4751,37 @@ class SemanticProjectionCollector:
 
     def collect(self) -> tuple[PresentationProjection, ...]:
         projections: list[PresentationProjection] = []
+        supplements: dict[str, SemanticClassSupplement] = {}
+        resolvers: dict[str, ModuleClassReferenceResolver] = {}
         for parsed_module in self.modules:
             visitor = _ProjectionVisitor(parsed_module, self.class_index)
             visitor.visit(parsed_module.module)
             projections.extend(visitor.projections)
+            supplements.update(
+                (item.class_symbol, item) for item in visitor.class_supplements
+            )
+            resolvers[parsed_module.file_path] = ModuleClassReferenceResolver(
+                parsed_module, self.class_index
+            )
+        if any(item.receiver_constructor_factories for item in supplements.values()):
+            authority = ReceiverConstructorAuthority(
+                CompactClassFamilyIndex.from_modules(tuple(self.modules)), supplements
+            )
+            for index, projection in enumerate(projections):
+                resolver = resolvers[projection.location.file_path]
+                symbols = projection.resolved_read_constructor_symbols(
+                    lambda parts: authority.constructor_symbol(
+                        parts,
+                        lambda reference: resolver.symbol_for_reference(
+                            ast.parse(".".join(reference), mode="eval").body
+                        ),
+                    ),
+                    self.class_index,
+                )
+                projections[index] = replace(
+                    projection,
+                    class_symbols=sorted_tuple(set(projection.class_symbols) | set(symbols)),
+                )
         return sorted_tuple(
             projections,
             key=lambda item: (item.location.file_path, item.location.line, item.label),
@@ -5299,6 +5411,10 @@ class CompactSemanticDescentRepository:
             value_class_reference_parts=(),
         )
 
+    @cached_property
+    def receiver_constructor_authority(self) -> ReceiverConstructorAuthority:
+        return ReceiverConstructorAuthority(self.class_index, self._supplements_by_symbol)
+
     def resolved_projection(
         self,
         module_projection: CompactSemanticModuleProjection,
@@ -5313,10 +5429,13 @@ class CompactSemanticDescentRepository:
             )
             | set(
                 projection.resolved_read_constructor_symbols(
-                    lambda parts: self.class_reference_resolver.symbol_for(
-                        module_name=module_projection.module_name,
-                        reference_parts=parts,
-                        allow_unique_unqualified=False,
+                    lambda parts: self.receiver_constructor_authority.constructor_symbol(
+                        parts,
+                        lambda reference: self.class_reference_resolver.symbol_for(
+                            module_name=module_projection.module_name,
+                            reference_parts=reference,
+                            allow_unique_unqualified=False,
+                        ),
                     ),
                     self.class_index,
                 )
@@ -6639,10 +6758,11 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
                             for key_targets in targets_by_key.values()
                         )
                     )
+                    positional_parameters = (*node.args.posonlyargs, *node.args.args)
                     classmethod_receiver = (
-                        node.args.args[0].arg
+                        positional_parameters[0].arg
                         if self.class_stack
-                        and node.args.args
+                        and positional_parameters
                         and any(
                             isinstance(d, ast.Name) and d.id == "classmethod"
                             for d in node.decorator_list
@@ -6652,8 +6772,8 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
                     constructors = tuple(
                         MappingReadConstructor(
                             (
-                                tuple(self.class_stack)
-                                if parts == (classmethod_receiver,)
+                                (*self.class_stack, *parts[1:])
+                                if parts[:1] == (classmethod_receiver,)
                                 else parts
                             ),
                             tuple(
@@ -6671,7 +6791,7 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
                         for parts in sorted(common_references)
                         if parts[0] not in bound_names
                         or (
-                            parts == (classmethod_receiver,)
+                            parts[:1] == (classmethod_receiver,)
                             and classmethod_receiver not in body_bound_names
                         )
                     )
