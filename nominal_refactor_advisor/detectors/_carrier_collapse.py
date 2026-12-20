@@ -43,6 +43,7 @@ from nominal_refactor_advisor.product_flow import (
 )
 from nominal_refactor_advisor.product_flow_authority import (
     CompactProductFlowRepository,
+    LazyCompactProductFlowRepository,
     ProductFlowRepository,
     SourceProductFlowRepository,
 )
@@ -98,33 +99,23 @@ def _focused_carrier_class_indexes(
 def _focused_product_flow_repository(
     focused_modules: tuple[ParsedModule, ...],
     all_modules: ParsedModuleSet,
-) -> CompactProductFlowRepository:
-    with suspend_cyclic_gc():
-        CollectedFamilyCacheContext.preload_family_batches(
-            focused_modules, CompactProductFlowModuleProjectionFamily
-        )
-        (
-            headers,
-            class_index,
-            class_resolver,
-            public_exposure_index,
-            by_module_name,
-        ) = _focused_carrier_class_indexes(all_modules)
-        repository = CompactProductFlowRepository(
-            product_projections=tuple(
-                item
-                for module in focused_modules
-                for item in collect_family_items(
-                    module, CompactProductFlowModuleProjectionFamily
-                )
-            ),
-            class_projections=headers,
-        )
-        repository.__dict__["class_index"] = class_index
-        repository.__dict__["class_resolver"] = class_resolver
-        repository.__dict__["public_exposure_index"] = public_exposure_index
-        repository.__dict__["class_projections_by_module_name"] = by_module_name
-        return repository
+) -> ProductFlowRepository:
+    (
+        headers,
+        class_index,
+        class_resolver,
+        public_exposure_index,
+        by_module_name,
+    ) = _focused_carrier_class_indexes(all_modules)
+    repository = LazyCompactProductFlowRepository(
+        focused_modules=focused_modules,
+        class_projections=headers,
+    )
+    repository.__dict__["class_index"] = class_index
+    repository.__dict__["class_resolver"] = class_resolver
+    repository.__dict__["public_exposure_index"] = public_exposure_index
+    repository.__dict__["class_projections_by_module_name"] = by_module_name
+    return repository
 
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
