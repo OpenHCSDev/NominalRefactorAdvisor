@@ -13,6 +13,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.cache_checkout import relative_posix_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -83,35 +84,93 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
         added_keys: frozenset[tuple[str, str]] = frozenset(
             (rel, name) for rel, name, _ in self.added_classes
         )
-        all_shapes: list[_ClassShape] = []
-        subclassed_names: set[str] = set()
-
-        for mod in head_modules:
+        added_rels: frozenset[str] = frozenset(rel for rel, _ in added_keys)
+        non_test_modules: list[tuple[int, str, ParsedModule]] = []
+        for idx, mod in enumerate(head_modules):
             rel = relative_posix_path(mod.resolved_file_path, repo_root)
-            if _is_test_relpath(rel):
+            if not _is_test_relpath(rel):
+                non_test_modules.append((idx, rel, mod))
+
+        shapes_by_idx: dict[int, list[_ClassShape]] = {}
+        subclassed_names: set[str] = set()
+        added_shapes: list[_ClassShape] = []
+
+        for idx, rel, mod in non_test_modules:
+            if rel not in added_rels:
                 continue
             collector = _ClassShapeCollector(rel)
             collector.visit(mod.module)
+            shapes_by_idx[idx] = collector.shapes
             for shape in collector.shapes:
-                all_shapes.append(shape)
                 subclassed_names.update(shape.bases)
+                loc = shape.location
+                if (loc.file_path, loc.symbol) in added_keys:
+                    added_shapes.append(shape)
+
+        thin_added = [
+            shape
+            for shape in added_shapes
+            if shape.is_thin_candidate and shape.location.symbol not in subclassed_names
+        ]
+        if not thin_added:
+            return ()
+
+        needed_bases: frozenset[str] = frozenset(
+            base for shape in thin_added for base in shape.non_excluded_bases
+        )
+        pass2_tokens: frozenset[str] = needed_bases | frozenset(
+            shape.location.symbol for shape in thin_added
+        )
+        for idx, rel, mod in non_test_modules:
+            if idx in shapes_by_idx:
+                continue
+            source = mod.source
+            if not any(token in source for token in pass2_tokens):
+                continue
+            collector = _ClassShapeCollector(rel)
+            collector.visit(mod.module)
+            shapes_by_idx[idx] = collector.shapes
+            for shape in collector.shapes:
+                subclassed_names.update(shape.bases)
+
+        if needed_bases:
+            candidate_sibling_names: set[str] = set()
+            for shapes in shapes_by_idx.values():
+                for shape in shapes:
+                    if shape.is_unsubclassed_candidate_sibling(
+                        added_keys=added_keys,
+                        subclassed_names=subclassed_names,
+                        needed_bases=needed_bases,
+                    ):
+                        candidate_sibling_names.add(shape.location.symbol)
+            if candidate_sibling_names:
+                for idx, rel, mod in non_test_modules:
+                    if idx in shapes_by_idx:
+                        continue
+                    source = mod.source
+                    if not any(name in source for name in candidate_sibling_names):
+                        continue
+                    collector = _ClassShapeCollector(rel, bases_only=True)
+                    collector.visit(mod.module)
+                    subclassed_names.update(collector.bases_seen)
 
         existing_by_base: dict[str, list[_ClassShape]] = {}
         existing_thin_dc_by_rel: dict[str, list[_ClassShape]] = {}
         shapes_by_symbol: dict[str, _ClassShape] = {}
-        added_shapes: list[_ClassShape] = []
 
-        for shape in all_shapes:
-            shapes_by_symbol.setdefault(shape.location.symbol, shape)
-            if (shape.location.file_path, shape.location.symbol) in added_keys:
-                added_shapes.append(shape)
-                continue
-            if shape.location.symbol in subclassed_names:
-                continue
-            for base in shape.non_excluded_bases:
-                existing_by_base.setdefault(base, []).append(shape)
-            if shape.is_standalone_thin_dataclass:
-                existing_thin_dc_by_rel.setdefault(shape.location.file_path, []).append(shape)
+        for idx in sorted(shapes_by_idx):
+            for shape in shapes_by_idx[idx]:
+                loc = shape.location
+                sym = loc.symbol
+                shapes_by_symbol.setdefault(sym, shape)
+                if (loc.file_path, sym) in added_keys:
+                    continue
+                if sym in subclassed_names:
+                    continue
+                for base in shape.non_excluded_bases:
+                    existing_by_base.setdefault(base, []).append(shape)
+                if shape.is_standalone_thin_dataclass:
+                    existing_thin_dc_by_rel.setdefault(loc.file_path, []).append(shape)
 
         records: list[ThinLeafCreationRecord] = []
         for shape in added_shapes:
@@ -1136,6 +1195,19 @@ class _ClassShape:
     non_trivial_method_count: int = 0
     is_abc: bool = False
 
+    def is_unsubclassed_candidate_sibling(
+        self,
+        *,
+        added_keys: frozenset[tuple[str, str]],
+        subclassed_names: set[str],
+        needed_bases: frozenset[str],
+    ) -> bool:
+        loc = self.location
+        sym = loc.symbol
+        if (loc.file_path, sym) in added_keys or sym in subclassed_names:
+            return False
+        return any(base in needed_bases for base in self.non_excluded_bases)
+
     @property
     def is_behavioral(self) -> bool:
         return self.is_abc or self.non_trivial_method_count > 0
@@ -1165,7 +1237,7 @@ class _TrivialReturnExprVisitor(ast.NodeVisitor):
             sub.visit(elt)
             if not sub.trivial:
                 self.trivial = False
-                return
+            return
         self.trivial = True
 
 
@@ -1241,15 +1313,98 @@ class _ClassBodyShapeVisitor(ast.NodeVisitor):
         return
 
 
-class _ClassShapeCollector(ast.NodeVisitor):
-    """Collect structural shapes for all classes declared in one module."""
+class StatementBlockWalker(ShallowAstNodeProbe):
+    """Walk statement blocks of a module while tracking nested class/function scopes."""
 
-    def __init__(self, rel_path: str) -> None:
-        self._rel_path = rel_path
-        self.shapes: list[_ClassShape] = []
+    def __init__(self) -> None:
+        self._scope_stack: list[str] = []
+        self._class_stack: list[ast.ClassDef] = []
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._walk_stmts(node.body)
+
+    def _walk_stmts(self, stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            self.visit(stmt)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._enter_class_scope(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._on_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._on_function(node)
+
+    def _walk_body_and_orelse(
+        self,
+        node: ast.If | ast.For | ast.AsyncFor | ast.While,
+    ) -> None:
+        self._walk_stmts(node.body)
+        self._walk_stmts(node.orelse)
+
+    visit_If = _walk_body_and_orelse
+    visit_For = _walk_body_and_orelse
+    visit_AsyncFor = _walk_body_and_orelse
+    visit_While = _walk_body_and_orelse
+
+    def _walk_body(self, node: ast.With | ast.AsyncWith) -> None:
+        self._walk_stmts(node.body)
+
+    visit_With = _walk_body
+    visit_AsyncWith = _walk_body
+
+    def _walk_try(self, node: ast.Try | ast.TryStar) -> None:
+        self._walk_stmts(node.body)
+        for handler in node.handlers:
+            self._walk_stmts(handler.body)
+        self._walk_stmts(node.orelse)
+        self._walk_stmts(node.finalbody)
+
+    visit_Try = _walk_try
+    visit_TryStar = _walk_try
+
+    def visit_Match(self, node: ast.Match) -> None:
+        for case in node.cases:
+            self._walk_stmts(case.body)
+
+    def _enter_class_scope(self, node: ast.ClassDef) -> None:
+        self._scope_stack.append(node.name)
+        self._class_stack.append(node)
+        self._enter_class(node)
+        self._walk_stmts(node.body)
+        self._class_stack.pop()
+        self._scope_stack.pop()
+
+    def _enter_class(self, node: ast.ClassDef) -> None:
+        del node
+
+    def _enter_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        del node
+
+    def _on_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope_stack.append(node.name)
+        self._enter_function(node)
+        self._walk_stmts(node.body)
+        self._scope_stack.pop()
+
+
+
+class _ClassShapeCollector(StatementBlockWalker):
+    """Collect structural shapes for all classes declared in one module."""
+
+    def __init__(self, rel_path: str, *, bases_only: bool = False) -> None:
+        super().__init__()
+        self._rel_path = rel_path
+        self._bases_only = bases_only
+        self.shapes: list[_ClassShape] = []
+        self.bases_seen: set[str] = set()
+
+    def _enter_class(self, node: ast.ClassDef) -> None:
         bases = tuple(name for b in node.bases if (name := _expr_tail_name(b)))
+        if self._bases_only:
+            self.bases_seen.update(bases)
+            return
         non_excluded = tuple(b for b in bases if b not in _THIN_LEAF_EXCLUDED_BASES)
         has_excluded_base = any(b in _THIN_LEAF_EXCLUDED_BASES for b in bases)
         is_dc = any(_expr_tail_name(dec) == "dataclass" for dec in node.decorator_list)
@@ -1274,7 +1429,6 @@ class _ClassShapeCollector(ast.NodeVisitor):
                 is_abc="ABC" in bases or "ABCMeta" in bases,
             )
         )
-        self.generic_visit(node)
 
 
 def _is_heterogeneous_sum_family(
