@@ -1112,8 +1112,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
         filtered primary/context roster, and its known vendored source bases.
         Overlay modules replace matching paths in place and append new paths in
         overlay order before the single compilation pass. Primary module namespaces
-        bind to the owned source rather than another root's copy; distinct context
-        modules remain readers.
+        shadow declared vendored copies; non-vendored context modules remain readers,
+        including tests whose import names match tests in another root.
         """
         started = time.perf_counter()
         if not root.is_absolute():
@@ -1139,29 +1139,30 @@ class RepositoryQueryIndex(_QueryIndexScope):
         sources: Sequence[_QuerySource],
         source_bases: tuple[Path, ...],
     ) -> tuple[_QuerySource, ...]:
-        """Bind owned module namespaces before building any definition or reader view."""
+        """Shadow only declared dependency copies, never independent consumer readers."""
         vendored_roots = frozenset(source_bases)
-        owned_paths: set[str] = set()
+        nested_vendored_roots = frozenset(
+            base for base in vendored_roots if root in base.parents
+        )
+        vendored_paths: set[str] = set()
         owned_names: set[str] = set()
         for source in sources:
             path = Path(source.source_path)
             ancestors = (path, *path.parents)
-            if root not in ancestors:
-                continue
-            if not vendored_roots.isdisjoint(ancestors):
-                continue
-            owned_paths.add(source.source_path)
-            owned_names.add(source.identity.import_name)
+            if root in ancestors and nested_vendored_roots.isdisjoint(ancestors):
+                owned_names.add(source.identity.import_name)
+            elif not vendored_roots.isdisjoint(ancestors):
+                vendored_paths.add(source.source_path)
         admitted = tuple(
             source
             for source in sources
-            if source.source_path in owned_paths
+            if source.source_path not in vendored_paths
             or source.identity.import_name not in owned_names
         )
         shadowed_count = len(sources) - len(admitted)
         if shadowed_count:
             CliProgress.phase(
-                f"Primary module sources shadow {shadowed_count} context copies"
+                f"Primary module sources shadow {shadowed_count} vendored copies"
             )
         return admitted
 
