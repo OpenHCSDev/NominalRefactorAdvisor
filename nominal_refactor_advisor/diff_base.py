@@ -3478,7 +3478,9 @@ def _build_diff_refactor_frontier(
     unique_findings = list(
         {finding.stable_id: finding for finding in actionable_findings}.values()
     )
-    plans = build_refactor_plans(unique_findings, repo_root) if unique_findings else []
+    if not unique_findings:
+        return RefactorPlanFrontier.from_plans(())
+    plans = build_refactor_plans(unique_findings, repo_root)
     return RefactorPlanFrontier.from_source_context(
         unique_findings,
         plans,
@@ -3487,6 +3489,7 @@ def _build_diff_refactor_frontier(
         query_index=query_index,
         analysis_cache_dir=analysis_cache_dir,
         prove_recipes=prove_recipes,
+        unification_candidates=(),
     )
 
 
