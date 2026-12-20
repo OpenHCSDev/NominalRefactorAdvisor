@@ -138,6 +138,11 @@ class ModuleImportStatements(ParsedModuleFact):
     import_froms: tuple[ast.ImportFrom, ...]
     inner_imports: tuple[ast.Import | ast.ImportFrom, ...]
 
+    @property
+    def plain_imports(self) -> tuple[ast.Import, ...]:
+        """The `import package [as name]` nodes, preserving scopes and source positions."""
+        return tuple(statement for statement in self.imports if isinstance(statement, ast.Import))
+
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleImportStatements:
         imports: list[ast.Import | ast.ImportFrom] = []

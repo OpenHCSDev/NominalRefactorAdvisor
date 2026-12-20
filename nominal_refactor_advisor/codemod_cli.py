@@ -183,6 +183,9 @@ from nominal_refactor_advisor.refactors.module_collapse import (
     module_is_declaration_empty,
     newly_unused_import_names,
 )
+from nominal_refactor_advisor.refactors.module_import_qualification import (
+    RequalifyModuleImportsOperation,
+)
 from nominal_refactor_advisor.refactors.module_move import (
     CutoverModuleToExistingModuleOperation,
     DependencyClosureModuleSymbolSelectionOperationABC,
@@ -1755,6 +1758,21 @@ def extract_method_operation(
         start_line=start_line,
         end_line=end_line,
         helper_name=helper_name,
+        rationale=rationale,
+    )
+
+
+def requalify_module_imports_operation(
+    source_path: str | Path,
+    *,
+    source_namespace: str,
+    rationale: str = "",
+) -> RequalifyModuleImportsOperation:
+    """Choose the provider for an import namespace without moving its file."""
+
+    return RequalifyModuleImportsOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        source_namespace=source_namespace,
         rationale=rationale,
     )
 
@@ -3527,6 +3545,28 @@ class ExtractMethodCodemodVerb(SingleOperationCodemodVerb):
             start_line,
             end_line,
             args.helper_name,
+        )
+
+
+class RequalifyModuleImportsCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = RequalifyModuleImportsOperation.operation_key().replace("_", "-")
+    help_text = "Requalify an import namespace to its explicitly chosen current provider, keeping aliases and import timing"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Canonical provider Python module file")
+        parser.add_argument(
+            "--from",
+            dest="source_namespace",
+            required=True,
+            help="Absolute import namespace to correct; this declares the intended provider cutover",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return requalify_module_imports_operation(
+            args.source,
+            source_namespace=args.source_namespace,
         )
 
 
