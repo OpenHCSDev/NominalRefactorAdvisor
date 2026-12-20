@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
 from nominal_refactor_advisor.class_index import declared_nominal_base_count
-from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION, InconsistentDeclaredC3
 from nominal_refactor_advisor.declared_family import DeclaredFamily
@@ -839,6 +840,85 @@ def _hoist_mro_shifts_for_class(
     return tuple(shifts)
 
 
+def _metaclass_ancestors(
+    verdicts: ClassOverlapVerdicts,
+    meta_symbol: str,
+    cache: dict[str, frozenset[str]],
+) -> frozenset[str]:
+    """All ancestor metaclass symbols of `meta_symbol` (including itself and `builtins.type`)."""
+
+    cached = cache.get(meta_symbol)
+    if cached is not None:
+        return cached
+    ancestors: set[str] = {meta_symbol, "builtins.type"}
+    pending: list[str] = [meta_symbol]
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        ancestors.add(current)
+        if (native := native_root_type(current)) is not None:
+            ancestors.update(
+                f"{anc.__module__}.{anc.__qualname__}"
+                for anc in inspect.getmro(native)
+                if anc is not object
+            )
+            continue
+        indexed = verdicts.ancestor(current)
+        if indexed is None:
+            continue
+        for base_ref in indexed.base_references:
+            base_sym = ".".join(base_ref.resolved_parts)
+            if base_sym not in visited:
+                pending.append(base_sym)
+    result = frozenset(ancestors)
+    cache[meta_symbol] = result
+    return result
+
+
+def _metaclass_conflict_for_mro(
+    verdicts: ClassOverlapVerdicts,
+    after_mro: tuple[str, ...],
+    meta_ancestor_cache: dict[str, frozenset[str]],
+) -> tuple[str, str] | None:
+    """Return an incompatible `(meta_a, meta_b)` pair if `after_mro` has no single most-derived metaclass."""
+
+    metas: list[str] = []
+    seen_metas: set[str] = set()
+    for sym in after_mro:
+        if (native := native_root_type(sym)) is not None:
+            native_meta = type(native)
+            if native_meta is not type:
+                meta_sym = f"{native_meta.__module__}.{native_meta.__qualname__}"
+                if meta_sym not in seen_metas:
+                    seen_metas.add(meta_sym)
+                    metas.append(meta_sym)
+            continue
+        indexed = verdicts.ancestor(sym)
+        if indexed is None:
+            continue
+        for ref in indexed.registry_facts.metaclass_references:
+            meta_sym = ".".join(ref.resolved_parts)
+            if meta_sym == "builtins.type" or meta_sym in seen_metas:
+                continue
+            seen_metas.add(meta_sym)
+            metas.append(meta_sym)
+    if len(metas) <= 1:
+        return None
+    ancestor_sets = {
+        meta: _metaclass_ancestors(verdicts, meta, meta_ancestor_cache)
+        for meta in metas
+    }
+    most_derived = max(metas, key=lambda meta: len(ancestor_sets[meta]))
+    most_derived_ancestors = ancestor_sets[most_derived]
+    for meta in metas:
+        if meta not in most_derived_ancestors:
+            return (most_derived, meta)
+    return None
+
+
 @dataclass(frozen=True)
 class _HoistDescendants:
     """One descendant selection and edit plan for insertion or inherited-base pruning."""
@@ -1084,6 +1164,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 relocated_symbols.add(desc_symbol)
 
         all_shifts: list[_MroWinnerShift] = []
+        meta_ancestor_cache: dict[str, frozenset[str]] = {}
         for check_symbol in (target_symbol, *verifiable_descendants):
             try:
                 after_mro = verdicts.linearized_with(check_symbol, overrides)
@@ -1098,6 +1179,15 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                     f"creation for {check_symbol!r}: {exc}{hint}",
                     NeededInput.PROOF,
                 ) from exc
+            conflict = _metaclass_conflict_for_mro(verdicts, after_mro, meta_ancestor_cache)
+            if conflict is not None:
+                meta_a, meta_b = conflict
+                raise NeedsInput(
+                    f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} causes a metaclass "
+                    f"conflict for {check_symbol!r}: incompatible metaclasses "
+                    f"{meta_a!r} and {meta_b!r}.",
+                    NeededInput.PROOF,
+                )
             all_shifts.extend(
                 _hoist_mro_shifts_for_class(
                     snapshot,
