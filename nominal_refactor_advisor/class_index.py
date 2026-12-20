@@ -6038,11 +6038,10 @@ class ModuleNominalBindingTimeline(ParsedModuleFact):
             if isinstance(statement, ast.ImportFrom) and any(
                 alias.name == "*" for alias in statement.names
             ):
-                if bindings or unresolved_bound_names or not star_import_ambiguity:
-                    bindings.clear()
-                    unresolved_bound_names.clear()
-                    star_import_ambiguity = True
-                    changed = True
+                bindings.clear()
+                unresolved_bound_names.clear()
+                star_import_ambiguity = True
+                changed = True
             else:
                 direct_bindings = ModuleNominalBindingAuthority._direct_nominal_bindings(
                     statement, bindings, namespace,
