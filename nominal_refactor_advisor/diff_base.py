@@ -141,6 +141,7 @@ from nominal_refactor_advisor.diff_report_grouping import (
     partition_new_findings,
 )
 from nominal_refactor_advisor.diff_compression_gate import (
+    StatementBlockWalker as _StatementBlockWalker,
     CrossRepoProdNetLoc,
     GeneralizationTaxRecord,
     ThinLeafCreationRecord,
@@ -2054,38 +2055,13 @@ def _untouched_sibling_matching_methods(
     return result
 
 
-class _ClassMethodImplementationCollector(ast.NodeVisitor):
-    """Index exact direct method implementations, including nested class owners."""
-
-    def __init__(self) -> None:
-        self.path: list[str] = []
-        self.implementations: dict[tuple[str, str], str] = {}
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.path.append(node.name)
-        owner = ".".join(self.path)
-        for declaration in FunctionDefinition.within(node.body):
-            method = cast(_MethodAst, declaration)
-            if not _no_op(method):
-                self.implementations[(owner, declaration.name)] = _ast_node_digest(method)
-        self.generic_visit(node)
-        self.path.pop()
-
-    def generic_visit(self, node: ast.AST) -> None:
-        for declaration in FunctionDefinition.within((node,)):
-            self.path.append(declaration.name)
-            super().generic_visit(node)
-            self.path.pop()
-            return
-        super().generic_visit(node)
-
-
 class _FamilyImplementationIndex:
     """Compact method evidence; parse each requested module at most once per snapshot."""
 
     def __init__(self, modules: ParsedModuleSet) -> None:
         self.modules = {module.file_path: module for module in modules}
-        self.implementations: dict[str, dict[tuple[str, str], str]] = {}
+        self._methods_by_path: dict[str, dict[tuple[str, str], _MethodAst]] = {}
+        self._digests_by_path: dict[str, dict[tuple[str, str], str | None]] = {}
         self.bindings_by_path: dict[str, dict[str, dict[str, str]]] = {}
 
     def bindings(self, declaration: CompactIndexedClass) -> dict[str, str]:
@@ -2108,13 +2084,23 @@ class _FamilyImplementationIndex:
 
     def method(self, declaration: CompactIndexedClass, name: str) -> str | None:
         path = declaration.file_path
-        if path not in self.implementations:
+        if path not in self._methods_by_path:
             collector = _ClassMethodImplementationCollector()
             module = self.modules.get(path)
             if module is not None:
                 collector.visit(module.module)
-            self.implementations[path] = collector.implementations
-        return self.implementations[path].get((declaration.qualname, name))
+            self._methods_by_path[path] = collector.methods
+            self._digests_by_path[path] = {}
+        key = (declaration.qualname, name)
+        digests = self._digests_by_path[path]
+        if key not in digests:
+            method_node = self._methods_by_path[path].get(key)
+            digests[key] = (
+                None
+                if method_node is None or _no_op(method_node)
+                else _ast_node_digest(method_node)
+            )
+        return digests[key]
 
 
 def _build_partial_family_sweep_callouts(
@@ -4064,80 +4050,17 @@ def _is_public_concrete_method(
     return not fn_node.name.startswith("_") and "abstractmethod" not in dec_names
 
 
-class _StatementBlockWalker(ShallowAstNodeProbe):
-    """Walk statement blocks of a module while tracking nested class/function scopes."""
+class _ClassMethodImplementationCollector(_StatementBlockWalker):
+    """Index direct method AST nodes by nested owner without descending into expressions."""
 
     def __init__(self) -> None:
-        self._scope_stack: list[str] = []
-        self._class_stack: list[ast.ClassDef] = []
-
-    def visit_Module(self, node: ast.Module) -> None:
-        self._walk_stmts(node.body)
-
-    def _walk_stmts(self, stmts: Sequence[ast.stmt]) -> None:
-        for stmt in stmts:
-            self.visit(stmt)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._enter_class_scope(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._on_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._on_function(node)
-
-    def _walk_body_and_orelse(
-        self,
-        node: ast.If | ast.For | ast.AsyncFor | ast.While,
-    ) -> None:
-        self._walk_stmts(node.body)
-        self._walk_stmts(node.orelse)
-
-    visit_If = _walk_body_and_orelse
-    visit_For = _walk_body_and_orelse
-    visit_AsyncFor = _walk_body_and_orelse
-    visit_While = _walk_body_and_orelse
-
-    def _walk_body(self, node: ast.With | ast.AsyncWith) -> None:
-        self._walk_stmts(node.body)
-
-    visit_With = _walk_body
-    visit_AsyncWith = _walk_body
-
-    def _walk_try(self, node: ast.Try | ast.TryStar) -> None:
-        self._walk_stmts(node.body)
-        for handler in node.handlers:
-            self._walk_stmts(handler.body)
-        self._walk_stmts(node.orelse)
-        self._walk_stmts(node.finalbody)
-
-    visit_Try = _walk_try
-    visit_TryStar = _walk_try
-
-    def visit_Match(self, node: ast.Match) -> None:
-        for case in node.cases:
-            self._walk_stmts(case.body)
-
-    def _enter_class_scope(self, node: ast.ClassDef) -> None:
-        self._scope_stack.append(node.name)
-        self._class_stack.append(node)
-        self._enter_class(node)
-        self._walk_stmts(node.body)
-        self._class_stack.pop()
-        self._scope_stack.pop()
+        super().__init__()
+        self.methods: dict[tuple[str, str], _MethodAst] = {}
 
     def _enter_class(self, node: ast.ClassDef) -> None:
-        del node
-
-    def _enter_function(self, node: _MethodAst) -> None:
-        del node
-
-    def _on_function(self, node: _MethodAst) -> None:
-        self._scope_stack.append(node.name)
-        self._enter_function(node)
-        self._walk_stmts(node.body)
-        self._scope_stack.pop()
+        owner = ".".join(self._scope_stack)
+        for declaration in FunctionDefinition.within(node.body):
+            self.methods[(owner, declaration.name)] = cast(_MethodAst, declaration)
 
 
 class _ModuleDiffGateFacts(_StatementBlockWalker):
@@ -5830,228 +5753,227 @@ def run_diff_base_analysis(
                         )
                     base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
 
-                    type_findings = pending_type_errors.finish()
 
-                StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
-                new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
-                    head_findings,
-                    base_findings,
-                    changed_files=changed_file_set,
-                    relocated=relocated_symbols,
-                )
-                gone_findings, surviving_unchanged = (
-                    _filter_surviving_cross_file_gone_findings(
-                        gone_findings,
-                        head_modules,
-                        config=config,
-                        repo_root=repo_root,
+                    StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
+                    new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
+                        head_findings,
+                        base_findings,
                         changed_files=changed_file_set,
-                        analysis_roots=anchor_scope.analysis_roots,
-                        analysis_cache_dir=head_analysis_cache_dir,
-                        analysis_workers=analysis_workers,
-                        source_policy=source_policy,
+                        relocated=relocated_symbols,
                     )
-                )
-                new_findings, unlocked_cascade_findings = _split_unlocked_cascade_findings(
-                    new_findings,
-                    gone_findings,
-                    base_modules=base_modules,
-                    head_modules=head_modules,
-                )
-                unchanged_count = len(unchanged_findings) + surviving_unchanged
-                class_complete_report: ClassCompleteAuditReport | None = None
-                if class_complete or explicit_class_detector_ids:
-                    StructuralProgress('Checking complete class coverage').publish()
-                    audit_detector_ids = tuple(
-                        sorted(
-                            {
-                                *(
-                                    finding.detector_id
-                                    for finding in gone_findings
-                                    if class_complete
-                                ),
-                                *explicit_class_detector_ids,
-                            }
+                    gone_findings, surviving_unchanged = (
+                        _filter_surviving_cross_file_gone_findings(
+                            gone_findings,
+                            head_modules,
+                            config=config,
+                            repo_root=repo_root,
+                            changed_files=changed_file_set,
+                            analysis_roots=anchor_scope.analysis_roots,
+                            analysis_cache_dir=head_analysis_cache_dir,
+                            analysis_workers=analysis_workers,
+                            source_policy=source_policy,
                         )
                     )
-                    class_complete_report = _run_class_complete_audit_on_modules(
-                        head_modules,
-                        detector_ids=audit_detector_ids,
-                        config=config,
-                        repo_root=repo_root,
-                        analysis_roots=anchor_scope.analysis_roots,
-                        analysis_cache_dir=head_analysis_cache_dir,
-                        analysis_workers=analysis_workers,
-                        source_policy=source_policy,
+                    new_findings, unlocked_cascade_findings = _split_unlocked_cascade_findings(
+                        new_findings,
+                        gone_findings,
+                        base_modules=base_modules,
+                        head_modules=head_modules,
                     )
+                    unchanged_count = len(unchanged_findings) + surviving_unchanged
+                    class_complete_report: ClassCompleteAuditReport | None = None
+                    if class_complete or explicit_class_detector_ids:
+                        StructuralProgress('Checking complete class coverage').publish()
+                        audit_detector_ids = tuple(
+                            sorted(
+                                {
+                                    *(
+                                        finding.detector_id
+                                        for finding in gone_findings
+                                        if class_complete
+                                    ),
+                                    *explicit_class_detector_ids,
+                                }
+                            )
+                        )
+                        class_complete_report = _run_class_complete_audit_on_modules(
+                            head_modules,
+                            detector_ids=audit_detector_ids,
+                            config=config,
+                            repo_root=repo_root,
+                            analysis_roots=anchor_scope.analysis_roots,
+                            analysis_cache_dir=head_analysis_cache_dir,
+                            analysis_workers=analysis_workers,
+                            source_policy=source_policy,
+                        )
 
-                StructuralProgress('Inspecting touched symbols and class families').publish()
-                changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
-                touched_symbol_existing = _touched_symbol_existing_findings(
-                    unchanged_findings,
-                    head_modules,
-                    repo_root=repo_root,
-                    changed_lines_by_file=changed_lines_by_file,
-                    whole_files=whole_files,
-                )
-                head_import_graph = SourceModuleImportGraph.of_modules(head_modules)
-                base_import_graph = SourceModuleImportGraph.of_modules(base_modules)
-                partial_class_survivors: tuple[RefactorFinding, ...] = ()
-                unrelated_class_survivor_count = 0
-                if gone_findings and class_complete_report is None:
-                    import_only_changed_files = _import_only_changed_files(
+                    StructuralProgress('Inspecting touched symbols and class families').publish()
+                    changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
+                    touched_symbol_existing = _touched_symbol_existing_findings(
+                        unchanged_findings,
                         head_modules,
                         repo_root=repo_root,
                         changed_lines_by_file=changed_lines_by_file,
                         whole_files=whole_files,
                     )
-                    partial_class_survivors, unrelated_class_survivor_count = (
-                        partition_partial_class_survivors(
-                            unchanged_findings=unchanged_findings,
-                            gone_findings=gone_findings,
-                            changed_file_set=changed_file_set,
-                            import_only_changed_files=import_only_changed_files,
-                            head_import_graph=head_import_graph,
-                            head_class_index=head_class_index_holder.index(),
+                    head_import_graph = SourceModuleImportGraph.of_modules(head_modules)
+                    base_import_graph = SourceModuleImportGraph.of_modules(base_modules)
+                    partial_class_survivors: tuple[RefactorFinding, ...] = ()
+                    unrelated_class_survivor_count = 0
+                    if gone_findings and class_complete_report is None:
+                        import_only_changed_files = _import_only_changed_files(
+                            head_modules,
                             repo_root=repo_root,
+                            changed_lines_by_file=changed_lines_by_file,
+                            whole_files=whole_files,
+                        )
+                        partial_class_survivors, unrelated_class_survivor_count = (
+                            partition_partial_class_survivors(
+                                unchanged_findings=unchanged_findings,
+                                gone_findings=gone_findings,
+                                changed_file_set=changed_file_set,
+                                import_only_changed_files=import_only_changed_files,
+                                head_import_graph=head_import_graph,
+                                head_class_index=head_class_index_holder.index(),
+                                repo_root=repo_root,
+                            )
+                        )
+                    touched_family_contexts = _build_touched_family_contexts(
+                        head_modules,
+                        repo_root=repo_root,
+                        changed_lines_by_file=changed_lines_by_file,
+                        whole_files=whole_files,
+                        class_index_holder=head_class_index_holder,
+                    )
+                    partial_family_callouts = _build_partial_family_sweep_callouts(
+                        head_modules,
+                        base_modules,
+                        repo_root=repo_root,
+                        changed_lines_by_file=changed_lines_by_file,
+                        whole_files=whole_files,
+                        changed_file_set=changed_file_set,
+                        class_index_holder=head_class_index_holder,
+                        relocated=relocated_symbols,
+                    )
+                    StructuralProgress('Comparing structure and checking dependency cycles').publish()
+                    size_delta = compute_changed_code_size_delta(
+                        repo_root=repo_root,
+                        head_modules=head_modules,
+                        base_modules=base_modules,
+                        changed_files=changed_files,
+                    )
+                    structural_delta = StructuralCouplingDelta.from_module_sets(
+                        head_modules,
+                        base_modules,
+                        repo_root=repo_root,
+                        changed_files=changed_files,
+                        size_delta=size_delta,
+                    )
+                    cycle_findings = _newly_introduced_top_level_cycle_findings(
+                        head_modules,
+                        base_modules,
+                        repo_root=repo_root,
+                        changed_files=changed_files,
+                        head_graph=head_import_graph,
+                        base_graph=base_import_graph,
+                    )
+                    StructuralProgress('Checking orphaned attribute readers').publish()
+                    if eager_head_query_index is None:
+                        for module in head_modules.modules:
+                            if _relative_posix(module.resolved_file_path, repo_root) not in changed_file_set:
+                                module.release_transient_ast_caches()
+                        base_keep_rel = changed_file_set | frozenset(git_changes.restore_from_base)
+                        for module in base_modules.modules:
+                            if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
+                                module.release_transient_ast_caches()
+                        _reclaim_diff_base_memory()
+                        head_query_index = _load_head_query_index()
+                        deferred_query_readers.append(head_query_index.captured_identity())
+                    else:
+                        head_query_index = eager_head_query_index
+                    orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
+                        head_modules,
+                        base_modules,
+                        index=head_query_index,
+                        changed_files=changed_files,
+                    )
+                    StructuralProgress('Checking newly written member references').publish()
+                    stale_read_findings = _newly_written_index_findings(
+                        head_modules,
+                        base_modules,
+                        index=head_query_index,
+                        changed_files=changed_files,
+                        renamed=git_changes.renamed,
+                        relocated=relocated_symbols,
+                    )
+                    StructuralProgress('Checking newly written expressions and declarations').publish()
+                    existed_at_base = frozenset(submitted.base_sources)
+                    moved_from = git_changes.base_path_of
+                    base_sources_by_path = {
+                        path: submitted.base_sources[moved_from.get(path, path)]
+                        for path in changed_files
+                        if moved_from.get(path, path) in existed_at_base
+                    }
+                    head_by_path = tuple(
+                        (_relative_posix(str(module.path), repo_root), module) for module in head_modules
+                    )
+                    head_path_set = frozenset(path for path, _ in head_by_path)
+                    renamed_sources = frozenset(moved_from.values())
+                    deleted_base_paths = tuple(
+                        sorted(
+                            path
+                            for path in submitted.base_sources
+                            if path not in head_path_set and path not in renamed_sources
                         )
                     )
-                touched_family_contexts = _build_touched_family_contexts(
-                    head_modules,
-                    repo_root=repo_root,
-                    changed_lines_by_file=changed_lines_by_file,
-                    whole_files=whole_files,
-                    class_index_holder=head_class_index_holder,
-                )
-                partial_family_callouts = _build_partial_family_sweep_callouts(
-                    head_modules,
-                    base_modules,
-                    repo_root=repo_root,
-                    changed_lines_by_file=changed_lines_by_file,
-                    whole_files=whole_files,
-                    changed_file_set=changed_file_set,
-                    class_index_holder=head_class_index_holder,
-                    relocated=relocated_symbols,
-                )
-                StructuralProgress('Comparing structure and checking dependency cycles').publish()
-                size_delta = compute_changed_code_size_delta(
-                    repo_root=repo_root,
-                    head_modules=head_modules,
-                    base_modules=base_modules,
-                    changed_files=changed_files,
-                )
-                structural_delta = StructuralCouplingDelta.from_module_sets(
-                    head_modules,
-                    base_modules,
-                    repo_root=repo_root,
-                    changed_files=changed_files,
-                    size_delta=size_delta,
-                )
-                cycle_findings = _newly_introduced_top_level_cycle_findings(
-                    head_modules,
-                    base_modules,
-                    repo_root=repo_root,
-                    changed_files=changed_files,
-                    head_graph=head_import_graph,
-                    base_graph=base_import_graph,
-                )
-                StructuralProgress('Checking orphaned attribute readers').publish()
-                if eager_head_query_index is None:
-                    for module in head_modules.modules:
-                        if _relative_posix(module.resolved_file_path, repo_root) not in changed_file_set:
-                            module.release_transient_ast_caches()
-                    base_keep_rel = changed_file_set | frozenset(git_changes.restore_from_base)
-                    for module in base_modules.modules:
-                        if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
-                            module.release_transient_ast_caches()
-                    _reclaim_diff_base_memory()
-                    head_query_index = _load_head_query_index()
-                    deferred_query_readers.append(head_query_index.captured_identity())
-                else:
-                    head_query_index = eager_head_query_index
-                orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
-                    head_modules,
-                    base_modules,
-                    index=head_query_index,
-                    changed_files=changed_files,
-                )
-                StructuralProgress('Checking newly written member references').publish()
-                stale_read_findings = _newly_written_index_findings(
-                    head_modules,
-                    base_modules,
-                    index=head_query_index,
-                    changed_files=changed_files,
-                    renamed=git_changes.renamed,
-                    relocated=relocated_symbols,
-                )
-                StructuralProgress('Checking newly written expressions and declarations').publish()
-                existed_at_base = frozenset(submitted.base_sources)
-                moved_from = git_changes.base_path_of
-                base_sources_by_path = {
-                    path: submitted.base_sources[moved_from.get(path, path)]
-                    for path in changed_files
-                    if moved_from.get(path, path) in existed_at_base
-                }
-                head_by_path = tuple(
-                    (_relative_posix(str(module.path), repo_root), module) for module in head_modules
-                )
-                head_path_set = frozenset(path for path, _ in head_by_path)
-                renamed_sources = frozenset(moved_from.values())
-                deleted_base_paths = tuple(
-                    sorted(
-                        path
-                        for path in submitted.base_sources
-                        if path not in head_path_set and path not in renamed_sources
+                    text_gate_base_sources = dict(base_sources_by_path)
+                    for path in changed_files:
+                        contrib_rels = (
+                            relocated_symbols.contributor_rel_paths_by_head_rel.get(path, frozenset())
+                            if relocated_symbols is not None
+                            else frozenset()
+                        )
+                        extra_base_paths = tuple(
+                            dict.fromkeys((*sorted(contrib_rels), *deleted_base_paths))
+                        )
+                        if not extra_base_paths:
+                            continue
+                        parts = [base_sources_by_path[path]] if path in base_sources_by_path else []
+                        for base_rel in extra_base_paths:
+                            contrib_src = submitted.base_sources.get(base_rel)
+                            if contrib_src is not None:
+                                parts.append(contrib_src)
+                        if parts:
+                            text_gate_base_sources[path] = "\n".join(parts)
+                    base_changed_rel_set = changed_file_set | frozenset(git_changes.restore_from_base)
+                    base_changed_by_path = tuple(
+                        (rel, module)
+                        for module in base_modules
+                        if (rel := _relative_posix(str(module.path), repo_root)) in base_changed_rel_set
                     )
-                )
-                text_gate_base_sources = dict(base_sources_by_path)
-                for path in changed_files:
-                    contrib_rels = (
-                        relocated_symbols.contributor_rel_paths_by_head_rel.get(path, frozenset())
-                        if relocated_symbols is not None
-                        else frozenset()
+                    written_text_findings = tuple(
+                        _normalize_finding_paths(written.finding(), repo_root)
+                        for written in (
+                            *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
+                            *string_identity_written(
+                                head_by_path, frozenset(changed_files), text_gate_base_sources
+                            ),
+                            *repeated_measurements_written(
+                                head_by_path, frozenset(changed_files), text_gate_base_sources
+                            ),
+                            *remembered_facts_written(
+                                head_by_path, frozenset(changed_files), text_gate_base_sources
+                            ),
+                            *spelled_locations_written(
+                                head_by_path,
+                                frozenset(changed_files),
+                                base_sources_by_path,
+                                DeclaredRoot.project_name(repo_root),
+                                base_changed_modules=base_changed_by_path,
+                            ),
+                            *pending_type_errors.finish(),
+                        )
                     )
-                    extra_base_paths = tuple(
-                        dict.fromkeys((*sorted(contrib_rels), *deleted_base_paths))
-                    )
-                    if not extra_base_paths:
-                        continue
-                    parts = [base_sources_by_path[path]] if path in base_sources_by_path else []
-                    for base_rel in extra_base_paths:
-                        contrib_src = submitted.base_sources.get(base_rel)
-                        if contrib_src is not None:
-                            parts.append(contrib_src)
-                    if parts:
-                        text_gate_base_sources[path] = "\n".join(parts)
-                base_changed_rel_set = changed_file_set | frozenset(git_changes.restore_from_base)
-                base_changed_by_path = tuple(
-                    (rel, module)
-                    for module in base_modules
-                    if (rel := _relative_posix(str(module.path), repo_root)) in base_changed_rel_set
-                )
-                written_text_findings = tuple(
-                    _normalize_finding_paths(written.finding(), repo_root)
-                    for written in (
-                        *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
-                        *string_identity_written(
-                            head_by_path, frozenset(changed_files), text_gate_base_sources
-                        ),
-                        *repeated_measurements_written(
-                            head_by_path, frozenset(changed_files), text_gate_base_sources
-                        ),
-                        *remembered_facts_written(
-                            head_by_path, frozenset(changed_files), text_gate_base_sources
-                        ),
-                        *spelled_locations_written(
-                            head_by_path,
-                            frozenset(changed_files),
-                            base_sources_by_path,
-                            DeclaredRoot.project_name(repo_root),
-                            base_changed_modules=base_changed_by_path,
-                        ),
-                        *type_findings,
-                    )
-                )
                 StructuralProgress('Checking implementation adoption and factories').publish()
                 uncovered_root_entries = anchor_scope.uncovered_context_root_details()
                 uncovered_roots = tuple(entry.root for entry in uncovered_root_entries)
