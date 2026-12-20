@@ -78,7 +78,7 @@ def test_carrier_collapse_detectors_share_focused_product_flow_scope() -> None:
 def test_mid_job_gc_budget_skips_gen1_when_full_gc_is_due(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rss_value = [100 * 1024 * 1024]
+    rss_value = [analysis_mod._MID_JOB_GC_RSS_FLOOR_BYTES]
     gc_calls: list[tuple[Any, ...]] = []
     trim_calls: list[int] = []
 
@@ -105,7 +105,7 @@ def test_mid_job_gc_budget_skips_gen1_when_full_gc_is_due(
     assert gc_calls == [(1,)]
 
     # Large RSS delta: go straight to full gc.collect() without a redundant gen-1 sweep.
-    rss_value[0] += 40 * 1024 * 1024
+    rss_value[0] += analysis_mod._MID_JOB_FULL_GC_RSS_DELTA_BYTES
     budget.reclaim()
     assert gc_calls == [(1,), ()]
     assert len(trim_calls) == 2

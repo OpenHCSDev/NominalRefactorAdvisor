@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field, replace
@@ -651,21 +653,47 @@ _PROCESS_DETECTOR_HASH_CACHE: dict[
 ] = {}
 
 
+def _module_source_path(module: object) -> str | None:
+    """Return a loaded module's ``__file__`` path when it is a string."""
+    if module is None:
+        return None
+    source_path = getattr(module, "__file__", None)
+    return source_path if isinstance(source_path, str) else None
+
+
+@lru_cache(maxsize=None)
+def _resolved_module_path(source_path: str) -> str | None:
+    try:
+        return str(Path(source_path).resolve())
+    except OSError:
+        return None
+
+
+@ScanCache.cached
+def _scan_path_stat(path_text: str) -> tuple[int, int] | None:
+    try:
+        stat_result = os.stat(path_text)
+    except OSError:
+        return None
+    return (stat_result.st_mtime_ns, stat_result.st_size)
+
+
 def _tracked_module_stats(
     module_names: tuple[str, ...],
 ) -> tuple[tuple[str, int, int], ...] | None:
     stats: dict[str, tuple[int, int]] = {}
     for module_name in module_names:
         module = sys.modules.get(module_name)
-        source_path = None if module is None else module.__dict__.get("__file__")
-        if not source_path:
+        source_path = _module_source_path(module)
+        if source_path is None:
             continue
-        try:
-            resolved = str(Path(source_path).resolve())
-            stat_result = os.stat(resolved)
-        except OSError:
+        resolved = _resolved_module_path(source_path)
+        if resolved is None:
             return None
-        stats[resolved] = (stat_result.st_mtime_ns, stat_result.st_size)
+        stat_pair = _scan_path_stat(resolved)
+        if stat_pair is None:
+            return None
+        stats[resolved] = stat_pair
     return tuple(
         (path_text, mtime_ns, size)
         for path_text, (mtime_ns, size) in sorted(stats.items())
@@ -673,14 +701,11 @@ def _tracked_module_stats(
 
 
 def _tracked_module_stats_valid(
-    tracked: tuple[tuple[str, int, int], ...],
+    tracked_stats: tuple[tuple[str, int, int], ...],
 ) -> bool:
-    for path_text, mtime_ns, size in tracked:
-        try:
-            stat_result = os.stat(path_text)
-        except OSError:
-            return False
-        if stat_result.st_mtime_ns != mtime_ns or stat_result.st_size != size:
+    for path_text, mtime_ns, size in tracked_stats:
+        stat_pair = _scan_path_stat(path_text)
+        if stat_pair is None or stat_pair != (mtime_ns, size):
             return False
     return True
 
@@ -693,11 +718,39 @@ def _verified_detector_hash_store() -> dict[tuple[str, str], str]:
 
 @dataclass(frozen=True)
 class CachedDetectorRegistrySignatures:
-    """Persisted detector implementation hashes invalidated by any reached module stat change."""
+    """Persisted detector implementation hashes invalidated per reached module stat change."""
 
     python_version: PythonVersion
     tracked_module_stats: tuple[tuple[str, int, int], ...]
-    hashes_by_detector: Mapping[tuple[str, str], str]
+    hashes_by_detector: dict[tuple[str, str], str]
+    reached_paths_by_detector: dict[tuple[str, str], tuple[str, ...]] = field(
+        default_factory=dict
+    )
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        state.setdefault("reached_paths_by_detector", {})
+        self.__dict__.update(state)
+
+    def _valid_tracked_stats(self) -> dict[str, tuple[int, int]]:
+        valid_stats: dict[str, tuple[int, int]] = {}
+        for path_text, mtime_ns, size in self.tracked_module_stats:
+            stat_pair = _scan_path_stat(path_text)
+            if stat_pair is not None and stat_pair == (mtime_ns, size):
+                valid_stats[path_text] = stat_pair
+        return valid_stats
+
+    def _valid_reached_entries(
+        self,
+        valid_paths: set[str] | dict[str, tuple[int, int]],
+    ) -> dict[tuple[str, str], tuple[str, tuple[str, ...]]]:
+        valid_entries: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
+        for key, reached_paths in self.reached_paths_by_detector.items():
+            digest = self.hashes_by_detector.get(key)
+            if digest is None or not reached_paths:
+                continue
+            if all(path_text in valid_paths for path_text in reached_paths):
+                valid_entries[key] = (digest, reached_paths)
+        return valid_entries
 
     @classmethod
     def load_verified(
@@ -710,30 +763,44 @@ class CachedDetectorRegistrySignatures:
         )
         if payload is None or payload.python_version != PythonVersion.running():
             return None
-        tracked_paths: set[str] = set()
+        valid_paths: set[str] = set()
+        all_paths_valid = True
         for path_text, mtime_ns, size in payload.tracked_module_stats:
-            try:
-                stat_result = os.stat(path_text)
-            except OSError:
-                return None
-            if stat_result.st_mtime_ns != mtime_ns or stat_result.st_size != size:
-                return None
-            tracked_paths.add(path_text)
-        for detector_type in detector_types:
-            key = (detector_type.__module__, detector_type.__qualname__)
-            if key not in payload.hashes_by_detector:
-                return None
-            module = sys.modules.get(detector_type.__module__)
-            source_path = None if module is None else module.__dict__.get("__file__")
-            if not isinstance(source_path, str):
-                return None
-            try:
-                resolved = str(Path(source_path).resolve())
-            except OSError:
-                return None
-            if resolved not in tracked_paths:
-                return None
-        return payload.hashes_by_detector
+            stat_pair = _scan_path_stat(path_text)
+            if stat_pair is None or stat_pair != (mtime_ns, size):
+                all_paths_valid = False
+            else:
+                valid_paths.add(path_text)
+        if all_paths_valid:
+            all_present = True
+            for detector_type in detector_types:
+                key = (detector_type.__module__, detector_type.__qualname__)
+                if key not in payload.hashes_by_detector:
+                    all_present = False
+                    break
+                module = sys.modules.get(detector_type.__module__)
+                source_path = (
+                    None if module is None else module.__dict__.get("__file__")
+                )
+                if not isinstance(source_path, str):
+                    all_present = False
+                    break
+                resolved = _resolved_module_path(source_path)
+                if resolved is None or resolved not in valid_paths:
+                    all_present = False
+                    break
+            if all_present:
+                return payload.hashes_by_detector
+        # Partial hit: seed any detector whose reached paths are all still valid.
+        if payload.reached_paths_by_detector:
+            verified_store = _verified_detector_hash_store()
+            valid_entries = payload._valid_reached_entries(valid_paths)
+            for detector_type in detector_types:
+                key = (detector_type.__module__, detector_type.__qualname__)
+                entry = valid_entries.get(key)
+                if entry is not None:
+                    verified_store[key] = entry[0]
+        return None
 
     @classmethod
     def store_for_detectors(
@@ -742,28 +809,58 @@ class CachedDetectorRegistrySignatures:
         detector_types: tuple[type[IssueDetector], ...],
         hashes_by_detector: Mapping[tuple[str, str], str],
     ) -> None:
-        reached_modules: set[str] = set()
+        merged_hashes: dict[tuple[str, str], str] = {}
+        merged_reached_paths: dict[tuple[str, str], tuple[str, ...]] = {}
+        stats: dict[str, tuple[int, int]] = {}
+        existing = storage.load_typed_payload(
+            storage.detector_registry_signature_path(), cls
+        )
+        if existing is not None and existing.python_version == PythonVersion.running():
+            valid_existing_stats = existing._valid_tracked_stats()
+            for key, (digest, reached_paths) in existing._valid_reached_entries(
+                valid_existing_stats
+            ).items():
+                merged_hashes[key] = digest
+                merged_reached_paths[key] = reached_paths
+                for path_text in reached_paths:
+                    stats[path_text] = valid_existing_stats[path_text]
         for detector_type in detector_types:
-            reached_modules.add(detector_type.__module__)
             key = (detector_type.__module__, detector_type.__qualname__)
+            new_digest = hashes_by_detector.get(key)
+            if new_digest is None:
+                continue
             cached = _PROCESS_DETECTOR_HASH_CACHE.get(key)
             if cached is not None:
-                reached_modules.update(cached[1])
+                reached_modules = cached[1]
             else:
-                reached_modules.update(detector_implementation_module_names(detector_type))
-        stats: dict[str, tuple[int, int]] = {}
-        for module_name in reached_modules:
-            module = sys.modules.get(module_name)
-            source_path = None if module is None else module.__dict__.get("__file__")
-            if not isinstance(source_path, str):
+                reached_modules = tuple(
+                    sorted(detector_implementation_module_names(detector_type))
+                )
+            detector_paths: list[str] = []
+            seen_paths: set[str] = set()
+            valid = True
+            for module_name in (detector_type.__module__, *reached_modules):
+                module = sys.modules.get(module_name)
+                source_path = _module_source_path(module)
+                if source_path is None:
+                    continue
+                resolved = _resolved_module_path(source_path)
+                if resolved is None:
+                    valid = False
+                    break
+                stat_pair = _scan_path_stat(resolved)
+                if stat_pair is None:
+                    valid = False
+                    break
+                stats[resolved] = stat_pair
+                if resolved not in seen_paths:
+                    seen_paths.add(resolved)
+                    detector_paths.append(resolved)
+            if not valid or not detector_paths:
                 continue
-            try:
-                resolved = str(Path(source_path).resolve())
-                stat_result = os.stat(resolved)
-            except OSError:
-                return
-            stats[resolved] = (stat_result.st_mtime_ns, stat_result.st_size)
-        if not stats:
+            merged_hashes[key] = new_digest
+            merged_reached_paths[key] = tuple(sorted(detector_paths))
+        if not stats or not merged_hashes:
             return
         tracked = tuple(
             (path_text, mtime_ns, size)
@@ -775,12 +872,12 @@ class CachedDetectorRegistrySignatures:
                 cls(
                     python_version=PythonVersion.running(),
                     tracked_module_stats=tracked,
-                    hashes_by_detector=dict(hashes_by_detector),
+                    hashes_by_detector=merged_hashes,
+                    reached_paths_by_detector=merged_reached_paths,
                 ),
             )
         except OSError:
             pass
-
 
 @ScanCache.cached
 def detector_implementation_hash(detector_type: type[IssueDetector]) -> str:
@@ -879,6 +976,24 @@ class DetectorTypeSignature:
     implementation_source_hash: str
 
 
+_REGISTERED_KEY_BY_TYPE_CACHE: tuple[int, dict[type[IssueDetector], str]] = (-1, {})
+
+
+def _registered_key_by_detector_type() -> dict[type[IssueDetector], str]:
+    global _REGISTERED_KEY_BY_TYPE_CACHE
+    registry = IssueDetector.__registry__
+    size = len(registry)
+    cached_size, cached_map = _REGISTERED_KEY_BY_TYPE_CACHE
+    if cached_size == size:
+        return cached_map
+    mapping = {
+        registered_type: str(registered_key)
+        for registered_key, registered_type in registry.items()
+    }
+    _REGISTERED_KEY_BY_TYPE_CACHE = (size, mapping)
+    return mapping
+
+
 @dataclass(frozen=True)
 class DetectorRegistrySignature:
     """Stable identity for the detector family participating in one scan."""
@@ -920,10 +1035,7 @@ class DetectorRegistrySignature:
         cls,
         detector_types: tuple[type[IssueDetector], ...],
     ) -> DetectorRegistrySignature:
-        registered_key_by_type = {
-            registered_type: str(registered_key)
-            for registered_key, registered_type in IssueDetector.__registry__.items()
-        }
+        registered_key_by_type = _registered_key_by_detector_type()
         return cls(
             tuple(
                 cls._detector_type_identity(

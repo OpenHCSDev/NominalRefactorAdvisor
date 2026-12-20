@@ -72,7 +72,10 @@ class Leaf(Left, Right):
 def test_mid_job_gc_budget_reclaim_if_rss_grew_throttles_small_deltas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rss_value = [100 * 1024 * 1024]
+    floor = analysis_mod._MID_JOB_GC_RSS_FLOOR_BYTES
+    gen1_delta = analysis_mod._MID_JOB_GEN1_GC_RSS_DELTA_BYTES
+    full_delta = analysis_mod._MID_JOB_FULL_GC_RSS_DELTA_BYTES
+    rss_value = [floor]
     gc_calls: list[tuple[Any, ...]] = []
     trim_calls: list[int] = []
 
@@ -91,17 +94,17 @@ def test_mid_job_gc_budget_reclaim_if_rss_grew_throttles_small_deltas(
 
     budget = analysis_mod._MidJobGcBudget()
 
-    rss_value[0] += 8 * 1024 * 1024
+    rss_value[0] += gen1_delta // 2
     budget.reclaim_if_rss_grew()
     assert gc_calls == []
     assert trim_calls == []
 
-    rss_value[0] += 12 * 1024 * 1024
+    rss_value[0] = floor + gen1_delta
     budget.reclaim_if_rss_grew()
     assert gc_calls == [(1,)]
     assert len(trim_calls) == 1
 
-    rss_value[0] += 32 * 1024 * 1024
+    rss_value[0] = floor + full_delta
     budget.reclaim_if_rss_grew()
     assert gc_calls == [(1,), ()]
     assert len(trim_calls) == 2

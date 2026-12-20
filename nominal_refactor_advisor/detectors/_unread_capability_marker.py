@@ -344,9 +344,10 @@ class UnreadCapabilityMarkerDetector(
         # wake ASTs on the rare modules containing indented (nested) `class ` defs.
         compact_headers = CompactModuleClassHeader.from_modules(modules.modules)
         headers_list: list[ClassHeader] = []
+        indented_candidates: list[tuple[ParsedModule, CompactModuleClassHeader]] = []
         for module, compact_header in zip(modules.modules, compact_headers):
             if _INDENTED_CLASS_RE.search(module.source) is not None:
-                headers_list.extend(collect_module_class_headers(module))
+                indented_candidates.append((module, compact_header))
             else:
                 for cls in compact_header.classes:
                     headers_list.append(
@@ -358,6 +359,45 @@ class UnreadCapabilityMarkerDetector(
                             ),
                         )
                     )
+        if indented_candidates:
+            # Only wake ASTs on modules with nested `class ` defs when they actually
+            # mention a target marker name or one of its declared ancestors.
+            top_bases: dict[str, set[str]] = {}
+            for header in headers_list:
+                top_bases.setdefault(header.name, set()).update(header.bases)
+            for _mod, compact_header in indented_candidates:
+                for cls in compact_header.classes:
+                    top_bases.setdefault(cls.simple_name, set()).update(
+                        base.rsplit(".", 1)[-1] for base in cls.declared_base_names
+                    )
+            interesting: set[str] = {site.group for site in target_sites}
+            frontier = list(interesting)
+            while frontier:
+                cur = frontier.pop()
+                for base_name in top_bases.get(cur, ()):
+                    if (
+                        base_name not in ClassNameUses.NEUTRAL_BASES
+                        and base_name not in interesting
+                    ):
+                        interesting.add(base_name)
+                        frontier.append(base_name)
+            interesting_re = re.compile(
+                "|".join(re.escape(name) for name in sorted(interesting))
+            )
+            for module, compact_header in indented_candidates:
+                if interesting_re.search(module.source) is not None:
+                    headers_list.extend(collect_module_class_headers(module))
+                else:
+                    for cls in compact_header.classes:
+                        headers_list.append(
+                            ClassHeader(
+                                cls.simple_name,
+                                tuple(
+                                    base.rsplit(".", 1)[-1]
+                                    for base in cls.declared_base_names
+                                ),
+                            )
+                        )
         headers = tuple(headers_list)
         declarations = Counter(header.name for header in headers)
         bases_by_class = {header.name: frozenset(header.bases) for header in headers}
