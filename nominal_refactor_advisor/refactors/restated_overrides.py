@@ -99,15 +99,48 @@ def inherited_restatements(verdicts: ClassOverlapVerdicts, symbol: str) -> tuple
     ancestors = order[1:]
     if not ancestors:
         return ()
+    descendant_tails: list[tuple[str, ...]] = []
+    for desc in verdicts.class_index.descendant_symbols(symbol):
+        try:
+            desc_order = verdicts.linearized(desc)
+        except NeedsInput:
+            return ()
+        if symbol not in desc_order:
+            return ()
+        desc_idx = desc_order.index(symbol)
+        descendant_tails.append(desc_order[desc_idx + 1 :])
     found: list[tuple[str, str]] = []
     for name, mine in eligible:
         inherited = next_binder(verdicts, ancestors, name)
         if inherited is None:
             continue
         theirs = decls_by_symbol[inherited][name]
-        if not theirs.declaration.reads_its_class and mine.same_declaration_as(theirs):
-            found.append((name, inherited))
+        if theirs.declaration.reads_its_class or not mine.same_declaration_as(theirs):
+            continue
+        if any(
+            not _descendant_tail_preserves_restatement(verdicts, tail, name, inherited)
+            for tail in descendant_tails
+        ):
+            continue
+        found.append((name, inherited))
     return tuple(found)
+
+
+def _descendant_tail_preserves_restatement(
+    verdicts: ClassOverlapVerdicts,
+    tail: tuple[str, ...],
+    name: str,
+    inherited: str,
+) -> bool:
+    desc_next = next_binder(verdicts, tail, name)
+    if desc_next is None:
+        return False
+    if desc_next == inherited:
+        return True
+    desc_theirs = verdicts.bodies.declarations_by_symbol[desc_next][name]
+    if desc_theirs.declaration.reads_its_class:
+        return False
+    return verdicts.bodies.declarations_by_symbol[inherited][name].same_declaration_as(desc_theirs)
 
 
 def next_binder(verdicts: ClassOverlapVerdicts, order: tuple[str, ...], name: str) -> str | None:
