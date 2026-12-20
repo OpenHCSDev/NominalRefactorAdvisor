@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
-import statistics
-import re
-from abc import ABC, abstractmethod
-import hashlib
 import pickle
+import re
+import statistics
+from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from itertools import combinations
-from operator import itemgetter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import combinations
+from operator import itemgetter
 from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments
 from nominal_refactor_advisor.query_callers import (
     DirectCallEdge,
@@ -28,27 +29,34 @@ from nominal_refactor_advisor.query_callers import (
     SuperCallEdge,
     TypedReceiverEdge,
 )
+from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_records import (
+    CallSiteTuple,
+    ClassMemberTuple,
+    QueryClassRecord,
+    UseAccess,
+    _is_receiver_param_name,
+    matches_subtrees,
+    normalize_subtree_prefixes,
+)
+from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import (
     IndexRepoMap,
     MergedSiblingsQueryVerbMixin,
     PlanEmittingQueryMixin,
     _OptionalTargetQueryVerb,
 )
-from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import (
-    UseAccess,
-    CallSiteTuple,
-    ClassMemberTuple,
-    QueryClassRecord,
-    _is_receiver_param_name,
-    matches_subtrees,
-    normalize_subtree_prefixes,
+from nominal_refactor_advisor.query_verbs.family_shared_work import (
+    NO_STATEMENT_REGION_MATCH,
+    StatementRegionMatch,
+    _CallableLocator,
+    is_pure_literal_data_callable,
+    match_cluster_statement_regions_cached,
 )
-from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.shared_members import (
-    SharedDeclarations,
     _UNHOISTABLE_DUNDER_METHODS,
+    SharedDeclarations,
     _pascal_token,
 )
 from nominal_refactor_advisor.query_verbs.sinks import (
@@ -68,16 +76,6 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_state_shape_clusters,
     find_value_type_restatements,
     index_has_project_dataclass,
-)
-import ast
-from pathlib import Path
-
-from nominal_refactor_advisor.query_verbs.family_shared_work import (
-    NO_STATEMENT_REGION_MATCH,
-    StatementRegionMatch,
-    _CallableLocator,
-    is_pure_literal_data_callable,
-    match_cluster_statement_region,
 )
 from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 from nominal_refactor_advisor.role_suffixes import is_non_dunder_method
@@ -1049,6 +1047,7 @@ def _find_parallel_motif_clusters(
     edge_scope: type[_MotifEdgeScope],
     profiles: Sequence[_ScopeMotifProfile] | None = None,
     locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
+    cache_dir: Path | None = None,
 ) -> list[_MotifClusterRow]:
     """Track B: Phase-1 inverted-index IDF motif clustering + Phase-2 caller disambiguation."""
 
@@ -1212,7 +1211,22 @@ def _find_parallel_motif_clusters(
     region_locator_cache: dict[str, tuple[str, _CallableLocator]] = (
         locator_cache if locator_cache is not None else {}
     )
-    rows: list[_MotifClusterRow] = []
+    pending_rows: list[
+        tuple[
+            str,
+            str,
+            str,
+            bool,
+            float,
+            int,
+            tuple[str, ...],
+            tuple[str, ...],
+            tuple[str, ...],
+            tuple[tuple[str, str, tuple[str, ...]], ...],
+            str,
+            tuple[str, ...],
+        ]
+    ] = []
     for seed_score, member_indices in raw_clusters:
         member_profs = [profiles[idx] for idx in member_indices]
         relation_cls, relation_detail = _disambiguate_cluster_convergence(
@@ -1272,28 +1286,63 @@ def _find_parallel_motif_clusters(
             targets=tuple(hint_targets[:3]), root_override=str(index.root), source=True,
         )
         differing_holes = _summarize_cluster_holes(member_profs, shared_ops)
-        region_match = match_cluster_statement_region(
-            index,
-            [scope_fqn for scope_fqn, _loc, _callers in member_rows],
-            locator_cache=region_locator_cache,
-        )
-        rows.append(
-            _MotifClusterRow(
-                location=f"{lead.rel_file}:{lead.line}",
-                relation=relation_cls.label,
-                relation_detail=relation_detail,
-                is_convergent=relation_cls.included_under(convergent_only=True),
-                score=round(seed_score, 2),
-                member_count=len(member_profs),
-                shared_ops=shared_ops,
-                shared_loop_ops=shared_loop_ops,
-                sole_loop_kernels=sole_loop_kernels,
-                members=tuple(member_rows),
-                codemod_hint=codemod_hint,
-                differing_holes=differing_holes,
-                region_match=region_match,
+        pending_rows.append(
+            (
+                f"{lead.rel_file}:{lead.line}",
+                relation_cls.label,
+                relation_detail,
+                relation_cls.included_under(convergent_only=True),
+                round(seed_score, 2),
+                len(member_profs),
+                shared_ops,
+                shared_loop_ops,
+                sole_loop_kernels,
+                tuple(member_rows),
+                codemod_hint,
+                differing_holes,
             )
         )
+
+    resolved_cache_dir = (
+        cache_dir if cache_dir is not None else advisor_cache_layout.analysis_cache_dir()
+    )
+    region_matches = match_cluster_statement_regions_cached(
+        index,
+        [[scope_fqn for scope_fqn, _loc, _callers in item[9]] for item in pending_rows],
+        locator_cache=region_locator_cache,
+        cache_dir=resolved_cache_dir,
+    )
+    rows: list[_MotifClusterRow] = [
+        _MotifClusterRow(
+            location=location,
+            relation=relation,
+            relation_detail=relation_detail,
+            is_convergent=is_convergent,
+            score=score,
+            member_count=member_count,
+            shared_ops=shared_ops,
+            shared_loop_ops=shared_loop_ops,
+            sole_loop_kernels=sole_loop_kernels,
+            members=members,
+            codemod_hint=codemod_hint,
+            differing_holes=differing_holes,
+            region_match=region_match,
+        )
+        for (
+            location,
+            relation,
+            relation_detail,
+            is_convergent,
+            score,
+            member_count,
+            shared_ops,
+            shared_loop_ops,
+            sole_loop_kernels,
+            members,
+            codemod_hint,
+            differing_holes,
+        ), region_match in zip(pending_rows, region_matches, strict=True)
+    ]
 
     rel_rank = {cls.label: cls.rank for cls in _ConvergenceRelation.__registry__.values()}
     rows.sort(
