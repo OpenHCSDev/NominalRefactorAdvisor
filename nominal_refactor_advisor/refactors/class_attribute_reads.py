@@ -6,21 +6,25 @@ from __future__ import annotations
 import ast
 import builtins
 import dataclasses
-from abc import ABC, abstractmethod
+from abc import ABC
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-from nominal_refactor_advisor.foreign_family import NestedScope
+from nominal_refactor_advisor.foreign_family import NestedScope, StatementBlock
 from nominal_refactor_advisor.audit.family import Family
 
 from nominal_refactor_advisor.ast_projection import (
     EXIT_STATEMENT_NODES,
     SCOPE_DECLARATION_NODES,
+    CallKeywords,
+    ExpressionReference,
     LoadContextProbe,
     ShallowAstNodeProbe,
+    SpelledReference,
 )
 from nominal_refactor_advisor.ast_tools import (
+    FunctionDefinitionNode,
     ParsedModule,
     ParsedModuleSet,
     ParsedModuleFact,
@@ -33,6 +37,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_identity import source_path_is_package_init
 
@@ -446,6 +451,31 @@ def of(package: str) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...
         }
         found.extend((parsed, read, parents.get(read)) for read in reads)
     return tuple(found)
+
+
+@dataclass(frozen=True)
+class GlobalTypeVariableSources(ParsedModuleFact):
+    """Declaration and lexical-shadow evidence for plain module-level TypeVars."""
+
+    bindings: Mapping[str, tuple[ast.stmt, ...]]
+    scope_bindings: Mapping[tuple[int, int], frozenset[str]]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> GlobalTypeVariableSources:
+        authority = LEXICAL_SCOPE_BINDING_AUTHORITY
+        declarations: dict[str, list[ast.stmt]] = {}
+        for statement in module.module.body:
+            for name in authority.bound_names([statement]):
+                declarations.setdefault(name, []).append(statement)
+        bindings = {name: tuple(statements) for name, statements in declarations.items()}
+        scopes: dict[tuple[int, int], frozenset[str]] = {}
+        for children in module.syntax_index.named_scope_children.values():
+            for node in children:
+                names = authority.bound_names(node.body) | authority.type_parameter_names(node)
+                if isinstance(node, FunctionDefinitionNode):
+                    names |= authority.argument_names(node)
+                scopes[(node.lineno, node.col_offset)] = names
+        return cls(bindings, scopes)
 
 
 class _BoundScope:
@@ -1192,6 +1222,61 @@ class ClassAttributeReaders:
             parent = parents.get(cursor)
         return self._prior_exiting_dataclass_guard(module, scope.body, cursor, receiver_name)
 
+    def global_typevar_bound_family(
+        self, module: ParsedModule, parameter: ast.expr
+    ) -> str | None:
+        """A single class bound of a plain, unshadowed global TypeVar.
+
+        This proves an upper-bound family, never an actual generic argument.
+        Imported TypeVars, constraints and compound bounds need separate evidence.
+        """
+        parameter_names = ExpressionReference.decoded(parameter).name_nodes
+        if not parameter_names:
+            return None
+        parameter_node = parameter_names[0]
+        sources = module.fact(GlobalTypeVariableSources)
+        index = module.syntax_index
+        parents = index.parent_index
+        parent = parents.get(parameter)
+        while parent is not None:
+            if parent is index.module:
+                break
+            if isinstance(parent, StatementBlock):
+                if parameter_node.id in sources.scope_bindings[(parent.lineno, parent.col_offset)]:
+                    return None
+            parent = parents.get(parent)
+        statements = sources.bindings.get(parameter_node.id, ())
+        if len(statements) != 1:
+            return None
+        match statements[0]:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call() as call) | ast.AnnAssign(target=ast.Name(id=name), value=ast.Call() as call) if name == parameter_node.id:
+                pass
+            case _:
+                return None
+        if self.named(module, call.func) not in ("typing.TypeVar", "typing_extensions.TypeVar"):
+            return None
+        if len(call.args) != 1 or CallKeywords.of(call.keywords).splats:
+            return None
+        bounds = [keyword.value for keyword in call.keywords if keyword.arg == "bound"]
+        if len(bounds) != 1:
+            return None
+        bound = bounds[0]
+        if isinstance(bound, ast.Constant) and isinstance(bound.value, str):
+            try:
+                bound = ast.copy_location(ast.parse(bound.value, mode="eval").body, bound)
+            except SyntaxError:
+                return None
+        reference = ExpressionReference.decoded(bound)
+        if not isinstance(reference, SpelledReference):
+            return None
+        for bound_name in reference.name_nodes:
+            if len(sources.bindings.get(bound_name.id, ())) != 1:
+                return None
+        family = self.named(module, bound)
+        if family is None or self.snapshot.class_overlap_verdicts.class_index.class_for(family) is None:
+            return None
+        return family
+
     def _iterable_type_family(
         self, module: ParsedModule, annotation: ast.expr | None
     ) -> str | None:
@@ -1204,7 +1289,7 @@ class ClassAttributeReaders:
                 slice=inner,
             ) if head in _ITERABLE_ANNOTATION_HEADS:
                 match inner:
-                    case ast.Tuple(elts=[elem, ast.Constant(value=Ellipsis)]):
+                    case ast.Tuple(elts=[elem, ast.Constant(value=tail)]) if tail is Ellipsis:
                         element = elem
                     case ast.Tuple():
                         return None
@@ -1217,15 +1302,9 @@ class ClassAttributeReaders:
                         slice=held,
                     ):
                         family = self.named(module, held)
-                        if (
-                            family is None
-                            or self.snapshot.class_overlap_verdicts.class_index.class_for(
-                                family
-                            )
-                            is None
-                        ):
-                            return None
-                        return family
+                        if family is not None and self.snapshot.class_overlap_verdicts.class_index.class_for(family) is not None:
+                            return family
+                        return self.global_typevar_bound_family(module, held)
         return None
 
     @staticmethod
@@ -1323,6 +1402,44 @@ class ClassAttributeReaders:
             return None
         families: set[str] = set()
         for annotation in annotations:
+            family = self._iterable_type_family(module, annotation)
+            if family is None:
+                return None
+            families.add(family)
+        return families.pop() if len(families) == 1 else None
+
+    def popped_list_family(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> str | None:
+        """The class family of an un-rebound value popped from a declared list[type[C]]."""
+        if not isinstance(receiver, ast.Name):
+            return None
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return None
+        rhs = self._single_assigned_local_rhs(module, scope, receiver.id)
+        match rhs:
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="pop"), args=[], keywords=[]):
+                pass
+            case _:
+                return None
+        parents = module.syntax_index.parent_index
+        annotations = [
+            argument.annotation
+            for argument in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)
+            if argument.arg == name
+        ] + [
+            statement.annotation
+            for statement in ast.walk(scope)
+            if isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == name
+            and self._in_own_function_scope(scope, parents, statement)
+        ]
+        families: set[str] = set()
+        for annotation in annotations:
+            if not isinstance(annotation, ast.Subscript) or self.named(module, annotation.value) != "builtins.list":
+                return None
             family = self._iterable_type_family(module, annotation)
             if family is None:
                 return None

@@ -43,6 +43,7 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
     EmptyDefaultStringPayloadValueCodec,
@@ -57,7 +58,9 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.refactors.class_attribute_reads import GlobalTypeVariableSources
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.adopt_mixin import MemberResolver
@@ -131,6 +134,23 @@ class ListedBases:
                 case _:
                     pairs.append((symbol, ""))
         return tuple(pairs)
+
+    def bundle_argument_nodes(
+        self, bundle: frozenset[str]
+    ) -> dict[str, tuple[ast.expr, ...]]:
+        """Written argument nodes, retaining the scope where each base appears."""
+        arguments: dict[str, tuple[ast.expr, ...]] = {}
+        for node, symbol in zip(self.nodes, self.symbols, strict=True):
+            if symbol not in bundle:
+                continue
+            match node:
+                case ast.Subscript(slice=ast.Tuple(elts=items)):
+                    arguments[symbol] = tuple(items)
+                case ast.Subscript(slice=argument):
+                    arguments[symbol] = (argument,)
+                case _:
+                    arguments[symbol] = ()
+        return arguments
 
     def bundle_local_type_param_refs(self, bundle: frozenset[str]) -> tuple[str, ...]:
         """Class-level PEP 695 type parameters referenced inside composed base subscripts."""
@@ -492,6 +512,169 @@ def _direct_base_introspection_refusals(
 
 
 @dataclass(frozen=True)
+class CompositeGlobalParameter:
+    """An existing module-level TypeVar, never a copied constraint declaration."""
+
+    symbol: str
+    module: ParsedModule
+
+    @property
+    def name(self) -> str:
+        return self.symbol.rpartition(".")[2]
+
+
+@dataclass(frozen=True)
+class CompositeGenericLayout:
+    """Explicit base positions and the original global parameters they can forward."""
+
+    base_parameters: tuple[tuple[str, tuple[str, ...]], ...]
+    parameters: tuple[CompositeGlobalParameter, ...]
+
+    @classmethod
+    def of(
+        cls, snapshot: CodemodSourceSnapshot, listed: ListedBases, bundle: frozenset[str]
+    ) -> Self:
+        return snapshot.retained_operation_derivation(
+            (cls._derive, listed.owner.symbol, tuple(sorted(bundle))),
+            lambda: cls._derive(snapshot, listed, bundle),
+        )
+
+    @classmethod
+    def _derive(
+        cls, snapshot: CodemodSourceSnapshot, listed: ListedBases, bundle: frozenset[str]
+    ) -> Self:
+        typing = DeclaredReceiverTyping.from_modules(snapshot.module_set)
+        modules = {module.module_name: module for module in snapshot.module_set}
+        parameters: dict[str, CompositeGlobalParameter] = {}
+        rows: list[tuple[str, tuple[str, ...]]] = []
+        arguments = listed.bundle_argument_nodes(bundle)
+        for symbol in listed.bundle_order(bundle):
+            written = arguments[symbol]
+            declared = typing.type_parameters(symbol) if written else ()
+            if len(written) != len(declared):
+                raise NeedsInput(
+                    f"`{symbol}` needs a proved fixed argument arity for generic composition",
+                    NeededInput.PROOF,
+                )
+            rows.append((symbol, declared))
+            for parameter in declared:
+                if parameter in parameters:
+                    continue
+                module_name, _dot, name = parameter.rpartition(".")
+                module = modules.get(module_name)
+                if module is None:
+                    raise NeedsInput(
+                        f"The defining module of parameter `{parameter}` is outside the source snapshot",
+                        NeededInput.PROOF,
+                    )
+                definitions = module.fact(GlobalTypeVariableSources).bindings.get(name, ())
+                if len(definitions) != 1:
+                    raise NeedsInput(
+                        f"`{parameter}` needs one proved global TypeVar declaration",
+                        NeededInput.PROOF,
+                    )
+                match definitions[0]:
+                    case ast.Assign(targets=[ast.Name(id=target)], value=ast.Call(func=callee)):
+                        constructor = _dotted_name_parts(callee) if target == name else ()
+                    case ast.AnnAssign(target=ast.Name(id=target), value=ast.Call(func=callee)):
+                        constructor = _dotted_name_parts(callee) if target == name else ()
+                    case _:
+                        constructor = ()
+                if not constructor or typing.qualified(module_name, constructor) != "typing.TypeVar":
+                    raise NeedsInput(
+                        f"`{parameter}` is not a proved global plain TypeVar; its constraints cannot be copied",
+                        NeededInput.PROOF,
+                    )
+                parameters[parameter] = CompositeGlobalParameter(parameter, module)
+        names = [parameter.name for parameter in parameters.values()]
+        if not parameters or len(set(names)) != len(names):
+            raise NeedsInput(
+                "Generic composition needs distinct, proved global parameter bindings",
+                NeededInput.PROOF,
+            )
+        layout = cls(tuple(rows), tuple(parameters.values()))
+        layout.arguments_for(listed, bundle)
+        return layout
+
+    def arguments_for(self, listed: ListedBases, bundle: frozenset[str]) -> Mapping[str, str]:
+        """Keep each source reference in its original class-header scope."""
+        arguments = listed.bundle_argument_nodes(bundle)
+        bindings: dict[str, str] = {}
+        for symbol, parameters in self.base_parameters:
+            written = arguments[symbol]
+            if len(written) != len(parameters):
+                raise NeedsInput(
+                    f"`{listed.owner.qualname}` has a different bare/parameterized shape for `{symbol}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            for parameter, argument in zip(parameters, written, strict=True):
+                if not isinstance(argument, ast.Name):
+                    raise NeedsInput(
+                        f"`{listed.owner.qualname}` needs a proved plain reference for `{parameter}`",
+                        NeededInput.PROOF,
+                    )
+                if bindings.setdefault(parameter, argument.id) != argument.id:
+                    raise NeedsInput(
+                        f"`{listed.owner.qualname}` binds shared parameter `{parameter}` differently",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+        return bindings
+
+    def base_spellings(self, listed: ListedBases, source: str) -> tuple[str, ...]:
+        nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
+        spellings: list[str] = []
+        for symbol, parameters in self.base_parameters:
+            node = nodes[symbol]
+            if parameters:
+                if not isinstance(node, ast.Subscript):
+                    raise NeedsInput("A parameterized base lost its source subscript", NeededInput.PROOF)
+                base = ClassHeaderSpanSourceAuthority.item_source_in(source, node.value)
+                names = (parameter.rpartition(".")[2] for parameter in parameters)
+                spellings.append(f"{base}[{', '.join(names)}]")
+            else:
+                spellings.append(ClassHeaderSpanSourceAuthority.item_source_in(source, node))
+        return tuple(spellings)
+
+    def import_edits(
+        self, snapshot: CodemodSourceSnapshot, anchor: OverlapClass, composite_name: str
+    ) -> tuple[NominalSourceEdit, ...]:
+        typing = DeclaredReceiverTyping.from_modules(snapshot.module_set)
+        module = snapshot.parsed_module_for_source_path(anchor.file_path)
+        bound = frozenset(module.fact(GlobalTypeVariableSources).bindings)
+        edits: list[NominalSourceEdit] = []
+        for parameter in self.parameters:
+            if parameter.name == composite_name:
+                raise NeedsInput("The composite would shadow its own parameter", NeededInput.SOURCE_CHANGE)
+            if typing.qualified(module.module_name, (parameter.name,)) == parameter.symbol:
+                continue
+            if parameter.name in bound:
+                raise NeedsInput(
+                    f"`{parameter.name}` is already bound differently in `{module.module_name}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            introduced = snapshot.module_import_graph.introduced_external_roots(
+                importing_file_path=anchor.file_path, imported_file_path=str(parameter.module.path)
+            )
+            if introduced:
+                raise NeedsInput(
+                    f"Importing `{parameter.symbol}` would introduce dependencies {introduced!r}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            edits.append(
+                ModuleImportMutation.from_source(
+                    file_path=anchor.file_path,
+                    import_source=snapshot.module_import_graph.required_import_source(
+                        importing_file_path=anchor.file_path,
+                        imported_file_path=str(parameter.module.path),
+                        imported_name=parameter.name,
+                    ),
+                    rationale=f"Reuse `{parameter.symbol}` without restating its constraints.",
+                )
+            )
+        return tuple(edits)
+
+
+@dataclass(frozen=True)
 class BaseBundle:
     """Bases every source class lists, in the one order they all list them."""
 
@@ -504,7 +687,7 @@ class BaseBundle:
         snapshot: CodemodSourceSnapshot,
         sources: tuple[SourceRewriteTarget, ...],
         bases: tuple[str, ...],
-    ) -> Self:
+    ) -> BaseBundle:
         classes = tuple(OverlapClass.require(snapshot, source) for source in sources)
         if len({each.symbol for each in classes}) < 2 or len(set(bases)) < 2:
             raise NeedsInput(
@@ -529,6 +712,22 @@ class BaseBundle:
         anchor_args = type_args_by_class[0]
         generic_refusals: list[NeedsInput] = []
         for each, args in zip(classes, type_args_by_class):
+            if args == anchor_args and each.symbol != classes[0].symbol:
+                for symbol, argument in args:
+                    if not argument:
+                        continue
+                    typing = DeclaredReceiverTyping.from_modules(snapshot.module_set)
+                    if typing.generic_arguments(each.symbol, symbol) != typing.generic_arguments(
+                        classes[0].symbol, symbol
+                    ):
+                        generic_refusals.append(
+                            NeedsInput(
+                                f"`{each.qualname}` and `{classes[0].qualname}` spell the type "
+                                f"arguments of `{symbol}` identically but resolve different "
+                                "bindings; a non-generic composite would capture one source's scope",
+                                NeededInput.SOURCE_CHANGE,
+                            )
+                        )
             if args != anchor_args:
                 diffs = [
                     f"{sym.rpartition('.')[2]}[{arg}] vs {sym.rpartition('.')[2]}[{ref_arg}]"
@@ -554,9 +753,17 @@ class BaseBundle:
                         NeededInput.SOURCE_CHANGE,
                     )
                 )
-        NeedsInput.refuse_all(generic_refusals)
         NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle))
+        if generic_refusals:
+            layout = CompositeGenericLayout.of(snapshot, listed_by_class[0], bundle)
+            for listed in listed_by_class[1:]:
+                layout.arguments_for(listed, bundle)
+            return GenericBaseBundle(classes, orders[0])
         return cls(classes, orders[0])
+
+    def declaration_operation_type(self) -> type[DeclareCompositeOperation]:
+        """The declaration that preserves this bundle's argument representation."""
+        return DeclareCompositeOperation
 
     def require_inert_creation(
         self, snapshot: CodemodSourceSnapshot, *, composite_name: str = ""
@@ -663,21 +870,32 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
         EmptyDefaultStringPayloadValueCodec(), default=""
     )
 
+    def base_spellings(
+        self, snapshot: CodemodSourceSnapshot, listed: ListedBases, source: str
+    ) -> tuple[str, ...]:
+        """Keep the concrete source arguments when no generic declaration is needed."""
+        nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
+        return tuple(
+            ClassHeaderSpanSourceAuthority.item_source_in(source, nodes[symbol])
+            for symbol in self.bases
+        )
+
+    def parameter_import_edits(
+        self, snapshot: CodemodSourceSnapshot, anchor: OverlapClass
+    ) -> tuple[NominalSourceEdit, ...]:
+        return ()
+
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
     ) -> tuple[NominalSourceEdit, ...]:
         anchor = OverlapClass.require(snapshot, self.target)
         source = snapshot.sources_by_file_path[anchor.file_path]
-        bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            snapshot.parsed_module_for_source_path(anchor.file_path).module.body
+        bound = frozenset(
+            snapshot.parsed_module_for_source_path(anchor.file_path).fact(GlobalTypeVariableSources).bindings
         )
         MixinCreation.require_pickable(self.composite_name, self.docstring, bound, anchor.file_path)
         listed = ListedBases.of(snapshot, anchor)
-        nodes_by_symbol = dict(zip(listed.symbols, listed.nodes, strict=True))
-        spelled = tuple(
-            ClassHeaderSpanSourceAuthority.item_source_in(source, nodes_by_symbol[symbol])
-            for symbol in self.bases
-        )
+        spelled = self.base_spellings(snapshot, listed, source)
         first_line = anchor.header_line
         indentation = anchor.header_indentation(source)
         verdicts = snapshot.class_overlap_verdicts
@@ -690,6 +908,7 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
             *(f"{keyword}=None" for keyword in creation_keywords),
         )
         return (
+            *self.parameter_import_edits(snapshot, anchor),
             SourceInsertion(
                 file_path=anchor.file_path,
                 insertion_line=first_line,
@@ -703,6 +922,32 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
                 ),
             ),
         )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeclareGenericCompositeOperation(DeclareCompositeOperation):
+    """Declare the bundle using the providers' original global TypeVars."""
+
+    def base_spellings(
+        self, snapshot: CodemodSourceSnapshot, listed: ListedBases, source: str
+    ) -> tuple[str, ...]:
+        layout = CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases))
+        return layout.base_spellings(listed, source)
+
+    def parameter_import_edits(
+        self, snapshot: CodemodSourceSnapshot, anchor: OverlapClass
+    ) -> tuple[NominalSourceEdit, ...]:
+        layout = CompositeGenericLayout.of(
+            snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)
+        )
+        return layout.import_edits(snapshot, anchor, self.composite_name)
+
+
+class GenericBaseBundle(BaseBundle):
+    """Each source supplies its own arguments to one parameter-preserving composite."""
+
+    def declaration_operation_type(self) -> type[DeclareCompositeOperation]:
+        return DeclareGenericCompositeOperation
 
 
 @dataclass(frozen=True)
@@ -724,20 +969,7 @@ class CompositeSlot:
         listed.bundle_order(bundle)
         NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle))
         composite_listed = ListedBases.of(snapshot, composite)
-        owner_type_args = dict(listed.bundle_type_args(bundle))
-        composite_type_args = dict(composite_listed.bundle_type_args(bundle))
-        mismatched_generics = [
-            f"{sym.rpartition('.')[2]}[{owner_arg}] vs {sym.rpartition('.')[2]}[{composite_arg}]"
-            for sym, owner_arg in owner_type_args.items()
-            if (composite_arg := composite_type_args.get(sym, "")) != owner_arg
-        ]
-        if mismatched_generics:
-            raise NeedsInput(
-                f"`{owner.qualname}` parameterizes generic base(s) differently from composite "
-                f"`{composite.qualname}` ({', '.join(mismatched_generics)}): rebasing onto "
-                f"`{composite.name}` would clobber generic type arguments",
-                NeededInput.SOURCE_CHANGE,
-            )
+        composite_reference = cls._reference(snapshot, listed, composite_listed, bundle)
         verdicts = snapshot.class_overlap_verdicts
         family = (owner.symbol, *sorted(snapshot.required_class_family_index.descendant_symbols(owner.symbol)))
         kept = listed.kept(bundle)
@@ -772,13 +1004,144 @@ class CompositeSlot:
                     ClassHeaderSpanSourceAuthority.item_source_in(owner_source, listed.nodes[index])
                     for index in kept
                 )
-                return cls(listed, bundle, composite.symbol, (*spelled[:slot], composite.name, *spelled[slot:]))
+                return cls(listed, bundle, composite.symbol, (*spelled[:slot], composite_reference, *spelled[slot:]))
             refusals.append(f"slot {slot}: {reason}")
         raise NeedsInput(
             f"No slot for `{composite.name}` in `{owner.qualname}`'s bases keeps its MRO lookups: "
             + "; ".join(refusals),
             NeededInput.PROOF,
         )
+
+    @classmethod
+    def _reference(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        listed: ListedBases,
+        composite_listed: ListedBases,
+        bundle: frozenset[str],
+    ) -> str:
+        """The composite reference, with every required argument proved in its own scope."""
+        composite = composite_listed.owner
+        composite_type_args = dict(composite_listed.bundle_type_args(bundle))
+        if any(composite_type_args.values()):
+            typing = DeclaredReceiverTyping.from_modules(snapshot.module_set)
+            parameters = typing.type_parameters(composite.symbol)
+            if parameters:
+                return cls._generic_reference(
+                    snapshot, listed, composite_listed, bundle, parameters, typing
+                )
+        owner_type_args = dict(listed.bundle_type_args(bundle))
+        mismatched_generics = [
+            f"{symbol.rpartition('.')[2]}[{argument}] vs {symbol.rpartition('.')[2]}[{forwarded}]"
+            for symbol, argument in owner_type_args.items()
+            if (forwarded := composite_type_args.get(symbol, "")) != argument
+        ]
+        if mismatched_generics:
+            raise NeedsInput(
+                f"`{listed.owner.qualname}` parameterizes generic base(s) differently from composite "
+                f"`{composite.qualname}` ({', '.join(mismatched_generics)}): rebasing onto "
+                f"`{composite.name}` would clobber generic type arguments",
+                NeededInput.SOURCE_CHANGE,
+            )
+        return composite.name
+
+    @staticmethod
+    def _require_native_generic_subscription(
+        snapshot: CodemodSourceSnapshot, composite: OverlapClass
+    ) -> None:
+        """A new composite subscription calls only the standard Generic implementation."""
+        verdicts = snapshot.class_overlap_verdicts
+        require_static_c3(snapshot, composite.facts)
+        order = verdicts.linearized(composite.symbol)
+        resolver = MemberResolver(snapshot)
+        subscription_owner = resolver.answer(
+            "__class_getitem__", order, resolver.own_members(composite.symbol)
+        )
+        if "typing.Generic" not in order or subscription_owner != "typing.Generic":
+            raise NeedsInput(
+                f"`{composite.qualname}` has no proved standard Generic subscription: "
+                f"MRO {list(order)}, subscription owner {subscription_owner!r}",
+                NeededInput.PROOF,
+            )
+        ancestry = tuple(
+            indexed
+            for symbol in order[1:]
+            if NativeMroBase.for_qualified_name(symbol) is None
+            and (indexed := verdicts.ancestor(symbol)) is not None
+        )
+        ClassCreationProof.constructing(
+            snapshot, composite.facts, ancestry
+        ).require_unmodified_metaclass_lookup(frozenset({"__getitem__", "__class_getitem__"}))
+
+    @classmethod
+    def _generic_reference(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        listed: ListedBases,
+        composite_listed: ListedBases,
+        bundle: frozenset[str],
+        parameters: tuple[str, ...],
+        typing: DeclaredReceiverTyping,
+    ) -> str:
+        """Bind an empty composite that forwards the providers' original global parameters."""
+        composite = composite_listed.owner
+        if composite.node.type_params or any(
+            not isinstance(statement, ast.Pass)
+            and not (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            )
+            for statement in composite.node.body
+        ):
+            raise NeedsInput(
+                f"`{composite.qualname}` must be an empty composite forwarding existing parameters",
+                NeededInput.PROOF,
+            )
+        if composite.name in LEXICAL_SCOPE_BINDING_AUTHORITY.type_parameter_names(listed.owner.node):
+            raise NeedsInput(
+                f"`{composite.name}` would be shadowed by a class-local type parameter",
+                NeededInput.SOURCE_CHANGE,
+            )
+        original_arguments = listed.bundle_argument_nodes(bundle)
+        forwarded_arguments = composite_listed.bundle_argument_nodes(bundle)
+        module = snapshot.parsed_module_for_source_path(composite.file_path).module_name
+        bindings: dict[str, str] = {}
+        for symbol in sorted(bundle):
+            original = original_arguments[symbol]
+            forwarded = forwarded_arguments[symbol]
+            declared = typing.type_parameters(symbol)
+            if len(original) != len(forwarded) or (forwarded and len(forwarded) != len(declared)):
+                raise NeedsInput(
+                    f"`{symbol}` has incompatible explicit argument arity in the source and composite",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            for parameter, argument, source_argument in zip(declared, forwarded, original):
+                if not isinstance(argument, ast.Name) or not isinstance(source_argument, ast.Name):
+                    raise NeedsInput(
+                        "Generic composite forwarding needs proved plain argument references",
+                        NeededInput.PROOF,
+                    )
+                if (
+                    parameter not in parameters
+                    or typing.qualified(module, (argument.id,)) != parameter
+                ):
+                    raise NeedsInput(
+                        f"`{composite.qualname}` does not forward `{parameter}` unchanged",
+                        NeededInput.PROOF,
+                    )
+                if bindings.setdefault(parameter, source_argument.id) != source_argument.id:
+                    raise NeedsInput(
+                        f"`{listed.owner.qualname}` binds shared parameter `{parameter}` differently",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+        if set(bindings) != set(parameters):
+            raise NeedsInput(
+                f"Not every parameter of `{composite.qualname}` has a proved source binding",
+                NeededInput.PROOF,
+            )
+        cls._require_native_generic_subscription(snapshot, composite)
+        return f"{composite.name}[{', '.join(bindings[parameter] for parameter in parameters)}]"
 
     @staticmethod
     def _is_order_independent_mro_read(
@@ -995,8 +1358,12 @@ class CompositeSlot:
 
         facts = self.listed.owner.facts
         dropped = tuple(symbol for symbol in self.listed.symbols if symbol in self.bundle)
-        creation = ClassCreationProof.dropping(
-            snapshot, facts, require_static_c3(snapshot, facts), dropped
+        creation = ClassCreationProof.rebasing(
+            snapshot,
+            facts,
+            require_static_c3(snapshot, facts),
+            dropped,
+            OverlapClass.for_symbol(snapshot, self.composite).facts,
         )
         creation.require_unchanged()
         BasesReaders(snapshot).require_unread(facts, dropped, creation.installed_packages())
@@ -1132,8 +1499,12 @@ class _RelocatedComposite(_CompositePlacement):
 
 @dataclass(frozen=True, kw_only=True)
 class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
-    """Declare `class Composite(*bases)` and make every class in `sources` list it in
-    place of those bases; `target` is the first source class."""
+    """Name shared bases once and preserve each source's explicit type arguments.
+
+    Generic bundles reuse the providers' global TypeVars, including their constraints.
+    Each source specializes the composite in its original scope. Unsupported argument
+    expressions or parameterization shapes need a separate proof. `target` is the first source.
+    """
 
     sources: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
         PayloadRecordArrayValueCodec(SourceRewriteTarget)
@@ -1155,7 +1526,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
     def declaration(self, snapshot: CodemodSourceSnapshot) -> DeclareCompositeOperation:
         bundle = self.bundle(snapshot)
         anchor = bundle.anchor
-        return DeclareCompositeOperation(
+        return bundle.declaration_operation_type()(
             target=SourceRewriteTarget.for_symbol(anchor.file_path, anchor.qualname),
             bases=bundle.order,
             composite_name=self.composite_name,

@@ -281,6 +281,12 @@ class ExpressionReference(ForeignAdapter):
         return ()
 
     @property
+    def argumentless_calls(self) -> tuple[ast.Call, ...]:
+        """The direct call only when no positional or keyword arguments are supplied."""
+
+        return ()
+
+    @property
     def attribute_owners(self) -> tuple[ast.expr, ...]:
         """The owner expression of a direct attribute access."""
 
@@ -477,6 +483,10 @@ class CallReference(ExpressionReference):
     @property
     def calls(self) -> tuple[ast.Call, ...]:
         return (self.node,)
+
+    @property
+    def argumentless_calls(self) -> tuple[ast.Call, ...]:
+        return () if self.node.args or self.node.keywords else self.calls
 
     @property
     def method_receivers(self) -> tuple[ast.expr, ...]:
