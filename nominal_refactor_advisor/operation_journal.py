@@ -193,22 +193,6 @@ class NoRemoteWork(RunReceipt):
         return self
 
 
-class ConfirmedReaped(NoRemoteWork):
-    """The original queued job was removed or its dedicated worker was reaped."""
-
-    @property
-    def execution_reaped(self) -> bool:
-        return True
-
-    def reaping_description(self) -> str:
-        return 'reaped'
-
-    def require_reaped(self) -> None:
-        return None
-
-
-
-
 class LocalAdmissionPending(RunReceipt):
     """Local execution has not started; interruption here needs no worker reaping."""
 
@@ -380,8 +364,18 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
         return HeavyAnswer.of(self.record)
 
 
-class ReapedRun(ConfirmedReaped, TerminalRun):
+class ReapedRun(NoRemoteWork, TerminalRun):
     """The zygote removed the queued job or reaped its active worker."""
+
+    @property
+    def execution_reaped(self) -> bool:
+        return True
+
+    def reaping_description(self) -> str:
+        return 'reaped'
+
+    def require_reaped(self) -> None:
+        return None
 
 
 @dataclass(frozen=True)

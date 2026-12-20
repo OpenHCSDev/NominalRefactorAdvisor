@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from threading import Event
+from threading import Event, current_thread
 
 import zmq
 from zmqruntime.config import TransportMode, ZMQConfig
@@ -83,6 +83,7 @@ class LocalOperationCancelEvent(Event):
         self.operation = operation
         self.socket = socket
         self.owner = ProcessIdentity.current()
+        self.receiving_thread = current_thread()
         self.waiters: list[bytes] = []
 
     def is_set(self) -> bool:
@@ -90,6 +91,10 @@ class LocalOperationCancelEvent(Event):
         # their own existing worker cancellation lifecycle instead.
         if not self.owner.is_current():
             return False
+        # A copied execution context may share the token with another thread,
+        # but only the socket's receiving thread may touch its ZMQ socket.
+        if current_thread() is not self.receiving_thread:
+            return super().is_set()
         # One control frame per checkpoint keeps cancellation checks bounded,
         # even when several observers request cancellation concurrently.
         try:

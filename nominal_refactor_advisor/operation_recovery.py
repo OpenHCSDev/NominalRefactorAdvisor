@@ -179,7 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     action.add_argument('--show-request', action='store_true', help='Print source generated from the retained request; execute nothing')
     action.add_argument('--show-diff', action='store_true', help='Print the retained validated preview unified diff; execute nothing')
     action.add_argument('--apply', action='store_true', help='Apply the retained validated preview patch after verifying every file sha256; execute no proof')
-    action.add_argument('--cancel', action='store_true', help='Cancel the original execution and return only with removal/reaping proof; never resubmit')
+    action.add_argument('--cancel', action='store_true', help='Wait for the original operation to finish cancelling; never resubmit')
     action.add_argument('--capacity', action='store_true', help='Read the original endpoint, memory forecast and host reservations; execute nothing')
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
     args = parser.parse_args(argv)
@@ -231,6 +231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         return 0
+    wait_seconds = args.wait if args.wait is not None else HeavyRunClient.connect_seconds
     with ExitStack() as observation:
         observer_exit = 0
         capacity: OriginalCapacity | None = None
@@ -242,12 +243,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     capacity = receipt.read_capacity(
                         lambda execution_id: OriginalOperationClient.read_capacity(
                             receipt.request,
-                            args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
+                            wait_seconds,
                             execution_id,
                         ),
                     )
                 elif args.cancel:
-                    wait_seconds = args.wait if args.wait is not None else HeavyRunClient.connect_seconds
                     receipt = receipt.cancel(
                         lambda execution_id: OriginalOperationClient.cancel_original(
                             receipt.request,
