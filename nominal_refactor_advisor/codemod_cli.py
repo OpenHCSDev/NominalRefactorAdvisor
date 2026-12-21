@@ -5048,6 +5048,8 @@ def _parse_chain_step_items(
     items: list[_WaveStepSpec] = []
     for offset, tokens in enumerate(step_tokens):
         step_index = start_index + offset
+        if not tokens:
+            raise ValueError(f"chain step {step_index} is empty")
         verb_name, *verb_args = tokens
         step_verb = verbs_by_name.get(verb_name)
         if step_verb is None:
@@ -5316,6 +5318,8 @@ class ChainCodemodVerb(CodemodCliVerb):
         }
         chained: list[RefactorRecipeOperation] = []
         for idx, tokens in enumerate(step_tokens, start=1):
+            if not tokens:
+                raise ValueError(f"chain step {idx} is empty")
             verb_name, *verb_args = tokens
             step_verb = verbs_by_name.get(verb_name)
             if step_verb is None:

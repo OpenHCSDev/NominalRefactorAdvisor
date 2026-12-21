@@ -262,6 +262,18 @@ class PrewarmTypeCheckerMixin(FindingRecipeEvaluator):
     """Start and bind the snapshot's type checker once before parallel synthesis forks."""
 
     @classmethod
+    def register_parallel_synthesis(
+        cls,
+        det_id: str,
+        idx: int,
+        *,
+        parallel_indices: list[int],
+        serial_indices: list[int],
+        parallel_detectors: dict[str, type[FindingRecipeEvaluator]],
+    ) -> None:
+        serial_indices.append(idx)
+
+    @classmethod
     def prewarm_parallel_synthesis(
         cls,
         snapshot: CodemodSourceSnapshot,
