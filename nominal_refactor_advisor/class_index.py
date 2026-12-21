@@ -6259,7 +6259,11 @@ def _native_class_header_module(
             "statement", ()
         )
     )
-    if has_public_export_syntax or has_star_import:
+    has_dynamic_class_factory = any(
+        token in source_module.source
+        for token in ("make_dataclass", "new_class", "declare_", "type(")
+    )
+    if has_public_export_syntax or has_star_import or has_dynamic_class_factory:
         return source_module.parse()
     body: list[ast.stmt] = []
     for child in syntax_index.tree.root_node.named_children:

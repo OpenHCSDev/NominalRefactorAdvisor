@@ -170,6 +170,197 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
         return cls(frozenset(bound), frozenset(imported))
 
 
+def _expr_tuple(node: ast.expr) -> list[ast.expr]:
+    match node:
+        case ast.Tuple(elts=elts) | ast.List(elts=elts):
+            return list(elts)
+        case _:
+            return [node]
+
+
+def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
+    stmts: list[ast.stmt] = []
+    match node:
+        case ast.Dict(keys=keys, values=values):
+            for key, val in zip(keys, values):
+                match key:
+                    case ast.Constant(value=str() as name) if name.isidentifier():
+                        stmts.append(
+                            ast.copy_location(
+                                ast.Assign(
+                                    targets=[ast.Name(id=name, ctx=ast.Store())],
+                                    value=val,
+                                ),
+                                template,
+                            )
+                        )
+    return stmts
+
+
+def _make_dataclass_field_stmts(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
+    stmts: list[ast.stmt] = []
+    match node:
+        case ast.List(elts=elts) | ast.Tuple(elts=elts):
+            for elt in elts:
+                fname: str | None = None
+                fann: ast.expr = ast.Name(id="object", ctx=ast.Load())
+                fval: ast.expr | None = None
+                match elt:
+                    case ast.Constant(value=str() as s) if s.isidentifier():
+                        fname = s
+                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann]) if s.isidentifier():
+                        fname, fann = s, ann
+                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann, default]) if s.isidentifier():
+                        fname, fann, fval = s, ann, default
+                if fname is not None:
+                    stmts.append(
+                        ast.copy_location(
+                            ast.AnnAssign(
+                                target=ast.Name(id=fname, ctx=ast.Store()),
+                                annotation=fann,
+                                value=fval,
+                                simple=1,
+                            ),
+                            template,
+                        )
+                    )
+    return stmts
+
+
+def _factory_callee_name(func: ast.expr) -> str | None:
+    match func:
+        case ast.Name(id=name):
+            return name
+        case ast.Attribute(attr=name):
+            return name
+    return None
+
+
+def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
+    """Index top-level `types.new_class`, `dataclasses.make_dataclass`, 3-arg `type()`,
+    and `declare_*` dynamic class factories as synthetic `ast.ClassDef` nodes."""
+
+    bound_name: str | None = None
+    call: ast.Call | None = None
+    match statement:
+        case ast.Assign(targets=[ast.Name(id=lhs)], value=ast.Call() as c):
+            bound_name, call = lhs, c
+        case ast.AnnAssign(target=ast.Name(id=lhs), value=ast.Call() as c):
+            bound_name, call = lhs, c
+        case ast.Expr(value=ast.Call() as c):
+            call = c
+        case _:
+            return None
+
+    callee = _factory_callee_name(call.func)
+    if callee is None:
+        return None
+    kw_by_name = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
+
+    cls_name: str | None = bound_name
+    bases: list[ast.expr] = []
+    body: list[ast.stmt] = []
+    decorators: list[ast.expr] = []
+
+    if callee == "make_dataclass":
+        if cls_name is None and call.args:
+            match call.args[0]:
+                case ast.Constant(value=str() as s) if s.isidentifier():
+                    cls_name = s
+        if not cls_name:
+            return None
+        if "bases" in kw_by_name:
+            bases = _expr_tuple(kw_by_name["bases"])
+        fields_expr = kw_by_name.get("fields") or (call.args[1] if len(call.args) >= 2 else None)
+        if fields_expr is not None:
+            body.extend(_make_dataclass_field_stmts(fields_expr, statement))
+        if "namespace" in kw_by_name:
+            body.extend(_dict_literal_assigns(kw_by_name["namespace"], statement))
+        decorators = [ast.copy_location(ast.Name(id="dataclass", ctx=ast.Load()), statement)]
+    elif callee == "new_class":
+        if cls_name is None and call.args:
+            match call.args[0]:
+                case ast.Constant(value=str() as s) if s.isidentifier():
+                    cls_name = s
+        if not cls_name:
+            return None
+        bases_expr = kw_by_name.get("bases") or (call.args[1] if len(call.args) >= 2 else None)
+        if bases_expr is not None:
+            bases = _expr_tuple(bases_expr)
+        exec_body = kw_by_name.get("exec_body") or (call.args[3] if len(call.args) >= 4 else None)
+        match exec_body:
+            case ast.Lambda(body=ast.Call(func=ast.Attribute(attr="update"), args=[dict_expr])):
+                body.extend(_dict_literal_assigns(dict_expr, statement))
+    elif callee == "type" and len(call.args) == 3 and not call.keywords:
+        match call.args[0]:
+            case ast.Constant(value=str() as s) if s.isidentifier():
+                cls_name = cls_name or s
+            case _:
+                return None
+        if not cls_name:
+            return None
+        bases = _expr_tuple(call.args[1])
+        body.extend(_dict_literal_assigns(call.args[2], statement))
+    elif callee.startswith("declare_"):
+        # e.g. declare_member(Base, "Name", __name__, _bases=(Base, Mixin), attr=val, ...)
+        # or declare_record(Base, "Name", __name__, fields=[...], _bases=(...))
+        arg_name: str | None = None
+        first_base: ast.expr | None = None
+        if len(call.args) >= 2:
+            match (call.args[0], call.args[1]):
+                case (ast.Name() | ast.Attribute() | ast.Subscript() as b0, ast.Constant(value=str() as s)) if s.isidentifier():
+                    first_base, arg_name = b0, s
+                case (ast.Constant(value=str() as s), _) if s.isidentifier():
+                    arg_name = s
+        elif len(call.args) == 1:
+            match call.args[0]:
+                case ast.Constant(value=str() as s) if s.isidentifier():
+                    arg_name = s
+        cls_name = cls_name or arg_name
+        if not cls_name:
+            return None
+        if "_bases" in kw_by_name:
+            bases = _expr_tuple(kw_by_name["_bases"])
+        elif "bases" in kw_by_name:
+            bases = _expr_tuple(kw_by_name["bases"])
+        elif first_base is not None:
+            bases = [first_base]
+        else:
+            return None
+        fields_expr = kw_by_name.get("fields") or kw_by_name.get("_fields")
+        if fields_expr is not None:
+            body.extend(_make_dataclass_field_stmts(fields_expr, statement))
+        if "namespace" in kw_by_name:
+            body.extend(_dict_literal_assigns(kw_by_name["namespace"], statement))
+        skip_kw = frozenset({"_bases", "bases", "fields", "_fields", "namespace", "module", "_module", "frozen", "slots", "kw_only", "eq", "order"})
+        for kw in call.keywords:
+            if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
+                body.append(
+                    ast.copy_location(
+                        ast.Assign(
+                            targets=[ast.Name(id=kw.arg, ctx=ast.Store())],
+                            value=kw.value,
+                        ),
+                        statement,
+                    )
+                )
+        if "record" in callee or "dataclass" in callee:
+            decorators = [ast.copy_location(ast.Name(id="dataclass", ctx=ast.Load()), statement)]
+    else:
+        return None
+
+    if not body:
+        body = [ast.copy_location(ast.Pass(), statement)]
+    synth = ast.ClassDef(
+        name=cls_name,
+        bases=bases,
+        keywords=[],
+        body=body,
+        decorator_list=decorators,
+    )
+    return ast.copy_location(synth, statement)
+
+
 def iter_class_definitions(
     statements: list[ast.stmt],
     *,
@@ -177,17 +368,20 @@ def iter_class_definitions(
 ) -> tuple[tuple[str, ast.ClassDef], ...]:
     classes: list[tuple[str, ast.ClassDef]] = []
     for statement in statements:
-        if not isinstance(statement, ast.ClassDef):
-            continue
-        qualname = (
-            statement.name
-            if parent_qualname is None
-            else f"{parent_qualname}.{statement.name}"
-        )
-        classes.append((qualname, statement))
-        classes.extend(
-            iter_class_definitions(list(statement.body), parent_qualname=qualname)
-        )
+        if isinstance(statement, ast.ClassDef):
+            qualname = (
+                statement.name
+                if parent_qualname is None
+                else f"{parent_qualname}.{statement.name}"
+            )
+            classes.append((qualname, statement))
+            classes.extend(
+                iter_class_definitions(list(statement.body), parent_qualname=qualname)
+            )
+        elif parent_qualname is None:
+            synth = _synthetic_dynamic_class_def(statement)
+            if synth is not None:
+                classes.append((synth.name, synth))
     return tuple(classes)
 
 
