@@ -55,6 +55,8 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DATACLASS_DEFAULT_KEYS: frozenset[str] = frozenset({"default", "default_factory"})
@@ -1266,48 +1268,39 @@ def _attr_owner_probe_fn(_target: ast.AST, probe: _CollapseAstProbe) -> str:
     return owner_name
 
 
-class _DeclaredFamilyUsageProbe(ast.NodeVisitor):
-    """Detect any runtime use of `DeclaredFamily` registry/codec APIs or `issubclass` on a hierarchy."""
+def _declared_family_usage_probe(_root: ast.AST, tracked_names: frozenset[str]):
+    _tracked = tracked_names
+    hit_line: int = 0
+    hit_reason: str = ''
+    _probe = _CollapseAstProbe()
 
-    def __init__(self, tracked_names: frozenset[str]) -> None:
-        self._tracked = tracked_names
-        self.hit_line: int = 0
-        self.hit_reason: str = ""
-        self._probe = _CollapseAstProbe()
-
-    def _flag(self, lineno: int, reason: str) -> None:
-        if not self.hit_line:
-            self.hit_line = lineno
-            self.hit_reason = reason
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in _DECLARED_FAMILY_API_ATTRS:
-            owner_name = self._probe.name_id(node.value)
-            if owner_name in self._tracked:
-                self._flag(
-                    node.lineno,
-                    f"calls/reads `DeclaredFamily` API `{owner_name}.{node.attr}`",
-                )
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_name = self._probe.name_id(node.func)
-        if callee_name == "issubclass":
-            for arg in node.args:
-                arg_name = self._probe.name_id(arg)
-                if arg_name in self._tracked:
-                    self._flag(node.lineno, f"calls `issubclass(..., {arg_name})`")
-        else:
-            _owner_probe_owner_name = _attr_owner_probe_fn(node.func, self._probe)
-            if _owner_probe_owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
-                for arg in node.args:
-                    arg_name = self._probe.name_id(arg)
-                    if arg_name in self._tracked:
-                        self._flag(
-                            node.lineno,
-                            f"passes `{arg_name}` to `{ast.unparse(node.func)}(...)`",
-                        )
-        self.generic_visit(node)
+    def _flag(lineno: int, reason: str) -> None:
+        nonlocal hit_line, hit_reason
+        if not hit_line:
+            hit_line = lineno
+            hit_reason = reason
+    for _node in iter_ast_preorder(_root):
+        match _node:
+            case ast.Attribute():
+                if _node.attr in _DECLARED_FAMILY_API_ATTRS:
+                    owner_name = _probe.name_id(_node.value)
+                    if owner_name in _tracked:
+                        _flag(_node.lineno, f'calls/reads `DeclaredFamily` API `{owner_name}.{_node.attr}`')
+            case ast.Call():
+                callee_name = _probe.name_id(_node.func)
+                if callee_name == 'issubclass':
+                    for arg in _node.args:
+                        arg_name = _probe.name_id(arg)
+                        if arg_name in _tracked:
+                            _flag(_node.lineno, f'calls `issubclass(..., {arg_name})`')
+                else:
+                    _owner_probe_owner_name = _attr_owner_probe_fn(_node.func, _probe)
+                    if _owner_probe_owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
+                        for arg in _node.args:
+                            arg_name = _probe.name_id(arg)
+                            if arg_name in _tracked:
+                                _flag(_node.lineno, f'passes `{arg_name}` to `{ast.unparse(_node.func)}(...)`')
+    return (hit_line, hit_reason)
 
 
 def _find_declared_family_usage_hit(
@@ -1322,10 +1315,9 @@ def _find_declared_family_usage_hit(
         tree_mod = probe_ast.as_module(parsed.module)
         if tree_mod is None:
             continue
-        usage_probe = _DeclaredFamilyUsageProbe(tracked_names)
-        usage_probe.visit(tree_mod)
-        if usage_probe.hit_line:
-            return (parsed.file_path, usage_probe.hit_line, usage_probe.hit_reason)
+        _usage_probe_hit_line, _usage_probe_hit_reason = _declared_family_usage_probe(tree_mod, tracked_names)
+        if _usage_probe_hit_line:
+            return (parsed.file_path, _usage_probe_hit_line, _usage_probe_hit_reason)
     return None
 
 
@@ -1808,19 +1800,15 @@ class _TopLevelFunctionSpanFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
         return self._span
 
 
-class _DirectNameMatcher(ast.NodeVisitor):
-    """Match a direct top-level `ast.Name` assignment target without traversing sub-expressions."""
-
-    def __init__(self, target_name: str) -> None:
-        self._target_name = target_name
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self._target_name:
-            self.matched = True
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+def _direct_name_matcher(_roots: Iterable[ast.AST], target_name: str):
+    _target_name = target_name
+    matched = False
+    for _node in _roots:
+        match _node:
+            case ast.Name():
+                if _node.id == _target_name:
+                    matched = True
+    return matched
 
 
 class _TopLevelSymbolPresenceFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -1843,16 +1831,13 @@ class _TopLevelSymbolPresenceFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.found = True
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        matcher = _DirectNameMatcher(self._target_name)
-        for tgt in node.targets:
-            matcher.visit(tgt)
-        if matcher.matched:
+        matcher = _direct_name_matcher(node.targets, self._target_name)
+        if matcher:
             self.found = True
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        matcher = _DirectNameMatcher(self._target_name)
-        matcher.visit(node.target)
-        if matcher.matched:
+        matcher = _direct_name_matcher((node.target,), self._target_name)
+        if matcher:
             self.found = True
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:

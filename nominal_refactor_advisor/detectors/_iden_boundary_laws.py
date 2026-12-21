@@ -18,6 +18,7 @@ All four detectors are 100% structural and generic over any Python codebase:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
 import re
@@ -556,7 +557,7 @@ def _stored_name_ids(target: ast.AST) -> set[str]:
 def _decoder_flow_visitor_fn(_target: ast.AST) -> tuple[list[tuple[set[str], set[str]]], list[tuple[str, set[str]]]]:
     assignment_deps: list[tuple[set[str], set[str]]] = []
     class_calls: list[tuple[str, set[str]]] = []
-    for _ast_node in iter_ast_nodes(_target):
+    for _ast_node in iter_ast_preorder(_target):
         match _ast_node:
             case ast.Assign() as node:
                 rhs_names = _loaded_name_ids(node.value)
@@ -794,57 +795,57 @@ class _BranchedAttrLoadVisitor(AstNodeVisitor):
         self.generic_visit(node)
 
 
-class _ScopeBoundaryFactsVisitor(AstNodeVisitor):
-    """Collect local type hints, replace() calls, and branch tests within one scope."""
+def _scope_boundary_facts_visitor(_root: ast.AST, initial_types: dict[str, str]):
+    local_types: dict[str, str] = dict(initial_types)
+    calls: list[ast.Call] = []
+    branch_tests: list[ast.expr] = []
 
-    def __init__(self, initial_types: dict[str, str]) -> None:
-        self.local_types: dict[str, str] = dict(initial_types)
-        self.calls: list[ast.Call] = []
-        self.branch_tests: list[ast.expr] = []
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        ident = ExpressionReference.decoded(node.target).identifier
-        if ident:
-            ann_type = _single_annotation_type(node.annotation)
-            if ann_type:
-                self.local_types[ident] = ann_type
-        self.generic_visit(node)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        inferred = _call_result_type_name(node.value)
-        if inferred:
-            for tgt in single_name_targets(node):
-                self.local_types[tgt.id] = inferred
-        self.generic_visit(node)
-
-    def _visit_loop(self, node: ast.For | ast.AsyncFor) -> None:
+    def _visit_loop(node: ast.For | ast.AsyncFor) -> None:
         tgt_id = ExpressionReference.decoded(node.target).identifier
         iter_id = ExpressionReference.decoded(node.iter).identifier
-        if tgt_id and iter_id in self.local_types:
-            self.local_types.setdefault(tgt_id, self.local_types[iter_id])
-        self.generic_visit(node)
+        if tgt_id and iter_id in local_types:
+            local_types.setdefault(tgt_id, local_types[iter_id])
+        _visit_children(node)
 
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_loop(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._visit_loop(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-        self.generic_visit(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        self.branch_tests.append(node.test)
-        self.generic_visit(node)
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        self.branch_tests.append(node.test)
-        self.generic_visit(node)
-
-    def visit_While(self, node: ast.While) -> None:
-        self.branch_tests.append(node.test)
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.AnnAssign():
+                ident = ExpressionReference.decoded(_node.target).identifier
+                if ident:
+                    ann_type = _single_annotation_type(_node.annotation)
+                    if ann_type:
+                        local_types[ident] = ann_type
+                _visit_children(_node)
+            case ast.Assign():
+                inferred = _call_result_type_name(_node.value)
+                if inferred:
+                    for tgt in single_name_targets(_node):
+                        local_types[tgt.id] = inferred
+                _visit_children(_node)
+            case ast.For():
+                _visit_loop(_node)
+            case ast.AsyncFor():
+                _visit_loop(_node)
+            case ast.Call():
+                calls.append(_node)
+                _visit_children(_node)
+            case ast.If():
+                branch_tests.append(_node.test)
+                _visit_children(_node)
+            case ast.IfExp():
+                branch_tests.append(_node.test)
+                _visit_children(_node)
+            case ast.While():
+                branch_tests.append(_node.test)
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return (branch_tests, calls, local_types)
 
 
 def _record_scope_boundary_facts(
@@ -855,9 +856,8 @@ def _record_scope_boundary_facts(
     replace_kwarg_writes: list[tuple[str, frozenset[str]]],
     branched_attr_sites: list[tuple[str, str, SourceLocation]],
 ) -> None:
-    visitor = _ScopeBoundaryFactsVisitor(initial_types)
-    visitor.visit(root_node)
-    for call in visitor.calls:
+    _visitor_branch_tests, _visitor_calls, _visitor_local_types = _scope_boundary_facts_visitor(root_node, initial_types)
+    for call in _visitor_calls:
         kw_names = frozenset(CallKeywords.of(call.keywords).names)
         if not kw_names:
             continue
@@ -868,17 +868,17 @@ def _record_scope_boundary_facts(
             continue
         resolved = ""
         if call.args:
-            resolved = _resolve_expr_type(call.args[0], visitor.local_types, class_attr_types)
+            resolved = _resolve_expr_type(call.args[0], _visitor_local_types, class_attr_types)
         else:
             chain = func_ref.attribute_chain or ()
             if len(chain) == 2:
-                resolved = visitor.local_types.get(chain[0], "")
+                resolved = _visitor_local_types.get(chain[0], "")
         simple = resolved.rpartition(".")[2] if resolved else ""
         replace_kwarg_writes.append((simple, kw_names))
     attr_visitor = _BranchedAttrLoadVisitor(
-        file_path, visitor.local_types, class_attr_types, branched_attr_sites
+        file_path, _visitor_local_types, class_attr_types, branched_attr_sites
     )
-    for test_expr in visitor.branch_tests:
+    for test_expr in _visitor_branch_tests:
         attr_visitor.visit(test_expr)
 
 

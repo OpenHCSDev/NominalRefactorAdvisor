@@ -74,6 +74,7 @@ from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 BOOLEAN_CALLS = frozenset(
     (
@@ -2870,18 +2871,17 @@ def _if_test_node_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     return () if node is None else ((node.test,))
 
 
-class _FieldAttributeRenamesCollector(ast.NodeVisitor):
-    """Collect `cls.<attr>` renames for attribute reads off `site.field_read(...)`."""
-
-    def __init__(self, site: Site, model: CaseModel) -> None:
-        self._site = site
-        self._model = model
-        self.renames: dict[int, str] = {}
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._site.field_read(node.value):
-            self.renames[id(node)] = f"cls.{self._model.attribute_name(node.attr)}"
-        self.generic_visit(node)
+def _field_attribute_renames_collector(_roots: Iterable[ast.AST], site: Site, model: CaseModel):
+    _site = site
+    _model = model
+    renames: dict[int, str] = {}
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Attribute():
+                    if _site.field_read(_node.value):
+                        renames[id(_node)] = f'cls.{_model.attribute_name(_node.attr)}'
+    return renames
 
 
 @dataclass(frozen=True)
@@ -3043,10 +3043,8 @@ class Site:
         answer: Answers,
         handled: set[int],
     ) -> MethodBodies:
-        collector = _FieldAttributeRenamesCollector(self, model)
-        for root in self._field_read_roots():
-            collector.visit(root)
-        field_attr_renames = collector.renames
+        collector = _field_attribute_renames_collector(self._field_read_roots(), self, model)
+        field_attr_renames = collector
         plan = self._plan_install(family, model, rewrite, answer, field_attr_renames)
         resolve: Callable[[str], str] = lambda annotation: self.resolvable(
             model, annotation

@@ -80,6 +80,7 @@ from nominal_refactor_advisor.query_records import (
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
+from collections.abc import Iterable
 
 
 def _node_end_line(node: ast.stmt) -> int:
@@ -409,30 +410,27 @@ def _method_digests(class_node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
     fields/attributes: full annotation and value AST): equal digests are one declaration written
     twice (`nra query shared-members`)."""
 
-    probe = _MethodDigestProbe()
-    for stmt in class_node.body:
-        probe.visit(stmt)
-    return tuple(probe.digests)
+    probe = _method_digest_probe(class_node.body)
+    return tuple(probe)
 
 
-class _MethodDigestProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.digests: list[tuple[str, str]] = []
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.digests.append((node.name, _implementation_digest(node)))
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        attr_name = _bare_name_id(node.target)
-        if attr_name:
-            self.digests.append((attr_name, _field_declaration_digest(node)))
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        digest = _assign_declaration_digest(node.value)
-        for target in node.targets:
-            attr_name = _bare_name_id(target)
-            if attr_name:
-                self.digests.append((attr_name, digest))
+def _method_digest_probe(_roots: Iterable[ast.AST]):
+    digests: list[tuple[str, str]] = []
+    for _node in _roots:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                digests.append((_node.name, _implementation_digest(_node)))
+            case ast.AnnAssign():
+                attr_name = _bare_name_id(_node.target)
+                if attr_name:
+                    digests.append((attr_name, _field_declaration_digest(_node)))
+            case ast.Assign():
+                digest = _assign_declaration_digest(_node.value)
+                for target in _node.targets:
+                    attr_name = _bare_name_id(target)
+                    if attr_name:
+                        digests.append((attr_name, digest))
+    return digests
 
 
 def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -589,18 +587,13 @@ class _MethodStmtFieldProbe(ShallowAstNodeProbe):
             self.pending.extend(case.body)
 
 
-class _ClassInstanceFieldProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Extract instance attribute writes from a class body method."""
+def _class_instance_field_probe(_node: ast.AST):
+    writes: list[InstanceFieldTuple] = []
 
-    def __init__(self) -> None:
-        self.writes: list[InstanceFieldTuple] = []
-
-    def _visit_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        decorators = {
-            ast.unparse(d).rsplit(".", 1)[-1]
-            for d in node.decorator_list
-        }
-        if "staticmethod" in decorators or "classmethod" in decorators:
+    def _visit_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal writes
+        decorators = {ast.unparse(d).rsplit('.', 1)[-1] for d in node.decorator_list}
+        if 'staticmethod' in decorators or 'classmethod' in decorators:
             return
         probe = _MethodStmtFieldProbe(node.name)
         probe.pending.extend(node.body)
@@ -608,19 +601,19 @@ class _ClassInstanceFieldProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         while idx < len(probe.pending):
             probe.visit(probe.pending[idx])
             idx += 1
-        self.writes = probe.writes
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_method(node)
+        writes = probe.writes
+    match _node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            _visit_method(_node)
+    return writes
 
 
 def _extract_instance_fields(cls_node: ast.ClassDef) -> tuple[InstanceFieldTuple, ...]:
     """Extract ``self.<attr>`` writes across all instance methods on ``cls_node``."""
     out: list[InstanceFieldTuple] = []
     for stmt in cls_node.body:
-        probe = _ClassInstanceFieldProbe()
-        probe.visit(stmt)
-        out.extend(probe.writes)
+        probe = _class_instance_field_probe(stmt)
+        out.extend(probe)
     return tuple(out)
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:

@@ -663,44 +663,39 @@ def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspec
 # ---------------------------------------------------------------------------
 
 
-class _ModuleNameInventoryCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect all identifier names bound or referenced in a module (outside excluded subtrees)."""
+def _module_name_inventory_collector(
+    _root: ast.AST, excluded_node_ids: frozenset[int]
+) -> set[str]:
+    names: set[str] = set()
 
-    def __init__(self, excluded_node_ids: frozenset[int]) -> None:
-        self._excluded = excluded_node_ids
-        self.names: set[str] = set()
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit(self, node: ast.AST) -> None:
-        if id(node) in self._excluded:
+    def _visit(_node: ast.AST) -> None:
+        if id(_node) in excluded_node_ids:
             return
-        super().visit(node)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.add(node.id)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.names.add(node.name)
-        for arg in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-            *((node.args.vararg,) if node.args.vararg else ()),
-            *((node.args.kwarg,) if node.args.kwarg else ()),
-        ):
-            self.names.add(arg.arg)
-        self.generic_visit(node)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.names.add(alias.asname or alias.name.split(".", 1)[0])
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            self.names.add(alias.asname or alias.name)
+        match _node:
+            case ast.Name():
+                names.add(_node.id)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                names.add(_node.name)
+                for arg in (*_node.args.posonlyargs, *_node.args.args, *_node.args.kwonlyargs, *((_node.args.vararg,) if _node.args.vararg else ()), *((_node.args.kwarg,) if _node.args.kwarg else ())):
+                    names.add(arg.arg)
+                _visit_children(_node)
+            case ast.ClassDef():
+                names.add(_node.name)
+                _visit_children(_node)
+            case ast.Import():
+                for alias in _node.names:
+                    names.add(alias.asname or alias.name.split('.', 1)[0])
+            case ast.ImportFrom():
+                for alias in _node.names:
+                    names.add(alias.asname or alias.name)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return names
 
 
 class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
@@ -1345,9 +1340,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
 
         # 5. Pre-validate every reference across all referencing modules & collect blocked names
         blocked_names: set[str] = set(_BUILTIN_NAMES)
-        source_inventory = _ModuleNameInventoryCollector(frozenset({id(cls_node)}))
-        source_inventory.visit(parsed_source.module)
-        blocked_names.update(source_inventory.names - {qualname})
+        source_inventory = _module_name_inventory_collector(parsed_source.module, frozenset({id(cls_node)}))
+        blocked_names.update(source_inventory - {qualname})
         for member in inspection.members:
             func_node = member.func_node
             if func_node is not None:
@@ -1376,9 +1370,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
                 )
             caller_used_members[mod.file_path] = probe.used_via_local
             if mod.file_path != source_path and probe.used_via_local:
-                inv = _ModuleNameInventoryCollector(frozenset())
-                inv.visit(mod.module)
-                blocked_names.update(inv.names - local_set)
+                inv = _module_name_inventory_collector(mod.module, frozenset())
+                blocked_names.update(inv - local_set)
 
         # 6. Pick collision-free target names for every un-nested member
         auto_prefix = (self.prefix or _camel_to_snake(qualname)).strip("_")

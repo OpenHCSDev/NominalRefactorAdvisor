@@ -3035,43 +3035,33 @@ class CodemodSourceRevisionError(ValueError):
     """Raised when codemod source no longer matches a required revision."""
 
 
-class _EnclosingBlockCollector(ast.NodeVisitor):
-    """Collect header lines of compound AST blocks enclosing one indented insertion."""
+def _enclosing_block_collector(_root: ast.AST, lines: Sequence[str], insertion_line: int, min_indent: int):
+    _lines = lines
+    _insertion_line = insertion_line
+    _min_indent = min_indent
+    headers: set[int] = set()
 
-    def __init__(
-        self,
-        lines: Sequence[str],
-        insertion_line: int,
-        min_indent: int,
-    ) -> None:
-        self._lines = lines
-        self._insertion_line = insertion_line
-        self._min_indent = min_indent
-        self.headers: set[int] = set()
-
-    def _record_block(self, node: ast.stmt) -> None:
-        if node.lineno >= self._insertion_line:
+    def _record_block(node: ast.stmt) -> None:
+        if node.lineno >= _insertion_line:
             return
-        if node.col_offset < self._min_indent:
+        if node.col_offset < _min_indent:
             end_lineno = node.end_lineno or node.lineno
-            if self._insertion_line <= end_lineno + 1 or _gap_preserves_block(
-                self._lines, end_lineno, self._insertion_line, node.col_offset
-            ):
-                self.headers.add(node.lineno)
-        self.generic_visit(node)
+            if _insertion_line <= end_lineno + 1 or _gap_preserves_block(_lines, end_lineno, _insertion_line, node.col_offset):
+                headers.add(node.lineno)
+        _visit_children(node)
 
-    visit_ClassDef = _record_block
-    visit_FunctionDef = _record_block
-    visit_AsyncFunctionDef = _record_block
-    visit_If = _record_block
-    visit_For = _record_block
-    visit_AsyncFor = _record_block
-    visit_While = _record_block
-    visit_With = _record_block
-    visit_AsyncWith = _record_block
-    visit_Try = _record_block
-    visit_TryStar = _record_block
-    visit_Match = _record_block
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
+
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.If() | ast.For() | ast.AsyncFor() | ast.While() | ast.With() | ast.AsyncWith() | ast.Try() | ast.TryStar() | ast.Match():
+                _record_block(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return headers
 
 
 def _insertion_indentation(inserted_lines: tuple[str, ...]) -> int:
@@ -3106,6 +3096,5 @@ def _enclosing_compound_header_lines(
     insertion_line: int,
     min_indent: int,
 ) -> tuple[int, ...]:
-    collector = _EnclosingBlockCollector(lines, insertion_line, min_indent)
-    collector.visit(tree)
-    return tuple(sorted(collector.headers))
+    collector = _enclosing_block_collector(tree, lines, insertion_line, min_indent)
+    return tuple(sorted(collector))

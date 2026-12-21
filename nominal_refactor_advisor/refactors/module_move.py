@@ -370,64 +370,48 @@ def _accessed_dotted_prefixes_on(
     return frozenset(prefixes)
 
 
-class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
-    """Detect whether another module star-imports or reads `__all__` of `source_module`."""
+def _external_source_export_usage_probe(_root: ast.AST, source_file: SourceFileDigest, source_module_name: str, parsed: ParsedModule):
+    _source_file = source_file
+    _source_module_name = source_module_name
+    _source_namespace_imported = any((True for node in parsed.fact(ModuleImportStatements).imports for _chain in _SourceModuleObjectReads._chains_of(node, source_file.module_path_identity, tuple(source_module_name.split('.')))))
+    blocker: str = ''
 
-    def __init__(
-        self,
-        source_file: SourceFileDigest,
-        source_module_name: str,
-        parsed: ParsedModule,
-    ) -> None:
-        self._source_file = source_file
-        self._source_module_name = source_module_name
-        self._source_namespace_imported = any(
-            True
-            for node in parsed.fact(ModuleImportStatements).imports
-            for _chain in _SourceModuleObjectReads._chains_of(
-                node, source_file.module_path_identity, tuple(source_module_name.split("."))
-            )
-        )
-        self.blocker: str = ""
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if self.blocker:
-            return
-        resolved = self._source_file.module_path_identity.resolve_import_from_module(
-            imported_module=node.module,
-            level=node.level,
-        )
-        if resolved != self._source_module_name:
-            return
-        imported_names = {alias.name for alias in node.names}
-        if "*" in imported_names:
-            self.blocker = (
-                f"`{self._source_file.module_name}` uses `from {self._source_module_name} import *`"
-            )
-            return
-        if "__all__" in imported_names:
-            self.blocker = (
-                f"`{self._source_file.module_name}` imports `{self._source_module_name}.__all__`"
-            )
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.blocker or not self._source_namespace_imported:
-            return
-        if node.attr == "__all__":
-            self.blocker = (
-                f"`{self._source_file.module_name}` reads `.__all__` while importing `{self._source_module_name}`"
-            )
-            return
-        self.generic_visit(node)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if self.blocker or not self._source_namespace_imported:
-            return
-        if node.value == "__all__":
-            self.blocker = (
-                f"`{self._source_file.module_name}` references `'__all__'` while importing `{self._source_module_name}`"
-            )
-            return
+    def _visit(_node: ast.AST) -> None:
+        nonlocal blocker
+        match _node:
+            case ast.ImportFrom():
+                if blocker:
+                    return
+                resolved = _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
+                if resolved != _source_module_name:
+                    return
+                imported_names = {alias.name for alias in _node.names}
+                if '*' in imported_names:
+                    blocker = f'`{_source_file.module_name}` uses `from {_source_module_name} import *`'
+                    return
+                if '__all__' in imported_names:
+                    blocker = f'`{_source_file.module_name}` imports `{_source_module_name}.__all__`'
+            case ast.Attribute():
+                if blocker or not _source_namespace_imported:
+                    return
+                if _node.attr == '__all__':
+                    blocker = f'`{_source_file.module_name}` reads `.__all__` while importing `{_source_module_name}`'
+                    return
+                _visit_children(_node)
+            case ast.Constant():
+                if blocker or not _source_namespace_imported:
+                    return
+                if _node.value == '__all__':
+                    blocker = f"`{_source_file.module_name}` references `'__all__'` while importing `{_source_module_name}`"
+                    return
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return blocker
 
 
 def _source_export_prune_blocker(
@@ -448,12 +432,9 @@ def _source_export_prune_blocker(
             source_file.module_name, frozenset()
         ):
             continue
-        probe = _ExternalSourceExportUsageProbe(
-            source_file, source_module_name, context.parsed_module_for_source_path(source_file.file_path)
-        )
-        probe.visit(module_node)
-        if probe.blocker:
-            return probe.blocker
+        probe = _external_source_export_usage_probe(module_node, source_file, source_module_name, context.parsed_module_for_source_path(source_file.file_path))
+        if probe:
+            return probe
     return ""
 
 
@@ -4894,114 +4875,79 @@ class _MovedScopeBindings:
         )
 
 
-class _MovedScopeBindingCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect direct non-import bindings and local imports within one scope."""
+def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> _MovedScopeBindings:
+    _v__root = root
+    _non_import_names: set[str] = set()
+    _local_import_identities: dict[str, list[ModuleImportBindingIdentity]] = {}
 
-    def __init__(
-        self,
-        root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    ) -> None:
-        self._root = root
-        self._non_import_names: set[str] = set()
-        self._local_import_identities: dict[str, list[ModuleImportBindingIdentity]] = {}
-
-    @classmethod
-    def collect(
-        cls,
-        root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    ) -> _MovedScopeBindings:
-        collector = cls(root)
-        collector.visit(root)
-        return _MovedScopeBindings(
-            non_import_names=frozenset(collector._non_import_names),
-            local_import_identities={
-                name: tuple(identities)
-                for name, identities in collector._local_import_identities.items()
-            },
-        )
-
-    def _collect_function_root(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        for arg in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-        ):
-            self._non_import_names.add(arg.arg)
+    def _collect_function_root(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            _non_import_names.add(arg.arg)
         for extra in (node.args.vararg, node.args.kwarg):
             if extra is not None:
-                self._non_import_names.add(extra.arg)
+                _non_import_names.add(extra.arg)
         for statement in node.body:
-            self.visit(statement)
+            _visit(statement)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node is self._root:
-            self._collect_function_root(node)
-        else:
-            self._non_import_names.add(node.name)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node is self._root:
-            for statement in node.body:
-                self.visit(statement)
-        else:
-            self._non_import_names.add(node.name)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if is_ast(node.ctx, ast.Store):
-            self._non_import_names.add(node.id)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self._non_import_names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self._non_import_names.update(node.names)
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self._non_import_names.update(node.names)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.name:
-            self._non_import_names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node: ast.MatchStar) -> None:
-        if node.name:
-            self._non_import_names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        if node.rest:
-            self._non_import_names.add(node.rest)
-        self.generic_visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            bound_name = alias.asname or alias.name.partition(".")[0]
-            self._local_import_identities.setdefault(bound_name, []).append(
-                DirectModuleImportBindingIdentity(module_name=alias.name)
-            )
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        module_name = node.module
-        if node.level != 0 or not module_name:
-            return
-        for alias in node.names:
-            if alias.name == "*":
-                continue
-            bound_name = alias.asname or alias.name
-            self._local_import_identities.setdefault(bound_name, []).append(
-                FromModuleImportBindingIdentity(
-                    module_name=module_name,
-                    member_name=alias.name,
-                )
-            )
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                if _node is _v__root:
+                    _collect_function_root(_node)
+                else:
+                    _non_import_names.add(_node.name)
+            case ast.ClassDef():
+                if _node is _v__root:
+                    for statement in _node.body:
+                        _visit(statement)
+                else:
+                    _non_import_names.add(_node.name)
+            case ast.Lambda():
+                pass
+            case ast.Name():
+                if is_ast(_node.ctx, ast.Store):
+                    _non_import_names.add(_node.id)
+            case ast.ExceptHandler():
+                if _node.name:
+                    _non_import_names.add(_node.name)
+                _visit_children(_node)
+            case ast.Global():
+                _non_import_names.update(_node.names)
+            case ast.Nonlocal():
+                _non_import_names.update(_node.names)
+            case ast.MatchAs():
+                if _node.name:
+                    _non_import_names.add(_node.name)
+                _visit_children(_node)
+            case ast.MatchStar():
+                if _node.name:
+                    _non_import_names.add(_node.name)
+                _visit_children(_node)
+            case ast.MatchMapping():
+                if _node.rest:
+                    _non_import_names.add(_node.rest)
+                _visit_children(_node)
+            case ast.Import():
+                for alias in _node.names:
+                    bound_name = alias.asname or alias.name.partition('.')[0]
+                    _local_import_identities.setdefault(bound_name, []).append(DirectModuleImportBindingIdentity(module_name=alias.name))
+            case ast.ImportFrom():
+                module_name = _node.module
+                if _node.level != 0 or not module_name:
+                    return
+                for alias in _node.names:
+                    if alias.name == '*':
+                        continue
+                    bound_name = alias.asname or alias.name
+                    _local_import_identities.setdefault(bound_name, []).append(FromModuleImportBindingIdentity(module_name=module_name, member_name=alias.name))
+            case _:
+                _visit_children(_node)
+    _visit(root)
+    return _MovedScopeBindings(non_import_names=frozenset(_non_import_names), local_import_identities={name: tuple(identities) for name, identities in _local_import_identities.items()})
 
 
 class _RedundantLocalImportVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -5031,7 +4977,7 @@ class _RedundantLocalImportVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
     ) -> None:
-        self._scope_stack.append(_MovedScopeBindingCollector.collect(node))
+        self._scope_stack.append(_moved_scope_binding_collector(node))
         try:
             self._visit_suite(node.body)
         finally:

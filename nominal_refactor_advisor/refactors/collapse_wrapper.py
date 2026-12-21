@@ -93,6 +93,7 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast, constant_str, decorator_leaf_name, is_ast, is_write_context, name_id, tuple_or_list_elts
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from collections.abc import Iterable
 
 _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({"object", "Generic"})
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
@@ -1346,32 +1347,34 @@ class _ReceiverUsageCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.bare_escape = True
 
 
-class _InitBodyValidator(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Validate an `__init__` or `__post_init__` body for safe inlining into an owner method."""
+def _init_body_validator(_roots: Iterable[ast.AST]):
+    has_return = False
+    has_nonlocal_or_global = False
+    local_writes: set[str] = set()
 
-    def __init__(self) -> None:
-        self.has_return = False
-        self.has_nonlocal_or_global = False
-        self.local_writes: set[str] = set()
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Return(self, node: ast.Return) -> None:
-        del node
-        self.has_return = True
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        del node
-        self.has_nonlocal_or_global = True
-
-    def visit_Global(self, node: ast.Global) -> None:
-        del node
-        self.has_nonlocal_or_global = True
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.local_writes.add(node.name)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if _WrapperAstProbe().is_write_ctx(node.ctx):
-            self.local_writes.add(node.id)
+    def _visit(_node: ast.AST) -> None:
+        nonlocal has_nonlocal_or_global, has_return
+        match _node:
+            case ast.Return():
+                has_return = True
+            case ast.Nonlocal():
+                has_nonlocal_or_global = True
+            case ast.Global():
+                has_nonlocal_or_global = True
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                local_writes.add(_node.name)
+            case ast.Name():
+                if _WrapperAstProbe().is_write_ctx(_node.ctx):
+                    local_writes.add(_node.id)
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return (has_nonlocal_or_global, has_return, local_writes)
 
 
 _OBJECT_MEMBER_NAMES: frozenset[str] = frozenset(dir(object))
@@ -1484,54 +1487,35 @@ def _external_attribute_access_exists(
     return ""
 
 
-class _OwnerSelfAttrUseCollector(ast.NodeVisitor):
-    """Collect and validate every `self.<attr_name>` occurrence inside one owner/subclass."""
+def _owner_self_attr_use_collector(_root: ast.AST, *, file_path: str, attr_name: str, is_owner: bool, ctor_stmt: ast.stmt, valid_wrapper_attrs: frozenset[str], parents: Mapping[ast.AST, ast.AST]):
+    rewrites: list[tuple[ast.Attribute, str]] = []
 
-    def __init__(
-        self,
-        *,
-        file_path: str,
-        attr_name: str,
-        is_owner: bool,
-        ctor_stmt: ast.stmt,
-        valid_wrapper_attrs: frozenset[str],
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> None:
-        self.file_path = file_path
-        self.attr_name = attr_name
-        self.is_owner = is_owner
-        self.ctor_stmt = ctor_stmt
-        self.valid_wrapper_attrs = valid_wrapper_attrs
-        self.parents = parents
-        self.rewrites: list[tuple[ast.Attribute, str]] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        probe = _WrapperAstProbe()
-        if node.attr == self.attr_name and probe.name_id(node.value) == "self":
-            if self.is_owner and _NamespaceAstProbe().is_store_ctx(node.ctx):
-                if _node_is_inside(node, self.ctor_stmt):
-                    self.generic_visit(node)
-                    return
-            if probe.is_write_ctx(node.ctx):
-                raise NeedsInput(
-                    f"`self.{self.attr_name}` is reassigned or deleted at {self.file_path}:{node.lineno}.",
-                    NeededInput.PROOF,
-                )
-            outer = _lookup_parent_attr(self.parents, node)
-            if outer is None:
-                raise NeedsInput(
-                    f"`self.{self.attr_name}` escapes as a bare object reference at "
-                    f"{self.file_path}:{node.lineno}.",
-                    NeededInput.PROOF,
-                )
-            if outer.attr not in self.valid_wrapper_attrs:
-                raise NeedsInput(
-                    f"`self.{self.attr_name}.{outer.attr}` at {self.file_path}:{outer.lineno} "
-                    "accesses an unknown wrapper attribute.",
-                    NeededInput.PROOF,
-                )
-            self.rewrites.append((outer, outer.attr))
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Attribute():
+                probe = _WrapperAstProbe()
+                if _node.attr == attr_name and probe.name_id(_node.value) == 'self':
+                    if is_owner and _NamespaceAstProbe().is_store_ctx(_node.ctx):
+                        if _node_is_inside(_node, ctor_stmt):
+                            _visit_children(_node)
+                            return
+                    if probe.is_write_ctx(_node.ctx):
+                        raise NeedsInput(f'`self.{attr_name}` is reassigned or deleted at {file_path}:{_node.lineno}.', NeededInput.PROOF)
+                    outer = _lookup_parent_attr(parents, _node)
+                    if outer is None:
+                        raise NeedsInput(f'`self.{attr_name}` escapes as a bare object reference at {file_path}:{_node.lineno}.', NeededInput.PROOF)
+                    if outer.attr not in valid_wrapper_attrs:
+                        raise NeedsInput(f'`self.{attr_name}.{outer.attr}` at {file_path}:{outer.lineno} accesses an unknown wrapper attribute.', NeededInput.PROOF)
+                    rewrites.append((outer, outer.attr))
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return rewrites
 
 
 def _collect_owner_self_attr_uses(
@@ -1551,17 +1535,9 @@ def _collect_owner_self_attr_uses(
         except NeedsInput:
             continue
         parents = _find_parent_map(cls_obj.node)
-        collector = _OwnerSelfAttrUseCollector(
-            file_path=cls_obj.file_path,
-            attr_name=attr_name,
-            is_owner=(sym == owner.symbol),
-            ctor_stmt=ctor_stmt,
-            valid_wrapper_attrs=valid_wrapper_attrs,
-            parents=parents,
-        )
-        collector.visit(cls_obj.node)
-        if collector.rewrites:
-            rewrites_by_file.setdefault(cls_obj.file_path, []).extend(collector.rewrites)
+        collector = _owner_self_attr_use_collector(cls_obj.node, file_path=cls_obj.file_path, attr_name=attr_name, is_owner=sym == owner.symbol, ctor_stmt=ctor_stmt, valid_wrapper_attrs=valid_wrapper_attrs, parents=parents)
+        if collector:
+            rewrites_by_file.setdefault(cls_obj.file_path, []).extend(collector)
     return rewrites_by_file
 
 
@@ -1847,37 +1823,33 @@ def _removing_stmt_empties_block(
     return False
 
 
-class _OwnerFoldedStmtRewriter(ast.NodeVisitor):
-    """Collect `self.<attr>` and `Wrapper.<attr>` span replacements inside one folded statement."""
+def _owner_folded_stmt_rewriter(_root: ast.AST, *, wrapper_simple: str, owner_simple: str, owner_passthrough_map: Mapping[str, str], member_rename_map: Mapping[str, str]):
+    reps: list[_SpanReplacement] = []
 
-    def __init__(
-        self,
-        *,
-        wrapper_simple: str,
-        owner_simple: str,
-        owner_passthrough_map: Mapping[str, str],
-        member_rename_map: Mapping[str, str],
-    ) -> None:
-        self.wrapper_simple = wrapper_simple
-        self.owner_simple = owner_simple
-        self.owner_passthrough_map = owner_passthrough_map
-        self.member_rename_map = member_rename_map
-        self.reps: list[_SpanReplacement] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        base_id = _WrapperAstProbe().name_id(node.value)
-        if base_id == "self":
-            if node.attr in self.owner_passthrough_map:
-                self.reps.append(_SpanReplacement.for_node(node, self.owner_passthrough_map[node.attr]))
-                return
-            if node.attr in self.member_rename_map and self.member_rename_map[node.attr] != node.attr:
-                self.reps.append(_SpanReplacement.for_node(node, f"self.{self.member_rename_map[node.attr]}"))
-                return
-        elif base_id == self.wrapper_simple:
-            mapped = self.member_rename_map.get(node.attr, node.attr)
-            self.reps.append(_SpanReplacement.for_node(node, f"{self.owner_simple}.{mapped}"))
-            return
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Attribute():
+                base_id = _WrapperAstProbe().name_id(_node.value)
+                if base_id == 'self':
+                    if _node.attr in owner_passthrough_map:
+                        reps.append(_SpanReplacement.for_node(_node, owner_passthrough_map[_node.attr]))
+                        return
+                    if _node.attr in member_rename_map and member_rename_map[_node.attr] != _node.attr:
+                        reps.append(_SpanReplacement.for_node(_node, f'self.{member_rename_map[_node.attr]}'))
+                        return
+                elif base_id == wrapper_simple:
+                    mapped = member_rename_map.get(_node.attr, _node.attr)
+                    reps.append(_SpanReplacement.for_node(_node, f'{owner_simple}.{mapped}'))
+                    return
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return reps
 
 
 def _renamed_member_name(name: str, member_rename_map: Mapping[str, str]) -> str:
@@ -1932,14 +1904,8 @@ def _collect_owner_folded_stmt_replacements(
                 )
                 if renamed_assign:
                     reps.append(_SpanReplacement.for_node(assign_stmt.targets[0], renamed_assign))
-    rewriter = _OwnerFoldedStmtRewriter(
-        wrapper_simple=wrapper_simple,
-        owner_simple=owner_simple,
-        owner_passthrough_map=owner_passthrough_map,
-        member_rename_map=member_rename_map,
-    )
-    rewriter.visit(stmt)
-    reps.extend(rewriter.reps)
+    rewriter = _owner_folded_stmt_rewriter(stmt, wrapper_simple=wrapper_simple, owner_simple=owner_simple, owner_passthrough_map=owner_passthrough_map, member_rename_map=member_rename_map)
+    reps.extend(rewriter)
     return reps
 
 
@@ -2435,80 +2401,51 @@ def _build_call_prefix_replacement(
     )
 
 
-class _LiftedMethodBodyRewriter(ast.NodeVisitor):
-    """Collect non-overlapping span replacements for `self.<x>` and `Wrapper.<x>` inside a lifted method."""
+def _lifted_method_body_rewriter(_root: ast.AST, *, body_start_line: int, recv_name: str, wrapper_simple: str, method_name: str, is_classmethod: bool, wrapper_lines: Sequence[str], parents: Mapping[ast.AST, ast.AST], field_param_name: Mapping[str, str], fn_name_map: Mapping[str, str], const_name_map: Mapping[str, str], needed_fields_by_method: Mapping[str, tuple[str, ...]], catalog: _WrapperMemberCatalog):
+    reps: list[_SpanReplacement] = []
 
-    def __init__(
-        self,
-        *,
-        body_start_line: int,
-        recv_name: str,
-        wrapper_simple: str,
-        method_name: str,
-        is_classmethod: bool,
-        wrapper_lines: Sequence[str],
-        parents: Mapping[ast.AST, ast.AST],
-        field_param_name: Mapping[str, str],
-        fn_name_map: Mapping[str, str],
-        const_name_map: Mapping[str, str],
-        needed_fields_by_method: Mapping[str, tuple[str, ...]],
-        catalog: _WrapperMemberCatalog,
-    ) -> None:
-        self.body_start_line = body_start_line
-        self.recv_name = recv_name
-        self.wrapper_simple = wrapper_simple
-        self.method_name = method_name
-        self.is_classmethod = is_classmethod
-        self.wrapper_lines = wrapper_lines
-        self.parents = parents
-        self.field_param_name = field_param_name
-        self.fn_name_map = fn_name_map
-        self.const_name_map = const_name_map
-        self.needed_fields_by_method = needed_fields_by_method
-        self.catalog = catalog
-        self.reps: list[_SpanReplacement] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.lineno < self.body_start_line:
-            self.generic_visit(node)
-            return
-        base_id = _WrapperAstProbe().name_id(node.value)
-        attr_name = node.attr
-        if self.recv_name and base_id == self.recv_name:
-            if not self.is_classmethod and attr_name in self.field_param_name:
-                self.reps.append(_SpanReplacement.for_node(node, self.field_param_name[attr_name]))
-                return
-            if attr_name in self.const_name_map:
-                self.reps.append(_SpanReplacement.for_node(node, self.const_name_map[attr_name]))
-                return
-            if not self.is_classmethod and attr_name in self.catalog.property_names:
-                lead = [self.field_param_name[f] for f in self.needed_fields_by_method[attr_name]]
-                self.reps.append(
-                    _SpanReplacement.for_node(node, f"{self.fn_name_map[attr_name]}({', '.join(lead)})")
-                )
-                return
-            if attr_name in self.fn_name_map:
-                call_node = _lookup_parent_call(self.parents, node)
-                if call_node is None:
-                    raise NeedsInput(
-                        f"bound method reference `{self.recv_name}.{attr_name}` in `{self.wrapper_simple}.{self.method_name}`.",
-                        NeededInput.PROOF,
-                    )
-                lead = [self.field_param_name[f] for f in self.needed_fields_by_method[attr_name]]
-                self.reps.append(
-                    _build_call_prefix_replacement(
-                        self.fn_name_map[attr_name], lead, node, call_node, self.wrapper_lines
-                    )
-                )
-                return
-        elif base_id == self.wrapper_simple:
-            if attr_name in self.const_name_map:
-                self.reps.append(_SpanReplacement.for_node(node, self.const_name_map[attr_name]))
-                return
-            if attr_name in self.catalog.static_names or attr_name in self.catalog.classmethod_names:
-                self.reps.append(_SpanReplacement.for_node(node, self.fn_name_map[attr_name]))
-                return
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Attribute():
+                if _node.lineno < body_start_line:
+                    _visit_children(_node)
+                    return
+                base_id = _WrapperAstProbe().name_id(_node.value)
+                attr_name = _node.attr
+                if recv_name and base_id == recv_name:
+                    if not is_classmethod and attr_name in field_param_name:
+                        reps.append(_SpanReplacement.for_node(_node, field_param_name[attr_name]))
+                        return
+                    if attr_name in const_name_map:
+                        reps.append(_SpanReplacement.for_node(_node, const_name_map[attr_name]))
+                        return
+                    if not is_classmethod and attr_name in catalog.property_names:
+                        lead = [field_param_name[f] for f in needed_fields_by_method[attr_name]]
+                        reps.append(_SpanReplacement.for_node(_node, f"{fn_name_map[attr_name]}({', '.join(lead)})"))
+                        return
+                    if attr_name in fn_name_map:
+                        call_node = _lookup_parent_call(parents, _node)
+                        if call_node is None:
+                            raise NeedsInput(f'bound method reference `{recv_name}.{attr_name}` in `{wrapper_simple}.{method_name}`.', NeededInput.PROOF)
+                        lead = [field_param_name[f] for f in needed_fields_by_method[attr_name]]
+                        reps.append(_build_call_prefix_replacement(fn_name_map[attr_name], lead, _node, call_node, wrapper_lines))
+                        return
+                elif base_id == wrapper_simple:
+                    if attr_name in const_name_map:
+                        reps.append(_SpanReplacement.for_node(_node, const_name_map[attr_name]))
+                        return
+                    if attr_name in catalog.static_names or attr_name in catalog.classmethod_names:
+                        reps.append(_SpanReplacement.for_node(_node, fn_name_map[attr_name]))
+                        return
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return reps
 
 
 def _render_lifted_ephemeral_function(
@@ -2557,21 +2494,7 @@ def _render_lifted_ephemeral_function(
     body_start_line = statement_start_line(method.body[0])
     method_end_line = _node_end_line(method)
     parents = _find_parent_map(method)
-    rewriter = _LiftedMethodBodyRewriter(
-        body_start_line=body_start_line,
-        recv_name=recv_name,
-        wrapper_simple=wrapper_simple,
-        method_name=method.name,
-        is_classmethod=is_classmethod,
-        wrapper_lines=wrapper_lines,
-        parents=parents,
-        field_param_name=field_param_name,
-        fn_name_map=fn_name_map,
-        const_name_map=const_name_map,
-        needed_fields_by_method=needed_fields_by_method,
-        catalog=catalog,
-    )
-    rewriter.visit(method)
+    rewriter = _lifted_method_body_rewriter(method, body_start_line=body_start_line, recv_name=recv_name, wrapper_simple=wrapper_simple, method_name=method.name, is_classmethod=is_classmethod, wrapper_lines=wrapper_lines, parents=parents, field_param_name=field_param_name, fn_name_map=fn_name_map, const_name_map=const_name_map, needed_fields_by_method=needed_fields_by_method, catalog=catalog)
 
     header_prefix = "async def" if _WrapperAstProbe().is_async_function(method) else "def"
     existing_param_parts = _render_remaining_method_params(method.args, wrapper_lines, drop_first=not is_static)
@@ -2581,7 +2504,7 @@ def _render_lifted_ephemeral_function(
     header_line = f"{header_prefix} {new_fn_name}({', '.join(all_params)}){ret_suffix}:\n"
 
     body_slice = wrapper_lines[body_start_line - 1 : method_end_line]
-    rewritten_body = _apply_span_replacements_to_block(body_slice, body_start_line, rewriter.reps)
+    rewritten_body = _apply_span_replacements_to_block(body_slice, body_start_line, rewriter)
     reindented_body = reindent_source_lines(rewritten_body, "    ")
     return [header_line, *reindented_body]
 
@@ -2650,47 +2573,39 @@ class _InitLoadNameCounter(ast.NodeVisitor):
             self.counts[node.id] = self.counts.get(node.id, 0) + 1
 
 
-class _InitStmtInlineRewriter(ast.NodeVisitor):
-    """Collect parameter/passthrough/`self` span replacements for an inlined `__init__` statement."""
+def _init_stmt_inline_rewriter(_root: ast.AST, *, init_self_name: str, owner_passthrough_map: Mapping[str, str], param_subst: Mapping[str, str], member_rename_map: Mapping[str, str] | None=None, wrapper_simple: str='', owner_simple: str=''):
+    _member_rename_map_val = dict(member_rename_map or {})
+    reps: list[_SpanReplacement] = []
 
-    def __init__(
-        self,
-        *,
-        init_self_name: str,
-        owner_passthrough_map: Mapping[str, str],
-        param_subst: Mapping[str, str],
-        member_rename_map: Mapping[str, str] | None = None,
-        wrapper_simple: str = "",
-        owner_simple: str = "",
-    ) -> None:
-        self.init_self_name = init_self_name
-        self.owner_passthrough_map = owner_passthrough_map
-        self.param_subst = param_subst
-        self.member_rename_map = dict(member_rename_map or {})
-        self.wrapper_simple = wrapper_simple
-        self.owner_simple = owner_simple
-        self.reps: list[_SpanReplacement] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        base_id = _WrapperAstProbe().name_id(node.value)
-        if base_id == self.init_self_name:
-            if node.attr in self.owner_passthrough_map:
-                self.reps.append(_SpanReplacement.for_node(node, self.owner_passthrough_map[node.attr]))
-                return
-            if node.attr in self.member_rename_map and self.member_rename_map[node.attr] != node.attr:
-                self.reps.append(_SpanReplacement.for_node(node, f"self.{self.member_rename_map[node.attr]}"))
-                return
-        elif self.wrapper_simple and base_id == self.wrapper_simple:
-            mapped = self.member_rename_map.get(node.attr, node.attr)
-            self.reps.append(_SpanReplacement.for_node(node, f"{self.owner_simple}.{mapped}"))
-            return
-        self.generic_visit(node)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self.param_subst and _WrapperAstProbe().is_load_ctx(node.ctx):
-            self.reps.append(_SpanReplacement.for_node(node, self.param_subst[node.id]))
-        elif node.id == self.init_self_name and self.init_self_name != "self":
-            self.reps.append(_SpanReplacement.for_node(node, "self"))
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Attribute():
+                base_id = _WrapperAstProbe().name_id(_node.value)
+                if base_id == init_self_name:
+                    if _node.attr in owner_passthrough_map:
+                        reps.append(_SpanReplacement.for_node(_node, owner_passthrough_map[_node.attr]))
+                        return
+                    if _node.attr in _member_rename_map_val and _member_rename_map_val[_node.attr] != _node.attr:
+                        reps.append(_SpanReplacement.for_node(_node, f'self.{_member_rename_map_val[_node.attr]}'))
+                        return
+                elif wrapper_simple and base_id == wrapper_simple:
+                    mapped = _member_rename_map_val.get(_node.attr, _node.attr)
+                    reps.append(_SpanReplacement.for_node(_node, f'{owner_simple}.{mapped}'))
+                    return
+                _visit_children(_node)
+            case ast.Name():
+                if _node.id in param_subst and _WrapperAstProbe().is_load_ctx(_node.ctx):
+                    reps.append(_SpanReplacement.for_node(_node, param_subst[_node.id]))
+                elif _node.id == init_self_name and init_self_name != 'self':
+                    reps.append(_SpanReplacement.for_node(_node, 'self'))
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return reps
 
 
 def _is_safe_inline_init_param(pexpr: ast.expr, use_count: int) -> bool:
@@ -2831,15 +2746,13 @@ def _build_owner_delegate_plan(
                     f"`{wrapper.qualname}.__post_init__` takes extra arguments.",
                     NeededInput.PROOF,
                 )
-            p_val = _InitBodyValidator()
-            for p_stmt in post_init_fn.body:
-                p_val.visit(p_stmt)
-            if p_val.has_return or p_val.has_nonlocal_or_global:
+            _p_val_has_nonlocal_or_global, _p_val_has_return, _p_val_local_writes = _init_body_validator(post_init_fn.body)
+            if _p_val_has_return or _p_val_has_nonlocal_or_global:
                 raise NeedsInput(
                     f"`{wrapper.qualname}.__post_init__` uses return/nonlocal/global.",
                     NeededInput.PROOF,
                 )
-            if p_val.local_writes & caller_locals:
+            if _p_val_local_writes & caller_locals:
                 raise NeedsInput(
                     f"`{wrapper.qualname}.__post_init__` local variables collide with `{caller_fn.name}`.",
                     NeededInput.PROOF,
@@ -2863,15 +2776,13 @@ def _build_owner_delegate_plan(
         init_self_name, bound_params = _bind_init_call(
             init_fn, ctor_call, owner_lines, wrapper_lines, wrapper_simple
         )
-        i_val = _InitBodyValidator()
-        for i_stmt in init_fn.body:
-            i_val.visit(i_stmt)
-        if i_val.has_return or i_val.has_nonlocal_or_global:
+        _i_val_has_nonlocal_or_global, _i_val_has_return, _i_val_local_writes = _init_body_validator(init_fn.body)
+        if _i_val_has_return or _i_val_has_nonlocal_or_global:
             raise NeedsInput(
                 f"`{wrapper.qualname}.__init__` uses return/nonlocal/global.",
                 NeededInput.PROOF,
             )
-        if i_val.local_writes & caller_locals:
+        if _i_val_local_writes & caller_locals:
             raise NeedsInput(
                 f"`{wrapper.qualname}.__init__` local variables collide with `{caller_fn.name}`.",
                 NeededInput.PROOF,
@@ -2915,16 +2826,8 @@ def _build_owner_delegate_plan(
                 continue
             s_ln = statement_start_line(i_stmt)
             e_ln = _node_end_line(i_stmt)
-            rewriter = _InitStmtInlineRewriter(
-                init_self_name=init_self_name,
-                owner_passthrough_map=owner_passthrough_map,
-                param_subst=param_subst,
-                member_rename_map=member_rename_map,
-                wrapper_simple=wrapper_simple,
-                owner_simple=owner.facts.simple_name,
-            )
-            rewriter.visit(i_stmt)
-            rewritten = _apply_span_replacements_to_block(wrapper_lines[s_ln - 1 : e_ln], s_ln, rewriter.reps)
+            rewriter = _init_stmt_inline_rewriter(i_stmt, init_self_name=init_self_name, owner_passthrough_map=owner_passthrough_map, param_subst=param_subst, member_rename_map=member_rename_map, wrapper_simple=wrapper_simple, owner_simple=owner.facts.simple_name)
+            rewritten = _apply_span_replacements_to_block(wrapper_lines[s_ln - 1 : e_ln], s_ln, rewriter)
             init_replacement_lines.extend(reindent_source_lines(rewritten, stmt_indent))
         new_instance_attrs.update(inspector.init_self_writes - set(owner_passthrough_map))
     else:
@@ -3704,32 +3607,32 @@ def _wrapper_call_finder(root: ast.AST, wrapper_simple: str) -> list[ast.Call]:
     return _result
 
 
-class _OwnerAttrPrescreenChecker(ast.NodeVisitor):
-    """Fast check that every `self.<attr_name>` in `enclosing_cls` is chained and never reassigned."""
+def _owner_attr_prescreen_checker(_root: ast.AST, attr_name: str, ctor_stmt: ast.stmt, parents: Mapping[ast.AST, ast.AST]):
+    ok = True
 
-    def __init__(
-        self,
-        attr_name: str,
-        ctor_stmt: ast.stmt,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> None:
-        self.attr_name = attr_name
-        self.ctor_stmt = ctor_stmt
-        self.parents = parents
-        self.ok = True
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if not self.ok:
-            return
-        probe = _WrapperAstProbe()
-        if node.attr == self.attr_name and probe.name_id(node.value) == "self":
-            if _node_is_inside(node, self.ctor_stmt) and _NamespaceAstProbe().is_store_ctx(node.ctx):
-                self.generic_visit(node)
-                return
-            if probe.is_write_ctx(node.ctx) or _lookup_parent_attr(self.parents, node) is None:
-                self.ok = False
-                return
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        nonlocal ok
+        match _node:
+            case ast.Attribute():
+                if not ok:
+                    return
+                probe = _WrapperAstProbe()
+                if _node.attr == attr_name and probe.name_id(_node.value) == 'self':
+                    if _node_is_inside(_node, ctor_stmt) and _NamespaceAstProbe().is_store_ctx(_node.ctx):
+                        _visit_children(_node)
+                        return
+                    if probe.is_write_ctx(_node.ctx) or _lookup_parent_attr(parents, _node) is None:
+                        ok = False
+                        return
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return ok
 
 
 def _local_var_prescreen_checker(root: ast.AST, var_name: str, ctor_stmt: ast.stmt, fn_parents: Mapping[ast.AST, ast.AST], catalog: _WrapperMemberCatalog):
@@ -3854,9 +3757,8 @@ def screen_single_caller_wrapper_candidate(
             assigned = _single_self_attr_assign(stmt, "self")
             if assigned is not None and assigned[1] is first_call:
                 attr_name = assigned[0]
-                checker = _OwnerAttrPrescreenChecker(attr_name, stmt, _find_parent_map(enclosing_cls))
-                checker.visit(enclosing_cls)
-                if checker.ok:
+                checker = _owner_attr_prescreen_checker(enclosing_cls, attr_name, stmt, _find_parent_map(enclosing_cls))
+                if checker:
                     return OwnerDelegateCollapseMode(attr_name=attr_name)
 
     if inspector.has_ephemeral_blocking_state() or _class_has_post_init(wrapper_node):

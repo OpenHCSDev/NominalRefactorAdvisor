@@ -209,41 +209,16 @@ def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict
             return False
 
 
-class _InstalledTopLevelClassCollector(ShallowAstNodeProbe):
-    """Build top-level `DeclaredClass` summaries for an installed module."""
-
-    def __init__(self, names: QualifiedNames, *, has_name_attr: bool) -> None:
-        self._names = names
-        self._has_name_attr = has_name_attr
-        self.declared: list[DeclaredClass] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        methods = [member for member in FunctionDefinition.within(node.body)]
-        self.declared.append(
-            DeclaredClass(
-                name=node.name,
-                line=node.lineno,
-                base_names=(),
-                keywords=DeclaredIdentityFamily._class_keywords(node),
-                consumed_keywords=(),
-                slots=(),
-                constants=tuple(DeclaredIdentityFamily.constants(node)),
-                instance_attributes=(),
-                lookups=(),
-                defines=DeclaredIdentityFamily._class_defines(node, methods),
-                top_level=True,
-                decorators=tuple(
-                    self._names.qualified(decorator)
-                    for decorator in node.decorator_list
-                ),
-                origins=DeclaredIdentityFamily._class_origins(node, self._names),
-                writes_name=(
-                    DeclaredIdentityFamily.writes_name(node)
-                    if self._has_name_attr
-                    else False
-                ),
-            )
-        )
+def _installed_top_level_class_collector(_roots: Iterable[ast.AST], names: QualifiedNames, *, has_name_attr: bool):
+    _names = names
+    _has_name_attr = has_name_attr
+    declared: list[DeclaredClass] = []
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef():
+                methods = [member for member in FunctionDefinition.within(_node.body)]
+                declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=DeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(DeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=DeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=DeclaredIdentityFamily._class_origins(_node, _names), writes_name=DeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
+    return declared
 
 
 @dataclass(frozen=True)
@@ -1090,12 +1065,8 @@ class InstalledDeclaredIdentityFamily(DeclaredIdentityFamily):
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
         names = parsed_module.fact(QualifiedNames)
         has_name_attr = cls.NAME in parsed_module.source
-        class_collector = _InstalledTopLevelClassCollector(
-            names, has_name_attr=has_name_attr
-        )
-        for statement in parsed_module.module.body:
-            class_collector.visit(statement)
-        classes = class_collector.declared
+        class_collector = _installed_top_level_class_collector(parsed_module.module.body, names, has_name_attr=has_name_attr)
+        classes = class_collector
         renamed: tuple[str, ...] = ()
         if has_name_attr:
             renamed = tuple(

@@ -302,37 +302,33 @@ class _TypeAliasExprProbe(ShallowAstNodeProbe):
         return _is_type_param_callee(node.func)
 
 
-class _ModuleLightweightDeclarationCollector(ShallowAstNodeProbe):
-    """Collect top-level type aliases, type parameters, and standalone marker classes."""
-
-    def __init__(self) -> None:
-        self.type_aliases: set[str] = set()
-        self.marker_classes: set[str] = set()
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        name = ExpressionReference.decoded(node.name).identifier
-        if name:
-            self.type_aliases.add(name)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not optional_values(node):
-            return
-        name = ExpressionReference.decoded(node.target).identifier
-        if name and _is_explicit_type_alias_annotation(node.annotation):
-            self.type_aliases.add(name)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = ExpressionReference.decoded(node.targets[0]).identifier
-        if not name:
-            return
-        if _TypeAliasExprProbe(self.type_aliases, allow_none=False).visit(node.value):
-            self.type_aliases.add(name)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if _is_standalone_marker_class(node):
-            self.marker_classes.add(node.name)
+def _module_lightweight_declaration_collector(_roots: Iterable[ast.AST]):
+    type_aliases: set[str] = set()
+    marker_classes: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.TypeAlias():
+                name = ExpressionReference.decoded(_node.name).identifier
+                if name:
+                    type_aliases.add(name)
+            case ast.AnnAssign():
+                if not optional_values(_node):
+                    return
+                name = ExpressionReference.decoded(_node.target).identifier
+                if name and _is_explicit_type_alias_annotation(_node.annotation):
+                    type_aliases.add(name)
+            case ast.Assign():
+                if len(_node.targets) != 1:
+                    return
+                name = ExpressionReference.decoded(_node.targets[0]).identifier
+                if not name:
+                    return
+                if _TypeAliasExprProbe(type_aliases, allow_none=False).visit(_node.value):
+                    type_aliases.add(name)
+            case ast.ClassDef():
+                if _is_standalone_marker_class(_node):
+                    marker_classes.add(_node.name)
+    return (marker_classes, type_aliases)
 
 
 class _TopLevelImportEdgeCollector(ShallowAstNodeProbe):
@@ -375,12 +371,10 @@ def collect_module_lightweight_declarations(
 ) -> ModuleLightweightDeclarations:
     """Collect top-level type aliases and standalone empty marker classes in one pass."""
 
-    collector = _ModuleLightweightDeclarationCollector()
-    for stmt in module.body:
-        collector.visit(stmt)
+    _collector_marker_classes, _collector_type_aliases = _module_lightweight_declaration_collector(module.body)
     return ModuleLightweightDeclarations(
-        type_aliases=tuple(sorted(collector.type_aliases)),
-        marker_classes=tuple(sorted(collector.marker_classes)),
+        type_aliases=tuple(sorted(_collector_type_aliases)),
+        marker_classes=tuple(sorted(_collector_marker_classes)),
     )
 
 

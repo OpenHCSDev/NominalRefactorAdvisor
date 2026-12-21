@@ -46,6 +46,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
+from collections.abc import Iterable
 
 _CODEC_INTERCEPTED_CONTAINER_BASES: frozenset[str] = frozenset(
     {"Mapping", "MutableMapping", "dict", "list", "tuple", "frozenset"}
@@ -268,18 +269,17 @@ class _NameLoadProbe(AstNodeVisitor):
             self.found = True
 
 
-class _ClassBodyFieldCollector(ShallowAstNodeProbe):
-    """Collect direct annotated fields of a top-level class without descending into nested defs."""
-
-    def __init__(self) -> None:
-        self.fields: list[tuple[str, int, ast.expr]] = []
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if _is_classvar_annotation(node.annotation):
-            return
-        field_name = ExpressionReference.decoded(node.target).identifier
-        if field_name:
-            self.fields.append((field_name, node.lineno, node.annotation))
+def _class_body_field_collector(_roots: Iterable[ast.AST]):
+    fields: list[tuple[str, int, ast.expr]] = []
+    for _node in _roots:
+        match _node:
+            case ast.AnnAssign():
+                if _is_classvar_annotation(_node.annotation):
+                    return
+                field_name = ExpressionReference.decoded(_node.target).identifier
+                if field_name:
+                    fields.append((field_name, _node.lineno, _node.annotation))
+    return fields
 
 
 class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
@@ -340,26 +340,24 @@ def _codec_call_func_probe_fn(_target: ast.AST):
     return (codec_method, boundary_callee)
 
 
-class _TopLevelIndexProbe(ShallowAstNodeProbe):
-    """Pre-index same-module nominal class names and top-level function return types."""
+def _top_level_index_probe(_roots: Iterable[ast.AST]):
+    same_module_nominal_classes: set[str] = set()
+    func_return_types: dict[str, str] = {}
 
-    def __init__(self) -> None:
-        self.same_module_nominal_classes: set[str] = set()
-        self.func_return_types: dict[str, str] = {}
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        bases = _class_base_names(node)
-        if not any(b in _EXCLUDED_RECEIVER_BASES for b in bases):
-            self.same_module_nominal_classes.add(node.name)
-
-    def _record_function_return(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _record_function_return(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node.returns:
             ret_name = _leaf_name(node.returns)
             if ret_name:
-                self.func_return_types[node.name] = ret_name
-
-    visit_FunctionDef = _record_function_return
-    visit_AsyncFunctionDef = _record_function_return
+                func_return_types[node.name] = ret_name
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef():
+                bases = _class_base_names(_node)
+                if not any((b in _EXCLUDED_RECEIVER_BASES for b in bases)):
+                    same_module_nominal_classes.add(_node.name)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _record_function_return(_node)
+    return (func_return_types, same_module_nominal_classes)
 
 
 class _TopLevelDeclInspector(ShallowAstNodeProbe):
@@ -435,11 +433,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         self.receiver_free_funcs: list[ReceiverFreeFuncItem] = []
 
         self._local_var_types: dict[str, str] = {}
-        index_probe = _TopLevelIndexProbe()
-        for stmt in module.body:
-            index_probe.visit(stmt)
-        self._same_module_nominal_classes = index_probe.same_module_nominal_classes
-        self._func_return_types = index_probe.func_return_types
+        _index_probe_func_return_types, _index_probe_same_module_nominal_classes = _top_level_index_probe(module.body)
+        self._same_module_nominal_classes = _index_probe_same_module_nominal_classes
+        self._func_return_types = _index_probe_func_return_types
 
     def collect(self, module: ast.Module) -> None:
         decl_inspector = _TopLevelDeclInspector(self)
@@ -454,11 +450,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         is_nt = "NamedTuple" in bases
         if not (is_dc or is_td or is_nt):
             return
-        body_fields = _ClassBodyFieldCollector()
-        for body_stmt in node.body:
-            body_fields.visit(body_stmt)
+        body_fields = _class_body_field_collector(node.body)
         if is_dc:
-            for field_name, field_line, ann in body_fields.fields:
+            for field_name, field_line, ann in body_fields:
                 refs = _collect_annotation_type_names(ann)
                 if refs:
                     self.field_type_refs.append(
@@ -469,7 +463,7 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
                             referenced_names=refs,
                         )
                     )
-        field_count = len(body_fields.fields)
+        field_count = len(body_fields)
         if field_count == 0:
             return
         if is_td:
@@ -483,7 +477,7 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
             )
         elif is_nt:
             has_mutable = any(
-                _annotation_contains_mutable_container(ann) for _, _, ann in body_fields.fields
+                _annotation_contains_mutable_container(ann) for _, _, ann in body_fields
             )
             self.tuple_records.append(
                 StructuralTupleRecord(

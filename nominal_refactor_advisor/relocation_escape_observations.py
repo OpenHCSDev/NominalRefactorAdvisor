@@ -12,6 +12,7 @@ each family's module record carries.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
 import re
@@ -35,6 +36,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     SiteModuleFamily,
 )
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
+from collections.abc import Iterable
 
 MODULE_SYMBOL = "<module>"
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
@@ -622,32 +624,28 @@ def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
     return False
 
 
-class _InstanceFieldCountProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.count = 0
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not ExpressionReference.decoded(node.target).identifier:
-            return
-        ann_head = ast.unparse(node.annotation).split("[", 1)[0].rsplit(".", 1)[-1]
-        if ann_head != "ClassVar":
-            self.count += 1
+def _instance_field_count_probe(_roots: Iterable[ast.AST]):
+    count = 0
+    for _node in _roots:
+        match _node:
+            case ast.AnnAssign():
+                if not ExpressionReference.decoded(_node.target).identifier:
+                    return
+                ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
+                if ann_head != 'ClassVar':
+                    count += 1
+    return count
 
 
 def _annotated_instance_field_count(node: ast.ClassDef) -> int:
-    probe = _InstanceFieldCountProbe()
-    for stmt in node.body:
-        probe.visit(stmt)
-    return probe.count
+    probe = _instance_field_count_probe(node.body)
+    return probe
 
 
 def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:
     named: set[str] = set()
     attr_counts: Counter[str] = Counter()
-    for _ast_node in iter_ast_nodes(_target):
+    for _ast_node in iter_ast_preorder(_target):
         match _ast_node:
             case ast.ImportFrom() as node:
                 named.update((alias.name for alias in node.names))
@@ -841,22 +839,18 @@ class MethodDeclarationsModule(ScanModule[RestatingSite, tuple[ClassMethods, ...
     pass
 
 
-class _NonStrAttributeCollector(ast.NodeVisitor):
-    """Collect annotated class attributes whose declared annotation is not `str`."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        attr_name = ExpressionReference.decoded(node.target).identifier
-        if not attr_name:
-            return
-        ann_text = ast.unparse(node.annotation).strip()
-        if ann_text not in {"str", "builtins.str", "'str'", '"str"'}:
-            self.names.add(attr_name)
+def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
+    names: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.AnnAssign():
+                attr_name = ExpressionReference.decoded(_node.target).identifier
+                if not attr_name:
+                    return
+                ann_text = ast.unparse(_node.annotation).strip()
+                if ann_text not in {'str', 'builtins.str', "'str'", '"str"'}:
+                    names.add(attr_name)
+    return names
 
 
 class _CoercedReceiverAttrProbe(ast.NodeVisitor):
@@ -986,10 +980,8 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @staticmethod
     def _declared_non_str_attributes(owner: ast.ClassDef) -> frozenset[str]:
-        probe = _NonStrAttributeCollector()
-        for stmt in owner.body:
-            probe.visit(stmt)
-        return frozenset(probe.names)
+        probe = _non_str_attribute_collector(owner.body)
+        return frozenset(probe)
 
     @classmethod
     def aliased_attribute(

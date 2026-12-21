@@ -196,6 +196,7 @@ from typing import cast
 import pickle
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
 _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
@@ -324,14 +325,13 @@ def _class_header_digest(node: ast.ClassDef) -> str:
 type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-class _DirectMethodNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Collect direct method AST nodes of one class body without descending into nested classes."""
-
-    def __init__(self) -> None:
-        self.methods: dict[str, _MethodAst] = {}
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.methods[node.name] = node
+def _direct_method_node_probe(_roots: Iterable[ast.AST]):
+    methods: dict[str, _MethodAst] = {}
+    for _node in _roots:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                methods[_node.name] = _node
+    return methods
 
 
 class _TopLevelDeclCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -342,10 +342,8 @@ class _TopLevelDeclCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.functions: dict[str, _MethodAst] = {}
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        probe = _DirectMethodNodeProbe()
-        for stmt in node.body:
-            probe.visit(stmt)
-        self.classes[node.name] = (node, probe.methods)
+        probe = _direct_method_node_probe(node.body)
+        self.classes[node.name] = (node, probe)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.functions[node.name] = node
@@ -4130,21 +4128,20 @@ class _ModuleDiffGateFacts(_StatementBlockWalker):
                 )
 
 
-class _CallTargetCollector(ast.NodeVisitor):
-    """Collect simple callee names and `Owner.method` labels inside one function body."""
-
-    def __init__(self) -> None:
-        self.targets: set[str] = set()
-
-    def visit_Call(self, node: ast.Call) -> None:
-        text = ast.unparse(node.func)
-        tail = text.rsplit(".", 1)[-1]
-        self.targets.add(tail)
-        if "." in text:
-            parts = text.split(".")
-            if len(parts) >= 2:
-                self.targets.add(f"{parts[-2]}.{parts[-1]}")
-        self.generic_visit(node)
+def _call_target_collector(_roots: Iterable[ast.AST]):
+    targets: set[str] = set()
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Call():
+                    text = ast.unparse(_node.func)
+                    tail = text.rsplit('.', 1)[-1]
+                    targets.add(tail)
+                    if '.' in text:
+                        parts = text.split('.')
+                        if len(parts) >= 2:
+                            targets.add(f'{parts[-2]}.{parts[-1]}')
+    return targets
 
 
 class _ModuleDiffGateContextFacts(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -4453,10 +4450,8 @@ def _newly_introduced_adoption_and_factory_findings(
             ):
                 continue
             if called_targets is None:
-                body_calls = _CallTargetCollector()
-                for stmt in fn_node.body:
-                    body_calls.visit(stmt)
-                called_targets = body_calls.targets
+                body_calls = _call_target_collector(fn_node.body)
+                called_targets = body_calls
             direct_ctor_or_parse = ret_name in called_targets or any(
                 f"{ret_name}.{pm}" in called_targets for pm in _RAW_PARSE_METHOD_NAMES
             )

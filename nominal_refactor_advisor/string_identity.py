@@ -312,11 +312,11 @@ class StringIdentitySites(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        if _EqualityOperator.any_of(node.ops):
+        if _equality_operator(node.ops):
             for left, operator, right in zip(
                 (node.left, *node.comparators), node.ops, node.comparators
             ):
-                if not _EqualityOperator.any_of((operator,)):
+                if not _equality_operator((operator,)):
                     continue
                 for literal_operand, value_operand in ((left, right), (right, left)):
                     name = AssignmentTargetNameProjection(value_operand).direct_name
@@ -430,24 +430,15 @@ def _subscript_key_probe(node: ast.AST) -> tuple[str, ...]:
     return () if node is None else (_constant_str_values(node.slice))
 
 
-class _EqualityOperator(ShallowAstNodeProbe):
-    """Whether a comparison operator tests equality."""
-
-    def __init__(self) -> None:
-        self.equality = False
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        self.equality = True
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        self.equality = True
-
-    @classmethod
-    def any_of(cls, operators: Iterable[ast.cmpop]) -> bool:
-        probe = cls()
-        for operator in operators:
-            probe.visit(operator)
-        return probe.equality
+def _equality_operator(operators: Iterable[ast.cmpop]) -> bool:
+    equality = False
+    for _node in operators:
+        match _node:
+            case ast.Eq():
+                equality = True
+            case ast.NotEq():
+                equality = True
+    return equality
 
 
 class TextSiteFinding(DiffGateFinding):

@@ -84,6 +84,8 @@ from nominal_refactor_advisor.observation_shapes import (
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 def statements_of(scope: ast.AST) -> list[ast.stmt]:
     """The statement list of a module, class or def."""
@@ -453,31 +455,23 @@ def _call_or_none(node: ast.AST) -> ast.Call | None:
     return as_ast(node, ast.Call)
 
 
-class _TypeVarModuleVisitor(ShallowAstNodeProbe):
-    """Collect module-level `T = TypeVar(...)` / `P = ParamSpec(...)` bindings."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = _name_id_or_none(node.targets[0])
-        call = _call_or_none(node.value)
-        if (
-            name is not None
-            and call is not None
-            and ExpressionReference.decoded(call.func).terminal_name
-            in ("TypeVar", "ParamSpec")
-        ):
-            self.names.add(name)
+def _type_var_module_visitor(_roots: Iterable[ast.AST]):
+    names: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.Assign():
+                if len(_node.targets) != 1:
+                    return
+                name = _name_id_or_none(_node.targets[0])
+                call = _call_or_none(_node.value)
+                if name is not None and call is not None and (ExpressionReference.decoded(call.func).terminal_name in ('TypeVar', 'ParamSpec')):
+                    names.add(name)
+    return names
 
 
 def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]:
-    visitor = _TypeVarModuleVisitor()
-    for statement in parsed_module.module.body:
-        visitor.visit(statement)
-    return frozenset(visitor.names)
+    visitor = _type_var_module_visitor(parsed_module.module.body)
+    return frozenset(visitor)
 
 
 def _subscript_base_probe_fn(_target: ast.AST, node: ast.AST) -> ast.AST:
@@ -1471,14 +1465,13 @@ def _callback_passes_probed_attr(
     )
 
 
-class _ClassMethodCollector(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Collect direct `def` / `async def` statements from a class body."""
-
-    def __init__(self) -> None:
-        self.methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.methods.append(node)
+def _class_method_collector(_roots: Iterable[ast.AST]):
+    methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for _node in _roots:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                methods.append(_node)
+    return methods
 
 
 class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -1490,10 +1483,8 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for qualname, node, bindings in bound_classes(parsed_module):
-            method_collector = _ClassMethodCollector()
-            for member in node.body:
-                method_collector.visit(member)
-            for statement in method_collector.methods:
+            method_collector = _class_method_collector(node.body)
+            for statement in method_collector:
                 name = statement.name
                 if name.startswith("__") and name.endswith("__"):
                     continue
@@ -1732,28 +1723,28 @@ class _ClassNodeProbe(ShallowAstNodeProbe):
         return self.slots
 
 
-class _EnclosingFunctionCallbackCollector(ast.NodeVisitor):
-    """Collect calls inside an enclosing function that invoke or pass a nested callback."""
-
-    def __init__(self, target_node: ast.AST, callback_name: str) -> None:
-        self._target_node = target_node
-        self._callback_name = callback_name
-        self.called_directly = False
-        self.callee_chains: list[tuple[str, ...] | None] = []
-
-    def visit(self, node: ast.AST) -> None:
-        if node is self._target_node:
-            return
-        super().visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_ref = ExpressionReference.decoded(node.func)
-        if callee_ref.identifier == self._callback_name:
-            self.called_directly = True
-        for arg in (*node.args, *(kw.value for kw in node.keywords)):
-            if ExpressionReference.decoded(arg).identifier == self._callback_name:
-                self.callee_chains.append(callee_ref.attribute_chain)
-        self.generic_visit(node)
+def _enclosing_function_callback_collector(
+    _root: ast.AST, target_node: ast.AST, callback_name: str
+) -> tuple[bool, list[tuple[str, ...] | None]]:
+    called_directly = False
+    callee_chains: list[tuple[str, ...] | None] = []
+    stack: list[ast.AST] = [_root]
+    while stack:
+        _node = stack.pop()
+        if _node is target_node:
+            continue
+        match _node:
+            case ast.Call():
+                callee_ref = ExpressionReference.decoded(_node.func)
+                if callee_ref.identifier == callback_name:
+                    called_directly = True
+                for arg in (*_node.args, *(kw.value for kw in _node.keywords)):
+                    if ExpressionReference.decoded(arg).identifier == callback_name:
+                        callee_chains.append(callee_ref.attribute_chain)
+        children = list(ast.iter_child_nodes(_node))
+        if children:
+            stack.extend(reversed(children))
+    return (called_directly, callee_chains)
 
 
 class _EnclosingFunctionProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
@@ -1791,15 +1782,12 @@ def _is_direct_external_callback_closure(
 ) -> bool:
     if not _EnclosingFunctionProbe().matches(definition.owner):
         return False
-    collector = _EnclosingFunctionCallbackCollector(
-        definition.node, definition.node.name
-    )
-    collector.visit(definition.owner)
-    if collector.called_directly or not collector.callee_chains:
+    _collector_called_directly, _collector_callee_chains = _enclosing_function_callback_collector(definition.owner, definition.node, definition.node.name)
+    if _collector_called_directly or not _collector_callee_chains:
         return False
     return all(
         _is_external_callee(chain, import_aliases, root_package)
-        for chain in collector.callee_chains
+        for chain in _collector_callee_chains
     )
 
 
@@ -2328,32 +2316,29 @@ class _StarredExprProbe(ShallowAstNodeProbe):
         self.is_starred = True
 
 
-class _ZeroOneSequenceProbe(ShallowAstNodeProbe):
-    """Arity `{0}` or `{1}` for a tuple/list literal with 0 or 1 non-starred item."""
+def _zero_one_sequence_probe(_node: ast.AST):
+    arities: frozenset[int] = frozenset()
 
-    def __init__(self) -> None:
-        self.arities: frozenset[int] = frozenset()
-
-    def _record_elts(self, elts: list[ast.expr]) -> None:
+    def _record_elts(elts: list[ast.expr]) -> None:
+        nonlocal arities
         if not elts:
-            self.arities = frozenset({0})
+            arities = frozenset({0})
         elif len(elts) == 1:
             starred = _StarredExprProbe()
             starred.visit(elts[0])
             if not starred.is_starred:
-                self.arities = frozenset({1})
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._record_elts(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._record_elts(node.elts)
+                arities = frozenset({1})
+    match _node:
+        case ast.Tuple():
+            _record_elts(_node.elts)
+        case ast.List():
+            _record_elts(_node.elts)
+    return arities
 
 
 def _sequence_literal_arities(expr: ast.expr) -> frozenset[int]:
-    probe = _ZeroOneSequenceProbe()
-    probe.visit(expr)
-    return probe.arities
+    probe = _zero_one_sequence_probe(expr)
+    return probe
 
 
 def _iter_expr_arity_probe(node: ast.AST) -> frozenset[int]:
@@ -2484,22 +2469,17 @@ class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
             self.has_none_if = True
 
 
-def _none_factory_return_expr_probe_fn(_target: ast.AST):
-    is_call = False
-    is_ternary_factory = False
+def _none_factory_return_expr_probe_fn(_target: ast.AST) -> tuple[bool, bool]:
     match _target:
-        case ast.Call() as node:
-            del node
-            is_call = True
-        case ast.IfExp() as node:
-            if not _is_none_comparison(node.test):
-                return (is_call, is_ternary_factory)
-            left = _NoneFactoryReturnExprProbe()
-            left.visit(node.body)
-            right = _NoneFactoryReturnExprProbe()
-            right.visit(node.orelse)
-            is_ternary_factory = left.is_call and right.is_call
-    return (is_call, is_ternary_factory)
+        case ast.Call():
+            return (True, False)
+        case ast.IfExp(test=test, body=body, orelse=orelse):
+            if not _is_none_comparison(test):
+                return (False, False)
+            left_call, _ = _none_factory_return_expr_probe_fn(body)
+            right_call, _ = _none_factory_return_expr_probe_fn(orelse)
+            return (False, left_call and right_call)
+    return (False, False)
 
 
 def _is_none_dispatch_factory(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -2548,19 +2528,17 @@ def _resolved_annotation_base_symbol(
     return ""
 
 
-class _ModuleTopLevelNameCollector(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Collects top-level class and function names in a module body."""
-
-    def __init__(self) -> None:
-        self.class_names: set[str] = set()
-        self.all_symbols: set[str] = set()
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.class_names.add(node.name)
-        self.all_symbols.add(node.name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.all_symbols.add(node.name)
+def _module_top_level_name_collector(_roots: Iterable[ast.AST]):
+    class_names: set[str] = set()
+    all_symbols: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef():
+                class_names.add(_node.name)
+                all_symbols.add(_node.name)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                all_symbols.add(_node.name)
+    return (all_symbols, class_names)
 
 
 @dataclass(frozen=True)
@@ -2590,10 +2568,8 @@ class ZeroOneIterableClassFamily(ShapeFamily[ZeroOneIterableModule]):
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ZeroOneIterableModule]:
         import_aliases = module_import_aliases(parsed_module)
-        top_names = _ModuleTopLevelNameCollector()
-        for stmt in parsed_module.module.body:
-            top_names.visit(stmt)
-        local_classes = frozenset(top_names.class_names)
+        _top_names_all_symbols, _top_names_class_names = _module_top_level_name_collector(parsed_module.module.body)
+        local_classes = frozenset(_top_names_class_names)
         classes: list[ZeroOneIterableClassInfo] = []
         for qualname, node, bindings in bound_classes(parsed_module):
             iter_arities: tuple[int, ...] = ()
@@ -2804,10 +2780,8 @@ class IteratedAbsenceSiteFamily(
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         import_aliases = module_import_aliases(parsed_module)
-        top_names = _ModuleTopLevelNameCollector()
-        for stmt in parsed_module.module.body:
-            top_names.visit(stmt)
-        local_symbols = frozenset(top_names.all_symbols)
+        _top_names_all_symbols, _top_names_class_names = _module_top_level_name_collector(parsed_module.module.body)
+        local_symbols = frozenset(_top_names_all_symbols)
         for definition in scoped_definitions(parsed_module):
             owner_qualname = (
                 definition.qualname.rsplit(".", 1)[0]

@@ -50,6 +50,7 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 class ImportBlockInsertionPointABC(ABC):
     """Shared insertion geometry for one contiguous Python import block."""
@@ -510,13 +511,13 @@ def _obsolete_name_partitioner(root: ast.AST, replaced_spans: tuple[_AstNodeSpan
     return (_r_removed_names, _r_outside_names)
 
 
-class _FunctionDefCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.functions.append(node)
-        self.generic_visit(node)
+def _function_def_collector(_root: ast.AST):
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for _node in iter_ast_preorder(_root):
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                functions.append(_node)
+    return functions
 
 
 class _DirectLocalImportCollector(ShallowAstNodeProbe):
@@ -1022,9 +1023,8 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
     ) -> list[PhysicalSourceEdit]:
         edits: list[PhysicalSourceEdit] = []
         source_lines = source.splitlines()
-        fn_collector = _FunctionDefCollector()
-        fn_collector.visit(module)
-        for fn in fn_collector.functions:
+        fn_collector = _function_def_collector(module)
+        for fn in fn_collector:
             fn_span = _located_span(fn)
             if not any(_ast_span_contains(fn_span, span) for span in replaced_spans):
                 continue

@@ -145,14 +145,12 @@ class _ModuleNameAndImportCollector(ast.NodeVisitor):
         self.visit(node.value)
 
 
-class _SubscriptBaseNameProbe(_SingleValueAstProbe[str]):
-    """Extract the base name from a subscripted base expression such as `Protocol[T]`."""
-
-    def __init__(self) -> None:
-        self.value = ""
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.value = _base_simple_name(node.value)
+def _subscript_base_name_probe(_node: ast.AST):
+    value = ''
+    match _node:
+        case ast.Subscript():
+            value = _base_simple_name(_node.value)
+    return value
 
 
 def _class_is_direct_protocol(node: ast.ClassDef) -> bool:
@@ -163,7 +161,7 @@ def _class_is_generic_protocol(node: ast.ClassDef) -> bool:
     if node.type_params:
         return True
     return any(
-        _SubscriptBaseNameProbe.of(base) in {_PROTOCOL_BASE_NAME, "Generic"}
+        _subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, "Generic"}
         for base in node.bases
     )
 

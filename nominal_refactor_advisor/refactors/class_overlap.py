@@ -192,20 +192,19 @@ def _dataclass_field_default_probe(node: ast.AST):
     return _result
 
 
-class _AnnAssignDefaultsProbe(ShallowAstNodeProbe):
-    """Collect `{field_name: has_default}` for dataclass `AnnAssign` statements in one class body."""
-
-    def __init__(self) -> None:
-        self.defaults_by_name: dict[str, bool] = {}
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if name is None:
-            return
-        has_default = False
-        for value in optional_values(node):
-            has_default = _dataclass_field_default_probe(value)
-        self.defaults_by_name[name] = has_default
+def _ann_assign_defaults_probe(_roots: Iterable[ast.AST]):
+    defaults_by_name: dict[str, bool] = {}
+    for _node in _roots:
+        match _node:
+            case ast.AnnAssign():
+                name = ExpressionReference.decoded(_node.target).identifier
+                if name is None:
+                    return
+                has_default = False
+                for value in optional_values(_node):
+                    has_default = _dataclass_field_default_probe(value)
+                defaults_by_name[name] = has_default
+    return defaults_by_name
 
 
 def _dataclass_mro_breaks_default_order(
@@ -229,15 +228,13 @@ def _dataclass_mro_breaks_default_order(
         )
         if not ancestor.dataclass_options_key:
             continue
-        defaults_probe = _AnnAssignDefaultsProbe()
-        for statement in ancestor.node.body:
-            defaults_probe.visit(statement)
+        defaults_probe = _ann_assign_defaults_probe(ancestor.node.body)
         for declared_field in ancestor.facts.dataclass_declaration.fields:
             if symbol == composer.symbol and declared_field.name in moved_set:
                 continue
             field_specs[declared_field.name] = (
                 declared_field.binding.allows_positional,
-                defaults_probe.defaults_by_name.get(declared_field.name, False),
+                defaults_probe.get(declared_field.name, False),
             )
     seen_positional_default = False
     for allows_positional, has_default in field_specs.values():

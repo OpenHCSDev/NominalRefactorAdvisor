@@ -26,6 +26,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from collections.abc import Iterable
 
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -310,59 +311,57 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
             for child in ast.iter_child_nodes(node):
                 _scan_scope_binding(child, collector)
 
-class _ControlFlowProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Inspect returns, yields, scope escapes, and loop breaks within an extracted span."""
+def _control_flow_probe(_roots: Iterable[ast.AST]):
+    has_return = False
+    has_yield = False
+    has_scope_mutation = False
+    has_outer_loop_jump = False
+    _loop_depth = 0
 
-    def __init__(self) -> None:
-        self.has_return = False
-        self.has_yield = False
-        self.has_scope_mutation = False
-        self.has_outer_loop_jump = False
-        self._loop_depth = 0
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Return(self, _node: ast.Return) -> None:
-        self.has_return = True
-
-    def visit_Yield(self, _node: ast.Yield) -> None:
-        self.has_yield = True
-
-    def visit_YieldFrom(self, _node: ast.YieldFrom) -> None:
-        self.has_yield = True
-
-    def visit_Global(self, _node: ast.Global) -> None:
-        self.has_scope_mutation = True
-
-    def visit_Nonlocal(self, _node: ast.Nonlocal) -> None:
-        self.has_scope_mutation = True
-
-    def visit_Break(self, _node: ast.Break) -> None:
-        if self._loop_depth == 0:
-            self.has_outer_loop_jump = True
-
-    def visit_Continue(self, _node: ast.Continue) -> None:
-        if self._loop_depth == 0:
-            self.has_outer_loop_jump = True
-
-    def visit_For(self, node: ast.For) -> None:
-        self._loop_depth += 1
-        self.generic_visit(node)
-        self._loop_depth -= 1
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._loop_depth += 1
-        self.generic_visit(node)
-        self._loop_depth -= 1
-
-    def visit_While(self, node: ast.While) -> None:
-        self._loop_depth += 1
-        self.generic_visit(node)
-        self._loop_depth -= 1
-
-    def visit_FunctionDef(self, _node: ast.FunctionDef) -> None:
-        return
-
-    def visit_ClassDef(self, _node: ast.ClassDef) -> None:
-        return
+    def _visit(_node: ast.AST) -> None:
+        nonlocal _loop_depth, has_outer_loop_jump, has_return, has_scope_mutation, has_yield
+        match _node:
+            case ast.Return():
+                has_return = True
+            case ast.Yield():
+                has_yield = True
+            case ast.YieldFrom():
+                has_yield = True
+            case ast.Global():
+                has_scope_mutation = True
+            case ast.Nonlocal():
+                has_scope_mutation = True
+            case ast.Break():
+                if _loop_depth == 0:
+                    has_outer_loop_jump = True
+            case ast.Continue():
+                if _loop_depth == 0:
+                    has_outer_loop_jump = True
+            case ast.For():
+                _loop_depth += 1
+                _visit_children(_node)
+                _loop_depth -= 1
+            case ast.AsyncFor():
+                _loop_depth += 1
+                _visit_children(_node)
+                _loop_depth -= 1
+            case ast.While():
+                _loop_depth += 1
+                _visit_children(_node)
+                _loop_depth -= 1
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                return
+            case ast.ClassDef():
+                return
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return (has_outer_loop_jump, has_return, has_scope_mutation, has_yield)
 
 
 def _stmt_always_returns(_stmt: ast.stmt) -> bool:
@@ -462,18 +461,16 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         after_stmts = fn_node.body[last_idx + 1 :]
 
         # Control-flow safety check.
-        cf = _ControlFlowProbe()
-        for stmt in span_stmts:
-            cf.visit(stmt)
-        if cf.has_yield:
+        _cf_has_outer_loop_jump, _cf_has_return, _cf_has_scope_mutation, _cf_has_yield = _control_flow_probe(span_stmts)
+        if _cf_has_yield:
             raise ValueError("cannot extract a statement span containing yield / yield from")
-        if cf.has_scope_mutation:
+        if _cf_has_scope_mutation:
             raise ValueError("cannot extract a statement span containing global / nonlocal")
-        if cf.has_outer_loop_jump:
+        if _cf_has_outer_loop_jump:
             raise ValueError("cannot extract a statement span containing break / continue targeting an outer loop")
 
         tail_returns = False
-        if cf.has_return:
+        if _cf_has_return:
             if after_stmts or not _stmts_always_return(span_stmts):
                 raise ValueError(
                     "cannot extract a span with an early return that falls through to later statements"

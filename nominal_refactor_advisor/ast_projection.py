@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Final, Generic, Self, TypeVar, cast
 
@@ -14,6 +14,33 @@ from nominal_refactor_advisor.value_expression import (
     UnassignedValueExpression,
 )
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+
+
+def iter_ast_preorder(root: ast.AST) -> Iterator[ast.AST]:
+    """Depth-first pre-order AST traversal matching `ast.NodeVisitor` order."""
+
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        children = list(ast.iter_child_nodes(node))
+        if children:
+            stack.extend(reversed(children))
+
+
+def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
+    """Depth-first pre-order AST traversal stopping at nested def/class definitions."""
+
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                continue
+        yield node
+        children = list(ast.iter_child_nodes(node))
+        if children:
+            stack.extend(reversed(children))
 
 
 class FunctionDefVisitorMixin(ast.NodeVisitor):
@@ -204,59 +231,22 @@ class LoadContextProbe(ShallowAstNodeProbe):
         return probe.is_load
 
 
-class StatementBodyProbe(ShallowAstNodeProbe):
-    """Primary `body` statement suite of one AST node, or empty when none exists."""
+def statement_body_probe(node: ast.AST) -> tuple[ast.stmt, ...]:
+    statements: tuple[ast.stmt, ...] = ()
 
-    def __init__(self) -> None:
-        self.statements: tuple[ast.stmt, ...] = ()
-
-    def _record_body(
-        self,
-        node: (
-            ast.Module
-            | ast.FunctionDef
-            | ast.AsyncFunctionDef
-            | ast.ClassDef
-            | ast.For
-            | ast.AsyncFor
-            | ast.While
-            | ast.If
-            | ast.With
-            | ast.AsyncWith
-            | ast.Try
-            | ast.TryStar
-            | ast.ExceptHandler
-            | ast.match_case
-        ),
-    ) -> None:
-        self.statements = tuple(node.body)
-
-    visit_Module = _record_body
-    visit_FunctionDef = _record_body
-    visit_AsyncFunctionDef = _record_body
-    visit_ClassDef = _record_body
-    visit_For = _record_body
-    visit_AsyncFor = _record_body
-    visit_While = _record_body
-    visit_If = _record_body
-    visit_With = _record_body
-    visit_AsyncWith = _record_body
-    visit_Try = _record_body
-    visit_TryStar = _record_body
-    visit_ExceptHandler = _record_body
-    visit_match_case = _record_body
-
-    @classmethod
-    def body_of(cls, node: ast.AST) -> tuple[ast.stmt, ...]:
-        probe = cls()
-        probe.visit(node)
-        return probe.statements
+    def _record_body(node: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.For | ast.AsyncFor | ast.While | ast.If | ast.With | ast.AsyncWith | ast.Try | ast.TryStar | ast.ExceptHandler | ast.match_case) -> None:
+        nonlocal statements
+        statements = tuple(node.body)
+    match node:
+        case ast.Module() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.For() | ast.AsyncFor() | ast.While() | ast.If() | ast.With() | ast.AsyncWith() | ast.Try() | ast.TryStar() | ast.ExceptHandler() | ast.match_case():
+            _record_body(node)
+    return statements
 
 
 def ast_body_statements(node: ast.AST) -> tuple[ast.stmt, ...]:
     """Return the primary `body` suite of `node`, or empty when `node` carries none."""
 
-    return StatementBodyProbe.body_of(node)
+    return statement_body_probe(node)
 
 
 class ExpressionReference(ForeignAdapter):

@@ -753,26 +753,24 @@ class _AnyReferenceFinder(ast.NodeVisitor):
                 return
 
 
-class _StringSequenceProbe(_SingleValueAstProbe[tuple[str, ...]]):
-    """Extract string literal elements from a list or tuple expression."""
+def _string_sequence_probe(_node: ast.AST):
+    value = ()
 
-    def __init__(self) -> None:
-        self.value = ()
-
-    def _collect(self, elts: Sequence[ast.expr]) -> None:
+    def _collect(elts: Sequence[ast.expr]) -> None:
+        nonlocal value
         names: list[str] = []
         for elt in elts:
             text = _StringLiteralProbe.of(elt)
             if not text:
                 return
             names.append(text)
-        self.value = tuple(names)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._collect(node.elts)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._collect(node.elts)
+        value = tuple(names)
+    match _node:
+        case ast.List():
+            _collect(_node.elts)
+        case ast.Tuple():
+            _collect(_node.elts)
+    return value
 
 
 class _StringLiteralProbe(_SingleValueAstProbe[str]):
@@ -804,12 +802,12 @@ class _AllExportFinder(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) == 1 and _CollapseAstProbe().name_id(node.targets[0]) == "__all__":
             self._all_node = node
-            self.all_names = _StringSequenceProbe.of(node.value)
+            self.all_names = _string_sequence_probe(node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if _CollapseAstProbe().name_id(node.target) == "__all__" and node.value is not None:
             self._all_node = node
-            self.all_names = _StringSequenceProbe.of(node.value)
+            self.all_names = _string_sequence_probe(node.value)
 
     def generic_visit(self, node: ast.AST) -> None:
         return

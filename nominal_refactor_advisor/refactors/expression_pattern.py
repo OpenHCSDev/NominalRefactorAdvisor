@@ -49,6 +49,8 @@ from nominal_refactor_advisor.foreign_family import DeleteStatement, EagerCompre
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.require_param import StatementBlocks
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 _METAVAR_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 _METAVAR_PREFIX = "__nra_pat_"
@@ -347,37 +349,31 @@ class _CompiledExpressionPattern:
         return _METAVAR_RE.sub(_substitute, template)
 
 
-class _LocalBindingVisitor(ast.NodeVisitor):
-    """Collects local names assigned from expressions matching `producer_ast`."""
-
-    def __init__(self, producer_ast: ast.expr) -> None:
-        self.producer_ast = producer_ast
-        self.matched_names: set[str] = set()
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            ident = ExpressionReference.decoded(node.targets[0]).identifier
-            if ident is not None and _match_ast(self.producer_ast, node.value, {}):
-                self.matched_names.add(ident)
-        self.generic_visit(node)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        ident = ExpressionReference.decoded(node.target).identifier
-        if ident is not None:
-            for val in optional_values(node):
-                if _match_ast(self.producer_ast, val, {}):
-                    self.matched_names.add(ident)
-        self.generic_visit(node)
+def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
+    matched_names: set[str] = set()
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Assign():
+                    if len(_node.targets) == 1:
+                        ident = ExpressionReference.decoded(_node.targets[0]).identifier
+                        if ident is not None and _match_ast(producer_ast, _node.value, {}):
+                            matched_names.add(ident)
+                case ast.AnnAssign():
+                    ident = ExpressionReference.decoded(_node.target).identifier
+                    if ident is not None:
+                        for val in optional_values(_node):
+                            if _match_ast(producer_ast, val, {}):
+                                matched_names.add(ident)
+    return matched_names
 
 
 def _local_names_bound_from(
     body: list[ast.stmt],
     producer_ast: ast.expr,
 ) -> frozenset[str]:
-    visitor = _LocalBindingVisitor(producer_ast)
-    for stmt in body:
-        visitor.visit(stmt)
-    return frozenset(visitor.matched_names)
+    visitor = _local_binding_visitor(body, producer_ast)
+    return frozenset(visitor)
 
 
 class _PatternScanner(ast.NodeVisitor):

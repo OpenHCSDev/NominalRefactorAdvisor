@@ -50,6 +50,7 @@ from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from collections.abc import Iterable
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -334,40 +335,39 @@ def _dunder_all_export_collector(root: ast.AST, symbol_name: str):
     return _result
 
 
-class _CrossModuleSymbolRefVisitor(ast.NodeVisitor):
-    """Find imports or attribute accesses of `target_module.symbol_name` in another module."""
+def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_name: str):
+    _target_module = target_module
+    _target_tail = target_module.rsplit('.', maxsplit=1)[-1]
+    _symbol_name = symbol_name
+    _module_aliases: set[str] = set()
+    lines: list[int] = []
 
-    def __init__(self, target_module: str, symbol_name: str) -> None:
-        self._target_module = target_module
-        self._target_tail = target_module.rsplit(".", maxsplit=1)[-1]
-        self._symbol_name = symbol_name
-        self._module_aliases: set[str] = set()
-        self.lines: list[int] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        mod = node.module or ""
-        matches_module = (
-            mod == self._target_module
-            or mod.endswith(f".{self._target_tail}")
-            or (node.level > 0 and (not mod or mod == self._target_tail))
-        )
-        if matches_module:
-            for alias in node.names:
-                if alias.name == self._symbol_name or alias.name == "*":
-                    self.lines.append(node.lineno)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            if alias.name == self._target_module:
-                bound = alias.asname or alias.name.split(".", maxsplit=1)[0]
-                self._module_aliases.add(bound)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == self._symbol_name and _expr_tail_name(node.value) in (
-            self._module_aliases | {self._target_tail}
-        ):
-            self.lines.append(node.lineno)
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ImportFrom():
+                mod = _node.module or ''
+                matches_module = mod == _target_module or mod.endswith(f'.{_target_tail}') or (_node.level > 0 and (not mod or mod == _target_tail))
+                if matches_module:
+                    for alias in _node.names:
+                        if alias.name == _symbol_name or alias.name == '*':
+                            lines.append(_node.lineno)
+            case ast.Import():
+                for alias in _node.names:
+                    if alias.name == _target_module:
+                        bound = alias.asname or alias.name.split('.', maxsplit=1)[0]
+                        _module_aliases.add(bound)
+            case ast.Attribute():
+                if _node.attr == _symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}:
+                    lines.append(_node.lineno)
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return lines
 
 
 class _DeclarationHeaderInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -492,9 +492,8 @@ def _find_declaration_references(
         other_mod = parsed_by_path[file_path]
         if target_qualname not in other_mod.source:
             continue
-        cross_visitor = _CrossModuleSymbolRefVisitor(target_module, target_qualname)
-        cross_visitor.visit(other_mod.module)
-        for line in sorted(set(cross_visitor.lines)):
+        cross_visitor = _cross_module_symbol_ref_visitor(other_mod.module, target_module, target_qualname)
+        for line in sorted(set(cross_visitor)):
             refs.append(f"{file_path}:{line}")
 
     return tuple(dict.fromkeys(refs))
@@ -566,37 +565,25 @@ def _check_module_binding_purity(value_expr: ast.expr, qualname: str) -> None:
     _ModuleBindingPurityVisitor(qualname).visit(value_expr)
 
 
-class _TopLevelBindingCollector(ast.NodeVisitor):
-    """Match top-level Assign, AnnAssign, or TypeAlias statements binding qualname."""
-
-    def __init__(self, target_file: str, qualname: str) -> None:
-        self._target_file = target_file
-        self._qualname = qualname
-        self.matches: list[tuple[ast.stmt, ast.expr | None]] = []
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if not any(
-            self._qualname in re.findall(r"\b[A-Za-z_]\w*\b", ast.unparse(target))
-            for target in node.targets
-        ):
-            return
-        if len(node.targets) != 1 or ast.unparse(node.targets[0]) != self._qualname:
-            raise NeedsInput(
-                f"`{self._qualname}` is bound in a multi-target assignment at {self._target_file}:{node.lineno}; split or edit it directly",
-                NeededInput.PROOF,
-            )
-        self.matches.append((node, node.value))
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if ast.unparse(node.target) == self._qualname:
-            self.matches.append((node, node.value))
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        if node.name.id == self._qualname:
-            self.matches.append((node, node.value))
+def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qualname: str):
+    _target_file = target_file
+    _qualname = qualname
+    matches: list[tuple[ast.stmt, ast.expr | None]] = []
+    for _node in _roots:
+        match _node:
+            case ast.Assign():
+                if not any((_qualname in re.findall('\\b[A-Za-z_]\\w*\\b', ast.unparse(target)) for target in _node.targets)):
+                    return
+                if len(_node.targets) != 1 or ast.unparse(_node.targets[0]) != _qualname:
+                    raise NeedsInput(f'`{_qualname}` is bound in a multi-target assignment at {_target_file}:{_node.lineno}; split or edit it directly', NeededInput.PROOF)
+                matches.append((_node, _node.value))
+            case ast.AnnAssign():
+                if ast.unparse(_node.target) == _qualname:
+                    matches.append((_node, _node.value))
+            case ast.TypeAlias():
+                if _node.name.id == _qualname:
+                    matches.append((_node, _node.value))
+    return matches
 
 
 def _find_module_binding_statement(
@@ -604,17 +591,15 @@ def _find_module_binding_statement(
     target_file: str,
     qualname: str,
 ) -> tuple[ast.stmt, ast.expr | None] | None:
-    collector = _TopLevelBindingCollector(target_file, qualname)
-    for stmt in module_body:
-        collector.visit(stmt)
-    if not collector.matches:
+    collector = _top_level_binding_collector(module_body, target_file, qualname)
+    if not collector:
         return None
-    if len(collector.matches) > 1:
+    if len(collector) > 1:
         raise NeedsInput(
-            f"`{qualname}` has {len(collector.matches)} top-level bindings in {target_file}; delete_unused_declaration requires a single unambiguous binding",
+            f"`{qualname}` has {len(collector)} top-level bindings in {target_file}; delete_unused_declaration requires a single unambiguous binding",
             NeededInput.PROOF,
         )
-    return collector.matches[0]
+    return collector[0]
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -72,6 +72,7 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from collections.abc import Iterable
 
 
 def _class_body_member_name_probe(node: ast.AST) -> str | None:
@@ -725,43 +726,46 @@ def _context_role_probe_fn(_target: ast.AST):
     return (is_load, is_store)
 
 
-class _MethodSelfAccessCollector(AstNodeVisitor):
-    """Collect `self.<attr>` loads, stores, and `hasattr(self, ...)` guards in one method scope."""
+def _method_self_access_collector(_roots: Iterable[ast.AST], self_name: str):
+    _self_name = self_name
+    reads: list[_SelfAttributeRead] = []
+    writes: set[str] = set()
+    guarded: set[str] = set()
 
-    def __init__(self, self_name: str) -> None:
-        self._self_name = self_name
-        self.reads: list[_SelfAttributeRead] = []
-        self.writes: set[str] = set()
-        self.guarded: set[str] = set()
-
-    def _skip_nested_scope(self, node: ast.AST) -> None:
+    def _skip_nested_scope(node: ast.AST) -> None:
         del node
 
-    visit_FunctionDef = _skip_nested_scope
-    visit_AsyncFunctionDef = _skip_nested_scope
-    visit_ClassDef = _skip_nested_scope
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Call(self, node: ast.Call) -> None:
-        if len(node.args) >= 2 and ExpressionReference.decoded(node.args[0]).identifier == self._self_name:
-            attr = _single_string_literal(node.args[1])
-            if attr is not None:
-                callee = ExpressionReference.decoded(node.func).qualified_name
-                if callee == "hasattr" and len(node.args) == 2:
-                    self.guarded.add(attr)
-                elif callee in _SELF_SETATTR_CALLEES:
-                    self.writes.add(attr)
-        self.generic_visit(node)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if ExpressionReference.decoded(node.value).identifier == self._self_name:
-            _role_is_load, _role_is_store = _context_role_probe_fn(node.ctx)
-            if _role_is_store:
-                self.writes.add(node.attr)
-            elif _role_is_load and not (
-                node.attr.startswith("__") and node.attr.endswith("__")
-            ):
-                self.reads.append(_SelfAttributeRead(attr=node.attr, lineno=node.lineno))
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Call():
+                if len(_node.args) >= 2 and ExpressionReference.decoded(_node.args[0]).identifier == _self_name:
+                    attr = _single_string_literal(_node.args[1])
+                    if attr is not None:
+                        callee = ExpressionReference.decoded(_node.func).qualified_name
+                        if callee == 'hasattr' and len(_node.args) == 2:
+                            guarded.add(attr)
+                        elif callee in _SELF_SETATTR_CALLEES:
+                            writes.add(attr)
+                _visit_children(_node)
+            case ast.Attribute():
+                if ExpressionReference.decoded(_node.value).identifier == _self_name:
+                    _role_is_load, _role_is_store = _context_role_probe_fn(_node.ctx)
+                    if _role_is_store:
+                        writes.add(_node.attr)
+                    elif _role_is_load and (not (_node.attr.startswith('__') and _node.attr.endswith('__'))):
+                        reads.append(_SelfAttributeRead(attr=_node.attr, lineno=_node.lineno))
+                _visit_children(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                _skip_nested_scope(_node)
+            case _:
+                _visit_children(_node)
+    for _root_item in _roots:
+        _visit(_root_item)
+    return (guarded, reads, writes)
 
 
 class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
@@ -785,10 +789,8 @@ class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
             self.has_abstractmethod = True
         self_name = _self_parameter_name(node)
         if self_name is not None:
-            collector = _MethodSelfAccessCollector(self_name)
-            for body_stmt in node.body:
-                collector.visit(body_stmt)
-            self.provided.update(collector.writes)
+            _collector_guarded, _collector_reads, _collector_writes = _method_self_access_collector(node.body, self_name)
+            self.provided.update(_collector_writes)
 
     visit_FunctionDef = _record_method
     visit_AsyncFunctionDef = _record_method
@@ -920,11 +922,9 @@ def _adopted_self_attribute_contract_missing_reads(_snapshot: CodemodSourceSnaps
         self_name = _self_parameter_name(method_node)
         if self_name is None:
             continue
-        access = _MethodSelfAccessCollector(self_name)
-        for body_stmt in method_node.body:
-            access.visit(body_stmt)
-        for read in access.reads:
-            if read.attr in access.guarded or read.attr in access.writes:
+        _access_guarded, _access_reads, _access_writes = _method_self_access_collector(method_node.body, self_name)
+        for read in _access_reads:
+            if read.attr in _access_guarded or read.attr in _access_writes:
                 continue
             required_reads.append(
                 (

@@ -260,188 +260,153 @@ class _Arguments(ShallowAstNodeProbe):
         return tuple(dict.fromkeys(probe.texts)), receiver is not None
 
 
-class _FunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Every function's facts in one module, nested functions and methods included."""
+def _function_collector(_root: ast.AST, file: str, module_name: str):
+    functions: list[FunctionFacts] = []
+    _scope: list[str] = [module_name]
+    _classes: list[str] = []
+    _current: list[FunctionFacts] = []
+    _loops: list[bool] = []
+    _path: list[tuple[int, str]] = []
+    _block_id = 0
+    _calls_by_node: dict[ast.expr, CallEvent] = {}
 
-    def __init__(self, file: str, module_name: str) -> None:
-        self.file = file
-        self.module_name = module_name
-        self.functions: list[FunctionFacts] = []
-        self._scope: list[str] = [module_name]
-        self._classes: list[str] = []
-        self._current: list[FunctionFacts] = []
-        self._loops: list[bool] = []
-        self._path: list[tuple[int, str]] = []
-        self._block_id = 0
-        self._calls_by_node: dict[ast.expr, CallEvent] = {}
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._scope.append(node.name)
-        self._classes.append(node.name)
-        self.generic_visit(node)
-        self._classes.pop()
-        self._scope.pop()
-
-    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope.append(node.name)
+    def _function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal _loops, _path
+        _scope.append(node.name)
         arguments = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-        facts = FunctionFacts(
-            ".".join(self._scope),
-            node.name,
-            self._classes[-1] if self._classes else "",
-            self.file,
-            node.lineno,
-            frozenset(argument.arg for argument in arguments),
-        )
-        facts.inference = any(
-            (ExpressionReference.decoded(decorator).attribute_chain or ("",))[-1] in INFERENCE_SCOPES
-            for decorator in node.decorator_list
-        )
-        self.functions.append(facts)
-        self._current.append(facts)
-        saved_loops, saved_path = self._loops, self._path
-        self._loops, self._path = [], []
+        facts = FunctionFacts('.'.join(_scope), node.name, _classes[-1] if _classes else '', file, node.lineno, frozenset((argument.arg for argument in arguments)))
+        facts.inference = any(((ExpressionReference.decoded(decorator).attribute_chain or ('',))[-1] in INFERENCE_SCOPES for decorator in node.decorator_list))
+        functions.append(facts)
+        _current.append(facts)
+        saved_loops, saved_path = (_loops, _path)
+        _loops, _path = ([], [])
         for statement in node.body:
-            self.visit(statement)
-        self._loops, self._path = saved_loops, saved_path
-        self._current.pop()
-        self._scope.pop()
+            _visit(statement)
+        _loops, _path = (saved_loops, saved_path)
+        _current.pop()
+        _scope.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._function(node)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
+    def _block(node: ast.stmt | ast.excepthandler, label: str, body: list[ast.stmt], loop: bool) -> None:
+        nonlocal _block_id
         del node
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self.generic_visit(node)
-        if self._current and _returns_value_probe(node):
-            self._current[-1].returns_value = True
-
-    def _block(
-        self, node: ast.stmt | ast.excepthandler, label: str, body: list[ast.stmt], loop: bool
-    ) -> None:
-        del node
-        self._block_id += 1
-        self._path.append((self._block_id, label))
-        self._loops.append(loop)
+        _block_id += 1
+        _path.append((_block_id, label))
+        _loops.append(loop)
         for statement in body:
-            self.visit(statement)
-        self._loops.pop()
-        self._path.pop()
+            _visit(statement)
+        _loops.pop()
+        _path.pop()
 
-    def _loop(self, node: ast.For | ast.AsyncFor) -> None:
-        self.visit(node.iter)
-        over = ExpressionReference.decoded(node.iter).identifier or ""
-        param_loop = bool(self._current) and over in self._current[-1].params
-        self._block(node, "loop", node.body, param_loop)
-        self._block(node, "else", node.orelse, False)
+    def _loop(node: ast.For | ast.AsyncFor) -> None:
+        _visit(node.iter)
+        over = ExpressionReference.decoded(node.iter).identifier or ''
+        param_loop = bool(_current) and over in _current[-1].params
+        _block(node, 'loop', node.body, param_loop)
+        _block(node, 'else', node.orelse, False)
 
-    def visit_For(self, node: ast.For) -> None:
-        self._loop(node)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._loop(node)
-
-    def visit_While(self, node: ast.While) -> None:
-        self.visit(node.test)
-        self._block(node, "loop", node.body, False)
-        self._block(node, "else", node.orelse, False)
-
-    def visit_If(self, node: ast.If) -> None:
-        self.visit(node.test)
-        self._block(node, "body", node.body, False)
-        self._block(node, "else", node.orelse, False)
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self._block(node, "body", node.body, False)
-        for handler in node.handlers:
-            self._block(handler, "handler", handler.body, False)
-        self._block(node, "else", node.orelse, False)
-        for statement in node.finalbody:
-            self.visit(statement)
-
-    def _with(self, node: ast.With | ast.AsyncWith) -> None:
+    def _with(node: ast.With | ast.AsyncWith) -> None:
         exits: list[Event] = []
         for item in node.items:
-            self.visit(item.context_expr)
-            if not self._current:
+            _visit(item.context_expr)
+            if not _current:
                 continue
             expr_text = _short(ast.unparse(item.context_expr))
-            match self._calls_by_node.get(item.context_expr):
+            match _calls_by_node.get(item.context_expr):
                 case CallEvent() as call:
-                    exit_event: Event = CalledContextExitEvent(
-                        node.end_lineno or node.lineno, expr_text,
-                        tuple(self._path), call,
-                    )
+                    exit_event: Event = CalledContextExitEvent(node.end_lineno or node.lineno, expr_text, tuple(_path), call)
                 case None:
-                    self._current[-1].events.append(ContextBoundaryEvent(
-                        node.lineno, expr_text, tuple(self._path),
-                    ))
-                    exit_event = ContextBoundaryEvent(
-                        node.end_lineno or node.lineno, expr_text, tuple(self._path),
-                    )
-            self._current[-1].mutates |= exit_event.state_write
+                    _current[-1].events.append(ContextBoundaryEvent(node.lineno, expr_text, tuple(_path)))
+                    exit_event = ContextBoundaryEvent(node.end_lineno or node.lineno, expr_text, tuple(_path))
+            _current[-1].mutates |= exit_event.state_write
             exits.append(exit_event)
             if item.optional_vars is not None:
-                self._writes((item.optional_vars,), node.lineno)
-        self._block(node, "context", node.body, False)
-        if self._current:
-            self._current[-1].events.extend(reversed(exits))
+                _writes((item.optional_vars,), node.lineno)
+        _block(node, 'context', node.body, False)
+        if _current:
+            _current[-1].events.extend(reversed(exits))
 
-    def visit_With(self, node: ast.With) -> None:
-        self._with(node)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self._with(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.generic_visit(node)
-        if not self._current:
+    def _writes(targets: Iterable[ast.expr], line: int) -> None:
+        if not _current:
             return
-        reference = ExpressionReference.decoded(node.func)
-        chain = reference.attribute_chain or ()
-        name = chain[-1] if chain else ""
-        if not name:
-            return
-        owner = chain[0] if len(chain) == 2 and chain[0][:1].isupper() else ""
-        arguments, has_receiver = _Arguments.of(node)
-        call = CallEvent(
-            node.lineno,
-            _short(ast.unparse(node)),
-            tuple(self._path),
-            name,
-            owner,
-            arguments,
-            has_receiver,
-            self._classes[-1] if self._classes else "",
-            self.file,
-        )
-        facts = self._current[-1]
-        self._calls_by_node[node] = call
-        facts.events.append(call)
-        facts.mutation(call, any(self._loops))
-
-    def _writes(self, targets: Iterable[ast.expr], line: int) -> None:
-        if not self._current:
-            return
-        facts = self._current[-1]
+        facts = _current[-1]
         for target in targets:
-            for event in _WrittenThrough.of(target, line, tuple(self._path)):
+            for event in _WrittenThrough.of(target, line, tuple(_path)):
                 facts.events.append(event)
                 facts.mutates |= event.state_write
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.visit(node.value)
-        self._writes(node.targets, node.lineno)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self.visit(node.value)
-        self._writes((node.target,), node.lineno)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.generic_visit(node)
-        self._writes((node.target,), node.lineno)
+    def _visit(_node: ast.AST) -> None:
+        nonlocal _block_id, _loops, _path
+        match _node:
+            case ast.ClassDef():
+                _scope.append(_node.name)
+                _classes.append(_node.name)
+                _visit_children(_node)
+                _classes.pop()
+                _scope.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _function(_node)
+            case ast.Lambda():
+                pass
+            case ast.Return():
+                _visit_children(_node)
+                if _current and _returns_value_probe(_node):
+                    _current[-1].returns_value = True
+            case ast.For():
+                _loop(_node)
+            case ast.AsyncFor():
+                _loop(_node)
+            case ast.While():
+                _visit(_node.test)
+                _block(_node, 'loop', _node.body, False)
+                _block(_node, 'else', _node.orelse, False)
+            case ast.If():
+                _visit(_node.test)
+                _block(_node, 'body', _node.body, False)
+                _block(_node, 'else', _node.orelse, False)
+            case ast.Try():
+                _block(_node, 'body', _node.body, False)
+                for handler in _node.handlers:
+                    _block(handler, 'handler', handler.body, False)
+                _block(_node, 'else', _node.orelse, False)
+                for statement in _node.finalbody:
+                    _visit(statement)
+            case ast.With():
+                _with(_node)
+            case ast.AsyncWith():
+                _with(_node)
+            case ast.Call():
+                _visit_children(_node)
+                if not _current:
+                    return
+                reference = ExpressionReference.decoded(_node.func)
+                chain = reference.attribute_chain or ()
+                name = chain[-1] if chain else ''
+                if not name:
+                    return
+                owner = chain[0] if len(chain) == 2 and chain[0][:1].isupper() else ''
+                arguments, has_receiver = _Arguments.of(_node)
+                call = CallEvent(_node.lineno, _short(ast.unparse(_node)), tuple(_path), name, owner, arguments, has_receiver, _classes[-1] if _classes else '', file)
+                facts = _current[-1]
+                _calls_by_node[_node] = call
+                facts.events.append(call)
+                facts.mutation(call, any(_loops))
+            case ast.Assign():
+                _visit(_node.value)
+                _writes(_node.targets, _node.lineno)
+            case ast.AugAssign():
+                _visit(_node.value)
+                _writes((_node.target,), _node.lineno)
+            case ast.AnnAssign():
+                _visit_children(_node)
+                _writes((_node.target,), _node.lineno)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return functions
 
 
 def _root(expression: str) -> str:
@@ -672,9 +637,8 @@ def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[Fu
     """Facts for every function in `modules` (repository-relative path, module name, tree)."""
     functions: list[FunctionFacts] = []
     for file, module_name, tree in modules:
-        collector = _FunctionCollector(file, module_name)
-        collector.visit(tree)
-        functions.extend(collector.functions)
+        collector = _function_collector(tree, file, module_name)
+        functions.extend(collector)
     return functions
 
 
@@ -689,9 +653,8 @@ class MeasurementFunctionFactsFamily(CollectedFamily[FunctionFacts]):
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[FunctionFacts]:
-        collector = _FunctionCollector(parsed_module.module_name, parsed_module.module_name)
-        collector.visit(parsed_module.module)
-        return collector.functions
+        collector = _function_collector(parsed_module.module, parsed_module.module_name, parsed_module.module_name)
+        return collector
 
 
 def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[FunctionFacts]:

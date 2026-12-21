@@ -281,15 +281,8 @@ class _DictTableSwitchMode(_SwitchMode):
         valid_members: frozenset[str],
     ) -> bool:
         covered = frozenset(m for arm in spec.arms for m in arm.members)
-        rew = _DictTableUsageRewriter(
-            table_name=spec.dict_name,
-            method_name="_",
-            exhaustive=valid_members.issubset(covered),
-            decl_line=spec.start_line,
-            decl_end_line=spec.end_line,
-        )
-        rew.visit(tree)
-        return bool(rew.replacements)
+        _rew_replacements, _rew_unrewritten_refs = _dict_table_usage_rewriter(tree, table_name=spec.dict_name, method_name='_', exhaustive=valid_members.issubset(covered), decl_line=spec.start_line, decl_end_line=spec.end_line)
+        return bool(_rew_replacements)
 
     def build_consumer_edits(
         self,
@@ -1004,80 +997,72 @@ class _EnclosingScopeFinder(ast.NodeVisitor):
         return False
 
     def _descend(self, stmt: ast.stmt) -> bool:
-        desc = _BodyDescender(self)
-        desc.visit(stmt)
-        return desc.found
+        desc = _body_descender(stmt, self)
+        return desc
 
 
-class _BodyDescender(ast.NodeVisitor):
-    """Descend into compound statement bodies without `isinstance`."""
+def _body_descender(_root: ast.AST, finder: _EnclosingScopeFinder):
+    _finder = finder
+    found: bool = False
 
-    def __init__(self, finder: _EnclosingScopeFinder) -> None:
-        self._finder = finder
-        self.found: bool = False
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._finder._fn_stack.append((node, False))
-        self.found = self._finder._scan_body(node.body)
-        self._finder._fn_stack.pop()
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._finder._fn_stack.append((node, True))
-        self.found = self._finder._scan_body(node.body)
-        self._finder._fn_stack.pop()
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._finder._class_stack.append(node)
-        self.found = self._finder._scan_body(node.body)
-        self._finder._class_stack.pop()
-
-    def visit_If(self, node: ast.If) -> None:
-        self.found = self._finder._scan_body(node.body) or self._finder._scan_body(node.orelse)
-
-    def visit_For(self, node: ast.For) -> None:
-        self.found = self._finder._scan_body(node.body) or self._finder._scan_body(node.orelse)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self.found = self._finder._scan_body(node.body) or self._finder._scan_body(node.orelse)
-
-    def visit_While(self, node: ast.While) -> None:
-        self.found = self._finder._scan_body(node.body) or self._finder._scan_body(node.orelse)
-
-    def visit_With(self, node: ast.With) -> None:
-        self.found = self._finder._scan_body(node.body)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self.found = self._finder._scan_body(node.body)
-
-    def visit_Try(self, node: ast.Try) -> None:
-        if self._finder._scan_body(node.body):
-            self.found = True
-            return
-        for handler in node.handlers:
-            if self._finder._scan_body(handler.body):
-                self.found = True
-                return
-        self.found = self._finder._scan_body(node.orelse) or self._finder._scan_body(
-            node.finalbody
-        )
-
-    def visit_TryStar(self, node: ast.TryStar) -> None:
-        if self._finder._scan_body(node.body):
-            self.found = True
-            return
-        for handler in node.handlers:
-            if self._finder._scan_body(handler.body):
-                self.found = True
-                return
-        self.found = self._finder._scan_body(node.orelse) or self._finder._scan_body(
-            node.finalbody
-        )
-
-    def visit_Match(self, node: ast.Match) -> None:
-        for case in node.cases:
-            if self._finder._scan_body(case.body):
-                self.found = True
-                return
+    def _visit(_node: ast.AST) -> None:
+        nonlocal found
+        match _node:
+            case ast.FunctionDef():
+                _finder._fn_stack.append((_node, False))
+                found = _finder._scan_body(_node.body)
+                _finder._fn_stack.pop()
+            case ast.AsyncFunctionDef():
+                _finder._fn_stack.append((_node, True))
+                found = _finder._scan_body(_node.body)
+                _finder._fn_stack.pop()
+            case ast.ClassDef():
+                _finder._class_stack.append(_node)
+                found = _finder._scan_body(_node.body)
+                _finder._class_stack.pop()
+            case ast.If():
+                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
+            case ast.For():
+                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
+            case ast.AsyncFor():
+                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
+            case ast.While():
+                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
+            case ast.With():
+                found = _finder._scan_body(_node.body)
+            case ast.AsyncWith():
+                found = _finder._scan_body(_node.body)
+            case ast.Try():
+                if _finder._scan_body(_node.body):
+                    found = True
+                    return
+                for handler in _node.handlers:
+                    if _finder._scan_body(handler.body):
+                        found = True
+                        return
+                found = _finder._scan_body(_node.orelse) or _finder._scan_body(_node.finalbody)
+            case ast.TryStar():
+                if _finder._scan_body(_node.body):
+                    found = True
+                    return
+                for handler in _node.handlers:
+                    if _finder._scan_body(handler.body):
+                        found = True
+                        return
+                found = _finder._scan_body(_node.orelse) or _finder._scan_body(_node.finalbody)
+            case ast.Match():
+                for case in _node.cases:
+                    if _finder._scan_body(case.body):
+                        found = True
+                        return
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return found
 
 
 class _LocalBindCollector(NonNestedScopeVisitor):
@@ -1247,75 +1232,66 @@ def _build_switch_spec(
     )
 
 
-class _DictTableUsageRewriter(ast.NodeVisitor):
-    """Find all reads of a module-level constant dict `TABLE[x]` / `TABLE.get(x)` across a module."""
+def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str, exhaustive: bool, decl_line: int, decl_end_line: int):
+    _table_name = table_name
+    _method_name = method_name
+    _exhaustive = exhaustive
+    _decl_line = decl_line
+    _decl_end_line = decl_end_line
+    replacements: list[_TextSpanEdit] = []
+    unrewritten_refs: list[int] = []
+    _handled_name_ids: set[int] = set()
 
-    def __init__(
-        self,
-        table_name: str,
-        method_name: str,
-        exhaustive: bool,
-        decl_line: int,
-        decl_end_line: int,
-    ) -> None:
-        self._table_name = table_name
-        self._method_name = method_name
-        self._exhaustive = exhaustive
-        self._decl_line = decl_line
-        self._decl_end_line = decl_end_line
-        self.replacements: list[_TextSpanEdit] = []
-        self.unrewritten_refs: list[int] = []
-        self._handled_name_ids: set[int] = set()
-
-    def _record_lookup(self, node: ast.expr, subject_expr: str) -> None:
+    def _record_lookup(node: ast.expr, subject_expr: str) -> None:
         end_col = node.end_col_offset
         if node.end_lineno == node.lineno and end_col is not None:
-            self.replacements.append(
-                _TextSpanEdit(
-                    lineno=node.lineno,
-                    col_offset=node.col_offset,
-                    end_col_offset=end_col,
-                    replacement=f"{subject_expr}.{self._method_name}",
-                )
-            )
+            replacements.append(_TextSpanEdit(lineno=node.lineno, col_offset=node.col_offset, end_col_offset=end_col, replacement=f'{subject_expr}.{_method_name}'))
 
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        owner = _CollapseAstProbe().name_id(node.value)
-        if owner == self._table_name and _CtxKindProbe().is_load_ctx(node.ctx):
-            self._handled_name_ids.add(id(node.value))
-            subj = _unparse_trimmed(node.slice)
-            self.visit(node.slice)
-            self._record_lookup(node, subj)
-            return
-        self.generic_visit(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Call(self, node: ast.Call) -> None:
-        if not self._exhaustive:
-            self.generic_visit(node)
-            return
-        if len(node.args) != 1 or node.keywords:
-            self.generic_visit(node)
-            return
-        attr_node = _AttrAccessProbe().extract(node.func)
-        if attr_node is None or attr_node.attr != "get":
-            self.generic_visit(node)
-            return
-        if _CollapseAstProbe().name_id(attr_node.value) != self._table_name:
-            self.generic_visit(node)
-            return
-        self._handled_name_ids.add(id(attr_node.value))
-        subj = _unparse_trimmed(node.args[0])
-        self.visit(node.args[0])
-        self._record_lookup(node, subj)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id != self._table_name:
-            return
-        if id(node) in self._handled_name_ids:
-            return
-        if self._decl_line <= node.lineno <= self._decl_end_line:
-            return
-        self.unrewritten_refs.append(node.lineno)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Subscript():
+                owner = _CollapseAstProbe().name_id(_node.value)
+                if owner == _table_name and _CtxKindProbe().is_load_ctx(_node.ctx):
+                    _handled_name_ids.add(id(_node.value))
+                    subj = _unparse_trimmed(_node.slice)
+                    _visit(_node.slice)
+                    _record_lookup(_node, subj)
+                    return
+                _visit_children(_node)
+            case ast.Call():
+                if not _exhaustive:
+                    _visit_children(_node)
+                    return
+                if len(_node.args) != 1 or _node.keywords:
+                    _visit_children(_node)
+                    return
+                attr_node = _AttrAccessProbe().extract(_node.func)
+                if attr_node is None or attr_node.attr != 'get':
+                    _visit_children(_node)
+                    return
+                if _CollapseAstProbe().name_id(attr_node.value) != _table_name:
+                    _visit_children(_node)
+                    return
+                _handled_name_ids.add(id(attr_node.value))
+                subj = _unparse_trimmed(_node.args[0])
+                _visit(_node.args[0])
+                _record_lookup(_node, subj)
+            case ast.Name():
+                if _node.id != _table_name:
+                    return
+                if id(_node) in _handled_name_ids:
+                    return
+                if _decl_line <= _node.lineno <= _decl_end_line:
+                    return
+                unrewritten_refs.append(_node.lineno)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return (replacements, unrewritten_refs)
 
 
 def _is_enum_class(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClass) -> bool:
@@ -2342,23 +2318,16 @@ def _build_dict_table_consumer_edits(
             local_table_name = next(iter(active_tbl))
         else:
             local_table_name = spec.dict_name
-        rewriter = _DictTableUsageRewriter(
-            table_name=local_table_name,
-            method_name=method_name,
-            exhaustive=exhaustive,
-            decl_line=spec.start_line if is_owner_mod else -1,
-            decl_end_line=spec.end_line if is_owner_mod else -1,
-        )
-        rewriter.visit(mod_tree)
-        if rewriter.unrewritten_refs:
+        _rewriter_replacements, _rewriter_unrewritten_refs = _dict_table_usage_rewriter(mod_tree, table_name=local_table_name, method_name=method_name, exhaustive=exhaustive, decl_line=spec.start_line if is_owner_mod else -1, decl_end_line=spec.end_line if is_owner_mod else -1)
+        if _rewriter_unrewritten_refs:
             any_unrewritten = True
-        if rewriter.replacements:
-            total_rewrites += len(rewriter.replacements)
+        if _rewriter_replacements:
+            total_rewrites += len(_rewriter_replacements)
             edits.extend(
                 _coalesce_line_span_edits(
                     parsed.file_path,
                     parsed.source,
-                    rewriter.replacements,
+                    _rewriter_replacements,
                     frozenset(),
                     rationale,
                 )

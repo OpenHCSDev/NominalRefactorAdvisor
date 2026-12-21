@@ -1470,30 +1470,31 @@ def _signature(name: str, function: ast.FunctionDef, leading: list[str]) -> str:
     return f"def {name}({', '.join(arguments)}){returns}:"
 
 
-class _TopLevelEnumImportVisitor(ast.NodeVisitor):
-    """Collect local names bound to ``enum_name`` imported from ``enum_module_name``."""
+def _top_level_enum_import_visitor(_roots: Iterable[ast.AST], module: ParsedModule, enum_module_name: str, enum_name: str):
+    _module = module
+    _enum_module_name = enum_module_name
+    _enum_name = enum_name
+    names: set[str] = set()
 
-    def __init__(
-        self,
-        module: ParsedModule,
-        enum_module_name: str,
-        enum_name: str,
-    ) -> None:
-        self._module = module
-        self._enum_module_name = enum_module_name
-        self._enum_name = enum_name
-        self.names: set[str] = set()
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        source = self._module.module_path_identity.resolve_import_from_module(
-            imported_module=node.module, level=node.level
-        )
-        if source != self._enum_module_name:
-            return
-        projection = ImportBoundNameProjection(node)
-        for alias in node.names:
-            if alias.name == self._enum_name:
-                self.names.add(projection.alias_bound_name(alias))
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ImportFrom():
+                source = _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
+                if source != _enum_module_name:
+                    return
+                projection = ImportBoundNameProjection(_node)
+                for alias in _node.names:
+                    if alias.name == _enum_name:
+                        names.add(projection.alias_bound_name(alias))
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return names
 
 
 def _enum_member_attr_visitor_fn(node: ast.AST, enum_names: frozenset[str], members_by_name: dict[str, Member]) -> str:
@@ -1554,11 +1555,9 @@ class Fold(Cases):
         for module in snapshot.parsed_modules:
             if module is enum.module or PythonSourcePathPolicy.is_test_path(module.path):
                 continue
-            visitor = _TopLevelEnumImportVisitor(module, enum_module_name, enum.node.name)
-            for statement in module.module.body:
-                visitor.visit(statement)
-            if visitor.names:
-                enum_names_by_module.append((module, frozenset(visitor.names)))
+            visitor = _top_level_enum_import_visitor(module.module.body, module, enum_module_name, enum.node.name)
+            if visitor:
+                enum_names_by_module.append((module, frozenset(visitor)))
         holders = [
             Holder(module, statement, member)
             for module, local_enum_names in enum_names_by_module

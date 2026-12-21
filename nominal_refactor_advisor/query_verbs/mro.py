@@ -26,6 +26,7 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 from nominal_refactor_advisor.semantic_match import as_ast
+from collections.abc import Iterable
 
 
 @dataclass(frozen=True)
@@ -225,43 +226,33 @@ class _SubscriptArgsExtractor(ast.NodeVisitor):
         return extractor._args
 
 
-class _ModuleTypeVarCollector(ast.NodeVisitor):
-    def __init__(self, rel_file: str) -> None:
-        self._rel_file = rel_file
-        self.specs: dict[str, _DeclaredTypeParam] = {}
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        call = as_ast(node.value, ast.Call)
-        if call is None:
-            return
-        target_name = ast.unparse(node.targets[0])
-        if not target_name.isidentifier():
-            return
-        func_name = ast.unparse(call.func).rsplit(".", 1)[-1]
-        if func_name not in {"TypeVar", "ParamSpec", "TypeVarTuple"}:
-            return
-        self.specs[target_name] = _DeclaredTypeParam(
-            name=target_name,
-            bound=_keyword_unparsed(call, "bound"),
-            default=_keyword_unparsed(call, "default"),
-            file=self._rel_file,
-            line=node.lineno,
-        )
+def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
+    _rel_file = rel_file
+    specs: dict[str, _DeclaredTypeParam] = {}
+    for _node in _roots:
+        match _node:
+            case ast.Assign():
+                if len(_node.targets) != 1:
+                    return
+                call = as_ast(_node.value, ast.Call)
+                if call is None:
+                    return
+                target_name = ast.unparse(_node.targets[0])
+                if not target_name.isidentifier():
+                    return
+                func_name = ast.unparse(call.func).rsplit('.', 1)[-1]
+                if func_name not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}:
+                    return
+                specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
+    return specs
 
 
 def _module_typevar_specs(
     tree: ast.Module,
     rel_file: str,
 ) -> dict[str, _DeclaredTypeParam]:
-    collector = _ModuleTypeVarCollector(rel_file)
-    for stmt in tree.body:
-        collector.visit(stmt)
-    return collector.specs
+    collector = _module_type_var_collector(tree.body, rel_file)
+    return collector
 
 
 class _TypeParamExtractor(ast.NodeVisitor):

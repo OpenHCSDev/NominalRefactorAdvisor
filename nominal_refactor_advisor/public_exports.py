@@ -1,6 +1,7 @@
 """A module's public export contract: its __all__ declaration or Python's implicit underscore convention."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
 import json
@@ -133,18 +134,18 @@ class CompactUnresolvedPublicExportContract(CompactModulePublicExportContract):
 
 
 def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> list[ast.Name]:
-    visit_AsyncFunctionDef = visit_FunctionDef
     references: list[ast.Name] = []
-    match _target:
-        case ast.Name() as node:
-            if node.id == name:
-                references.append(node)
-        case ast.FunctionDef() as node:
-            return references
-        case ast.ClassDef() as node:
-            return references
-        case ast.Lambda() as node:
-            return references
+    stack: list[ast.AST] = [_target]
+    while stack:
+        cur = stack.pop()
+        match cur:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
+                continue
+            case ast.Name(id=ident) if ident == name:
+                references.append(cur)
+        children = list(ast.iter_child_nodes(cur))
+        if children:
+            stack.extend(reversed(children))
     return references
 
 
@@ -183,20 +184,12 @@ class _ShallowNodeVisitor(ast.NodeVisitor):
         return
 
 
-class _SingleNameIdReader(_ShallowNodeVisitor):
-    """Read the identifier of a bare `ast.Name` expression, or `None`."""
-
-    def __init__(self) -> None:
-        self.name_id: str | None = None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name_id = node.id
-
-    @classmethod
-    def read(cls, expr: ast.expr) -> str | None:
-        reader = cls()
-        reader.visit(expr)
-        return reader.name_id
+def _single_name_id_reader(expr: ast.expr) -> str | None:
+    name_id: str | None = None
+    match expr:
+        case ast.Name():
+            name_id = expr.id
+    return name_id
 
 
 class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVisitor):
@@ -239,7 +232,7 @@ class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVi
         targets = single_name_targets(node)
         if len(targets) != 1:
             return
-        source_name = _SingleNameIdReader.read(node.value)
+        source_name = _single_name_id_reader(node.value)
         if source_name is not None:
             self.simple_aliases[targets[0].id] = source_name
 
@@ -248,7 +241,7 @@ class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVi
         if len(targets) != 1:
             return
         for _target, supplied in StatementValues.keyed(((targets[0], node),)).supplied:
-            source_name = _SingleNameIdReader.read(supplied.value)
+            source_name = _single_name_id_reader(supplied.value)
             if source_name is not None:
                 self.simple_aliases[targets[0].id] = source_name
 
@@ -273,74 +266,54 @@ class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVi
         return object_name_map
 
 
-class _PublicNamesCalleeMatcher(_ShallowNodeVisitor):
-    """Check whether a call target names `python_introspect.public_names_from_objects`."""
-
-    def __init__(self, collector: _PublicNamesModuleBindingCollector) -> None:
-        self._collector = collector
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = (
-            node.id in self._collector.direct_helper_names
-            and self._collector.binding_counts.get(node.id) == 1
-        )
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr != "public_names_from_objects":
-            return
-        mod_name = _SingleNameIdReader.read(node.value)
-        self.matched = (
-            mod_name is not None
-            and mod_name in self._collector.module_helper_names
-            and self._collector.binding_counts.get(mod_name) == 1
-        )
+def _public_names_callee_matcher(_node: ast.AST, collector: _PublicNamesModuleBindingCollector):
+    _collector = collector
+    matched = False
+    match _node:
+        case ast.Name():
+            matched = _node.id in _collector.direct_helper_names and _collector.binding_counts.get(_node.id) == 1
+        case ast.Attribute():
+            if _node.attr != 'public_names_from_objects':
+                return matched
+            mod_name = _single_name_id_reader(_node.value)
+            matched = mod_name is not None and mod_name in _collector.module_helper_names and (_collector.binding_counts.get(mod_name) == 1)
+    return matched
 
 
-class _StringConstantDecoder(_ShallowNodeVisitor):
-    """Decode one string `ast.Constant` into a `PublicExportNameReference`."""
-
-    def __init__(self) -> None:
-        self.reference: PublicExportNameReference | None = None
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try:
-            self.reference = PublicExportNameReference(node)
-        except ValueError:
-            self.reference = None
-
-    @classmethod
-    def decode(cls, expr: ast.expr) -> PublicExportNameReference | None:
-        decoder = cls()
-        decoder.visit(expr)
-        return decoder.reference
+def _string_constant_decoder(expr: ast.expr) -> PublicExportNameReference | None:
+    reference: PublicExportNameReference | None = None
+    match expr:
+        case ast.Constant():
+            try:
+                reference = PublicExportNameReference(expr)
+            except ValueError:
+                reference = None
+    return reference
 
 
-class _StringSequenceDecoder(_ShallowNodeVisitor):
-    """Decode a static list/tuple of string literals into `PublicExportNameReference`s."""
+def _string_sequence_decoder(_node: ast.AST):
+    references: list[PublicExportNameReference] = []
+    valid = False
+    is_tuple = False
 
-    def __init__(self) -> None:
-        self.references: list[PublicExportNameReference] = []
-        self.valid = False
-        self.is_tuple = False
-
-    def _decode_elements(self, elements: list[ast.expr]) -> None:
+    def _decode_elements(elements: list[ast.expr]) -> None:
+        nonlocal references, valid
         refs: list[PublicExportNameReference] = []
         for elt in elements:
-            ref = _StringConstantDecoder.decode(elt)
+            ref = _string_constant_decoder(elt)
             if ref is None:
                 return
             refs.append(ref)
-        self.references = refs
-        self.valid = True
-
-    def visit_List(self, node: ast.List) -> None:
-        self.is_tuple = False
-        self._decode_elements(node.elts)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.is_tuple = True
-        self._decode_elements(node.elts)
+        references = refs
+        valid = True
+    match _node:
+        case ast.List():
+            is_tuple = False
+            _decode_elements(_node.elts)
+        case ast.Tuple():
+            is_tuple = True
+            _decode_elements(_node.elts)
+    return (is_tuple, references, valid)
 
 
 class _PublicNamesArgDecoder(ast.NodeVisitor):
@@ -372,34 +345,30 @@ class _PublicNamesArgDecoder(ast.NodeVisitor):
         self.valid = False
 
 
-class _PublicNamesCallDecoder(_ShallowNodeVisitor):
-    """Decode `__all__ = public_names_from_objects(...)` when statically proven."""
-
-    def __init__(self, collector: _PublicNamesModuleBindingCollector) -> None:
-        self._collector = collector
-        self.result: tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None = None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = _PublicNamesCalleeMatcher(self._collector)
-        callee.visit(node.func)
-        if not callee.matched:
-            return
-        arg_decoder = _PublicNamesArgDecoder(self._collector.resolved_object_name_map())
-        for arg in node.args:
-            arg_decoder.visit(arg)
-            if not arg_decoder.valid:
-                return
-        for keyword in node.keywords:
-            if keyword.arg != "extra_names":
-                return
-            seq_decoder = _StringSequenceDecoder()
-            seq_decoder.visit(keyword.value)
-            if not seq_decoder.valid:
-                return
-            for ref in seq_decoder.references:
-                arg_decoder.exported.append(ref.name)
-                arg_decoder.literal_refs.append(ref)
-        self.result = (sorted_tuple(arg_decoder.exported), tuple(arg_decoder.literal_refs))
+def _public_names_call_decoder(_node: ast.AST, collector: _PublicNamesModuleBindingCollector):
+    _collector = collector
+    result: tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None = None
+    match _node:
+        case ast.Call():
+            callee = _public_names_callee_matcher(_node.func, _collector)
+            if not callee:
+                return result
+            arg_decoder = _PublicNamesArgDecoder(_collector.resolved_object_name_map())
+            for arg in _node.args:
+                arg_decoder.visit(arg)
+                if not arg_decoder.valid:
+                    return result
+            for keyword in _node.keywords:
+                if keyword.arg != 'extra_names':
+                    return result
+                _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(keyword.value)
+                if not _seq_decoder_valid:
+                    return result
+                for ref in _seq_decoder_references:
+                    arg_decoder.exported.append(ref.name)
+                    arg_decoder.literal_refs.append(ref)
+            result = (sorted_tuple(arg_decoder.exported), tuple(arg_decoder.literal_refs))
+    return result
 
 
 def _resolve_public_names_from_objects_call(
@@ -411,27 +380,16 @@ def _resolve_public_names_from_objects_call(
 
     collector = _PublicNamesModuleBindingCollector()
     collector.collect(module)
-    decoder = _PublicNamesCallDecoder(collector)
-    decoder.visit(value)
-    return decoder.result
+    decoder = _public_names_call_decoder(value, collector)
+    return decoder
 
 
-class _ExportAssignmentPrefixReader(_ShallowNodeVisitor):
-    """Read the left-hand assignment prefix (`__all__ = ` or `__all__: T = `)."""
-
-    def __init__(self) -> None:
-        self.prefix: str = f"{PYTHON_PUBLIC_EXPORT_ASSIGNMENT} = "
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.prefix = (
-            f"{PYTHON_PUBLIC_EXPORT_ASSIGNMENT}: {ast.unparse(node.annotation)} = "
-        )
-
-    @classmethod
-    def read(cls, statement: ast.Assign | ast.AnnAssign) -> str:
-        reader = cls()
-        reader.visit(statement)
-        return reader.prefix
+def _export_assignment_prefix_reader(statement: ast.Assign | ast.AnnAssign) -> str:
+    prefix: str = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT} = '
+    match statement:
+        case ast.AnnAssign():
+            prefix = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT}: {ast.unparse(statement.annotation)} = '
+    return prefix
 
 
 def format_export_string_sequence(
@@ -455,29 +413,22 @@ def format_export_string_sequence(
     return f"{open_ch}{', '.join(render_name(name) for name in names)}{close_ch}"
 
 
-class _PrunedPublicNamesArgFilter(_ShallowNodeVisitor):
-    """Classify one positional argument of `public_names_from_objects(...)` for pruning."""
-
-    def __init__(
-        self,
-        object_name_map: dict[str, str],
-        removed_names: frozenset[str],
-    ) -> None:
-        self._object_name_map = object_name_map
-        self._removed_names = removed_names
-        self.keep = True
-        self.pruned_name_id: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        resolved = self._object_name_map.get(node.id, node.id)
-        if resolved in self._removed_names or node.id in self._removed_names:
-            self.keep = False
-            self.pruned_name_id = node.id
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        ref = _StringConstantDecoder.decode(node)
-        if ref is not None and ref.name in self._removed_names:
-            self.keep = False
+def _pruned_public_names_arg_filter(_node: ast.AST, object_name_map: dict[str, str], removed_names: frozenset[str]):
+    _object_name_map = object_name_map
+    _removed_names = removed_names
+    keep = True
+    pruned_name_id: str = ''
+    match _node:
+        case ast.Name():
+            resolved = _object_name_map.get(_node.id, _node.id)
+            if resolved in _removed_names or _node.id in _removed_names:
+                keep = False
+                pruned_name_id = _node.id
+        case ast.Constant():
+            ref = _string_constant_decoder(_node)
+            if ref is not None and ref.name in _removed_names:
+                keep = False
+    return (keep, pruned_name_id)
 
 
 class _PrunedExportValueRenderer(_ShallowNodeVisitor):
@@ -499,7 +450,7 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
     def _render_sequence(self, elements: list[ast.expr], *, is_tuple: bool) -> None:
         kept: list[str] = []
         for elt in elements:
-            ref = _StringConstantDecoder.decode(elt)
+            ref = _string_constant_decoder(elt)
             if ref is None:
                 return
             if ref.name not in self._removed_names:
@@ -522,12 +473,11 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
         object_name_map = collector.resolved_object_name_map()
         kept_args: list[str] = []
         for arg in node.args:
-            filt = _PrunedPublicNamesArgFilter(object_name_map, self._removed_names)
-            filt.visit(arg)
-            if filt.keep:
+            _filt_keep, _filt_pruned_name_id = _pruned_public_names_arg_filter(arg, object_name_map, self._removed_names)
+            if _filt_keep:
                 kept_args.append(ast.unparse(arg))
-            elif filt.pruned_name_id:
-                self.pruned_name_ids.add(filt.pruned_name_id)
+            elif _filt_pruned_name_id:
+                self.pruned_name_ids.add(_filt_pruned_name_id)
         kept_extra_names: list[str] = []
         has_extra_kw = False
         extra_is_tuple = True
@@ -535,12 +485,11 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
             if kw.arg != "extra_names":
                 return
             has_extra_kw = True
-            seq_decoder = _StringSequenceDecoder()
-            seq_decoder.visit(kw.value)
-            if not seq_decoder.valid:
+            _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(kw.value)
+            if not _seq_decoder_valid:
                 return
-            extra_is_tuple = seq_decoder.is_tuple
-            for ref in seq_decoder.references:
+            extra_is_tuple = _seq_decoder_is_tuple
+            for ref in _seq_decoder_references:
                 if ref.name not in self._removed_names:
                     kept_extra_names.append(ref.name)
         if not kept_args and not kept_extra_names:
@@ -571,7 +520,7 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
         self.visit(value)
         if self.rendered_value is None:
             return None
-        prefix = _ExportAssignmentPrefixReader.read(statement)
+        prefix = _export_assignment_prefix_reader(statement)
         return (f"{prefix}{self.rendered_value}", frozenset(self.pruned_name_ids))
 
 
@@ -878,23 +827,14 @@ class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
         return (source_replacement, dest_replacement)
 
 
-class _LazyExportsCalleeProbe(_ShallowNodeVisitor):
-    """Recognize `lazy_exports(...)` or `<mod>.lazy_exports(...)` callees."""
-
-    def __init__(self) -> None:
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id == "lazy_exports"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.matched = node.attr == "lazy_exports"
-
-    @classmethod
-    def matches(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.matched
+def _lazy_exports_callee_probe(node: ast.expr) -> bool:
+    matched = False
+    match node:
+        case ast.Name():
+            matched = node.id == 'lazy_exports'
+        case ast.Attribute():
+            matched = node.attr == 'lazy_exports'
+    return matched
 
 
 class _DictLiteralCollector(_ShallowNodeVisitor):
@@ -910,10 +850,10 @@ class _DictLiteralCollector(_ShallowNodeVisitor):
 def _lazy_exports_dict_collector_fn(_target: ast.AST):
     dicts = AliasProperty[list[ast.Dict]]('_collector.dicts')
     _collector = _DictLiteralCollector()
-    for _ast_node in iter_ast_nodes(_target):
+    for _ast_node in iter_ast_preorder(_target):
         match _ast_node:
             case ast.Call() as node:
-                if _LazyExportsCalleeProbe.matches(node.func):
+                if _lazy_exports_callee_probe(node.func):
                     for arg in node.args:
                         _collector.visit(arg)
                     for kw in node.keywords:
@@ -924,14 +864,13 @@ def _lazy_exports_dict_collector_fn(_target: ast.AST):
 def _decode_static_string_sequence(
     expr: ast.expr,
 ) -> LazyExportTableEntry | None:
-    decoder = _StringSequenceDecoder()
-    decoder.visit(expr)
-    if not decoder.valid:
+    _decoder_is_tuple, _decoder_references, _decoder_valid = _string_sequence_decoder(expr)
+    if not _decoder_valid:
         return None
     return LazyExportTableEntry(
         value_node=expr,
-        names=tuple(ref.name for ref in decoder.references),
-        is_tuple=decoder.is_tuple,
+        names=tuple(ref.name for ref in _decoder_references),
+        is_tuple=_decoder_is_tuple,
     )
 
 
@@ -953,7 +892,7 @@ def lazy_export_table_rewrites(
         for key_node, val_node in zip(mapping.keys, mapping.values, strict=True):
             if key_node is None:
                 continue
-            key_ref = _StringConstantDecoder.decode(key_node)
+            key_ref = _string_constant_decoder(key_node)
             if key_ref is None:
                 continue
             entry = _decode_static_string_sequence(val_node)

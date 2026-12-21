@@ -23,6 +23,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex, package_of_module
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from collections.abc import Iterable
 
 _ENUM_BASE_NAMES = frozenset({"Enum", "StrEnum", "IntEnum", "Flag", "IntFlag"})
 _IGNORED_DUNDERS = frozenset({"__str__", "__repr__", "__format__", "__hash__", "__bool__"})
@@ -325,35 +326,18 @@ class _ClassCoercionScanner(ast.NodeVisitor):
         for stmt in node.body:
             opt_collector.visit(stmt)
         optional_attrs = frozenset(opt_collector.attrs)
-        method_scanner = _MethodCoercionScanner(
-            class_name=node.name,
-            optional_attrs=optional_attrs,
-            module_name=self._module_name,
-            file_path=self._file_path,
-        )
-        for stmt in node.body:
-            method_scanner.visit(stmt)
-        self.hits.extend(method_scanner.hits)
+        method_scanner = _method_coercion_scanner(node.body, class_name=node.name, optional_attrs=optional_attrs, module_name=self._module_name, file_path=self._file_path)
+        self.hits.extend(method_scanner)
 
 
-class _MethodCoercionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Scan direct methods of one class for literal sentinel coercions."""
+def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, optional_attrs: frozenset[str], module_name: str, file_path: str):
+    _class_name = class_name
+    _optional_attrs = optional_attrs
+    _module_name = module_name
+    _file_path = file_path
+    hits: list[_CoercionHit] = []
 
-    def __init__(
-        self,
-        *,
-        class_name: str,
-        optional_attrs: frozenset[str],
-        module_name: str,
-        file_path: str,
-    ) -> None:
-        self._class_name = class_name
-        self._optional_attrs = optional_attrs
-        self._module_name = module_name
-        self._file_path = file_path
-        self.hits: list[_CoercionHit] = []
-
-    def _inspect_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _inspect_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node.name in _IGNORED_DUNDERS:
             return
         pos_count = len(node.args.posonlyargs) + len(node.args.args)
@@ -363,15 +347,26 @@ class _MethodCoercionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
             return
         if node.args.vararg or node.args.kwarg:
             return
-        matched = _match_coercion_in_body(node.body, self._optional_attrs)
+        matched = _match_coercion_in_body(node.body, _optional_attrs)
         if matched is None:
             return
         attr_name, lit_val, lineno = matched
-        loc = SourceLocation(self._file_path, lineno, f"{self._class_name}.{node.name}")
-        self.hits.append((loc, attr_name, lit_val, self._module_name))
+        loc = SourceLocation(_file_path, lineno, f'{_class_name}.{node.name}')
+        hits.append((loc, attr_name, lit_val, _module_name))
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._inspect_fn(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
+
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _inspect_fn(_node)
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return hits
 
 
 class _EnumAssignCollector(ast.NodeVisitor):

@@ -388,36 +388,30 @@ class _DocstringConstantIdProbe(ShallowAstNodeProbe):
             self._target_ids.add(id(node.value))
 
 
-class _NestedBlocksProbe(ShallowAstNodeProbe):
-    """The statement lists one compound statement runs in its own scope's frame; a nested
-    function or class runs in another scope and contributes none."""
+def _nested_blocks_probe(_node: ast.AST):
+    blocks: list[Sequence[ast.stmt]] = []
 
-    def __init__(self) -> None:
-        self.blocks: list[Sequence[ast.stmt]] = []
+    def _body_and_else(node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
+        nonlocal blocks
+        blocks += [node.body, node.orelse]
 
-    def _body_and_else(self, node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
-        self.blocks += [node.body, node.orelse]
+    def _body(node: ast.With | ast.AsyncWith) -> None:
+        blocks.append(node.body)
 
-    visit_If = _body_and_else
-    visit_For = _body_and_else
-    visit_AsyncFor = _body_and_else
-    visit_While = _body_and_else
-
-    def _body(self, node: ast.With | ast.AsyncWith) -> None:
-        self.blocks.append(node.body)
-
-    visit_With = _body
-    visit_AsyncWith = _body
-
-    def _try(self, node: ast.Try | ast.TryStar) -> None:
-        self.blocks += [node.body, *(handler.body for handler in node.handlers)]
-        self.blocks += [node.orelse, node.finalbody]
-
-    visit_Try = _try
-    visit_TryStar = _try
-
-    def visit_Match(self, node: ast.Match) -> None:
-        self.blocks += [case.body for case in node.cases]
+    def _try(node: ast.Try | ast.TryStar) -> None:
+        nonlocal blocks
+        blocks += [node.body, *(handler.body for handler in node.handlers)]
+        blocks += [node.orelse, node.finalbody]
+    match _node:
+        case ast.Match():
+            blocks += [case.body for case in _node.cases]
+        case ast.If() | ast.For() | ast.AsyncFor() | ast.While():
+            _body_and_else(_node)
+        case ast.With() | ast.AsyncWith():
+            _body(_node)
+        case ast.Try() | ast.TryStar():
+            _try(_node)
+    return blocks
 
 
 def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
@@ -426,9 +420,8 @@ def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
 
     yield body
     for stmt in body:
-        probe = _NestedBlocksProbe()
-        probe.visit(stmt)
-        for block in probe.blocks:
+        probe = _nested_blocks_probe(stmt)
+        for block in probe:
             yield from _statement_blocks(block)
 
 

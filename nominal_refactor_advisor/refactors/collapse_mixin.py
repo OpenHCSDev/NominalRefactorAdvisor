@@ -1279,15 +1279,13 @@ class _SingleValueAstProbe(ast.NodeVisitor, Generic[_TProbe]):
         return probe.value
 
 
-class _SubscriptArgsProbe(_SingleValueAstProbe[tuple[ast.expr, ...]]):
-    """Extract subscript argument expressions from `Base[A, B]` (or empty tuple)."""
-
-    def __init__(self) -> None:
-        self.value = ()
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_probe(node.slice)
-        self.value = _tuple_probe_elts if _tuple_probe_is_tuple else (node.slice,)
+def _subscript_args_probe(_node: ast.AST):
+    value = ()
+    match _node:
+        case ast.Subscript():
+            _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_probe(_node.slice)
+            value = _tuple_probe_elts if _tuple_probe_is_tuple else (_node.slice,)
+    return value
 
 
 def _tuple_elts_probe(node: ast.AST):
@@ -1538,7 +1536,7 @@ class _ScopedRefCollectorBase(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if _base_simple_name(node.value) == "Annotated":
             self.visit(node.value)
-            sub_args = _SubscriptArgsProbe.of(node)
+            sub_args = _subscript_args_probe(node)
             if sub_args:
                 self.visit(sub_args[0])
                 saved_ann_depth = self._annotation_depth
@@ -1811,7 +1809,7 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
                         f"{node.lineno} cannot be safely rewritten into `{self._owner_name}`."
                     )
                     return
-                caller_args = tuple(ast.unparse(arg) for arg in _SubscriptArgsProbe.of(node))
+                caller_args = tuple(ast.unparse(arg) for arg in _subscript_args_probe(node))
                 replacement = self._projected_generic_subscript(caller_args, node.lineno)
                 if replacement is None:
                     return
@@ -3888,20 +3886,16 @@ def _skip_promoted_base_name(name: str, existing_base_names: frozenset[str]) -> 
     return name in _TRIVIAL_BASES or name in existing_base_names
 
 
-class _TypeParamNameProbe(_SingleValueAstProbe[str]):
-    """Extract declared name from an `ast.TypeVar`, `ast.ParamSpec`, or `ast.TypeVarTuple`."""
-
-    def __init__(self) -> None:
-        self.value = ""
-
-    def visit_TypeVar(self, node: ast.TypeVar) -> None:
-        self.value = node.name
-
-    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
-        self.value = node.name
-
-    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
-        self.value = node.name
+def _type_param_name_probe(_node: ast.AST):
+    value = ''
+    match _node:
+        case ast.TypeVar():
+            value = _node.name
+        case ast.ParamSpec():
+            value = _node.name
+        case ast.TypeVarTuple():
+            value = _node.name
+    return value
 
 
 def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
@@ -3910,7 +3904,7 @@ def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
         if _base_simple_name(base) == "Generic":
             return tuple(
                 name
-                for arg in _SubscriptArgsProbe.of(base)
+                for arg in _subscript_args_probe(base)
                 if (name := _CollapseAstProbe().name_id(arg)) is not None
             )
     return ()
@@ -3918,7 +3912,7 @@ def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
 
 def _declared_type_param_names(node: ast.ClassDef) -> tuple[str, ...]:
     """Return ordered PEP 695 or direct `Generic[...]` type parameter names declared on `node`."""
-    pep695 = tuple(name for tp in node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    pep695 = tuple(name for tp in node.type_params if (name := _type_param_name_probe(tp)))
     return pep695 if pep695 else _generic_base_param_names(node)
 
 
@@ -3926,7 +3920,7 @@ def _pep695_defaulted_type_param_names(node: ast.ClassDef) -> frozenset[str]:
     """Return PEP 695 type parameter names on `node` that declare a default value."""
     defaulted: list[str] = []
     for tp in node.type_params:
-        name = _TypeParamNameProbe.of(tp)
+        name = _type_param_name_probe(tp)
         if not name:
             continue
         if any(
@@ -3960,15 +3954,15 @@ def _type_param_substitutions(
     dropped_base: ast.expr,
 ) -> dict[str, str]:
     """Map PEP 695 or `Generic[...]` type parameters on `mixin_node` to `owner_node`'s subscripted arguments."""
-    mixin_params = tuple(name for tp in mixin_node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    mixin_params = tuple(name for tp in mixin_node.type_params if (name := _type_param_name_probe(tp)))
     if not mixin_params:
         mixin_params = _generic_base_param_names(mixin_node)
     if not mixin_params:
         return {}
     owner_params = frozenset(
-        name for tp in owner_node.type_params if (name := _TypeParamNameProbe.of(tp))
+        name for tp in owner_node.type_params if (name := _type_param_name_probe(tp))
     ) | frozenset(_generic_base_param_names(owner_node))
-    sub_args = _SubscriptArgsProbe.of(dropped_base)
+    sub_args = _subscript_args_probe(dropped_base)
     if len(sub_args) == len(mixin_params):
         return {
             param: ast.unparse(arg)
@@ -4288,7 +4282,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         remaining_ancestors = _ancestor_closure_for_symbols(snapshot, remaining_owner_syms)
 
         existing_base_names = frozenset(_base_simple_name(base) for base in owner.node.bases)
-        owner_specialized_generic = bool(_SubscriptArgsProbe.of(dropped_bases[0]))
+        owner_specialized_generic = bool(_subscript_args_probe(dropped_bases[0]))
         promoted_entries: list[tuple[str, str | None]] = []
         promoted_base_nodes: list[ast.expr] = []
         for idx, base in enumerate(mixin.node.bases):
@@ -4359,7 +4353,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             owner.node, remaining_ancestors, promoted_entries
         )
         owner_fixed_type_args = tuple(
-            ast.unparse(arg) for arg in _SubscriptArgsProbe.of(dropped_bases[0])
+            ast.unparse(arg) for arg in _subscript_args_probe(dropped_bases[0])
         )
         owner_type_params, owner_defaulted_type_params = (
             _owner_effective_type_params_after_collapse(

@@ -32,6 +32,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast, name_id
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
 class _HelperKind:
@@ -777,24 +778,22 @@ def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
     return None
 
 
-class _AttributeBaseNameCollector(ast.NodeVisitor):
-    """Collect free variable names that are dereferenced via attribute access."""
+def _attribute_base_name_collector(_root: ast.AST, allowed_free_names: frozenset[str]):
+    _allowed = allowed_free_names
+    _seen: set[str] = set()
+    names: list[str] = []
 
-    def __init__(self, allowed_free_names: frozenset[str]) -> None:
-        self._allowed = allowed_free_names
-        self._seen: set[str] = set()
-        self.names: list[str] = []
-
-    def _record_if_eligible(self, base_name: str) -> None:
-        if base_name in self._allowed and base_name not in self._seen:
-            self._seen.add(base_name)
-            self.names.append(base_name)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        base_name = _load_name_id(node.value)
-        if base_name is not None:
-            self._record_if_eligible(base_name)
-        self.generic_visit(node)
+    def _record_if_eligible(base_name: str) -> None:
+        if base_name in _allowed and base_name not in _seen:
+            _seen.add(base_name)
+            names.append(base_name)
+    for _node in iter_ast_preorder(_root):
+        match _node:
+            case ast.Attribute():
+                base_name = _load_name_id(_node.value)
+                if base_name is not None:
+                    _record_if_eligible(base_name)
+    return names
 
 
 @dataclass
@@ -1188,9 +1187,8 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
                 raise ValueError(error)
             return self.receiver_name
 
-        attr_collector = _AttributeBaseNameCollector(free_set - _BUILTIN_NAMES)
-        attr_collector.visit(predicate_ast)
-        candidates = attr_collector.names
+        attr_collector = _attribute_base_name_collector(predicate_ast, free_set - _BUILTIN_NAMES)
+        candidates = attr_collector
         if not candidates:
             raise ValueError(
                 f"cannot infer receiver for predicate {self.predicate_expr!r}; "

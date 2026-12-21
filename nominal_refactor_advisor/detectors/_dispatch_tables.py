@@ -158,34 +158,24 @@ def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
             return None
 
 
-class _TableLookupProbe(ShallowAstNodeProbe):
-    """Match `<table_name>.get(...)` / `self.<table_name>.get(...)` / `<table_name>[...]`."""
+def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | None:
+    _table_names = table_names
+    matched_table: str | None = None
 
-    def __init__(self, table_names: frozenset[str]) -> None:
-        self._table_names = table_names
-        self.matched_table: str | None = None
-
-    def _match_receiver(self, receiver: ast.expr) -> None:
+    def _match_receiver(receiver: ast.expr) -> None:
+        nonlocal matched_table
         term = ExpressionReference.decoded(receiver).terminal_name
-        if term is not None and term in self._table_names:
-            self.matched_table = term
-
-    def visit_Call(self, node: ast.Call) -> None:
-        chain = ExpressionReference.decoded(node.func).attribute_chain
-        if chain and len(chain) >= 2:
-            if chain[-1] == "get" and chain[-2] in self._table_names:
-                self.matched_table = chain[-2]
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self._match_receiver(node.value)
-
-    @classmethod
-    def lookup_table(
-        cls, expr: ast.expr, table_names: frozenset[str]
-    ) -> str | None:
-        probe = cls(table_names)
-        probe.visit(expr)
-        return probe.matched_table
+        if term is not None and term in _table_names:
+            matched_table = term
+    match expr:
+        case ast.Call():
+            chain = ExpressionReference.decoded(expr.func).attribute_chain
+            if chain and len(chain) >= 2:
+                if chain[-1] == 'get' and chain[-2] in _table_names:
+                    matched_table = chain[-2]
+        case ast.Subscript():
+            _match_receiver(expr.value)
+    return matched_table
 
 
 class _TableDispatchUseScanner(ast.NodeVisitor):
@@ -200,7 +190,7 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
         self.dispatched_tables: set[str] = set()
 
     def _record_binding(self, target_name: str, value: ast.expr) -> None:
-        matched = _TableLookupProbe.lookup_table(value, self._table_names)
+        matched = _table_lookup_probe(value, self._table_names)
         if matched is not None:
             self._bound_vars_by_table[matched].add(target_name)
 
@@ -223,7 +213,7 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        direct_table = _TableLookupProbe.lookup_table(node.func, self._table_names)
+        direct_table = _table_lookup_probe(node.func, self._table_names)
         if direct_table is not None:
             self.dispatched_tables.add(direct_table)
         callee = ExpressionReference.decoded(node.func).identifier

@@ -89,6 +89,7 @@ from nominal_refactor_advisor.role_suffixes import (
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from collections.abc import Iterable
 
 _MIN_SIBLING_METHOD_COUNT = 3
 _MIN_SHARED_UNROOTED_METHODS = 2
@@ -741,34 +742,34 @@ class _BoundedByteCacheClassScanner(ast.NodeVisitor):
         return all((self.has_table, self.has_byte_counter, self.has_byte_cap))
 
 
-class _BoundedByteCacheModuleCollector(ast.NodeVisitor):
-    """Collect classes carrying a bounded-byte host cache state shape."""
+def _bounded_byte_cache_module_collector(_roots: Iterable[ast.AST], parsed_module: ParsedModule):
+    _module = parsed_module
+    _class_prefix: list[str] = []
+    sites: list[RestatingSite] = []
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._module = parsed_module
-        self._class_prefix: list[str] = []
-        self.sites: list[RestatingSite] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_prefix.append(node.name)
-        qualname = ".".join(self._class_prefix)
-        symbol = f"{self._module.module_name}.{qualname}"
-        scanner = _BoundedByteCacheClassScanner()
-        for stmt in node.body:
-            scanner.visit(stmt)
-        if scanner.is_bounded_byte_cache:
-            self.sites.append(
-                RestatingSite(
-                    file_path=self._module.file_path,
-                    lineno=node.lineno,
-                    symbol=qualname,
-                    group=symbol,
-                    detail=("bounded_byte_cache",),
-                )
-            )
-        for child in node.body:
-            self.visit(child)
-        self._class_prefix.pop()
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ClassDef():
+                _class_prefix.append(_node.name)
+                qualname = '.'.join(_class_prefix)
+                symbol = f'{_module.module_name}.{qualname}'
+                scanner = _BoundedByteCacheClassScanner()
+                for stmt in _node.body:
+                    scanner.visit(stmt)
+                if scanner.is_bounded_byte_cache:
+                    sites.append(RestatingSite(file_path=_module.file_path, lineno=_node.lineno, symbol=qualname, group=symbol, detail=('bounded_byte_cache',)))
+                for child in _node.body:
+                    _visit(child)
+                _class_prefix.pop()
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return sites
 
 
 class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
@@ -783,10 +784,8 @@ class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
             return
         if "bytes" not in parsed_module.source.lower():
             return
-        collector = _BoundedByteCacheModuleCollector(parsed_module)
-        for stmt in parsed_module.module.body:
-            collector.visit(stmt)
-        yield from collector.sites
+        collector = _bounded_byte_cache_module_collector(parsed_module.module.body, parsed_module)
+        yield from collector
 
 
 class ParallelUnrootedFamilyDetector(

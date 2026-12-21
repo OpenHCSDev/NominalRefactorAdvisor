@@ -147,16 +147,13 @@ class _UnconditionalCallCollector(NonNestedScopeVisitor):
         self.generic_visit(node)
 
 
-class _LoopVisitor(ast.NodeVisitor):
-    """Visit every loop in a module and scan its unconditional body."""
+def _loop_visitor(_root: ast.AST, parsed_module: ParsedModule):
+    _parsed_module = parsed_module
+    _seen_direct: set[tuple[int, str]] = set()
+    _seen_discarded: set[tuple[int, str]] = set()
+    sites: list[RestatingSite] = []
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._parsed_module = parsed_module
-        self._seen_direct: set[tuple[int, str]] = set()
-        self._seen_discarded: set[tuple[int, str]] = set()
-        self.sites: list[RestatingSite] = []
-
-    def _scan_loop(self, loop: ast.For | ast.AsyncFor | ast.While) -> None:
+    def _scan_loop(loop: ast.For | ast.AsyncFor | ast.While) -> None:
         backward = _BackwardCallDetector()
         for stmt in loop.body:
             backward.visit(stmt)
@@ -167,40 +164,32 @@ class _LoopVisitor(ast.NodeVisitor):
             collector.visit(stmt)
         for call_node, attr in collector.discarded_calls:
             key = (call_node.lineno, attr)
-            if key not in self._seen_discarded:
-                self._seen_discarded.add(key)
-                self.sites.append(
-                    HotLoopDeviceSyncSiteFamily.site(
-                        self._parsed_module,
-                        call_node,
-                        attr,
-                        attr,
-                        (ast.unparse(call_node),),
-                    )
-                )
+            if key not in _seen_discarded:
+                _seen_discarded.add(key)
+                sites.append(HotLoopDeviceSyncSiteFamily.site(_parsed_module, call_node, attr, attr, (ast.unparse(call_node),)))
         for call_node, attr in collector.direct_syncs:
             key = (call_node.lineno, attr)
-            if key not in self._seen_direct:
-                self._seen_direct.add(key)
-                self.sites.append(
-                    HotLoopDeviceSyncSiteFamily.site(
-                        self._parsed_module,
-                        call_node,
-                        attr,
-                        "",
-                        (ast.unparse(call_node),),
-                    )
-                )
-        self.generic_visit(loop)
+            if key not in _seen_direct:
+                _seen_direct.add(key)
+                sites.append(HotLoopDeviceSyncSiteFamily.site(_parsed_module, call_node, attr, '', (ast.unparse(call_node),)))
+        _visit_children(loop)
 
-    def visit_For(self, node: ast.For) -> None:
-        self._scan_loop(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._scan_loop(node)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._scan_loop(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.For():
+                _scan_loop(_node)
+            case ast.AsyncFor():
+                _scan_loop(_node)
+            case ast.While():
+                _scan_loop(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return sites
 
 
 class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts]):
@@ -224,9 +213,8 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
         source = parsed_module.source
         if "synchronize" not in source and "backward" not in source:
             return
-        visitor = _LoopVisitor(parsed_module)
-        visitor.visit(parsed_module.module)
-        yield from visitor.sites
+        visitor = _loop_visitor(parsed_module.module, parsed_module)
+        yield from visitor
 
 
 class HotLoopDeviceSyncDetector(

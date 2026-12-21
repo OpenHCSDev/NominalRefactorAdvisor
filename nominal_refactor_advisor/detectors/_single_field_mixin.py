@@ -37,31 +37,26 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from collections.abc import Iterable
 
 _NEUTRAL_BASES = frozenset({"object", "ABC", "Generic", "Protocol"})
 
 
-class _MixinBodySummaryProbe(ast.NodeVisitor):
-    """Collect annotated instance fields and whether any descriptor/value assignment exists."""
-
-    def __init__(self) -> None:
-        self.instance_fields: list[str] = []
-        self.has_assign = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        del node
-        self.has_assign = True
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if not name:
-            return
-        ann_head = ast.unparse(node.annotation).split("[", 1)[0].rsplit(".", 1)[-1]
-        if ann_head != "ClassVar":
-            self.instance_fields.append(name)
+def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
+    instance_fields: list[str] = []
+    has_assign = False
+    for _node in _roots:
+        match _node:
+            case ast.Assign():
+                has_assign = True
+            case ast.AnnAssign():
+                name = ExpressionReference.decoded(_node.target).identifier
+                if not name:
+                    return
+                ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
+                if ann_head != 'ClassVar':
+                    instance_fields.append(name)
+    return (has_assign, instance_fields)
 
 
 class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -85,10 +80,8 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
                 continue
             if any(FunctionDefinition.within(node.body)):
                 continue
-            body_probe = _MixinBodySummaryProbe()
-            for stmt in node.body:
-                body_probe.visit(stmt)
-            if body_probe.has_assign or len(body_probe.instance_fields) != 1:
+            _body_probe_has_assign, _body_probe_instance_fields = _mixin_body_summary_probe(node.body)
+            if _body_probe_has_assign or len(_body_probe_instance_fields) != 1:
                 continue
             cls_symbol = qualified(index.lexical_symbol(cls_index), node.name)
             yield cls.site(
@@ -96,7 +89,7 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
                 node,
                 cls_symbol,
                 cls_symbol,
-                (body_probe.instance_fields[0],),
+                (_body_probe_instance_fields[0],),
             )
 
 

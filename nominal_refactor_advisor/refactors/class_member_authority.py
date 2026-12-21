@@ -96,6 +96,7 @@ from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from collections.abc import Iterable
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1706,78 +1707,76 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
 
 
 
-class _PromotedMemberFreeNameCollector(FunctionDefVisitorMixin, AstNodeVisitor):
-    """Nominal AST visitor collecting free loaded names in a promoted member."""
+def _promoted_member_free_name_collector(_root: ast.AST):
+    loaded: set[str] = set()
+    bound: set[str] = set()
 
-    def __init__(self) -> None:
-        self.loaded: set[str] = set()
-        self.bound: set[str] = set()
+    def _bind_arguments(args: ast.arguments) -> None:
+        bound.update((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)))
+        bound.update((extra.arg for extra in (args.vararg, args.kwarg) if extra))
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if LoadContextProbe.is_load_context(node.ctx):
-            self.loaded.add(node.id)
-        else:
-            self.bound.add(node.id)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.bound.add(node.name)
-        self._bind_arguments(node.args)
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Name():
+                if LoadContextProbe.is_load_context(_node.ctx):
+                    loaded.add(_node.id)
+                else:
+                    bound.add(_node.id)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                bound.add(_node.name)
+                _bind_arguments(_node.args)
+                _visit_children(_node)
+            case ast.ClassDef():
+                bound.add(_node.name)
+                _visit_children(_node)
+            case ast.ExceptHandler():
+                bound.update((name for name in (_node.name,) if name))
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return (bound, loaded)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.bound.add(node.name)
-        self.generic_visit(node)
 
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        self.bound.update(name for name in (node.name,) if name)
-        self.generic_visit(node)
+def _module_top_level_import_map(_roots: Iterable[ast.AST]):
+    import_lines: dict[str, tuple[str, str]] = {}
 
-    def _bind_arguments(self, args: ast.arguments) -> None:
-        self.bound.update(
-            arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
-        )
-        self.bound.update(
-            extra.arg for extra in (args.vararg, args.kwarg) if extra
-        )
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-
-class _ModuleTopLevelImportMap(AstNodeVisitor):
-    """Nominal collector mapping top-level imported local names to canonical import lines."""
-
-    def __init__(self) -> None:
-        self.import_lines: dict[str, tuple[str, str]] = {}
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            local = alias.asname or alias.name.split(".", 1)[0]
-            line = (
-                f"import {alias.name}\n"
-                if not alias.asname
-                else f"import {alias.name} as {alias.asname}\n"
-            )
-            self.import_lines[local] = (alias.name, line)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level or not node.module:
-            return
-        for alias in node.names:
-            if alias.name == "*":
-                continue
-            local = alias.asname or alias.name
-            line = (
-                f"from {node.module} import {alias.name}\n"
-                if not alias.asname
-                else f"from {node.module} import {alias.name} as {alias.asname}\n"
-            )
-            self.import_lines[local] = (node.module, line)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Import():
+                for alias in _node.names:
+                    local = alias.asname or alias.name.split('.', 1)[0]
+                    line = f'import {alias.name}\n' if not alias.asname else f'import {alias.name} as {alias.asname}\n'
+                    import_lines[local] = (alias.name, line)
+            case ast.ImportFrom():
+                if _node.level or not _node.module:
+                    return
+                for alias in _node.names:
+                    if alias.name == '*':
+                        continue
+                    local = alias.asname or alias.name
+                    line = f'from {_node.module} import {alias.name}\n' if not alias.asname else f'from {_node.module} import {alias.name} as {alias.asname}\n'
+                    import_lines[local] = (_node.module, line)
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return import_lines
 
 
 
 
 def _statement_free_names(statement: ast.stmt) -> frozenset[str]:
-    collector = _PromotedMemberFreeNameCollector()
-    collector.visit(statement)
-    return frozenset(collector.loaded - collector.bound)
+    _collector_bound, _collector_loaded = _promoted_member_free_name_collector(statement)
+    return frozenset(_collector_loaded - _collector_bound)
 
 
 def _require_remaining_source_declarations_independent(
@@ -1811,9 +1810,7 @@ def _cross_module_import_lines(
     free_names: set[str] = set()
     for member in members:
         free_names.update(_statement_free_names(member.statement) - promoted_names)
-    import_collector = _ModuleTopLevelImportMap()
-    for statement in source_module.module.body:
-        import_collector.visit(statement)
+    import_collector = _module_top_level_import_map(source_module.module.body)
     import_lines: list[str] = []
     for name in sorted(free_names):
         src_binding = source_snapshot.binding_for(name)
@@ -1837,7 +1834,7 @@ def _cross_module_import_lines(
                 f"Cross-module promotion conflicts on name {name!r} in "
                 f"{destination_class.file_path!r}"
             )
-        imported = import_collector.import_lines.get(name)
+        imported = import_collector.get(name)
         if src_binding.kind.projects_as_import_alias and imported is not None:
             origin_module, import_line = imported
             if origin_module in {

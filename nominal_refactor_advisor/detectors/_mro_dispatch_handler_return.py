@@ -30,6 +30,7 @@ from nominal_refactor_advisor.relocation_escape_observations import (
 from nominal_refactor_advisor.restated_fact_observations import RestatingSite
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from collections.abc import Iterable
 
 _MRO_DISPATCH_BASE = "MroDispatch"
 _DISPATCH_CONTRACT_OVERRIDES = frozenset({"dispatch", "consume_handlers", "replace_value"})
@@ -168,52 +169,45 @@ class _LiteralReturnTypeCollector(NonNestedScopeVisitor):
 
     def visit_Return(self, node: ast.Return) -> None:
         for child in ast.iter_child_nodes(node):
-            value_collector = _LiteralExprTypeProbe()
-            value_collector.visit(child)
-            if value_collector.literal_type:
-                self.literal_types.append(value_collector.literal_type)
+            value_collector = _literal_expr_type_probe(child)
+            if value_collector:
+                self.literal_types.append(value_collector)
 
 
-class _LiteralExprTypeProbe(ast.NodeVisitor):
-    """Identify the concrete builtin type of a literal expression (ignoring `None`)."""
+def _literal_expr_type_probe(_root: ast.AST):
+    literal_type: str = ''
 
-    def __init__(self) -> None:
-        self.literal_type: str = ""
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is None:
-            return
-        type_name = type(node.value).__name__
-        if type_name in _BUILTIN_VALUE_TYPES:
-            self.literal_type = type_name
-
-    def visit_List(self, node: ast.List) -> None:
-        del node
-        self.literal_type = "list"
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        del node
-        self.literal_type = "list"
-
-    def visit_Dict(self, node: ast.Dict) -> None:
-        del node
-        self.literal_type = "dict"
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        del node
-        self.literal_type = "dict"
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        del node
-        self.literal_type = "tuple"
-
-    def visit_Set(self, node: ast.Set) -> None:
-        del node
-        self.literal_type = "set"
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        del node
-        self.literal_type = "set"
+    def _visit(_node: ast.AST) -> None:
+        nonlocal literal_type
+        match _node:
+            case ast.Constant():
+                if _node.value is None:
+                    return
+                type_name = type(_node.value).__name__
+                if type_name in _BUILTIN_VALUE_TYPES:
+                    literal_type = type_name
+            case ast.List():
+                literal_type = 'list'
+            case ast.ListComp():
+                literal_type = 'list'
+            case ast.Dict():
+                literal_type = 'dict'
+            case ast.DictComp():
+                literal_type = 'dict'
+            case ast.Tuple():
+                literal_type = 'tuple'
+            case ast.Set():
+                literal_type = 'set'
+            case ast.SetComp():
+                literal_type = 'set'
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return literal_type
 
 
 def _literal_return_types_in_body(body: Sequence[ast.stmt]) -> tuple[str, ...]:
@@ -223,50 +217,51 @@ def _literal_return_types_in_body(body: Sequence[ast.stmt]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(collector.literal_types))
 
 
-class _DispatchCallScanner(NonNestedScopeVisitor):
-    """Find `self.dispatch(...)` / `super().dispatch(...)` and typed `<var>.dispatch(...)` calls."""
+def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, self_param: str, initial_types: Mapping[str, str]):
+    _in_class_method = in_class_method
+    _self_param = self_param
+    _var_types: dict[str, str] = dict(initial_types)
+    calls_self_dispatch = False
+    receiver_types: list[str] = []
 
-    def __init__(
-        self,
-        *,
-        in_class_method: bool,
-        self_param: str,
-        initial_types: Mapping[str, str],
-    ) -> None:
-        self._in_class_method = in_class_method
-        self._self_param = self_param
-        self._var_types: dict[str, str] = dict(initial_types)
-        self.calls_self_dispatch = False
-        self.receiver_types: list[str] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        target_name = _extract_simple_name(node.target)
-        type_name = _extract_simple_name(node.annotation)
-        if target_name and type_name:
-            self._var_types[target_name] = type_name
-        self.generic_visit(node)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        rhs_type = _constructed_class_name(node.value)
-        if rhs_type:
-            for target in node.targets:
-                target_name = _extract_simple_name(target)
-                if target_name:
-                    self._var_types[target_name] = rhs_type
-        self.visit(node.value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        _probe_is_dispatch_call, _probe_is_super_call, _probe_receiver_name, _probe_constructed_receiver = _dispatch_method_call_probe_fn(node.func)
-        if _probe_is_dispatch_call:
-            if self._in_class_method and (
-                _probe_receiver_name == self._self_param or _probe_is_super_call
-            ):
-                self.calls_self_dispatch = True
-            elif _probe_receiver_name and _probe_receiver_name in self._var_types:
-                self.receiver_types.append(self._var_types[_probe_receiver_name])
-            elif _probe_constructed_receiver:
-                self.receiver_types.append(_probe_constructed_receiver)
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        nonlocal calls_self_dispatch
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                return
+            case ast.AnnAssign():
+                target_name = _extract_simple_name(_node.target)
+                type_name = _extract_simple_name(_node.annotation)
+                if target_name and type_name:
+                    _var_types[target_name] = type_name
+                _visit_children(_node)
+            case ast.Assign():
+                rhs_type = _constructed_class_name(_node.value)
+                if rhs_type:
+                    for target in _node.targets:
+                        target_name = _extract_simple_name(target)
+                        if target_name:
+                            _var_types[target_name] = rhs_type
+                _visit(_node.value)
+            case ast.Call():
+                _probe_is_dispatch_call, _probe_is_super_call, _probe_receiver_name, _probe_constructed_receiver = _dispatch_method_call_probe_fn(_node.func)
+                if _probe_is_dispatch_call:
+                    if _in_class_method and (_probe_receiver_name == _self_param or _probe_is_super_call):
+                        calls_self_dispatch = True
+                    elif _probe_receiver_name and _probe_receiver_name in _var_types:
+                        receiver_types.append(_var_types[_probe_receiver_name])
+                    elif _probe_constructed_receiver:
+                        receiver_types.append(_probe_constructed_receiver)
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return (calls_self_dispatch, receiver_types)
 
 
 def _constructed_class_probe_fn(_target: ast.AST) -> str:
@@ -385,16 +380,10 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self_param = node.args.args[0].arg if node.args.args else "self"
         initial_types = dict(self.attr_types)
         initial_types.update(_param_type_map(node.args))
-        scanner = _DispatchCallScanner(
-            in_class_method=True,
-            self_param=self_param,
-            initial_types=initial_types,
-        )
-        for stmt in node.body:
-            scanner.visit(stmt)
-        if scanner.calls_self_dispatch:
+        _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=True, self_param=self_param, initial_types=initial_types)
+        if _scanner_calls_self_dispatch:
             self.calls_self_dispatch = True
-        self.external_receivers.extend(scanner.receiver_types)
+        self.external_receivers.extend(_scanner_receiver_types)
 
         handled = _handles_types_for_method(node)
         if not handled:
@@ -474,14 +463,8 @@ class _ModuleMroDispatchCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
             nested.visit(stmt)
 
     def _visit_top_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        scanner = _DispatchCallScanner(
-            in_class_method=False,
-            self_param="",
-            initial_types=_param_type_map(node.args),
-        )
-        for stmt in node.body:
-            scanner.visit(stmt)
-        self.external_receivers.extend(scanner.receiver_types)
+        _scanner_calls_self_dispatch, _scanner_receiver_types = _dispatch_call_scanner(node.body, in_class_method=False, self_param='', initial_types=_param_type_map(node.args))
+        self.external_receivers.extend(_scanner_receiver_types)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_top_function(node)

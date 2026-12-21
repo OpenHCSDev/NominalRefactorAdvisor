@@ -559,51 +559,50 @@ def module_is_declaration_empty(module: ast.Module) -> bool:
     return not classifier.declarations and not classifier.side_effect_lines
 
 
-class _ReferencedIdentifierCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect every identifier name read by AST `Name` nodes or string annotations."""
+def _referenced_identifier_collector(_roots: Iterable[ast.AST], *, defer_function_bodies: bool=False, defer_annotations: bool=False):
+    names: set[str] = set()
+    _defer_function_bodies = defer_function_bodies
+    _defer_annotations = defer_annotations
 
-    def __init__(
-        self,
-        *,
-        defer_function_bodies: bool = False,
-        defer_annotations: bool = False,
-    ) -> None:
-        self.names: set[str] = set()
-        self._defer_function_bodies = defer_function_bodies
-        self._defer_annotations = defer_annotations
-
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not self._defer_function_bodies:
-            self.generic_visit(node)
+    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not _defer_function_bodies:
+            _visit_children(node)
             return
         skip_ids = {id(stmt) for stmt in node.body}
-        if self._defer_annotations:
+        if _defer_annotations:
             skip_ids.add(id(node.returns))
         for child in ast.iter_child_nodes(node):
             if id(child) not in skip_ids:
-                self.visit(child)
+                _visit(child)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_arg(self, node: ast.arg) -> None:
-        if not self._defer_annotations:
-            self.generic_visit(node)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        if not self._defer_function_bodies:
-            self.generic_visit(node)
-            return
-        self.visit(node.args)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.add(node.id)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try:
-            self.names.update(_IDENT_RE.findall(node.value))  # type: ignore[arg-type]
-        except TypeError:
-            pass
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _visit_function(_node)
+            case ast.arg():
+                if not _defer_annotations:
+                    _visit_children(_node)
+            case ast.Lambda():
+                if not _defer_function_bodies:
+                    _visit_children(_node)
+                    return
+                _visit(_node.args)
+            case ast.Name():
+                names.add(_node.id)
+            case ast.Constant():
+                try:
+                    names.update(_IDENT_RE.findall(_node.value))
+                except TypeError:
+                    pass
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return names
 
 
 def _referenced_names_in_nodes(
@@ -614,13 +613,8 @@ def _referenced_names_in_nodes(
 ) -> frozenset[str]:
     """All identifier names read by AST `Name` nodes or string forward annotations."""
 
-    collector = _ReferencedIdentifierCollector(
-        defer_function_bodies=defer_function_bodies,
-        defer_annotations=defer_annotations,
-    )
-    for root in nodes:
-        collector.visit(root)
-    return frozenset(collector.names)
+    collector = _referenced_identifier_collector(nodes, defer_function_bodies=defer_function_bodies, defer_annotations=defer_annotations)
+    return frozenset(collector)
 
 
 class _NonImportTopLevelCollector(ast.NodeVisitor):

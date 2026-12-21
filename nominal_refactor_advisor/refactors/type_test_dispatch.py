@@ -159,6 +159,8 @@ from nominal_refactor_advisor.semantic_match import as_ast, name_id
 from nominal_refactor_advisor.semantic_match import has_future_annotations as _has_future_annotations
 from nominal_refactor_advisor.semantic_match import is_docstring_stmt as _is_docstring_stmt
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 
 class DispatchKind(DispatchReceiver, ABC):
@@ -7883,6 +7885,7 @@ def _upgrade_dispatch_site_to_assigning(
                     alias=arm.alias,
                     embeds_default=arm.embeds_default,
                     falls_through_to_default=arm.falls_through_to_default,
+                    arm_key=arm.arm_key,
                 )
             )
         new_default = _rewrite_body_for_assigning_targets(
@@ -8030,18 +8033,17 @@ def _church_body_role(
     return probe.classified()
 
 
-class _CalledCapturedParamCollector(ast.NodeVisitor):
-    """Collect captured parameter names invoked directly as callables (`param(...)`)."""
-
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.called: set[str] = set()
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = ExpressionReference.decoded(node.func).identifier
-        if callee in self._param_names:
-            self.called.add(callee)
-        self.generic_visit(node)
+def _called_captured_param_collector(_roots: Iterable[ast.AST], param_names: frozenset[str]):
+    _param_names = param_names
+    called: set[str] = set()
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Call():
+                    callee = ExpressionReference.decoded(_node.func).identifier
+                    if callee in _param_names:
+                        called.add(callee)
+    return called
 
 
 def _selective_callback_trampoline_reason(
@@ -8055,10 +8057,8 @@ def _selective_callback_trampoline_reason(
         return None
     called_per_arm: list[frozenset[str]] = []
     for body in arm_bodies:
-        collector = _CalledCapturedParamCollector(param_names)
-        for stmt in body:
-            collector.visit(stmt)
-        called_per_arm.append(frozenset(collector.called))
+        collector = _called_captured_param_collector(body, param_names)
+        called_per_arm.append(frozenset(collector))
     all_called = frozenset().union(*called_per_arm)
     selective = sorted(
         name for name in all_called if any(name not in arm_called for arm_called in called_per_arm)

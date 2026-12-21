@@ -646,33 +646,27 @@ class _ForwarderReadProbe(_ForwarderConstantProbe):
         self.accepted = True
 
 
-class _ForwarderArgExprProbe(ast.NodeVisitor):
-    """Accept eager forwarded argument expressions without deferred scopes or short-circuiting."""
+def _forwarder_arg_expr_probe(expression: ast.expr) -> bool:
+    accepted = True
 
-    def __init__(self) -> None:
-        self.accepted = True
-
-    @classmethod
-    def accepts(cls, expression: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(expression)
-        return probe.accepted
-
-    def _reject(self, node: ast.AST) -> None:
+    def _reject(node: ast.AST) -> None:
+        nonlocal accepted
         del node
-        self.accepted = False
+        accepted = False
 
-    visit_Lambda = _reject
-    visit_ListComp = _reject
-    visit_SetComp = _reject
-    visit_DictComp = _reject
-    visit_GeneratorExp = _reject
-    visit_NamedExpr = _reject
-    visit_Yield = _reject
-    visit_YieldFrom = _reject
-    visit_Await = _reject
-    visit_IfExp = _reject
-    visit_BoolOp = _reject
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
+
+    def _visit(_node: ast.AST) -> None:
+        nonlocal accepted
+        match _node:
+            case ast.Lambda() | ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp() | ast.NamedExpr() | ast.Yield() | ast.YieldFrom() | ast.Await() | ast.IfExp() | ast.BoolOp():
+                _reject(_node)
+            case _:
+                _visit_children(_node)
+    _visit(expression)
+    return accepted
 
 
 
@@ -692,23 +686,18 @@ class _NestedNameCollector(ast.NodeVisitor):
         self._names.add(node.id)
 
 
-class _EnclosingScopeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Collect pure locals if an AST ancestor is a function scope, or stop at non-function boundaries."""
-
+def _enclosing_scope_probe(_node: ast.AST):
     pure_locals: frozenset[str] = frozenset()
     stopped = False
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.pure_locals = _EnclosingPureLocals._of_function(node)
-        self.stopped = True
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-        self.stopped = True
-
-    def visit_Module(self, node: ast.Module) -> None:
-        del node
-        self.stopped = True
+    match _node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            pure_locals = _EnclosingPureLocals._of_function(_node)
+            stopped = True
+        case ast.ClassDef():
+            stopped = True
+        case ast.Module():
+            stopped = True
+    return (pure_locals, stopped)
 
 
 class _EnclosingPureLocals(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -723,10 +712,9 @@ class _EnclosingPureLocals(FunctionDefVisitorMixin, ast.NodeVisitor):
     def at_call(cls, call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
         node = parents.get(call_site)
         while node is not None:
-            probe = _EnclosingScopeProbe()
-            probe.visit(node)
-            if probe.stopped:
-                return probe.pure_locals
+            _probe_pure_locals, _probe_stopped = _enclosing_scope_probe(node)
+            if _probe_stopped:
+                return _probe_pure_locals
             node = parents.get(node)
         return frozenset()
 
@@ -841,7 +829,7 @@ class _ForwarderBodyProbe(ShallowAstNodeProbe):
                 NeededInput.PROOF,
             )
         forwarded_arguments = (*self.call.args, *(keyword.value for keyword in self.call.keywords))
-        if any(not _ForwarderArgExprProbe.accepts(argument) for argument in forwarded_arguments):
+        if any(not _forwarder_arg_expr_probe(argument) for argument in forwarded_arguments):
             raise NeedsInput(
                 f"{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments",
                 NeededInput.PROOF,

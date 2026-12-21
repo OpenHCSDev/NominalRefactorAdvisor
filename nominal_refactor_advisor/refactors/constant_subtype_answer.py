@@ -115,6 +115,8 @@ from nominal_refactor_advisor.relocation_observations import (
 )
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 ConstantValue = bool | str
 
@@ -1106,18 +1108,17 @@ class _ReceiverAttrNameProbe(ast.NodeVisitor):
         return
 
 
-class _ReceiverAttrAccessCollector(ast.NodeVisitor):
-    """Collect `<receiver>.<attr>` attribute accesses in pushed method statements."""
-
-    def __init__(self, receiver: str) -> None:
-        self._receiver = receiver
-        self.attrs: list[str] = []
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _ReceiverAttrNameProbe().name_id(node.value) == self._receiver:
-            if not (node.attr.startswith("__") and node.attr.endswith("__")):
-                self.attrs.append(node.attr)
-        self.generic_visit(node)
+def _receiver_attr_access_collector(_roots: Iterable[ast.AST], receiver: str):
+    _receiver = receiver
+    attrs: list[str] = []
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Attribute():
+                    if _ReceiverAttrNameProbe().name_id(_node.value) == _receiver:
+                        if not (_node.attr.startswith('__') and _node.attr.endswith('__')):
+                            attrs.append(_node.attr)
+    return attrs
 
 
 def _validate_pushed_receiver_attributes(
@@ -1127,10 +1128,8 @@ def _validate_pushed_receiver_attributes(
     statements: tuple[ast.stmt, ...],
 ) -> None:
     """Reject pushing statements that access undeclared `<receiver>.<attr>` members."""
-    collector = _ReceiverAttrAccessCollector(receiver)
-    for stmt in statements:
-        collector.visit(stmt)
-    if not collector.attrs:
+    collector = _receiver_attr_access_collector(statements, receiver)
+    if not collector:
         return
     if target_symbol not in classes:
         return
@@ -1165,7 +1164,7 @@ def _validate_pushed_receiver_attributes(
             if base_sym not in classes:
                 return
             stack.append(base_sym)
-    for attr in collector.attrs:
+    for attr in collector:
         if attr not in declared:
             target_qual = classes[target_symbol].qualname
             raise NeedsInput(

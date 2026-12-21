@@ -1058,26 +1058,22 @@ class AnnotatedRenamePayloadMixin:
         )
 
 
-class _AnnAssignFieldProbe(ShallowAstNodeProbe):
-    """Extracts an annotated attribute declaration matching `member_name`."""
-
-    def __init__(self, member_name: str) -> None:
-        self.member_name = member_name
-        self.matches: list[ast.AnnAssign] = []
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if ExpressionReference.decoded(node.target).identifier == self.member_name:
-            self.matches.append(node)
+def _ann_assign_field_probe(_roots: Iterable[ast.AST], member_name: str):
+    matches: list[ast.AnnAssign] = []
+    for _node in _roots:
+        match _node:
+            case ast.AnnAssign():
+                if ExpressionReference.decoded(_node.target).identifier == member_name:
+                    matches.append(_node)
+    return matches
 
 
 def _find_annotated_member_in_body(
     body: ast.ClassDef,
     member_name: str,
 ) -> ast.AnnAssign | None:
-    probe = _AnnAssignFieldProbe(member_name)
-    for stmt in body.body:
-        probe.visit(stmt)
-    return next(iter(probe.matches), None)
+    probe = _ann_assign_field_probe(body.body, member_name)
+    return next(iter(probe), None)
 
 
 def _field_annotation_replacements(

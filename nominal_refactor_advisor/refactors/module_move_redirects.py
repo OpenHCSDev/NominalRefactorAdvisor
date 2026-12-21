@@ -938,59 +938,50 @@ class _LoadContextProbe(ShallowAstNodeProbe):
         return probe.is_load
 
 
-class _PackageHeadConflictProbe(ast.NodeVisitor):
-    """Detects whether replacing `import old_head...` with `import new_head...`
-    would lose a read of `old_head` or shadow/collide with `new_head`."""
+def _package_head_conflict_probe(_root: ast.AST, old_head: str, new_head: str, *, keeps_source_head: bool):
+    has_conflict = False
 
-    def __init__(
-        self,
-        old_head: str,
-        new_head: str,
-        *,
-        keeps_source_head: bool,
-    ) -> None:
-        self.old_head = old_head
-        self.new_head = new_head
-        self.keeps_source_head = keeps_source_head
-        self.has_conflict = False
+    def _visit_named_declaration(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal has_conflict
+        if node.name == new_head:
+            has_conflict = True
+        _visit_children(node)
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.new_head:
-            self.has_conflict = True
-            return
-        if not self.keeps_source_head and node.id == self.old_head:
-            if _LoadContextProbe.matches(node.ctx):
-                self.has_conflict = True
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_arg(self, node: ast.arg) -> None:
-        if node.arg == self.new_head:
-            self.has_conflict = True
-        self.generic_visit(node)
-
-    def _visit_named_declaration(
-        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        if node.name == self.new_head:
-            self.has_conflict = True
-        self.generic_visit(node)
-
-    visit_ClassDef = _visit_named_declaration
-    visit_FunctionDef = _visit_named_declaration
-    visit_AsyncFunctionDef = _visit_named_declaration
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name == self.new_head:
-            self.has_conflict = True
-        self.generic_visit(node)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if any((alias.asname or alias.name) == self.new_head for alias in node.names):
-            self.has_conflict = True
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            if alias.asname == self.new_head and alias.name != self.new_head:
-                self.has_conflict = True
+    def _visit(_node: ast.AST) -> None:
+        nonlocal has_conflict
+        match _node:
+            case ast.Name():
+                if _node.id == new_head:
+                    has_conflict = True
+                    return
+                if not keeps_source_head and _node.id == old_head:
+                    if _LoadContextProbe.matches(_node.ctx):
+                        has_conflict = True
+            case ast.arg():
+                if _node.arg == new_head:
+                    has_conflict = True
+                _visit_children(_node)
+            case ast.ExceptHandler():
+                if _node.name == new_head:
+                    has_conflict = True
+                _visit_children(_node)
+            case ast.ImportFrom():
+                if any(((alias.asname or alias.name) == new_head for alias in _node.names)):
+                    has_conflict = True
+            case ast.Import():
+                for alias in _node.names:
+                    if alias.asname == new_head and alias.name != new_head:
+                        has_conflict = True
+            case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
+                _visit_named_declaration(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return has_conflict
 
 
 def _noqa_only_suffix(trailing: str) -> str:
@@ -1058,13 +1049,8 @@ class _RunOnlyImports:
 
         if old_head == new_head:
             return True
-        probe = _PackageHeadConflictProbe(
-            old_head,
-            new_head,
-            keeps_source_head=keeps_source_head,
-        )
-        probe.visit(self.module)
-        return not probe.has_conflict
+        probe = _package_head_conflict_probe(self.module, old_head, new_head, keeps_source_head=keeps_source_head)
+        return not probe
 
     def edit(self, source: str, module_name: str, runs: tuple[str, ...]) -> NominalSourceEdit:
         """Each statement imports `runs`, in order, where it imported `module_name`."""

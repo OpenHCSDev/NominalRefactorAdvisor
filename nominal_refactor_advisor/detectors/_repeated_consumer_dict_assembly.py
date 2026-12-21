@@ -134,21 +134,14 @@ class ConsumerDictAssemblyModule(RestatingSiteModule):
 
 
 def _receiver_chain_visitor_fn(_target: ast.AST) -> tuple[bool, str, list[str]]:
-    is_simple: bool = False
-    root_name: str = ''
-    attr_steps: list[str] = []
     match _target:
-        case ast.Name() as node:
-            is_simple = True
-            root_name = node.id
-        case ast.Attribute() as node:
-            inner = _ReceiverChainVisitor()
-            inner.visit(node.value)
-            if inner.is_simple:
-                is_simple = True
-                root_name = inner.root_name
-                attr_steps = [*inner.attr_steps, node.attr]
-    return (is_simple, root_name, attr_steps)
+        case ast.Name(id=root_name):
+            return (True, root_name, [])
+        case ast.Attribute(value=inner_val, attr=attr):
+            is_simple, root_name, attr_steps = _receiver_chain_visitor_fn(inner_val)
+            if is_simple:
+                return (True, root_name, [*attr_steps, attr])
+    return (False, "", [])
 
 
 def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None:

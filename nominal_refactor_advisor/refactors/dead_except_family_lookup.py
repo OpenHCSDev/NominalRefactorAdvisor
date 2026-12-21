@@ -33,6 +33,8 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 LOOKUP_NAME = "member_named"
 DEAD_CATCH_NAME = "KeyError"
@@ -73,45 +75,33 @@ class _RaisedClassNames(ast.NodeVisitor):
         return None if name == DEAD_CATCH_NAME else name
 
 
-class _TopLevelBinding(ShallowAstNodeProbe):
-    """Where a module's top level binds a name: declared here, or imported by name."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.declared = False
-        self.imported_from: list[str] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.declared = self.declared or node.name == self.name
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level:
-            return
-        self.imported_from.extend(
-            module
-            for module in import_modules(node)
-            for alias in node.names
-            if alias.name == self.name and alias.asname in (None, self.name)
-        )
+def _top_level_binding(_roots: Iterable[ast.AST], name: str):
+    declared = False
+    imported_from: list[str] = []
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef():
+                declared = declared or _node.name == name
+            case ast.ImportFrom():
+                if _node.level:
+                    return
+                imported_from.extend((module for module in import_modules(_node) for alias in _node.names if alias.name == name and alias.asname in (None, name)))
+    return (declared, imported_from)
 
 
-class _GuardedLookups(ast.NodeVisitor):
-    """The `member_named` receivers in a `try` body, and whether anything else there
-    calls or subscripts."""
-
-    def __init__(self) -> None:
-        self.receivers: list[ast.expr] = []
-        self.other_sources = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        probe = _lookup_receiver_probe(node.func)
-        self.receivers.extend(probe)
-        self.other_sources = self.other_sources or not probe
-        self.generic_visit(node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.other_sources = True
-        self.generic_visit(node)
+def _guarded_lookups(_roots: Iterable[ast.AST]):
+    receivers: list[ast.expr] = []
+    other_sources = False
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Call():
+                    probe = _lookup_receiver_probe(_node.func)
+                    receivers.extend(probe)
+                    other_sources = other_sources or not probe
+                case ast.Subscript():
+                    other_sources = True
+    return (other_sources, receivers)
 
 
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
@@ -204,14 +194,12 @@ class RaisedLookupError:
         owner: CompactIndexedClass,
         name: str,
     ) -> RaisedLookupError:
-        binding = _TopLevelBinding(name)
-        for statement in module.body:
-            binding.visit(statement)
-        if binding.declared:
+        _binding_declared, _binding_imported_from = _top_level_binding(module.body, name)
+        if _binding_declared:
             scanned = owner.file_path in snapshot.module_nodes_by_file_path
             return cls(name, owner.module_name, owner.file_path if scanned else None)
-        if len(binding.imported_from) == 1:
-            return cls(name, binding.imported_from[0], None)
+        if len(_binding_imported_from) == 1:
+            return cls(name, _binding_imported_from[0], None)
         raise NeedsInput(
             f"`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared "
             f"nor imported by name once at the top of {owner.module_name}",
@@ -241,11 +229,9 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         _identifier, digest, function = self.target_node_from_context(snapshot)
         source_path = digest.file_path
         try_node, handler = self.guarded_handler(function)
-        lookups = _GuardedLookups()
-        for statement in try_node.body:
-            lookups.visit(statement)
+        _lookups_other_sources, _lookups_receivers = _guarded_lookups(try_node.body)
         resolver = snapshot.class_reference_resolver_for_source_path(source_path)
-        symbols = {resolver.symbol_for_reference(receiver) for receiver in lookups.receivers}
+        symbols = {resolver.symbol_for_reference(receiver) for receiver in _lookups_receivers}
         family_symbols = {symbol for symbol in symbols if symbol is not None}
         if not family_symbols or family_symbols != symbols:
             raise NeedsInput(
@@ -264,9 +250,9 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         dead, sole = self.dead_catch(handler)
         replacement = (
             f"({DEAD_CATCH_NAME}, {error.name})"
-            if lookups.other_sources and sole
+            if _lookups_other_sources and sole
             else f"{DEAD_CATCH_NAME}, {error.name}"
-            if lookups.other_sources
+            if _lookups_other_sources
             else error.name
         )
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])

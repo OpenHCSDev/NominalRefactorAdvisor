@@ -385,83 +385,69 @@ def _call_callee_type_probe(node: ast.AST, collector: _ReferenceAndFieldCollecto
             return ''
 
 
-class _IterElemTypeProbe(ShallowAstNodeProbe):
-    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
-        self._collector = collector
-        self.result = ""
+def _iter_elem_type_probe(_node: ast.AST, collector: _ReferenceAndFieldCollector):
+    _collector = collector
+    result = ''
 
-    def visit_Name(self, node: ast.Name) -> None:
-        self.result = self._collector._lookup_var_elem_type(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        owner_type = self._collector._infer_expr_type(node.value)
-        if owner_type:
-            self.result = self._collector._lookup_local_class_member_elem(
-                owner_type, node.attr
-            )
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_name = _bare_name_id(node.func)
-        if callee_name in _PASSTHROUGH_ITER_FUNCS and node.args:
-            self.result = self._collector._infer_iter_elem_type(node.args[0])
-            return
-        if callee_name in self._collector._local_return_types:
-            self.result = self._collector._local_return_types[callee_name][1]
-            return
-        attr_probe = _AttrAccessProbe()
-        attr_probe.visit(node.func)
-        for owner, attr in attr_probe.matches:
-            owner_type = self._collector._infer_expr_type(owner)
-            if owner_type:
-                elem = self._collector._lookup_local_class_member_call_elem(owner_type, attr)
-                if elem:
-                    self.result = elem
-                    return
-            if attr in _FAMILY_ITER_METHOD_NAMES:
-                self.result = self._collector._family_element_type(owner_type, node)
-            elif attr in _MAPPING_VALUE_VIEWS:
-                self.result = mapping_value_type(self._collector._raw_elem_type(owner))
-
-    def _infer_sequence_elts(self, elts: Sequence[ast.expr]) -> None:
+    def _infer_sequence_elts(elts: Sequence[ast.expr]) -> None:
+        nonlocal result
         if not elts:
             return
-        inferred = [
-            t for elt in elts if (t := self._collector._infer_expr_type(elt))
-        ]
+        inferred = [t for elt in elts if (t := _collector._infer_expr_type(elt))]
         if inferred and len(set(inferred)) == 1:
-            self.result = inferred[0]
+            result = inferred[0]
 
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._infer_sequence_elts(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._infer_sequence_elts(node.elts)
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self._infer_sequence_elts(node.elts)
-
-    def _infer_comp_elt(
-        self,
-        generators: Sequence[ast.comprehension],
-        elt: ast.expr,
-    ) -> None:
+    def _infer_comp_elt(generators: Sequence[ast.comprehension], elt: ast.expr) -> None:
+        nonlocal result
         pushed = 0
         for gen in generators:
-            self._collector._push_type_frame()
+            _collector._push_type_frame()
             pushed += 1
-            self._collector._bind_loop_target(gen.target, gen.iter)
-        self.result = self._collector._infer_expr_type(elt)
+            _collector._bind_loop_target(gen.target, gen.iter)
+        result = _collector._infer_expr_type(elt)
         for _ in range(pushed):
-            self._collector._pop_type_frame()
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._infer_comp_elt(node.generators, node.elt)
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._infer_comp_elt(node.generators, node.elt)
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._infer_comp_elt(node.generators, node.elt)
+            _collector._pop_type_frame()
+    match _node:
+        case ast.Name():
+            result = _collector._lookup_var_elem_type(_node.id)
+        case ast.Attribute():
+            owner_type = _collector._infer_expr_type(_node.value)
+            if owner_type:
+                result = _collector._lookup_local_class_member_elem(owner_type, _node.attr)
+        case ast.Call():
+            callee_name = _bare_name_id(_node.func)
+            if callee_name in _PASSTHROUGH_ITER_FUNCS and _node.args:
+                result = _collector._infer_iter_elem_type(_node.args[0])
+                return result
+            if callee_name in _collector._local_return_types:
+                result = _collector._local_return_types[callee_name][1]
+                return result
+            attr_probe = _AttrAccessProbe()
+            attr_probe.visit(_node.func)
+            for owner, attr in attr_probe.matches:
+                owner_type = _collector._infer_expr_type(owner)
+                if owner_type:
+                    elem = _collector._lookup_local_class_member_call_elem(owner_type, attr)
+                    if elem:
+                        result = elem
+                        return result
+                if attr in _FAMILY_ITER_METHOD_NAMES:
+                    result = _collector._family_element_type(owner_type, _node)
+                elif attr in _MAPPING_VALUE_VIEWS:
+                    result = mapping_value_type(_collector._raw_elem_type(owner))
+        case ast.Tuple():
+            _infer_sequence_elts(_node.elts)
+        case ast.List():
+            _infer_sequence_elts(_node.elts)
+        case ast.Set():
+            _infer_sequence_elts(_node.elts)
+        case ast.GeneratorExp():
+            _infer_comp_elt(_node.generators, _node.elt)
+        case ast.ListComp():
+            _infer_comp_elt(_node.generators, _node.elt)
+        case ast.SetComp():
+            _infer_comp_elt(_node.generators, _node.elt)
+    return result
 
 
 def _expr_chain_probe(node: ast.AST, collector: _ReferenceAndFieldCollector):
@@ -1004,25 +990,23 @@ def _bind_target_var_or_self_field(
                 collector.member_bindings.append((target_key, attr, value_key))
 
 
-class _FormattedPartProbe(ShallowAstNodeProbe):
-    """Inspect one element of an `ast.JoinedStr` (literal text vs formatted value)."""
-
-    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
-        self._collector = collector
-        self.literal_parts: list[str] = []
-        self.preview_parts: list[str] = []
-        self.refs: list[str] = []
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        for raw in _constant_str_values(node):
-            self.literal_parts.append(raw)
-            self.preview_parts.append(raw)
-
-    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
-        self.preview_parts.append("{" + _compact_expr_label(node.value, max_len=36) + "}")
-        for key in self._collector._extract_roster_key(node.value):
-            if key.startswith("@member:"):
-                self.refs.append(key)
+def _formatted_part_probe(_roots: Iterable[ast.AST], collector: _ReferenceAndFieldCollector):
+    _collector = collector
+    literal_parts: list[str] = []
+    preview_parts: list[str] = []
+    refs: list[str] = []
+    for _node in _roots:
+        match _node:
+            case ast.Constant():
+                for raw in _constant_str_values(_node):
+                    literal_parts.append(raw)
+                    preview_parts.append(raw)
+            case ast.FormattedValue():
+                preview_parts.append('{' + _compact_expr_label(_node.value, max_len=36) + '}')
+                for key in _collector._extract_roster_key(_node.value):
+                    if key.startswith('@member:'):
+                        refs.append(key)
+    return (literal_parts, preview_parts, refs)
 
 
 @dataclass(frozen=True)
@@ -1383,9 +1367,8 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
 
     def _raw_elem_type(self, container: ast.expr) -> str:
         """The recorded element type, a mapping's still marked as its value type."""
-        probe = _IterElemTypeProbe(self)
-        probe.visit(container)
-        return probe.result
+        probe = _iter_elem_type_probe(container, self)
+        return probe
 
     def _family_element_type(self, family: str, call: ast.Call) -> str:
         """What iterating a family listing yields. `F.members_with(Cap, ...)` yields only members
@@ -1823,20 +1806,18 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         if self._argparse_decl_depth == 0 and self._joined_str_depth == 0:
-            part_probe = _FormattedPartProbe(self)
-            for part in node.values:
-                part_probe.visit(part)
-            literal_text = " ".join(part_probe.literal_parts)
+            _part_probe_literal_parts, _part_probe_preview_parts, _part_probe_refs = _formatted_part_probe(node.values, self)
+            literal_text = " ".join(_part_probe_literal_parts)
             flags = extract_cli_flags(literal_text)
             scripts = extract_cli_scripts(literal_text)
-            refs = tuple(dict.fromkeys((*scripts, *part_probe.refs)))
+            refs = tuple(dict.fromkeys((*scripts, *_part_probe_refs)))
             runner = has_cli_runner_token(literal_text)
             if self._fstring_cmd_qualifies(
                 flag_count=len(flags),
                 has_refs=bool(refs),
                 has_scripts=bool(scripts),
                 has_runner=runner,
-                has_part_refs=bool(part_probe.refs),
+                has_part_refs=bool(_part_probe_refs),
             ):
                 self.argv_builders.append(
                     (
@@ -1845,7 +1826,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                         "fstring_cmd",
                         flags,
                         refs,
-                        self._compact_argv_preview("".join(part_probe.preview_parts)),
+                        self._compact_argv_preview("".join(_part_probe_preview_parts)),
                     )
                 )
         self._joined_str_depth += 1

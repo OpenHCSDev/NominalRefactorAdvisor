@@ -316,46 +316,40 @@ class _ClassMethodScope(_FunctionScope):
         return _fixed_key_authority_wrapper_fact_for_scope(self)
 
 
-class _FunctionScopeCollector(ast.NodeVisitor):
-    def __init__(self, module: ParsedModule) -> None:
-        self.module = module
-        self.class_stack: list[ast.ClassDef] = []
-        self.scopes: list[_FunctionScope] = []
+def _function_scope_collector(_root: ast.AST, module: ParsedModule):
+    class_stack: list[ast.ClassDef] = []
+    scopes: list[_FunctionScope] = []
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.class_stack.append(node)
-        for statement in node.body:
-            self.visit(statement)
-        self.class_stack.pop()
-
-    def _record_function(self, node: FunctionNode) -> None:
-        if self.class_stack:
-            class_node = self.class_stack[-1]
-            class_method_count = sum(
-                isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-                for statement in class_node.body
-            )
-            self.scopes.append(
-                _ClassMethodScope(
-                    module=self.module,
-                    node=node,
-                    class_node=class_node,
-                    class_method_count=class_method_count,
-                )
-            )
+    def _record_function(node: FunctionNode) -> None:
+        if class_stack:
+            class_node = class_stack[-1]
+            class_method_count = sum((isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) for statement in class_node.body))
+            scopes.append(_ClassMethodScope(module=module, node=node, class_node=class_node, class_method_count=class_method_count))
             return
-        self.scopes.append(_FunctionScope(module=self.module, node=node))
+        scopes.append(_FunctionScope(module=module, node=node))
 
-    def visit_FunctionDef(self, node: FunctionNode) -> None:
-        self._record_function(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    visit_AsyncFunctionDef = visit_FunctionDef
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ClassDef():
+                class_stack.append(_node)
+                for statement in _node.body:
+                    _visit(statement)
+                class_stack.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _record_function(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return scopes
 
 
 def _function_scopes(module: ParsedModule) -> tuple[_FunctionScope, ...]:
-    collector = _FunctionScopeCollector(module)
-    collector.visit(module.module)
-    return tuple(collector.scopes)
+    collector = _function_scope_collector(module.module, module)
+    return tuple(collector)
 
 
 def _assignment_target_names(node: ast.Assign | ast.AnnAssign) -> tuple[str, ...]:

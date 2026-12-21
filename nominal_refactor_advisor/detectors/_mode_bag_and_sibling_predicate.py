@@ -47,6 +47,7 @@ from nominal_refactor_advisor.relocation_observations import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
+from collections.abc import Iterable
 
 _MIN_OPTIONAL_PARAMS = 2
 _MIN_SIBLING_PREDICATE_METHODS = 3
@@ -177,92 +178,75 @@ def _is_pure_default_fill_ifexp(expr: ast.IfExp, param: str) -> bool:
     )
 
 
-class _ModeBagBranchProbe(ShallowAstNodeProbe):
-    """Inspect a single AST node inside a function body for mode-bag branch usage."""
-
-    def __init__(self, sig: _ModeBagSignature) -> None:
-        self._sig = sig
-        self.branched_bools: set[str] = set()
-        self.branched_optionals: set[str] = set()
-        self.branch_lines: set[int] = set()
-
-    def visit_If(self, node: ast.If) -> None:
-        test_names = _referenced_names_collector_fn(node.test)
-        hit_bools = test_names & self._sig.bool_params
-        hit_opts = {
-            opt
-            for opt in (test_names & self._sig.optional_params)
-            if not _is_pure_default_fill_if(node, opt)
-        }
-        if hit_bools or hit_opts:
-            self.branched_bools.update(hit_bools)
-            self.branched_optionals.update(hit_opts)
-            self.branch_lines.add(node.lineno)
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        test_names = _referenced_names_collector_fn(node.test)
-        hit_bools = test_names & self._sig.bool_params
-        hit_opts = {
-            opt
-            for opt in (test_names & self._sig.optional_params)
-            if not _is_pure_default_fill_ifexp(node, opt)
-        }
-        if hit_bools or hit_opts:
-            self.branched_bools.update(hit_bools)
-            self.branched_optionals.update(hit_opts)
-            self.branch_lines.add(node.lineno)
+def _mode_bag_branch_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature):
+    _sig = sig
+    branched_bools: set[str] = set()
+    branched_optionals: set[str] = set()
+    branch_lines: set[int] = set()
+    for _node in _roots:
+        match _node:
+            case ast.If():
+                test_names = _referenced_names_collector_fn(_node.test)
+                hit_bools = test_names & _sig.bool_params
+                hit_opts = {opt for opt in test_names & _sig.optional_params if not _is_pure_default_fill_if(_node, opt)}
+                if hit_bools or hit_opts:
+                    branched_bools.update(hit_bools)
+                    branched_optionals.update(hit_opts)
+                    branch_lines.add(_node.lineno)
+            case ast.IfExp():
+                test_names = _referenced_names_collector_fn(_node.test)
+                hit_bools = test_names & _sig.bool_params
+                hit_opts = {opt for opt in test_names & _sig.optional_params if not _is_pure_default_fill_ifexp(_node, opt)}
+                if hit_bools or hit_opts:
+                    branched_bools.update(hit_bools)
+                    branched_optionals.update(hit_opts)
+                    branch_lines.add(_node.lineno)
+    return (branch_lines, branched_bools, branched_optionals)
 
 
 def _branched_mode_bag_params(
     sig: _ModeBagSignature,
 ) -> tuple[frozenset[str], frozenset[str], tuple[int, ...]]:
-    probe = _ModeBagBranchProbe(sig)
-    for node in function_nodes(sig.definition.node):
-        probe.visit(node)
+    _probe_branch_lines, _probe_branched_bools, _probe_branched_optionals = _mode_bag_branch_probe(function_nodes(sig.definition.node), sig)
     return (
-        frozenset(probe.branched_bools),
-        frozenset(probe.branched_optionals),
-        tuple(sorted(probe.branch_lines)),
+        frozenset(_probe_branched_bools),
+        frozenset(_probe_branched_optionals),
+        tuple(sorted(_probe_branch_lines)),
     )
 
 
-class _ModeBagForwardCallProbe(ShallowAstNodeProbe):
-    """Collect calls forwarding a mode bag to a confirmed leaf mode-bag callee."""
-
-    def __init__(
-        self, sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]
-    ) -> None:
-        self._sig = sig
-        self._leaf_names = leaf_mode_bag_names
-        self.matches: list[tuple[int, str, frozenset[str], frozenset[str]]] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_name = _terminal_name(node.func)
-        if callee_name not in self._leaf_names:
-            return
-        forwarded: set[str] = set()
-        for arg in node.args:
-            name = _NameOnlyProbe.extract(arg)
-            if name:
-                forwarded.add(name)
-        for kw in node.keywords:
-            name = _NameOnlyProbe.extract(kw.value)
-            if name:
-                forwarded.add(name)
-        fwd_bools = frozenset(forwarded & self._sig.bool_params)
-        fwd_opts = frozenset(forwarded & self._sig.optional_params)
-        if fwd_bools and len(fwd_opts) >= _MIN_OPTIONAL_PARAMS:
-            self.matches.append((node.lineno, callee_name, fwd_bools, fwd_opts))
+def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]):
+    _sig = sig
+    _leaf_names = leaf_mode_bag_names
+    matches: list[tuple[int, str, frozenset[str], frozenset[str]]] = []
+    for _node in _roots:
+        match _node:
+            case ast.Call():
+                callee_name = _terminal_name(_node.func)
+                if callee_name not in _leaf_names:
+                    return
+                forwarded: set[str] = set()
+                for arg in _node.args:
+                    name = _NameOnlyProbe.extract(arg)
+                    if name:
+                        forwarded.add(name)
+                for kw in _node.keywords:
+                    name = _NameOnlyProbe.extract(kw.value)
+                    if name:
+                        forwarded.add(name)
+                fwd_bools = frozenset(forwarded & _sig.bool_params)
+                fwd_opts = frozenset(forwarded & _sig.optional_params)
+                if fwd_bools and len(fwd_opts) >= _MIN_OPTIONAL_PARAMS:
+                    matches.append((_node.lineno, callee_name, fwd_bools, fwd_opts))
+    return matches
 
 
 def _forwarded_mode_bag_calls(
     sig: _ModeBagSignature,
     leaf_mode_bag_names: frozenset[str],
 ) -> list[tuple[int, str, frozenset[str], frozenset[str]]]:
-    probe = _ModeBagForwardCallProbe(sig, leaf_mode_bag_names)
-    for node in function_nodes(sig.definition.node):
-        probe.visit(node)
-    return probe.matches
+    probe = _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, leaf_mode_bag_names)
+    return probe
 
 
 class ModeBagParametersDetector(PerModuleIssueDetector):

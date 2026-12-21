@@ -1282,26 +1282,12 @@ class _ClassShape:
 
 
 def _trivial_return_expr_visitor_fn(_target: ast.AST):
-    trivial = False
     match _target:
-        case ast.Constant() as node:
-            trivial = True
-        case ast.Name() as node:
-            trivial = True
-        case ast.Attribute() as node:
-            trivial = True
-        case ast.Tuple() as node:
-            if not node.elts:
-                trivial = True
-                return trivial
-            for elt in node.elts:
-                sub = _TrivialReturnExprVisitor()
-                sub.visit(elt)
-                if not sub.trivial:
-                    trivial = False
-                return trivial
-            trivial = True
-    return trivial
+        case ast.Constant() | ast.Name() | ast.Attribute():
+            return True
+        case ast.Tuple(elts=elts):
+            return all(_trivial_return_expr_visitor_fn(elt) for elt in elts)
+    return False
 
 
 def _trivial_stmt_visitor_fn(_target: ast.AST):
