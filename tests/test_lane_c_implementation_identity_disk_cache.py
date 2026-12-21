@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import os
+import sys
+import types
 from pathlib import Path
+
+import pytest
 
 from nominal_refactor_advisor import implementation_identity
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
@@ -68,3 +72,64 @@ def test_package_tree_fingerprint_invalidates_on_source_edit_and_bypasses_locals
         )
         is None
     )
+
+
+def test_package_tree_fingerprint_is_root_and_mtime_agnostic(tmp_path: Path) -> None:
+    wt1 = tmp_path / "wt1" / "fake_pkg"
+    wt2 = tmp_path / "wt2" / "fake_pkg"
+    wt1.mkdir(parents=True)
+    wt2.mkdir(parents=True)
+    f1 = wt1 / "mod.py"
+    f2 = wt2 / "mod.py"
+    f1.write_text("x = 1\n", encoding="utf-8")
+    f2.write_text("x = 1\n", encoding="utf-8")
+    stat_now = f2.stat()
+    os.utime(f2, ns=(stat_now.st_atime_ns, stat_now.st_mtime_ns + 5_000_000))
+    assert implementation_identity._package_tree_fingerprint(
+        wt1
+    ) == implementation_identity._package_tree_fingerprint(wt2)
+
+
+def test_declaration_disk_cache_survives_unrelated_module_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg_dir = tmp_path / "fake_pkg"
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    mod_a = pkg_dir / "mod_a.py"
+    mod_b = pkg_dir / "mod_b.py"
+    mod_a.write_text("class A: pass\n", encoding="utf-8")
+    mod_b.write_text("class B: pass\n", encoding="utf-8")
+
+    monkeypatch.setitem(sys.modules, "fake_pkg.mod_a", types.SimpleNamespace(__file__=str(mod_a)))
+
+    class _FakeDecl:
+        __module__ = "fake_pkg.mod_a"
+        __qualname__ = "A"
+
+    cache_dir = tmp_path / "cache"
+    writer = implementation_identity._DeclarationIdentityDiskCache(
+        package_root=pkg_dir,
+        package_prefix="fake_pkg",
+        cache_dir=cache_dir,
+    )
+    writer.put((_FakeDecl,), ("fake_pkg.mod_a",))
+    writer.flush()
+
+    # Editing unrelated mod_b must NOT invalidate mod_a's cached entry.
+    mod_b.write_text("class B: y = 2\n", encoding="utf-8")
+    reader_hit = implementation_identity._DeclarationIdentityDiskCache(
+        package_root=pkg_dir,
+        package_prefix="fake_pkg",
+        cache_dir=cache_dir,
+    )
+    assert reader_hit.get((_FakeDecl,)) == ("fake_pkg.mod_a",)
+
+    # Editing reached mod_a MUST invalidate mod_a's cached entry.
+    mod_a.write_text("class A: x = 1\n", encoding="utf-8")
+    reader_miss = implementation_identity._DeclarationIdentityDiskCache(
+        package_root=pkg_dir,
+        package_prefix="fake_pkg",
+        cache_dir=cache_dir,
+    )
+    assert reader_miss.get((_FakeDecl,)) is None

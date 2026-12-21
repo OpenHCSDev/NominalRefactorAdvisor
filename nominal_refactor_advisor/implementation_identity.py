@@ -95,29 +95,30 @@ _PACKAGE_PREFIX = __package__ or "nominal_refactor_advisor"
 
 
 def _package_tree_fingerprint(package_root: Path) -> str:
-    """Derive a fast stat-based fingerprint of every .py source under package_root."""
+    """Derive a root-agnostic content fingerprint of every .py source under package_root."""
 
     resolved_root = package_root.resolve()
-    entries: list[tuple[str, int, int]] = []
+    rel_paths: list[str] = []
     for dirpath, dirnames, filenames in os.walk(resolved_root):
         dirnames[:] = [name for name in dirnames if name != "__pycache__"]
         for filename in filenames:
             if not filename.endswith(".py"):
                 continue
             full_path = os.path.join(dirpath, filename)
-            try:
-                stat_result = os.stat(full_path)
-            except OSError:
-                continue
-            rel = os.path.relpath(full_path, resolved_root)
-            entries.append((rel, stat_result.st_size, stat_result.st_mtime_ns))
-    entries.sort()
+            rel_paths.append(os.path.relpath(full_path, resolved_root))
+    rel_paths.sort()
     hasher = hashlib.blake2s(digest_size=16)
     hasher.update(
-        f"{resolved_root}\0{sys.version_info.major}.{sys.version_info.minor}\n".encode()
+        f"{sys.version_info.major}.{sys.version_info.minor}\n".encode()
     )
-    for rel, size, mtime_ns in entries:
-        hasher.update(f"{rel}\0{size}\0{mtime_ns}\n".encode())
+    for rel in rel_paths:
+        full_path = os.path.join(resolved_root, rel)
+        try:
+            payload = Path(full_path).read_bytes()
+        except OSError:
+            continue
+        file_digest = hashlib.blake2s(payload, digest_size=12).hexdigest()
+        hasher.update(f"{rel}\0{file_digest}\n".encode())
     return hasher.hexdigest()
 
 
@@ -156,7 +157,7 @@ def _declaration_cache_key(
 
 
 class _DeclarationIdentityDiskCache:
-    """Fail-closed per-package-tree JSON cache for declaration_implementation_module_names."""
+    """Persistent declaration -> implementation module-names cache validated per reached module."""
 
     def __init__(
         self,
@@ -168,17 +169,65 @@ class _DeclarationIdentityDiskCache:
         self._package_root = package_root.resolve()
         self._package_prefix = package_prefix
         self._cache_dir = cache_dir
-        self._fingerprint = _package_tree_fingerprint(self._package_root)
-        self._cache_path = (
-            self._cache_dir / f"implementation-identity-{self._fingerprint}.tsv"
+        self._header = (
+            f"v2\t{self._package_prefix}\t"
+            f"{sys.version_info.major}.{sys.version_info.minor}"
         )
-        self._entries: dict[str, tuple[str, ...]] = {}
+        self._cache_path = (
+            self._cache_dir
+            / f"implementation-identity-v2-py{sys.version_info.major}.{sys.version_info.minor}.tsv"
+        )
+        self._entries: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._module_digests: dict[str, str | None] = {}
         self._loaded = False
         self._dirty = False
 
     @property
     def cache_path(self) -> Path:
         return self._cache_path
+
+    def _module_content_digest(self, module_name: str) -> str | None:
+        if module_name in self._module_digests:
+            return self._module_digests[module_name]
+        if module_name == self._package_prefix:
+            candidates: tuple[Path, ...] = (self._package_root / "__init__.py",)
+        elif module_name.startswith(f"{self._package_prefix}."):
+            rel_parts = module_name[len(self._package_prefix) + 1 :].split(".")
+            base = self._package_root.joinpath(*rel_parts)
+            candidates = (base.with_suffix(".py"), base / "__init__.py")
+        else:
+            self._module_digests[module_name] = None
+            return None
+        digest: str | None = None
+        for candidate in candidates:
+            try:
+                payload = candidate.read_bytes()
+            except OSError:
+                continue
+            digest = hashlib.blake2s(payload, digest_size=12).hexdigest()
+            break
+        self._module_digests[module_name] = digest
+        return digest
+
+    def _reached_modules_digest(
+        self,
+        module_names: tuple[str, ...],
+    ) -> str | None:
+        prefix_dot = f"{self._package_prefix}."
+        package_modules = sorted(
+            mod
+            for mod in module_names
+            if mod == self._package_prefix or mod.startswith(prefix_dot)
+        )
+        if not package_modules:
+            return None
+        hasher = hashlib.blake2s(digest_size=16)
+        for mod in package_modules:
+            mod_digest = self._module_content_digest(mod)
+            if mod_digest is None:
+                return None
+            hasher.update(f"{mod}\0{mod_digest}\n".encode())
+        return hasher.hexdigest()
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -189,14 +238,20 @@ class _DeclarationIdentityDiskCache:
         except (OSError, UnicodeDecodeError):
             return
         lines = [line for line in raw_text.split("\n") if line]
-        if not lines or lines[0] != self._fingerprint:
+        if not lines or lines[0] != self._header:
             return
-        loaded: dict[str, tuple[str, ...]] = {}
+        loaded: dict[str, tuple[str, tuple[str, ...]]] = {}
         for line in lines[1:]:
-            key, sep, mods = line.partition("\t")
-            if not sep or not key:
+            parts = line.split("\t", 2)
+            if len(parts) != 3:
                 return
-            loaded[key] = tuple(mods.split(",")) if mods else ()
+            key, reached_digest, mods = parts
+            if not key or not reached_digest:
+                return
+            loaded[key] = (
+                reached_digest,
+                tuple(mods.split(",")) if mods else (),
+            )
         self._entries = loaded
 
     def get(
@@ -211,7 +266,14 @@ class _DeclarationIdentityDiskCache:
         if cache_key is None:
             return None
         self._ensure_loaded()
-        return self._entries.get(cache_key)
+        entry = self._entries.get(cache_key)
+        if entry is None:
+            return None
+        stored_digest, module_names = entry
+        current_digest = self._reached_modules_digest(module_names)
+        if current_digest is None or current_digest != stored_digest:
+            return None
+        return module_names
 
     def put(
         self,
@@ -225,19 +287,24 @@ class _DeclarationIdentityDiskCache:
         )
         if cache_key is None:
             return
-        self._ensure_loaded()
-        if self._entries.get(cache_key) == module_names:
+        reached_digest = self._reached_modules_digest(module_names)
+        if reached_digest is None:
             return
-        self._entries[cache_key] = module_names
+        self._ensure_loaded()
+        new_entry = (reached_digest, module_names)
+        if self._entries.get(cache_key) == new_entry:
+            return
+        self._entries[cache_key] = new_entry
         self._dirty = True
 
     def flush(self) -> None:
         if not self._dirty:
             return
         self._dirty = False
-        lines = [self._fingerprint]
+        lines = [self._header]
         lines.extend(
-            f"{key}\t{','.join(value)}" for key, value in self._entries.items()
+            f"{key}\t{reached_digest}\t{','.join(module_names)}"
+            for key, (reached_digest, module_names) in self._entries.items()
         )
         payload = "\n".join(lines) + "\n"
         tmp_path: Path | None = None
