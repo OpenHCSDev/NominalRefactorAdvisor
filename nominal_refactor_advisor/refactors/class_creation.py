@@ -134,7 +134,7 @@ class DirectSubclassAttributeReads(ParsedModuleSetFact):
             index = parsed_module.syntax_index
             bindings = parsed_module.fact(GlobalTypeVariableSources).scope_bindings
             for node_index, declaration in index.indexed_nodes_of_type(ast.ClassDef):
-                if "__subclasses__" in bindings[(declaration.lineno, declaration.col_offset)]:
+                if "__subclasses__" in bindings[declaration]:
                     enclosing = index.scopes[index.scope_ids[node_index]].names
                     custom_owners.add(".".join((parsed_module.module_name, *enclosing, declaration.name)))
             for node_index, attr in index.indexed_nodes_of_type(ast.Attribute):

@@ -1332,7 +1332,9 @@ class LexicalScopeBindingAuthority:
         node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> frozenset[str]:
         """Names bound by a PEP695 declaration's type-parameter scope."""
-        return frozenset(parameter.name for parameter in node.type_params)
+        from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
+
+        return frozenset(TYPE_PARAMETERS.names(node))
 
     @staticmethod
     def argument_names(

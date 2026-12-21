@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-from nominal_refactor_advisor.foreign_family import LiteralSequence, NestedScope
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, LiteralSequence, NestedScope
 from nominal_refactor_advisor.audit.family import Family
 
 from nominal_refactor_advisor.ast_projection import (
@@ -1246,11 +1246,17 @@ class ClassAttributeReaders:
         statements = sources.bindings.get(parameter_node.id, ())
         if len(statements) != 1:
             return None
-        match statements[0]:
-            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call() as call) | ast.AnnAssign(target=ast.Name(id=name), value=ast.Call() as call) if name == parameter_node.id:
-                pass
-            case _:
-                return None
+        assignment = AssignmentStatement.decoded(statements[0])
+        if assignment is None or assignment.single_name != parameter_node.id:
+            return None
+        calls = tuple(
+            call
+            for value in assignment.values
+            for call in ExpressionReference.decoded(value).calls
+        )
+        if len(calls) != 1:
+            return None
+        call = calls[0]
         if self.named(module, call.func) not in ("typing.TypeVar", "typing_extensions.TypeVar"):
             return None
         if len(call.args) != 1 or CallKeywords.of(call.keywords).splats:
@@ -1268,8 +1274,6 @@ class ClassAttributeReaders:
             except SyntaxError:
                 return None
         reference = ExpressionReference.decoded(bound)
-        if reference.qualified_name is None:
-            return None
         for bound_name in reference.name_nodes:
             if len(sources.bindings.get(bound_name.id, ())) != 1:
                 return None

@@ -28,7 +28,7 @@ from typing import Self
 
 from metaclass_registry.declared_family import DeclaredFamily, FamilyMeta
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.foreign_family import ImportFromStatement
 from nominal_refactor_advisor.class_creation_store import (
     ABSTRACT_HOOKS_META,
@@ -1086,12 +1086,7 @@ class CompositeSlot:
         """Bind an empty composite that forwards the providers' original global parameters."""
         composite = composite_listed.owner
         if composite.node.type_params or any(
-            not isinstance(statement, ast.Pass)
-            and not (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-                and isinstance(statement.value.value, str)
-            )
+            not isinstance(statement, ast.Pass) and not is_docstring_statement(statement)
             for statement in composite.node.body
         ):
             raise NeedsInput(
