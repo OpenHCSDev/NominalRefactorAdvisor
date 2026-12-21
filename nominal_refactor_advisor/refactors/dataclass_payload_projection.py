@@ -189,15 +189,7 @@ class DeriveDataclassPayloadProjectionOperation(
 ):
     """Derive one exhaustive return- or assigned-dict projection from a dataclass authority."""
 
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[DictProjectionTarget]:
-        return DataclassPayloadProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+    derivation_cls = DataclassPayloadProjectionDerivation
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -212,30 +204,26 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
     """Derive an exhaustive direct-instance mapping from dataclass fields."""
 
     finding: RefactorFinding
+    projection_label = "dataclass payload projection"
+    executable_recipe_label = "executable instance-field recipe"
+    rejection_requirement = (
+        "one contiguous, exhaustive, declaration-ordered run with at least one "
+        "direct field read from a nominally typed authority instance"
+    )
+    operation_cls = DeriveDataclassPayloadProjectionOperation
 
     def rejection_reason(self) -> str:
         if not isinstance(self.finding.metrics, MappingMetrics):
             return "dataclass payload projection requires mapping metrics"
         seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
         if seed is None:
-            return (
-                "dataclass payload projection requires projection and authority "
-                "locations"
-            )
+            return "dataclass payload projection requires projection and authority locations"
         import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
         if import_boundary is None:
             return "dataclass payload projection requires source-index-resolved files"
         if import_boundary.import_would_create_cycle(self):
             return "dataclass payload projection import would create a module cycle"
-        if self.parts is not None:
-            return (
-                "dataclass payload projection has an executable instance-field recipe"
-            )
-        return (
-            "dataclass payload projection requires one contiguous, exhaustive, "
-            "declaration-ordered run with at least one direct field read from a "
-            "nominally typed authority instance"
-        )
+        return super().rejection_reason()
 
     def projection_shape_is_applicable(
         self,
@@ -260,11 +248,7 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
         )
         return (
             function is not None
-            and assigned_dict_statement_at_line(
-                function,
-                seed.projection.line,
-            )
-            is not None
+            and assigned_dict_statement_at_line(function, seed.projection.line) is not None
         )
 
     def projection_target(
@@ -286,21 +270,4 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
             source_path=source_path,
             line=seed.projection.line,
             field_names=self.finding.metrics.plan_field_names,
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DictProjectionTarget,
-    ) -> SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget] | None:
-        operation = DeriveDataclassPayloadProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
         )

@@ -78,47 +78,30 @@ class DataclassFieldNameCollectionProjectionDerivation(
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveDataclassFieldNameCollectionProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[
-        DataclassFieldNameCollectionProjectionTarget
-    ]
+    SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget]
 ):
     """Derive one exhaustive field-name collection from a dataclass authority."""
 
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[DataclassFieldNameCollectionProjectionTarget]:
-        return DataclassFieldNameCollectionProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+    derivation_cls = DataclassFieldNameCollectionProjectionDerivation
 
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(
     DataclassAuthorityMappingRecipeBuilder[
         DataclassFieldNameCollectionProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[
-            DataclassFieldNameCollectionProjectionTarget
-        ],
+        SourceDerivedDataclassProjectionRecipeParts[DataclassFieldNameCollectionProjectionTarget],
     ],
     DataclassPayloadProjectionConcept,
 ):
     """Derive an exhaustive local field-name collection from a dataclass."""
 
     finding: RefactorFinding
-
-    def rejection_reason(self) -> str:
-        if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass field-name projection requires mapping metrics"
-        if self.parts is not None:
-            return "dataclass field-name projection has an executable recipe"
-        return (
-            "dataclass field-name projection requires one local tuple or list that "
-            "exhaustively names direct dataclass fields in declaration order, with "
-            "the authority already available at runtime"
-        )
+    projection_label = "dataclass field-name projection"
+    rejection_requirement = (
+        "one local tuple or list that exhaustively names direct dataclass fields "
+        "in declaration order, with the authority already available at runtime"
+    )
+    operation_cls = DeriveDataclassFieldNameCollectionProjectionOperation
 
     def projection_shape_is_applicable(
         self,
@@ -150,26 +133,4 @@ class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(
             binding_name=seed.projection.subject_symbol,
             line=seed.projection.line,
             field_names=frozenset(self.finding.metrics.plan_field_names),
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DataclassFieldNameCollectionProjectionTarget,
-    ) -> (
-        SourceDerivedDataclassProjectionRecipeParts[
-            DataclassFieldNameCollectionProjectionTarget
-        ]
-        | None
-    ):
-        operation = DeriveDataclassFieldNameCollectionProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
         )

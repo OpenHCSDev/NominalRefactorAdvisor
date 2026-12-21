@@ -204,44 +204,27 @@ class DeriveDataclassKeyValueSequenceProjectionOperation(
 ):
     """Derive one exhaustive return-pair sequence from a dataclass authority."""
 
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[ReturnKeyValueSequenceProjectionTarget]:
-        return DataclassKeyValueSequenceProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+    derivation_cls = DataclassKeyValueSequenceProjectionDerivation
 
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
     DataclassAuthorityMappingRecipeBuilder[
         ReturnKeyValueSequenceProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[
-            ReturnKeyValueSequenceProjectionTarget
-        ],
+        SourceDerivedDataclassProjectionRecipeParts[ReturnKeyValueSequenceProjectionTarget],
     ],
     DataclassPayloadProjectionConcept,
 ):
     """Derive returned ``("field", value)`` items from a dataclass authority."""
 
     finding: RefactorFinding
-
-    def rejection_reason(self) -> str:
-        if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass key/value sequence projection requires mapping metrics"
-        if self.parts is not None:
-            return (
-                "dataclass key/value sequence projection has an executable "
-                "instance-field recipe"
-            )
-        return (
-            "dataclass key/value sequence projection requires one contiguous, "
-            "exhaustive, declaration-ordered run of direct pair values read from "
-            "a nominally typed authority instance"
-        )
+    projection_label = "dataclass key/value sequence projection"
+    executable_recipe_label = "executable instance-field recipe"
+    rejection_requirement = (
+        "one contiguous, exhaustive, declaration-ordered run of direct pair values "
+        "read from a nominally typed authority instance"
+    )
+    operation_cls = DeriveDataclassKeyValueSequenceProjectionOperation
 
     def projection_shape_is_applicable(
         self,
@@ -279,26 +262,4 @@ class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
             function_qualname=seed.projection.subject_symbol,
             line=seed.projection.line,
             field_names=self.finding.metrics.plan_field_names,
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnKeyValueSequenceProjectionTarget,
-    ) -> (
-        SourceDerivedDataclassProjectionRecipeParts[
-            ReturnKeyValueSequenceProjectionTarget
-        ]
-        | None
-    ):
-        operation = DeriveDataclassKeyValueSequenceProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
         )

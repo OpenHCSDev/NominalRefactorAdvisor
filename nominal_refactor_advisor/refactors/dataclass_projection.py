@@ -1330,13 +1330,34 @@ class DataclassAuthorityMappingRecipeBuilder(
     ) -> ProjectionTargetT | None:
         raise NotImplementedError
 
-    @abstractmethod
+    projection_label: ClassVar[str] = "dataclass projection"
+    executable_recipe_label: ClassVar[str] = "executable recipe"
+    rejection_requirement: ClassVar[str] = ""
+    operation_cls: ClassVar[type[SourceDerivedDataclassProjectionOperation]]
+
+    def rejection_reason(self) -> str:
+        if not isinstance(self.finding.metrics, MappingMetrics):
+            return f"{self.projection_label} requires mapping metrics"
+        if self.parts is not None:
+            return f"{self.projection_label} has an {self.executable_recipe_label}"
+        return f"{self.projection_label} requires {self.rejection_requirement}"
+
     def recipe_parts(
         self,
         authority: DataclassPayloadAuthorityTarget,
         projection: ProjectionTargetT,
     ) -> RecipePartsT | None:
-        raise NotImplementedError
+        operation = self.operation_cls(
+            target=SourceRewriteTarget(target_id=authority.target_id),
+            projection_target=SourceRewriteTarget(
+                target_id=projection.target.target_id
+            ),
+        )
+        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
+            self,
+            authority=authority,
+            operation=operation,
+        )  # type: ignore[return-value]
 
     @staticmethod
     def is_dataclass_authority(node: ast.ClassDef) -> bool:
@@ -1458,12 +1479,17 @@ class SourceDerivedDataclassProjectionOperation(
         ).source_edits(snapshot)
         return (*edits, *replacement_edits)
 
-    @abstractmethod
+    derivation_cls: ClassVar[type[SourceDerivedDataclassProjection]]
+
     def required_derivation(
         self,
         context: CodemodSelectorContext,
     ) -> SourceDerivedDataclassProjection[ProjectionTargetT]:
-        raise NotImplementedError
+        return self.derivation_cls.from_context(
+            context,
+            self.target,
+            self.projection_target,
+        )
 
 
 @dataclass(frozen=True)

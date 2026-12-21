@@ -296,6 +296,22 @@ class PrewarmTypeCheckerMixin(FindingRecipeEvaluator):
 class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     """Proof-bearing recipe production inherited by detector declarations."""
 
+    target_detector_names: ClassVar[tuple[str, ...]] = ()
+    target_detector_classes: ClassVar[tuple[type[IssueDetector], ...]] = ()
+
+    @classmethod
+    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
+        if cls.target_detector_classes:
+            return cls.target_detector_classes
+        if cls.target_detector_names:
+            return tuple(
+                det
+                for detector_id in cls.target_detector_names
+                if (det := IssueDetector.registered_detector_type_for_id(detector_id))
+                is not None
+            )
+        return super().target_detector_types()
+
     @classmethod
     def finding_matches_concept(
         cls,

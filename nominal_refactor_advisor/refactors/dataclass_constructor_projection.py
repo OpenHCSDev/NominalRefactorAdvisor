@@ -403,40 +403,26 @@ class DeriveDataclassConstructorProjectionOperation(
 ):
     """Derive one constructor call through an equivalent dataclass method."""
 
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[DataclassConstructorProjectionTarget]:
-        return DataclassConstructorProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+    derivation_cls = DataclassConstructorProjectionDerivation
 
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassConstructorProjectionMappingRecipeBuilder(
     DataclassAuthorityMappingRecipeBuilder[
         ResolvedFunctionProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[
-            DataclassConstructorProjectionTarget
-        ],
+        SourceDerivedDataclassProjectionRecipeParts[DataclassConstructorProjectionTarget],
     ],
     ConstructorKwargCarrierProjectionConcept,
 ):
     """Derive constructor keyword mirrors through an existing dataclass method."""
 
     finding: RefactorFinding
-
-    def rejection_reason(self) -> str:
-        if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass constructor projection requires mapping metrics"
-        if self.parts is not None:
-            return "dataclass constructor projection has an executable authority recipe"
-        return (
-            "dataclass constructor projection requires one nominal constructor call "
-            "that is equivalent to a direct authority method"
-        )
+    projection_label = "dataclass constructor projection"
+    executable_recipe_label = "executable authority recipe"
+    rejection_requirement = (
+        "one nominal constructor call that is equivalent to a direct authority method"
+    )
+    operation_cls = DeriveDataclassConstructorProjectionOperation
 
     def projection_shape_is_applicable(
         self,
@@ -453,10 +439,7 @@ class DataclassConstructorProjectionMappingRecipeBuilder(
             return False
         field_names = frozenset(self.finding.metrics.plan_field_names)
         return any(
-            field_names
-            <= frozenset(
-                CallKeywords.of(call.keywords).names
-            )
+            field_names <= frozenset(CallKeywords.of(call.keywords).names)
             for call in ast.walk(function_return.return_node.value)
             if isinstance(call, ast.Call)
         )
@@ -471,26 +454,4 @@ class DataclassConstructorProjectionMappingRecipeBuilder(
             source_path=source_path,
             function_qualname=seed.projection.subject_symbol,
             line=seed.projection.line,
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: ResolvedFunctionProjectionTarget,
-    ) -> (
-        SourceDerivedDataclassProjectionRecipeParts[
-            DataclassConstructorProjectionTarget
-        ]
-        | None
-    ):
-        operation = DeriveDataclassConstructorProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
         )
