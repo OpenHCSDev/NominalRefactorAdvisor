@@ -96,43 +96,18 @@ class DottedClassRosterDetector(
         (ObservationTag.CAPABILITY_MARKER, ObservationTag.CLASS_FAMILY),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((module for module in modules if includes_path(module.path)))
         if not target_modules:
             return []
-        roster_modules = tuple(
-            DottedClassRosterModule(
-                module_name=mod.module_name,
-                sites=tuple(DottedClassRosterProjectionFamily.sites(mod)),
-            )
-            for mod in target_modules
-        )
-        if not any(mod.sites for mod in roster_modules):
+        roster_modules = tuple((DottedClassRosterModule(module_name=mod.module_name, sites=tuple(DottedClassRosterProjectionFamily.sites(mod))) for mod in target_modules))
+        if not any((mod.sites for mod in roster_modules)):
             return []
         index = CompactClassFamilyIndex.from_modules(modules)
-        return [
-            self._finding_for_candidate(candidate)
-            for candidate in self._candidates_from_rosters(roster_modules, index)
-        ]
+        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_rosters(roster_modules, index)]
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> Sequence[DottedClassRosterCandidate]:
-        del config
-        roster_modules = DottedClassRosterProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[DottedClassRosterCandidate]:
+        roster_modules = DottedClassRosterProjectionFamily.modules_in(projections_by_family)
         index = CompactClassFamilyIndex.require(context)
         return self._candidates_from_rosters(roster_modules, index)
 

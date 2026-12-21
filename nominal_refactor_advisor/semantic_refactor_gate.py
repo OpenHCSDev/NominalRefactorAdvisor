@@ -280,30 +280,9 @@ def discovery_for_resolution(
         )
     return resolution.discovery_required
 
-def evidence_for_resolution(
-    item: SemanticRefactorBoundaryEvidence,
-    resolution: AuthorityClaimResolution,
-) -> tuple[SourceLocation, ...]:
-    proof_evidence = tuple(
-        SourceLocation(
-            edge.file_path,
-            edge.line,
-            edge.symbol,
-        )
-        for edge in resolution.proof_edges
-        if edge.file_path
-    )
-    if proof_evidence:
-        return proof_evidence
-    if item.evidence_locations:
-        return item.evidence_locations[:6]
-    return (
-        SourceLocation(
-            synthetic_file_path,
-            0,
-            resolution.claim.claimed_symbol,
-        ),
-    )
+def evidence_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: AuthorityClaimResolution) -> tuple[SourceLocation, ...]:
+    proof_evidence = tuple((SourceLocation(edge.file_path, edge.line, edge.symbol) for edge in resolution.proof_edges if edge.file_path))
+    return proof_evidence if proof_evidence else item.evidence_locations[:6] if item.evidence_locations else (SourceLocation(synthetic_file_path, 0, resolution.claim.claimed_symbol),)
 
 @dataclass(frozen=True)
 class SemanticRefactorGateReport(SemanticRecord):
@@ -425,14 +404,7 @@ class SemanticRefactorGateReport(SemanticRecord):
         return "\n".join(self.markdown_lines())
 
     def markdown_lines(self) -> tuple[str, ...]:
-        if not self.active:
-            return ()
-        return (
-            *self._status_lines(),
-            *self._boundary_evidence_lines(),
-            *self._authority_discovery_lines(),
-            *self._footer_lines(),
-        )
+        return () if not self.active else (*self._status_lines(), *self._boundary_evidence_lines(), *self._authority_discovery_lines(), *self._footer_lines())
 
     def _status_lines(self) -> tuple[str, ...]:
         return (

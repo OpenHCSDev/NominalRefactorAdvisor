@@ -103,56 +103,20 @@ class HiddenImportDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
         if not target_modules:
             return []
-        has_target_hidden = any(
-            fact.hidden
-            for module in target_modules
-            for fact in module.family_batch(HiddenImportModuleFamily).items
-        )
+        has_target_hidden = any((fact.hidden for module in target_modules for fact in module.family_batch(HiddenImportModuleFamily).items))
         if not has_target_hidden:
             return []
-        target_names = frozenset(m.module_name for m in target_modules)
+        target_names = frozenset((m.module_name for m in target_modules))
         context = _focused_hidden_import_plan(modules)
-        candidates = tuple(
-            HiddenImportCandidate(
-                summary.file_path,
-                summary.module_name,
-                summary.first_accepted_line,
-                summary.accepted_count,
-                summary.cycle_reaching,
-                summary.unpromotable_count,
-            )
-            for summary in context.module_summaries
-            if summary.module_name in target_names
-        )
+        candidates = tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in context.module_summaries if summary.module_name in target_names))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactHiddenImportPlan,
-        config: DetectorConfig,
-    ) -> tuple[HiddenImportCandidate, ...]:
-        del config
-        return tuple(
-            HiddenImportCandidate(
-                summary.file_path,
-                summary.module_name,
-                summary.first_accepted_line,
-                summary.accepted_count,
-                summary.cycle_reaching,
-                summary.unpromotable_count,
-            )
-            for summary in context.module_summaries
-        )
+    def _candidates_from_compact_context(self, context: CompactHiddenImportPlan, config: DetectorConfig) -> tuple[HiddenImportCandidate, ...]:
+        return tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in context.module_summaries))
 
     def _finding_for_candidate(self, candidate: HiddenImportCandidate) -> RefactorFinding:
         kept = (

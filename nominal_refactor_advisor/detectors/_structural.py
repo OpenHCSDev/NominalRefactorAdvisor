@@ -233,12 +233,7 @@ class _CompactMethodFamilyDetectorBase(
         ]
 
     @classmethod
-    def _compact_context_from_projections(
-        cls,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> CompactMethodFamilyContext:
-        del config
+    def _compact_context_from_projections(cls, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> CompactMethodFamilyContext:
         return CompactMethodFamilyContext.from_projections(projections)
 
     @classmethod
@@ -255,12 +250,7 @@ class _CompactMethodFamilyDetectorBase(
             ),
         )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactMethodFamilyContext,
-        config: DetectorConfig,
-    ) -> Sequence[MethodFamilyCandidateT]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactMethodFamilyContext, config: DetectorConfig) -> Sequence[MethodFamilyCandidateT]:
         return context.candidates_for(type(self).required_candidate_type())
 
 
@@ -272,17 +262,8 @@ class _CompactExactTinyMethodRoleDetectorBase(
 ):
     """Compose compact exact-role detection with its executable refactor."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del finding, context
-        return self.rejected_evaluation(
-            "Exact-method role factoring requires an explicit semantic authority "
-            "name; author factor_exact_method_role against any evidence method",
-            (NeededInput.OWNER_PICK,),
-        )
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation('Exact-method role factoring requires an explicit semantic authority name; author factor_exact_method_role against any evidence method', (NeededInput.OWNER_PICK,))
 
 
 class _CompactExactLeafMethodAncestorPromotionDetectorBase(

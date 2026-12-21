@@ -104,72 +104,24 @@ class _ProjectedPropertySpec:
     end_offset: int
 
     def rendered_binding(self, descriptor_name: str) -> str:
-        collection_fn = f"lambda owner: owner.{self.collection_name}"
-        project_fn = f"lambda item: item.{self.projected_attr}"
-        if self.container_name == "tuple":
-            return f"{self.property_name} = {descriptor_name}({collection_fn}, {project_fn})"
-        return (
-            f"{self.property_name} = {descriptor_name}"
-            f"({collection_fn}, {project_fn}, {self.container_name})"
-        )
+        collection_fn = f'lambda owner: owner.{self.collection_name}'
+        project_fn = f'lambda item: item.{self.projected_attr}'
+        return f'{self.property_name} = {descriptor_name}({collection_fn}, {project_fn})' if self.container_name == 'tuple' else f'{self.property_name} = {descriptor_name}({collection_fn}, {project_fn}, {self.container_name})'
 
 
 def _is_single_self_parameter(args: ast.arguments) -> bool:
-    if args.posonlyargs or args.kwonlyargs or args.defaults:
-        return False
-    return len(args.args) == 1 and not variadic_parameters(args)
+    return False if args.posonlyargs or args.kwonlyargs or args.defaults else len(args.args) == 1 and (not variadic_parameters(args))
 
 
-def _extract_projected_property(
-    stmt: ast.stmt,
-    geometry: SourceTextGeometry,
-) -> _ProjectedPropertySpec | None:
-    if not isinstance(stmt, ast.FunctionDef) or len(stmt.decorator_list) != 1:
-        return None
-    if ExpressionReference.decoded(stmt.decorator_list[0]).terminal_name != "property":
-        return None
-    if not _is_single_self_parameter(stmt.args):
-        return None
-    if len(stmt.body) != 1:
+def _extract_projected_property(stmt: ast.stmt, geometry: SourceTextGeometry) -> _ProjectedPropertySpec | None:
+    if not isinstance(stmt, ast.FunctionDef) or len(stmt.decorator_list) != 1 or ExpressionReference.decoded(stmt.decorator_list[0]).terminal_name != 'property' or (not _is_single_self_parameter(stmt.args)) or (len(stmt.body) != 1):
         return None
     self_param = stmt.args.args[0].arg
     match stmt.body[0]:
-        case ast.Return(
-            value=ast.Call(
-                func=ast.Name(id=container_name),
-                args=[
-                    ast.GeneratorExp(
-                        elt=ast.Attribute(value=ast.Name(id=elt_target), attr=projected_attr),
-                        generators=[
-                            ast.comprehension(
-                                target=ast.Name(id=loop_target),
-                                iter=ast.Attribute(
-                                    value=ast.Name(id=iter_owner), attr=collection_name
-                                ),
-                                ifs=[],
-                                is_async=0,
-                            )
-                        ],
-                    )
-                ],
-                keywords=[],
-            )
-        ) if (
-            container_name in _SUPPORTED_CONTAINERS
-            and iter_owner == self_param
-            and elt_target == loop_target
-        ):
+        case ast.Return(value=ast.Call(func=ast.Name(id=container_name), args=[ast.GeneratorExp(elt=ast.Attribute(value=ast.Name(id=elt_target), attr=projected_attr), generators=[ast.comprehension(target=ast.Name(id=loop_target), iter=ast.Attribute(value=ast.Name(id=iter_owner), attr=collection_name), ifs=[], is_async=0)])], keywords=[])) if container_name in _SUPPORTED_CONTAINERS and iter_owner == self_param and (elt_target == loop_target):
             start_offset = _decorated_start_offset(geometry, stmt)
             _, end_offset = geometry.required_node_offsets(stmt)
-            return _ProjectedPropertySpec(
-                node=stmt,
-                property_name=stmt.name,
-                collection_name=collection_name,
-                projected_attr=projected_attr,
-                container_name=container_name,
-                start_offset=start_offset,
-                end_offset=end_offset,
-            )
+            return _ProjectedPropertySpec(node=stmt, property_name=stmt.name, collection_name=collection_name, projected_attr=projected_attr, container_name=container_name, start_offset=start_offset, end_offset=end_offset)
     return None
 
 

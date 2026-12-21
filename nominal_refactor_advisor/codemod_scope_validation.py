@@ -112,16 +112,8 @@ class _RuntimeModuleBindingCollector(ScopeBindingCollector):
             self.visit(stmt)
 
 
-def _type_checking_guards(
-    parsed: ParsedModule, references: tuple[TypeCheckingGuardReference, ...]
-) -> frozenset[ast.If]:
-    if not references:
-        return frozenset()
-    return frozenset(
-        node
-        for _, node in parsed.syntax_index.indexed_nodes_of_type(ast.If)
-        if any(reference.matches(node.test) for reference in references)
-    )
+def _type_checking_guards(parsed: ParsedModule, references: tuple[TypeCheckingGuardReference, ...]) -> frozenset[ast.If]:
+    return frozenset() if not references else frozenset((node for _, node in parsed.syntax_index.indexed_nodes_of_type(ast.If) if any((reference.matches(node.test) for reference in references))))
 
 
 def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
@@ -135,21 +127,14 @@ def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
 
 def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
     """Qualified enclosing class/function scope name for `node`, or `<module>`."""
-
     parts: list[str] = []
     current: ast.AST | None = node
     while current is not None:
         match current:
-            case (
-                ast.FunctionDef(name=name)
-                | ast.AsyncFunctionDef(name=name)
-                | ast.ClassDef(name=name)
-            ):
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                 parts.append(name)
         current = parents.get(current)
-    if not parts:
-        return "<module>"
-    return ".".join(reversed(parts))
+    return '<module>' if not parts else '.'.join(reversed(parts))
 
 
 def _is_deferred_annotation_surface(

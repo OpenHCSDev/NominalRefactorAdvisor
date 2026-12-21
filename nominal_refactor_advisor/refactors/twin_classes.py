@@ -127,17 +127,11 @@ class TwinClasses:
     @staticmethod
     def declarations(body: list[ast.stmt]) -> tuple[tuple[str, str], ...]:
         """The body's statements as (bound names, normal form): in order, or
-        sorted when each statement binds names no other one does, so that
-        declaring the same members in another order still matches."""
-
-        named = tuple(
-            (",".join(ModuleSymbolTable.bound_names_for_statement(statement)), ast.dump(statement))
-            for statement in body
-        )
+            sorted when each statement binds names no other one does, so that
+            declaring the same members in another order still matches."""
+        named = tuple(((','.join(ModuleSymbolTable.bound_names_for_statement(statement)), ast.dump(statement)) for statement in body))
         names = [name for name, _ in named]
-        if all(names) and len(set(names)) == len(names):
-            return tuple(sorted(named))
-        return named
+        return tuple(sorted(named)) if all(names) and len(set(names)) == len(names) else named
 
     def header_refusals(self) -> Iterator[str]:
         """A decorator that may register the class by its identity."""

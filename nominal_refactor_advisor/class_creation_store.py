@@ -496,19 +496,7 @@ class CreatedClassStore:
         return isinstance(expression, ast.Name) and expression.id in tracked
 
     def _call_stores(self, call: ast.Call, tracked: frozenset[str]) -> bool:
-        if not isinstance(call.func, ast.Attribute):
-            return False
-        if call.func.attr in _NAMESPACE_KEY_SETTERS:
-            return len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked)
-        if call.func.attr == "update":
-            return any(
-                isinstance(argument, ast.Dict)
-                and any(self._is_tracked(value, tracked) for value in argument.values)
-                for argument in call.args
-            ) or any(
-                self._is_tracked(keyword.value, tracked) for keyword in call.keywords
-            )
-        return False
+        return False if not isinstance(call.func, ast.Attribute) else len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked) if call.func.attr in _NAMESPACE_KEY_SETTERS else any((isinstance(argument, ast.Dict) and any((self._is_tracked(value, tracked) for value in argument.values)) for argument in call.args)) or any((self._is_tracked(keyword.value, tracked) for keyword in call.keywords)) if call.func.attr == 'update' else False
 
     def _callee(self, func: ast.expr, receiver: str | None) -> CreationCallee | None:
         match func:

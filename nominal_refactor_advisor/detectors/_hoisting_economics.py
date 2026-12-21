@@ -145,9 +145,7 @@ class PartialSiblingCapabilityCandidate:
 
 
 def _is_public_top_level_class(decl: CompactIndexedClass) -> bool:
-    if "." in decl.qualname or decl.simple_name.startswith("_"):
-        return False
-    return not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
+    return False if '.' in decl.qualname or decl.simple_name.startswith('_') else not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
 
 
 def _has_mutually_exclusive_sibling_partition(
@@ -527,16 +525,8 @@ class PartialSiblingCapabilityInheritanceDetector(
         )
         return self._findings_for_candidates(candidates, config)
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[PartialSiblingCapabilityCandidate, ...]:
-        del config
-        return partial_sibling_capability_candidates(
-            context.class_index,
-            focused_symbols=context.focused_class_symbols,
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[PartialSiblingCapabilityCandidate, ...]:
+        return partial_sibling_capability_candidates(context.class_index, focused_symbols=context.focused_class_symbols)
 
 
 class ForgottenCapabilityMixinDetector(
@@ -586,17 +576,8 @@ class ForgottenCapabilityMixinDetector(
         )
         return self._findings_for_candidates(candidates, config)
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ForgottenCapabilityCandidate, ...]:
-        del config
-        return forgotten_capability_candidates(
-            context.class_index,
-            projections=context.projections,
-            focused_symbols=context.focused_class_symbols,
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ForgottenCapabilityCandidate, ...]:
+        return forgotten_capability_candidates(context.class_index, projections=context.projections, focused_symbols=context.focused_class_symbols)
 
     def evaluate_recipe_for_finding(
         self,
@@ -682,9 +663,7 @@ class _SuitcaseModuleCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.sites: list[SubclassImportSuitcaseSite] = []
 
     def _enclosing_symbol(self) -> str:
-        if not self._scope_stack:
-            return self._module.module_name
-        return f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
+        return self._module.module_name if not self._scope_stack else f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._scope_stack.append(node.name)
@@ -789,38 +768,13 @@ class SubclassImportSuitcaseDetector(
     )
     supports_focused_report_scope = True
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_modules = tuple(
-            item
-            for m in modules
-            if includes_path(m.path)
-            for item in collect_family_items(m, SubclassImportSuitcaseSiteFamily)
-            if item.sites
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        local_modules = tuple((item for m in modules if includes_path(m.path) for item in collect_family_items(m, SubclassImportSuitcaseSiteFamily) if item.sites))
         if not local_modules:
             return []
-        class_projections = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-        )
-        class_index = CompactClassFamilyIndex.from_projection_groups(
-            {CompactModuleClassProjectionFamily: class_projections}
-        )
-        return self._findings_from_compact_projection_groups_context(
-            {
-                SubclassImportSuitcaseSiteFamily: local_modules,
-                CompactModuleClassProjectionFamily: class_projections,
-            },
-            class_index,
-            DetectorConfig(),
-        )
+        class_projections = tuple((item for m in modules for item in collect_family_items(m, CompactModuleClassProjectionFamily)))
+        class_index = CompactClassFamilyIndex.from_projection_groups({CompactModuleClassProjectionFamily: class_projections})
+        return self._findings_from_compact_projection_groups_context({SubclassImportSuitcaseSiteFamily: local_modules, CompactModuleClassProjectionFamily: class_projections}, class_index, DetectorConfig())
     finding_spec = finding_spec_template(
         PatternId.SUBCLASS_IMPORT_SUITCASE,
         "Hand-maintained `_ = (SubA, SubB, ...)` suitcase pins family subclasses for registration (MEMB-1)",
@@ -834,54 +788,26 @@ class SubclassImportSuitcaseDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: CompactClassFamilyIndex,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: CompactClassFamilyIndex, config: DetectorConfig) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         resolver = CompactClassReferenceResolver.from_index(class_projections, context)
-        suitcase_modules = SubclassImportSuitcaseSiteFamily.modules_in(
-            projections_by_family
-        )
-
+        suitcase_modules = SubclassImportSuitcaseSiteFamily.modules_in(projections_by_family)
         findings: list[RefactorFinding] = []
         for mod in suitcase_modules:
             for site in mod.sites:
                 resolved: list[str] = []
                 for chain in site.reference_chains:
-                    sym = resolver.symbol_for(
-                        module_name=site.module_name,
-                        reference_parts=chain,
-                        allow_unique_unqualified=False,
-                    )
-                    if sym and sym in context.classes_by_symbol and sym not in resolved:
+                    sym = resolver.symbol_for(module_name=site.module_name, reference_parts=chain, allow_unique_unqualified=False)
+                    if sym and sym in context.classes_by_symbol and (sym not in resolved):
                         resolved.append(sym)
                 if len(resolved) < _MIN_SUITCASE_CLASSES:
                     continue
                 shared_root = _shared_family_root(tuple(resolved), context)
                 if not shared_root:
                     continue
-                listed = ", ".join(
-                    f"`{context.classes_by_symbol[sym].simple_name}`"
-                    for sym in resolved[:6]
-                )
-                extra = (
-                    f" (+{len(resolved) - 6} more)" if len(resolved) > 6 else ""
-                )
-                findings.append(
-                    self.build_finding(
-                        f"`{site.symbol}` pins {len(resolved)} `{shared_root}` subclasses in "
-                        f"`_ = ({listed}{extra})` to keep registration imports alive (MEMB-1, "
-                        f"edit locations >= 2); have `{shared_root}` own subclass module discovery "
-                        "and delete the `_ = (...)` suitcase.",
-                        (SourceLocation(site.file_path, site.lineno, site.symbol),),
-                    )
-                )
+                listed = ', '.join((f'`{context.classes_by_symbol[sym].simple_name}`' for sym in resolved[:6]))
+                extra = f' (+{len(resolved) - 6} more)' if len(resolved) > 6 else ''
+                findings.append(self.build_finding(f'`{site.symbol}` pins {len(resolved)} `{shared_root}` subclasses in `_ = ({listed}{extra})` to keep registration imports alive (MEMB-1, edit locations >= 2); have `{shared_root}` own subclass module discovery and delete the `_ = (...)` suitcase.', (SourceLocation(site.file_path, site.lineno, site.symbol),)))
         return findings
 
 

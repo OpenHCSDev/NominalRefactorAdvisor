@@ -202,9 +202,7 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
     @classmethod
     def stem_of(cls, name: str) -> str | None:
         match = cls.NUMBERED.match(name)
-        if match is None or int(match.group("number")) < cls.FIRST_GENERATED_NUMBER:
-            return None
-        return match.group("stem")
+        return None if match is None or int(match.group('number')) < cls.FIRST_GENERATED_NUMBER else match.group('stem')
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[NumberedDefinitionSite]:
@@ -301,26 +299,12 @@ class SingleSiteFamilySite(RestatingSite):
 
         return (self.group, *self.detail, *self.asked)
 
-    def record_focused_needs(
-        self,
-        needed_confined: set[str],
-        needed_attr_counts: set[str],
-    ) -> None:
+    def record_focused_needs(self, needed_confined: set[str], needed_attr_counts: set[str]) -> None:
         """Record which cross-module name/attribute facts this site needs for admission."""
-
-        del needed_attr_counts
         needed_confined.update(self.confined_names)
 
-    def admitted_by(
-        self,
-        modules_by_name: dict[str, frozenset[str]],
-        attr_reads_by_name: dict[str, int],
-    ) -> bool:
-        del attr_reads_by_name
-        return all(
-            modules_by_name.get(name, frozenset()) <= {self.module_name}
-            for name in self.confined_names
-        )
+    def admitted_by(self, modules_by_name: dict[str, frozenset[str]], attr_reads_by_name: dict[str, int]) -> bool:
+        return all((modules_by_name.get(name, frozenset()) <= {self.module_name} for name in self.confined_names))
 
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
         return (
@@ -340,13 +324,8 @@ class RegistrySingleSiteFamilySite(SingleSiteFamilySite):
     query_count: int = 0
     empty_key_siblings: tuple[str, ...] = ()
 
-    def projected(
-        self, interface: frozenset[str], uses: SingleSiteModuleUses
-    ) -> SingleSiteFamilySite | None:
-        del uses
-        if not interface:
-            return None
-        return replace(self, asked=tuple(sorted(interface)))
+    def projected(self, interface: frozenset[str], uses: SingleSiteModuleUses) -> SingleSiteFamilySite | None:
+        return None if not interface else replace(self, asked=tuple(sorted(interface)))
 
     @property
     def confined_names(self) -> tuple[str, ...]:
@@ -392,24 +371,11 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
             self, asked=tuple(sorted(interface)), consumers=tuple(sorted(consumers)) or (MODULE_SYMBOL,)
         )
 
-    def record_focused_needs(
-        self,
-        needed_confined: set[str],
-        needed_attr_counts: set[str],
-    ) -> None:
-        del needed_confined
+    def record_focused_needs(self, needed_confined: set[str], needed_attr_counts: set[str]) -> None:
         needed_attr_counts.update(self.asked)
 
-    def admitted_by(
-        self,
-        modules_by_name: dict[str, frozenset[str]],
-        attr_reads_by_name: dict[str, int],
-    ) -> bool:
-        del modules_by_name
-        return bool(self.asked) and all(
-            0 < attr_reads_by_name.get(method, 0) <= self.MAX_REPO_INTERFACE_READS
-            for method in self.asked
-        )
+    def admitted_by(self, modules_by_name: dict[str, frozenset[str]], attr_reads_by_name: dict[str, int]) -> bool:
+        return bool(self.asked) and all((0 < attr_reads_by_name.get(method, 0) <= self.MAX_REPO_INTERFACE_READS for method in self.asked))
 
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
         return (
@@ -563,13 +529,10 @@ def _constant_key_assign_probe(node: ast.AST):
 
 def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
     """Return key name if class body (after docstring) is only `key = <constant>`."""
-
     if any(FunctionDefinition.within(node.body)):
-        return ""
+        return ''
     stmts = statements_after_docstring(node.body)
-    if len(stmts) != 1:
-        return ""
-    return _constant_key_assign_probe(stmts[0])
+    return '' if len(stmts) != 1 else _constant_key_assign_probe(stmts[0])
 
 
 def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
@@ -597,8 +560,7 @@ def _instance_field_count_probe(_roots: Iterable[ast.AST]):
 
 
 def _annotated_instance_field_count(node: ast.ClassDef) -> int:
-    probe = _instance_field_count_probe(node.body)
-    return probe
+    return _instance_field_count_probe(node.body)
 
 
 def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:
@@ -902,23 +864,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> tuple[ClassMethods, ...]:
-        if "class " not in parsed_module.source:
-            return ()
-        return tuple(
-            ClassMethods(
-                name=owner.name,
-                bases=base_names(owner),
-                declared_otherwise=tuple(
-                    sorted(
-                        statement.name
-                        for statement in owner.body
-                        if isinstance(statement, FunctionNode)
-                        and cls.aliased_attribute(statement, owner) is None
-                    )
-                ),
-            )
-            for owner in _iter_class_defs(parsed_module.module.body)
-        )
+        return () if 'class ' not in parsed_module.source else tuple((ClassMethods(name=owner.name, bases=base_names(owner), declared_otherwise=tuple(sorted((statement.name for statement in owner.body if isinstance(statement, FunctionNode) and cls.aliased_attribute(statement, owner) is None)))) for owner in _iter_class_defs(parsed_module.module.body)))
 
     @staticmethod
     def methods(parsed_module: ParsedModule) -> Iterator[tuple[ast.ClassDef, FunctionNode]]:
@@ -935,24 +881,16 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
         return frozenset(probe)
 
     @classmethod
-    def aliased_attribute(
-        cls, method: FunctionNode, owner: ast.ClassDef
-    ) -> str | None:
-        match method.args.args, statements_after_docstring(method.body):
-            case [ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]:
+    def aliased_attribute(cls, method: FunctionNode, owner: ast.ClassDef) -> str | None:
+        match (method.args.args, statements_after_docstring(method.body)):
+            case [[ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]]:
                 cur: ast.expr = value
                 via_str = False
                 while True:
                     match cur:
-                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if (
-                            recv == receiver
-                        ):
+                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if recv == receiver:
                             break
-                        case ast.Call(
-                            func=ast.Name(id=fn),
-                            args=[inner],
-                            keywords=[],
-                        ) if fn == cls.TEXT_COERCION:
+                        case ast.Call(func=ast.Name(id=fn), args=[inner], keywords=[]) if fn == cls.TEXT_COERCION:
                             via_str = True
                             cur = inner
                         case _:
@@ -960,9 +898,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
                 for decorator in method.decorator_list:
                     if _decorator_disallows_alias(decorator):
                         return None
-                if via_str and attr_name in cls._declared_non_str_attributes(owner):
-                    return None
-                return attr_name
+                return None if via_str and attr_name in cls._declared_non_str_attributes(owner) else attr_name
         return None
 
     @classmethod
@@ -981,15 +917,10 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
         return not name.startswith(cls.PRIVATE_PREFIX)
 
     @classmethod
-    def renamed_attribute(
-        cls, method: FunctionNode, owner: ast.ClassDef
-    ) -> str | None:
+    def renamed_attribute(cls, method: FunctionNode, owner: ast.ClassDef) -> str | None:
         """The public attribute a public method returns under another name."""
-
         attribute = cls.aliased_attribute(method, owner)
-        if attribute is None or attribute == method.name:
-            return None
-        return attribute if cls.is_public(attribute) and cls.is_public(method.name) else None
+        return None if attribute is None or attribute == method.name else attribute if cls.is_public(attribute) and cls.is_public(method.name) else None
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:

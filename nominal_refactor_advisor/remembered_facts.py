@@ -217,7 +217,6 @@ def _import_aliases_probe(node: ast.AST) -> list[ast.alias]:
             _result.extend(node.names)
             return _result
         case _:
-            del node
             return []
 
 

@@ -133,35 +133,23 @@ def external_base_qualified_names(
     return frozenset(names)
 
 
-def _method_owned_by_external_ancestor(
-    sub_symbols: Sequence[str],
-    method_name: str,
-    class_index: CompactClassFamilyIndex,
-    *,
-    ext_members_cache: dict[str, InstalledAncestry | None],
-    unscanned: CompactRepositoryPublicExposureIndex,
-) -> bool:
+def _method_owned_by_external_ancestor(sub_symbols: Sequence[str], method_name: str, class_index: CompactClassFamilyIndex, *, ext_members_cache: dict[str, InstalledAncestry | None], unscanned: CompactRepositoryPublicExposureIndex) -> bool:
     """Whether an external ancestor owns `method_name`: it declares it
     (`nn.Module.forward`, `Command.run`) or dispatches to it by name
     (`ast.NodeVisitor` to `visit_Call`, Textual's `MessagePump` to `on_mount`).
     An external base whose source no lookup finds may declare anything, so it
     counts as owning the method: the detector reports only what it can read."""
-
     for sym in sub_symbols:
         sub_cls = class_index.classes_by_symbol[sym]
         for ext_name in external_base_qualified_names(sub_cls, class_index):
             ancestry = installed_external_ancestry(ext_name, unscanned, ext_members_cache)
-            if ancestry is None:
-                return True
-            if ancestry.may_declare(method_name) or ancestry.dispatches(method_name):
+            if ancestry is None or ancestry.may_declare(method_name) or ancestry.dispatches(method_name):
                 return True
     return False
 
 
 def _is_non_test_concrete_class(decl: CompactIndexedClass) -> bool:
-    if decl.is_abstract:
-        return False
-    return not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
+    return False if decl.is_abstract else not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
 
 
 def _is_visitor_class(
@@ -186,26 +174,11 @@ def _is_visitor_class(
     return False
 
 
-def _is_unrooted_concrete_class(
-    decl: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> bool:
-    if not _is_non_test_concrete_class(decl):
+def _is_unrooted_concrete_class(decl: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
+    if not _is_non_test_concrete_class(decl) or decl.simple_name.startswith('Test') or _is_visitor_class(decl, class_index) or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES for base in decl.declared_base_names)):
         return False
-    if decl.simple_name.startswith("Test") or _is_visitor_class(decl, class_index):
-        return False
-    if any(
-        base.rsplit(".", 1)[-1] in EXTERNAL_NON_FAMILY_BASES
-        for base in decl.declared_base_names
-    ):
-        return False
-    has_repo_ancestor = any(
-        anc in class_index.classes_by_symbol
-        for anc in class_index.ancestor_symbols(decl.symbol)
-    )
-    if has_repo_ancestor or class_index.descendant_symbols(decl.symbol):
-        return False
-    return True
+    has_repo_ancestor = any((anc in class_index.classes_by_symbol for anc in class_index.ancestor_symbols(decl.symbol)))
+    return not (has_repo_ancestor or class_index.descendant_symbols(decl.symbol))
 
 
 def _method_line_for_class(decl: CompactIndexedClass, method_name: str) -> int:
@@ -629,45 +602,16 @@ class SiblingMethodDuplicationDetector(
     )
     supports_focused_report_scope = True
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
         if not target_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        focused_symbols = frozenset(
-            sym
-            for sym, cls_decl in class_index.classes_by_symbol.items()
-            if cls_decl.file_path in target_paths
-        )
-        if not focused_symbols:
-            return []
-        return [
-            self._finding_for_candidate(candidate)
-            for candidate in _collect_sibling_method_duplication_candidates(
-                class_index,
-                focused_symbols=focused_symbols,
-            )
-            if any(loc.file_path in target_paths for loc in candidate.evidence)
-        ]
+        focused_symbols = frozenset((sym for sym, cls_decl in class_index.classes_by_symbol.items() if cls_decl.file_path in target_paths))
+        return [] if not focused_symbols else [self._finding_for_candidate(candidate) for candidate in _collect_sibling_method_duplication_candidates(class_index, focused_symbols=focused_symbols) if any((loc.file_path in target_paths for loc in candidate.evidence))]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> Sequence[SiblingMethodDuplicationCandidate]:
-        del config
-        return _collect_sibling_method_duplication_candidates(
-            context.class_index,
-            focused_symbols=context.focused_class_symbols,
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> Sequence[SiblingMethodDuplicationCandidate]:
+        return _collect_sibling_method_duplication_candidates(context.class_index, focused_symbols=context.focused_class_symbols)
 
 
 # ---------------------------------------------------------------------------
@@ -895,44 +839,18 @@ class ParallelUnrootedFamilyDetector(
             findings.append(self.build_finding(summary, evidence))
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projection_groups: CompactProjectionGroups,
-        context: object,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projection_groups: CompactProjectionGroups, context: object, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         bounded_modules = BoundedByteCacheStateSiteFamily.modules_in(projection_groups)
-        bounded_symbols = frozenset(
-            site.group
-            for module_proj in bounded_modules
-            for site in module_proj.sites
-        )
-
-        # Group 1: unrooted bounded-byte cache classes across >= 2 modules.
-        unrooted_bounded = [
-            class_index.classes_by_symbol[sym]
-            for sym in sorted(bounded_symbols)
-            if sym in class_index.classes_by_symbol
-            and _is_unrooted_concrete_class(
-                class_index.classes_by_symbol[sym], class_index
-            )
-        ]
+        bounded_symbols = frozenset((site.group for module_proj in bounded_modules for site in module_proj.sites))
+        unrooted_bounded = [class_index.classes_by_symbol[sym] for sym in sorted(bounded_symbols) if sym in class_index.classes_by_symbol and _is_unrooted_concrete_class(class_index.classes_by_symbol[sym], class_index)]
         bounded_module_count = len({cls.module_name for cls in unrooted_bounded})
         bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
         if bounded_module_count >= 2:
             for cls in unrooted_bounded:
-                peers = tuple(
-                    other
-                    for other in unrooted_bounded
-                    if other.symbol != cls.symbol
-                    and other.module_name != cls.module_name
-                )
+                peers = tuple((other for other in unrooted_bounded if other.symbol != cls.symbol and other.module_name != cls.module_name))
                 if peers:
                     bounded_peer_map[cls.symbol] = peers
-
-        # Group 2: unrooted same-suffix classes with >= 2 shared non-dunder methods.
         return self._findings_from_index_and_bounded(class_index, bounded_peer_map)
 
 
@@ -1001,24 +919,19 @@ def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
                 return number
             for candidate in _HALVING_VALUES:
                 if node.value == candidate:
-                    number = candidate
-                    return number
+                    return candidate
     return number
 
 
 def _halving_operator_kind_probe(node: ast.AST):
     match node:
         case ast.FloorDiv():
-            del node
             return 'floordiv'
         case ast.Mult():
-            del node
             return 'mult'
         case ast.RShift():
-            del node
             return 'rshift'
         case _:
-            del node
             return ''
 
 
@@ -1178,34 +1091,15 @@ class RepeatedOomRetryLoopDetector(
             if any(loc.file_path in target_paths for loc in candidate.evidence)
         ]
 
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[RestatingSiteModule],
-        config: DetectorConfig,
-    ) -> Sequence[RepeatedOomRetryCandidate]:
-        del config
-        all_sites = sorted_tuple(
-            (site for module_proj in projections for site in module_proj.sites),
-            key=lambda site: (site.file_path, site.lineno, site.symbol),
-        )
+    def _candidates_from_compact_projections(self, projections: Sequence[RestatingSiteModule], config: DetectorConfig) -> Sequence[RepeatedOomRetryCandidate]:
+        all_sites = sorted_tuple((site for module_proj in projections for site in module_proj.sites), key=lambda site: (site.file_path, site.lineno, site.symbol))
         module_names = {site.group for site in all_sites}
         if len(module_names) < _MIN_OOM_RETRY_MODULES:
             return ()
         candidates: list[RepeatedOomRetryCandidate] = []
         for site in all_sites:
-            peers = tuple(
-                other
-                for other in all_sites
-                if (other.file_path, other.lineno, other.symbol)
-                != (site.file_path, site.lineno, site.symbol)
-            )
-            candidates.append(
-                RepeatedOomRetryCandidate(
-                    site=site,
-                    peer_sites=peers,
-                    module_count=len(module_names),
-                )
-            )
+            peers = tuple((other for other in all_sites if (other.file_path, other.lineno, other.symbol) != (site.file_path, site.lineno, site.symbol)))
+            candidates.append(RepeatedOomRetryCandidate(site=site, peer_sites=peers, module_count=len(module_names)))
         return tuple(candidates)
 
 
@@ -1299,17 +1193,9 @@ class ManualTensorNbytesDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
-        receiver = sites[0].detail[0] if sites[0].detail else "tensor"
-        return (
-            f"`{sites[0].symbol}` computes `{receiver}.numel() * {receiver}.element_size()` "
-            f"by hand — use `{receiver}.nbytes` directly (IMPL-12 / BOUND-2)."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+        receiver = sites[0].detail[0] if sites[0].detail else 'tensor'
+        return f'`{sites[0].symbol}` computes `{receiver}.numel() * {receiver}.element_size()` by hand — use `{receiver}.nbytes` directly (IMPL-12 / BOUND-2).'
 
 
 __all__ = [

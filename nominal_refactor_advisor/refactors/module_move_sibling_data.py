@@ -73,9 +73,7 @@ class _ModuleSiblingData(ABC):
 
     def detail(self, name: str) -> str:
         """How a module-context name that stays behind reads in the refusal."""
-        if name in self.stays:
-            return f"{name} ({self.stays[name]})"
-        return name
+        return f'{name} ({self.stays[name]})' if name in self.stays else name
 
     @classmethod
     def of(
@@ -344,15 +342,7 @@ class DataFilePathLiterals(ParsedModuleFact):
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> DataFilePathLiterals:
-        if not cls.literal.search(parsed_module.source):
-            return cls(frozenset())
-        return cls(
-            frozenset(
-                node.value
-                for node in parsed_module.fact(ModuleNodeIndex).string_constants
-                if isinstance(node.value, str) and cls.literal.fullmatch(node.value)
-            )
-        )
+        return cls(frozenset()) if not cls.literal.search(parsed_module.source) else cls(frozenset((node.value for node in parsed_module.fact(ModuleNodeIndex).string_constants if isinstance(node.value, str) and cls.literal.fullmatch(node.value))))
 
 
 def path_edits(

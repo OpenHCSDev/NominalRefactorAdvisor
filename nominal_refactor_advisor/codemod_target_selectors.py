@@ -389,19 +389,8 @@ class _CallSiteSelectorVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def enclosing_target_id(self, line: int) -> str | None:
-        candidates = [
-            target
-            for target in self.source_index.ast_targets
-            if target.file_path == self.file_path
-            and target.contains_line(line)
-            and not target.node_kind.is_module
-        ]
-        if not candidates:
-            return None
-        return min(
-            candidates,
-            key=lambda target: (target.end_line - target.line, target.line),
-        ).target_id
+        candidates = [target for target in self.source_index.ast_targets if target.file_path == self.file_path and target.contains_line(line) and (not target.node_kind.is_module)]
+        return None if not candidates else min(candidates, key=lambda target: (target.end_line - target.line, target.line)).target_id
 
     @staticmethod
     def call_symbol(node: ast.Call) -> str:
@@ -413,7 +402,5 @@ def _call_surface_name(node: ast.AST) -> str:
         return node.id
     if isinstance(node, ast.Attribute):
         parent = _call_surface_name(node.value)
-        if not parent:
-            return node.attr
-        return f"{parent}.{node.attr}"
-    return ""
+        return node.attr if not parent else f'{parent}.{node.attr}'
+    return ''

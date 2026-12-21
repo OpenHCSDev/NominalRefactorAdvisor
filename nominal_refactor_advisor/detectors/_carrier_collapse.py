@@ -170,58 +170,20 @@ class CarrierCollapseCandidateDetector(
         return {CompactProductFlowModuleProjectionFamily: focused_names}
 
     @classmethod
-    def _focused_product_flow_modules(
-        cls,
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-        config: DetectorConfig | None = None,
-    ) -> tuple[ParsedModule, ...]:
-        del config
-        target_names = frozenset(
-            module.module_name for module in modules if includes_path(module.path)
-        )
-        if not target_names:
-            return ()
-        return _cached_focused_product_flow_modules(
-            modules,
-            target_names,
-            cls.include_return_factories,
-        )
+    def _focused_product_flow_modules(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool], config: DetectorConfig | None=None) -> tuple[ParsedModule, ...]:
+        target_names = frozenset((module.module_name for module in modules if includes_path(module.path)))
+        return () if not target_names else _cached_focused_product_flow_modules(modules, target_names, cls.include_return_factories)
 
     @classmethod
-    def focused_prewarm_plan(
-        cls,
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-    ) -> tuple[ParsedModuleSet, tuple[type[CollectedFamily], ...]] | None:
+    def focused_prewarm_plan(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> tuple[ParsedModuleSet, tuple[type[CollectedFamily], ...]] | None:
         focused = cls._focused_product_flow_modules(modules, includes_path)
-        if not focused:
-            return None
-        return (
-            ParsedModuleSet.of(focused),
-            (CompactProductFlowModuleProjectionFamily,),
-        )
+        return None if not focused else (ParsedModuleSet.of(focused), (CompactProductFlowModuleProjectionFamily,))
 
-    def _candidate_items(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        del config
-        return self._proven_components(
-            SourceProductFlowRepository.from_modules(tuple(modules))
-        )
+    def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> tuple[ClosedCarrierCollapseComponent, ...]:
+        return self._proven_components(SourceProductFlowRepository.from_modules(tuple(modules)))
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        del projections_by_family, config
-        return self._proven_components(
-            ProductFlowRepository.require(context)
-        )
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> tuple[ClosedCarrierCollapseComponent, ...]:
+        return self._proven_components(ProductFlowRepository.require(context))
 
     @abstractmethod
     def _proven_components(

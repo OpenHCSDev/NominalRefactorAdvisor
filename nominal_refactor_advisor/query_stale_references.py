@@ -133,14 +133,8 @@ class _FamilyMembers:
     def lacks(self, member: str) -> bool:
         return not self.open_ended and member not in self.names
 
-    def read_coverage(
-        self, member: str, *, assigned: bool = False, dynamic: bool = False,
-    ) -> ReadCoverage:
-        if member in self.names or assigned:
-            return DeclaredFamilyReadCoverage()
-        if self.open_ended or dynamic:
-            return OpenFamilyReadCoverage()
-        return MissingFamilyReadCoverage()
+    def read_coverage(self, member: str, *, assigned: bool=False, dynamic: bool=False) -> ReadCoverage:
+        return DeclaredFamilyReadCoverage() if member in self.names or assigned else OpenFamilyReadCoverage() if self.open_ended or dynamic else MissingFamilyReadCoverage()
 
 
 ReadCoverage = declare_record('ReadCoverage', [('verdict', 'str', field(init=False)), ('explanation', 'str', field(init=False))], _bases=(QueryPayload, ABC))
@@ -185,15 +179,8 @@ class SourceMemberReadCoverage(QueryPayload):
         "A clean type check does not prove member coverage."
     ))
 
-    def lines(self, limit: ResultLimit = AllRows()) -> list[str]:
-        if not self.indexed:
-            return ["  member-read coverage: OPEN (source lies outside the indexed modules)"]
-        return [
-            f"  member-read coverage ({len(self.reads)} ordinary indexed reads):",
-            f"    {self.scope_note}",
-            *(read.line() for read in limit.take(self.reads)),
-            *limit.more(len(self.reads), "    "),
-        ]
+    def lines(self, limit: ResultLimit=AllRows()) -> list[str]:
+        return ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]
 
 
 class StaleReferences:
@@ -378,13 +365,9 @@ class StaleReferences:
 
     def _family_lacks(self, receiver: str, name: str) -> bool:
         """Check static declarations first, then per-name `WriteAccess` sites without
-        materializing repo-wide `_assigned` across thousands of unrelated write names."""
+            materializing repo-wide `_assigned` across thousands of unrelated write names."""
         static = self._static_family(receiver)
-        if not static.lacks(name):
-            return False
-        if not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)):
-            return False
-        return not self._has_dynamic_assigned_hook(static.scanned)
+        return False if not static.lacks(name) or not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)) else not self._has_dynamic_assigned_hook(static.scanned)
 
     def read_coverage(
         self, member: str, site: ResolvedFieldAccessTuple,

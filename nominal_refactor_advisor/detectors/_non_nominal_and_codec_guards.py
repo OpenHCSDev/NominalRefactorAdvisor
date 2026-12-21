@@ -199,7 +199,6 @@ def _constant_false_probe(node: ast.AST):
 def _excluded_receiver_annotation_probe(node: ast.AST):
     match node:
         case ast.BinOp():
-            del node
             return True
         case ast.Subscript():
             _result = False
@@ -207,7 +206,6 @@ def _excluded_receiver_annotation_probe(node: ast.AST):
                 _result = True
             return _result
         case _:
-            del node
             return False
 
 
@@ -275,7 +273,6 @@ def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
                 _result = local_var_types[node.id]
             return _result
         case _:
-            del node, local_var_types
             return ''
 
 
@@ -332,9 +329,7 @@ class _TopLevelDeclInspector(ShallowAstNodeProbe):
 
 def _leaf_name(expr: ast.expr) -> str:
     terminal = ExpressionReference.decoded(expr).terminal_name
-    if terminal:
-        return terminal
-    return _string_constant_name_probe(expr)
+    return terminal if terminal else _string_constant_name_probe(expr)
 
 
 def _decorator_name(expr: ast.expr) -> str:
@@ -757,17 +752,10 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
         (ObservationTag.INTERFACE_IDENTITY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         all_kwargs_unpacked: set[str] = set()
         for proj in projections:
             all_kwargs_unpacked.update(proj.kwargs_unpacked_types)
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test_module:
@@ -779,35 +767,15 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
                     continue
                 if td.is_total_false and td.field_count < 2:
                     continue
-                summary = (
-                    f"`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field "
-                    f"`TypedDict` not used for `Unpack`/`**kwargs` typing; `TypedDict` is "
-                    f"purely structural (`dict` at runtime) and cannot join nominal MRO "
-                    f"hierarchies (Paper1 Thm 3.2). Promote to `@dataclass(frozen=True, slots=True)`."
-                )
-                matches.append(
-                    (
-                        summary,
-                        (SourceLocation(proj.file_path, td.line, f"{proj.module_name}.{td.class_name}"),),
-                    )
-                )
+                summary = f'`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field `TypedDict` not used for `Unpack`/`**kwargs` typing; `TypedDict` is purely structural (`dict` at runtime) and cannot join nominal MRO hierarchies (Paper1 Thm 3.2). Promote to `@dataclass(frozen=True, slots=True)`.'
+                matches.append((summary, (SourceLocation(proj.file_path, td.line, f'{proj.module_name}.{td.class_name}'),)))
             if proj.uses_numba:
                 continue
             for nt in proj.tuple_records:
-                if nt.field_count < _MIN_NAMEDTUPLE_FIELDS and not nt.has_mutable_field:
+                if nt.field_count < _MIN_NAMEDTUPLE_FIELDS and (not nt.has_mutable_field):
                     continue
-                summary = (
-                    f"`{proj.module_name}.{nt.class_name}` declares a `{nt.field_count}`-field "
-                    f"`NamedTuple` outside a Numba kernel; `NamedTuple` cannot inherit shared "
-                    f"concrete bases or capability mixins (IMPL-3). Promote to "
-                    f"`@dataclass(frozen=True, slots=True)`."
-                )
-                matches.append(
-                    (
-                        summary,
-                        (SourceLocation(proj.file_path, nt.line, f"{proj.module_name}.{nt.class_name}"),),
-                    )
-                )
+                summary = f'`{proj.module_name}.{nt.class_name}` declares a `{nt.field_count}`-field `NamedTuple` outside a Numba kernel; `NamedTuple` cannot inherit shared concrete bases or capability mixins (IMPL-3). Promote to `@dataclass(frozen=True, slots=True)`.'
+                matches.append((summary, (SourceLocation(proj.file_path, nt.line, f'{proj.module_name}.{nt.class_name}'),)))
         return matches
 
 
@@ -828,21 +796,10 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
         (ObservationTag.INTERFACE_IDENTITY,),
     )
 
-    def _focused_target_modules(
-        self,
-        modules: ParsedModuleSet,
-        in_scope_modules: tuple[ParsedModule, ...],
-    ) -> tuple[ParsedModule, ...]:
-        del modules
+    def _focused_target_modules(self, modules: ParsedModuleSet, in_scope_modules: tuple[ParsedModule, ...]) -> tuple[ParsedModule, ...]:
         return in_scope_modules
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test_module:
@@ -855,18 +812,10 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
             for receiver_cls, funcs in sorted(by_receiver.items()):
                 if len(funcs) < _MIN_FREE_FUNCTION_RECEIVER_CLUSTER:
                     continue
-                sample = ", ".join(f"`{f.func_name}`" for f in funcs[:5])
-                extra = f" (+{len(funcs) - 5} more)" if len(funcs) > 5 else ""
-                summary = (
-                    f"`{proj.module_name}` defines {len(funcs)} top-level functions taking "
-                    f"same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving "
-                    f"them onto `{receiver_cls}` is guaranteed acyclic and brings them into "
-                    f"`{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6)."
-                )
-                evidence = tuple(
-                    SourceLocation(proj.file_path, f.line, f"{proj.module_name}.{f.func_name}")
-                    for f in funcs[:6]
-                )
+                sample = ', '.join((f'`{f.func_name}`' for f in funcs[:5]))
+                extra = f' (+{len(funcs) - 5} more)' if len(funcs) > 5 else ''
+                summary = f"`{proj.module_name}` defines {len(funcs)} top-level functions taking same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving them onto `{receiver_cls}` is guaranteed acyclic and brings them into `{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6)."
+                evidence = tuple((SourceLocation(proj.file_path, f.line, f'{proj.module_name}.{f.func_name}') for f in funcs[:6]))
                 matches.append((summary, evidence))
         return matches
 

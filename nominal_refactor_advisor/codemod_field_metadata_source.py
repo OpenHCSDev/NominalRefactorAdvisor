@@ -129,9 +129,7 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
 
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         discarded = self.discarded
-        if not self.call.args and len(discarded) == len(self.call.keywords):
-            return self.empty_call_replacements()
-        return self.keyword_replacements()
+        return self.empty_call_replacements() if not self.call.args and len(discarded) == len(self.call.keywords) else self.keyword_replacements()
 
     def keyword_replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         return self.remove_separated_elements(

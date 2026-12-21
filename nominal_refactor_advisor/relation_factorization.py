@@ -767,8 +767,4 @@ class RelationFactorizationCertificate(DataclassJsonReport):
 
     def headline_action(self) -> str:
         prescriptions = self.prescription_lines()
-        if len(prescriptions) >= 2:
-            return prescriptions[1]
-        if prescriptions:
-            return prescriptions[0]
-        return ""
+        return prescriptions[1] if len(prescriptions) >= 2 else prescriptions[0] if prescriptions else ''

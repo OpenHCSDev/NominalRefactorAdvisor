@@ -68,12 +68,9 @@ class GuardedEffectStep(EffectStep[T, U], Generic[T, U]):
     """Template-method effect step: shared optional flow, small semantic hooks."""
 
     def apply(self, value: T) -> U | None:
-        if not self.accepts(value):
-            return None
-        return self.project(value)
+        return None if not self.accepts(value) else self.project(value)
 
     def accepts(self, value: T) -> bool:
-        del value
         return True
 
     @abstractmethod
@@ -169,9 +166,7 @@ class NamedValueBinding:
 
     def as_assigned(self) -> AssignedNamedValueBinding | None:
         """Promote this binding when an expression value is present."""
-        if self.value is None:
-            return None
-        return AssignedNamedValueBinding(self.name, self.value, self.line)
+        return None if self.value is None else AssignedNamedValueBinding(self.name, self.value, self.line)
 
 
 AssignedNamedValueBinding = declare_record('AssignedNamedValueBinding', [('value', 'ast.expr')], _bases=(NamedValueBinding,), namespace={'as_assigned': lambda self: self})
@@ -187,37 +182,12 @@ class AstNameTemplateMatch:
     bindings: tuple[AstTemplateNameBinding, ...]
 
     @classmethod
-    def from_expression_pairs(
-        cls,
-        template_expressions: Sequence[ast.expr],
-        candidate_expressions: Sequence[ast.expr],
-        bindable_names: Sequence[str],
-    ) -> AstNameTemplateMatch | None:
+    def from_expression_pairs(cls, template_expressions: Sequence[ast.expr], candidate_expressions: Sequence[ast.expr], bindable_names: Sequence[str]) -> AstNameTemplateMatch | None:
         if len(template_expressions) != len(candidate_expressions):
             return None
         ordered_names = tuple(dict.fromkeys(bindable_names))
         bindings_by_name: dict[str, ast.expr] = {}
-        if not all(
-            cls._matches_value(
-                template,
-                candidate,
-                frozenset(ordered_names),
-                bindings_by_name,
-            )
-            for template, candidate in zip(
-                template_expressions,
-                candidate_expressions,
-                strict=True,
-            )
-        ):
-            return None
-        return cls(
-            tuple(
-                AstTemplateNameBinding(name, bindings_by_name[name])
-                for name in ordered_names
-                if name in bindings_by_name
-            )
-        )
+        return None if not all((cls._matches_value(template, candidate, frozenset(ordered_names), bindings_by_name) for template, candidate in zip(template_expressions, candidate_expressions, strict=True))) else cls(tuple((AstTemplateNameBinding(name, bindings_by_name[name]) for name in ordered_names if name in bindings_by_name)))
 
     def value_for(self, name: str) -> ast.expr | None:
         return next(
@@ -232,13 +202,7 @@ class AstNameTemplateMatch:
         return value
 
     @classmethod
-    def _matches_value(
-        cls,
-        template: object,
-        candidate: object,
-        bindable_names: frozenset[str],
-        bindings_by_name: dict[str, ast.expr],
-    ) -> bool:
+    def _matches_value(cls, template: object, candidate: object, bindable_names: frozenset[str], bindings_by_name: dict[str, ast.expr]) -> bool:
         if isinstance(template, ast.Name) and template.id in bindable_names:
             if not isinstance(candidate, ast.expr):
                 return False
@@ -246,56 +210,14 @@ class AstNameTemplateMatch:
             if bound is None:
                 bindings_by_name[template.id] = candidate
                 return True
-            return ast.dump(bound, include_attributes=False) == ast.dump(
-                candidate,
-                include_attributes=False,
-            )
+            return ast.dump(bound, include_attributes=False) == ast.dump(candidate, include_attributes=False)
         if isinstance(template, ast.AST):
             if not isinstance(candidate, type(template)):
                 return False
             template_fields = tuple(ast.iter_fields(template))
             candidate_fields = tuple(ast.iter_fields(candidate))
-            if tuple(name for name, _value in template_fields) != tuple(
-                name for name, _value in candidate_fields
-            ):
-                return False
-            return bool(
-                all(
-                    cls._matches_value(
-                        template_value,
-                        candidate_value,
-                        bindable_names,
-                        bindings_by_name,
-                    )
-                    for (_template_field, template_value), (
-                        _candidate_field,
-                        candidate_value,
-                    ) in zip(
-                        template_fields,
-                        candidate_fields,
-                        strict=True,
-                    )
-                )
-            )
-        if isinstance(template, list):
-            return bool(
-                isinstance(candidate, list)
-                and len(template) == len(candidate)
-                and all(
-                    cls._matches_value(
-                        template_item,
-                        candidate_item,
-                        bindable_names,
-                        bindings_by_name,
-                    )
-                    for template_item, candidate_item in zip(
-                        template,
-                        candidate,
-                        strict=True,
-                    )
-                )
-            )
-        return template == candidate
+            return False if tuple((name for name, _value in template_fields)) != tuple((name for name, _value in candidate_fields)) else bool(all((cls._matches_value(template_value, candidate_value, bindable_names, bindings_by_name) for (_template_field, template_value), (_candidate_field, candidate_value) in zip(template_fields, candidate_fields, strict=True))))
+        return bool(isinstance(candidate, list) and len(template) == len(candidate) and all((cls._matches_value(template_item, candidate_item, bindable_names, bindings_by_name) for template_item, candidate_item in zip(template, candidate, strict=True)))) if isinstance(template, list) else template == candidate
 
 
 CollectionLiteral = declare_record('CollectionLiteral', [('node', 'ast.Tuple | ast.List | ast.Set'), ('elements', 'tuple[ast.AST, ...]')])
@@ -307,11 +229,7 @@ class _AttributeCallMethodStep(GuardedEffectStep[ast.Call, _AttributeCallParts])
 
     def project(self, value: ast.Call) -> _AttributeCallParts | None:
         attribute = as_ast(value.func, ast.Attribute)
-        if attribute is None:
-            return None
-        if self.method_names and attribute.attr not in self.method_names:
-            return None
-        return _AttributeCallParts(value, attribute)
+        return None if attribute is None or (self.method_names and attribute.attr not in self.method_names) else _AttributeCallParts(value, attribute)
 
 
 @dataclass(frozen=True)
@@ -322,17 +240,9 @@ class _AttributeCallOwnerStep(
     owner_type: type[OwnerT]
     owner_name: str | None
 
-    def project(
-        self, value: _AttributeCallParts
-    ) -> _AttributeCallOwnedParts[OwnerT] | None:
+    def project(self, value: _AttributeCallParts) -> _AttributeCallOwnedParts[OwnerT] | None:
         owner = as_ast(value.attribute.value, self.owner_type)
-        if owner is None:
-            return None
-        if self.owner_name is not None and (
-            not node_has_owner_name(owner, self.owner_name)
-        ):
-            return None
-        return _AttributeCallOwnedParts(value.call, value.attribute, owner)
+        return None if owner is None or (self.owner_name is not None and (not node_has_owner_name(owner, self.owner_name))) else _AttributeCallOwnedParts(value.call, value.attribute, owner)
 
 
 @dataclass(frozen=True)
@@ -345,21 +255,9 @@ class _AttributeCallArgumentStep(
     argument_count: int | None
     allow_keywords: bool
 
-    def project(
-        self, value: _AttributeCallOwnedParts[OwnerT]
-    ) -> AttributeCallMatch[OwnerT] | None:
-        argument = call_argument_match(
-            value.call,
-            argument_name=self.single_argument_name,
-            required=self.single_argument_required,
-            argument_count=self.argument_count,
-            allow_keywords=self.allow_keywords,
-        )
-        if argument is None:
-            return None
-        return AttributeCallMatch(
-            value.call, value.attribute, value.owner, argument.argument
-        )
+    def project(self, value: _AttributeCallOwnedParts[OwnerT]) -> AttributeCallMatch[OwnerT] | None:
+        argument = call_argument_match(value.call, argument_name=self.single_argument_name, required=self.single_argument_required, argument_count=self.argument_count, allow_keywords=self.allow_keywords)
+        return None if argument is None else AttributeCallMatch(value.call, value.attribute, value.owner, argument.argument)
 
 
 class Maybe(ABC, Generic[T]):
@@ -367,9 +265,7 @@ class Maybe(ABC, Generic[T]):
 
     @classmethod
     def of(cls, value: T | None) -> Maybe[T]:
-        if value is None:
-            return cast(Maybe[T], _NOTHING)
-        return Just(value)
+        return cast(Maybe[T], _NOTHING) if value is None else Just(value)
 
     @abstractmethod
     def bind_step(self, step: EffectStep[T, U]) -> Maybe[U]:
@@ -433,23 +329,13 @@ class Just(Maybe[T]):
     def filter(self, predicate: Callable[[T], bool]) -> Maybe[T]:
         return self if predicate(self.value) else cast(Maybe[T], _NOTHING)
 
-    def with_projection(
-        self, projector: Callable[[T], U | None]
-    ) -> Maybe[tuple[T, U]]:
+    def with_projection(self, projector: Callable[[T], U | None]) -> Maybe[tuple[T, U]]:
         projected = projector(self.value)
-        if projected is None:
-            return cast(Maybe[tuple[T, U]], _NOTHING)
-        return Just((self.value, projected))
+        return cast(Maybe[tuple[T, U]], _NOTHING) if projected is None else Just((self.value, projected))
 
-    def combine(
-        self,
-        projector: Callable[[T], U | None],
-        combiner: Callable[[T, U], V],
-    ) -> Maybe[V]:
+    def combine(self, projector: Callable[[T], U | None], combiner: Callable[[T, U], V]) -> Maybe[V]:
         projected = projector(self.value)
-        if projected is None:
-            return cast(Maybe[V], _NOTHING)
-        return Maybe.of(combiner(self.value, projected))
+        return cast(Maybe[V], _NOTHING) if projected is None else Maybe.of(combiner(self.value, projected))
 
     def unwrap_or_none(self) -> T:
         return self.value
@@ -460,33 +346,21 @@ class _Nothing(Maybe[Never]):
     """Absent terminal state of a semantic-matching `Maybe` pipeline."""
 
     def bind_step(self, step: EffectStep[Never, U]) -> Maybe[U]:
-        del step
         return cast(Maybe[U], self)
 
     def project(self, projector: Callable[[Never], U | None]) -> Maybe[U]:
-        del projector
         return cast(Maybe[U], self)
 
     def map(self, projector: Callable[[Never], U]) -> Maybe[U]:
-        del projector
         return cast(Maybe[U], self)
 
     def filter(self, predicate: Callable[[Never], bool]) -> Maybe[Never]:
-        del predicate
         return self
 
-    def with_projection(
-        self, projector: Callable[[Never], U | None]
-    ) -> Maybe[tuple[Never, U]]:
-        del projector
+    def with_projection(self, projector: Callable[[Never], U | None]) -> Maybe[tuple[Never, U]]:
         return cast(Maybe[tuple[Never, U]], self)
 
-    def combine(
-        self,
-        projector: Callable[[Never], U | None],
-        combiner: Callable[[Never, U], V],
-    ) -> Maybe[V]:
-        del projector, combiner
+    def combine(self, projector: Callable[[Never], U | None], combiner: Callable[[Never, U], V]) -> Maybe[V]:
         return cast(Maybe[V], self)
 
     def unwrap_or_none(self) -> None:
@@ -541,9 +415,7 @@ def single_ast(items: Sequence[ast.AST], node_type: type[AstT]) -> AstT | None:
 def named_call_assignment(node: ast.Assign) -> NamedCallAssignment | None:
     target = as_ast(single_assign_target(node), ast.Name)
     call = as_ast(node.value, ast.Call)
-    if target is None or call is None:
-        return None
-    return NamedCallAssignment(target.id, call)
+    return None if target is None or call is None else NamedCallAssignment(target.id, call)
 
 
 def named_assign_value_binding(node: ast.AST) -> AssignedNamedValueBinding | None:
@@ -585,14 +457,10 @@ def named_value_binding(node: ast.AST) -> NamedValueBinding | None:
     return named_assign_value_binding(node) or named_ann_assign_value_binding(node)
 
 
-def single_compare_match(
-    node: ast.Compare, operator_type: type[ast.cmpop] | tuple[type[ast.cmpop], ...]
-) -> SingleCompareMatch | None:
+def single_compare_match(node: ast.Compare, operator_type: type[ast.cmpop] | tuple[type[ast.cmpop], ...]) -> SingleCompareMatch | None:
     operator = single_item(node.ops)
     comparator = single_item(node.comparators)
-    if not isinstance(operator, operator_type) or comparator is None:
-        return None
-    return SingleCompareMatch(node.left, operator, comparator)
+    return None if not isinstance(operator, operator_type) or comparator is None else SingleCompareMatch(node.left, operator, comparator)
 
 
 def single_return_value(body: Sequence[ast.stmt]) -> ast.AST | None:
@@ -618,61 +486,18 @@ def single_call_arg(node: ast.AST) -> ast.AST | None:
     return None if call is None else single_item(call.args)
 
 
-def single_named_call_argument(
-    node: ast.AST, *, call_name: str, argument_type: type[AstT]
-) -> AstT | None:
+def single_named_call_argument(node: ast.AST, *, call_name: str, argument_type: type[AstT]) -> AstT | None:
     call = as_ast(node, ast.Call)
     argument = single_item(call.args) if call is not None else None
-    if (
-        call is None
-        or name_id(call.func) != call_name
-        or call.keywords
-        or (argument is None)
-    ):
-        return None
-    return as_ast(argument, argument_type)
+    return None if call is None or name_id(call.func) != call_name or call.keywords or (argument is None) else as_ast(argument, argument_type)
 
 
-def call_argument_match(
-    call: ast.Call,
-    *,
-    argument_name: str | None = None,
-    required: bool = False,
-    argument_count: int | None = None,
-    allow_keywords: bool = True,
-) -> CallArgumentMatch | None:
-    if (not allow_keywords and call.keywords) or (
-        argument_count is not None and len(call.args) != argument_count
-    ):
-        return None
-    if argument_name is None and (not required):
-        return CallArgumentMatch(None, tuple(call.args))
-    return (
-        Maybe.of(single_item(call.args))
-        .project(
-            lambda argument: (
-                argument
-                if argument_name is None or name_id(argument) == argument_name
-                else None
-            )
-        )
-        .map(lambda argument: CallArgumentMatch(argument, tuple(call.args)))
-        .unwrap_or_none()
-    )
+def call_argument_match(call: ast.Call, *, argument_name: str | None=None, required: bool=False, argument_count: int | None=None, allow_keywords: bool=True) -> CallArgumentMatch | None:
+    return None if not allow_keywords and call.keywords or (argument_count is not None and len(call.args) != argument_count) else CallArgumentMatch(None, tuple(call.args)) if argument_name is None and (not required) else Maybe.of(single_item(call.args)).project(lambda argument: argument if argument_name is None or name_id(argument) == argument_name else None).map(lambda argument: CallArgumentMatch(argument, tuple(call.args))).unwrap_or_none()
 
 
-def collection_literal(
-    node: ast.AST,
-    *,
-    collection_types: tuple[type[ast.Tuple], type[ast.List], type[ast.Set]] = (
-        ast.Tuple,
-        ast.List,
-        ast.Set,
-    ),
-) -> CollectionLiteral | None:
-    if not isinstance(node, collection_types):
-        return None
-    return CollectionLiteral(node, tuple(node.elts))
+def collection_literal(node: ast.AST, *, collection_types: tuple[type[ast.Tuple], type[ast.List], type[ast.Set]]=(ast.Tuple, ast.List, ast.Set)) -> CollectionLiteral | None:
+    return None if not isinstance(node, collection_types) else CollectionLiteral(node, tuple(node.elts))
 
 
 def name_id(node: ast.AST | None) -> str | None:
@@ -685,15 +510,9 @@ def constant_value(node: ast.AST | None) -> object | None:
     return None if constant is None else constant.value
 
 
-def attribute_name(
-    node: ast.AST | None, *, owner_name: str | None = None
-) -> str | None:
+def attribute_name(node: ast.AST | None, *, owner_name: str | None=None) -> str | None:
     attribute = as_ast(node, ast.Attribute)
-    if attribute is None:
-        return None
-    if owner_name is not None and name_id(attribute.value) != owner_name:
-        return None
-    return attribute.attr
+    return None if attribute is None or (owner_name is not None and name_id(attribute.value) != owner_name) else attribute.attr
 
 
 def node_has_owner_name(node: ast.AST | None, owner_name: str) -> bool:
@@ -761,7 +580,6 @@ def is_ast(node: ast.AST | None, node_type: type[ast.AST]) -> bool:
 
 @singledispatch
 def _value_as_str(value: object) -> str | None:
-    del value
     return None
 
 
@@ -772,7 +590,6 @@ def _value_as_str_str(value: str) -> str | None:
 
 @singledispatch
 def _value_as_bool(value: object) -> bool | None:
-    del value
     return None
 
 
@@ -783,7 +600,6 @@ def _value_as_bool_bool(value: bool) -> bool | None:
 
 @singledispatch
 def _value_as_int(value: object) -> int | None:
-    del value
     return None
 
 
@@ -794,7 +610,6 @@ def _value_as_int_int(value: int) -> int | None:
 
 @_value_as_int.register(bool)
 def _value_as_int_bool(value: bool) -> int | None:
-    del value
     return None
 
 
@@ -887,10 +702,7 @@ def is_docstring_stmt(stmt: ast.stmt) -> bool:
 
 def statements_after_docstring(body: Sequence[ast.stmt]) -> Sequence[ast.stmt]:
     """Return `body` without a leading docstring statement."""
-
-    if body and is_docstring_stmt(body[0]):
-        return body[1:]
-    return body
+    return body[1:] if body and is_docstring_stmt(body[0]) else body
 
 
 def collect_ast_nodes(root: ast.AST, node_type: type[AstT]) -> tuple[AstT, ...]:
@@ -923,7 +735,6 @@ def tuple_or_list_elts(node: object) -> tuple[ast.expr, ...] | None:
         case ast.Tuple() | ast.List():
             return tuple(node.elts)
         case _:
-            del node
             return None
 
 
@@ -933,7 +744,6 @@ def sequence_elts(node: object) -> tuple[ast.expr, ...] | None:
         case ast.Tuple() | ast.List() | ast.Set():
             return tuple(node.elts)
         case _:
-            del node
             return None
 
 
@@ -951,23 +761,17 @@ def is_write_context(ctx: ast.expr_context) -> bool:
 
 def method_call_parts(node: ast.AST | None) -> tuple[ast.Call, ast.expr, str] | None:
     """Return `(call, receiver, method_name)` when `node` is `receiver.method(...)`."""
-
     call = as_ast(node, ast.Call)
     if call is None:
         return None
     attr = as_ast(call.func, ast.Attribute)
-    if attr is None:
-        return None
-    return call, attr.value, attr.attr
+    return None if attr is None else (call, attr.value, attr.attr)
 
 
 def call_callee_name(node: ast.AST | None) -> str | None:
     """Return the bare or terminal attribute name called by `node`, or `None`."""
-
     call = as_ast(node, ast.Call)
-    if call is None:
-        return None
-    return name_id(call.func) or attribute_name(call.func)
+    return None if call is None else name_id(call.func) or attribute_name(call.func)
 
 
 def base_simple_name(expr: ast.expr) -> str:

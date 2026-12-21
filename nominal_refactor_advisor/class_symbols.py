@@ -586,18 +586,12 @@ class ClassSymbolResolutionAuthority:
             outer_symbol = self._module_local_symbol(parts)
         if outer_symbol is None and self.allow_unique_unqualified:
             outer_symbol = self._unique_unqualified_symbol(parts)
-        if (
-            outer_symbol is None
-            and parts[0]
-            not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names
-        ):
+        if outer_symbol is None and parts[0] not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names:
             return None
         scope = self._inner_binding_scope(reference, parts[0])
         if scope is not None:
             imported_name = self._scoped_imports.imported_names[scope].get(parts[0])
-            if imported_name is None:
-                return None
-            return self._imported_symbol(imported_name, parts[1:])
+            return None if imported_name is None else self._imported_symbol(imported_name, parts[1:])
         return outer_symbol
 
     def imported_name_for_node(self, node: ast.AST) -> str | None:
@@ -637,16 +631,12 @@ class ClassSymbolResolutionAuthority:
 
     @staticmethod
     def reference_node(node: ast.AST) -> ast.AST:
-        if isinstance(node, ast.Subscript):
-            return node.value
-        return node
+        return node.value if isinstance(node, ast.Subscript) else node
 
     def _import_alias_symbol(self, parts: tuple[str, ...]) -> str | None:
         first, *rest = parts
         alias_target = self.import_aliases.get(first)
-        if alias_target is None:
-            return None
-        return self._imported_symbol(alias_target, tuple(rest))
+        return None if alias_target is None else self._imported_symbol(alias_target, tuple(rest))
 
     def _imported_symbol(self, imported_name: str, rest: tuple[str, ...]) -> str | None:
         candidate = ".".join((imported_name, *rest)) if rest else imported_name
@@ -662,22 +652,16 @@ class ClassSymbolResolutionAuthority:
         return unique_symbol_by_suffix.root_relative_match(candidate)
 
     def _module_local_symbol(self, parts: tuple[str, ...]) -> str | None:
-        candidate = ".".join((self.parsed_module.module_name, *parts))
-        if candidate in self.known_symbols:
-            return candidate
-        return None
+        candidate = '.'.join((self.parsed_module.module_name, *parts))
+        return candidate if candidate in self.known_symbols else None
 
     def _unique_unqualified_symbol(self, parts: tuple[str, ...]) -> str | None:
-        if len(parts) != 1:
-            return None
-        return self.unique_symbols_by_name.get(parts[0])
+        return None if len(parts) != 1 else self.unique_symbols_by_name.get(parts[0])
 
     @classmethod
     def declared_base_name(cls, node: ast.AST) -> str | None:
         reference_node = cls.reference_node(node)
-        if ExpressionReference.decoded(reference_node).attribute_chain is None:
-            return None
-        return ast.unparse(reference_node)
+        return None if ExpressionReference.decoded(reference_node).attribute_chain is None else ast.unparse(reference_node)
 
     @classmethod
     def establishes_nominal_family(cls, declared_base_name: str) -> bool:

@@ -317,9 +317,7 @@ def _is_direct_mixin_call(node: ast.AST, mixin_names: frozenset[str], method_nam
 
 def _receiver_name(func: FunctionNode) -> str:
     all_pos = (*func.args.posonlyargs, *func.args.args)
-    if not all_pos:
-        return ""
-    return all_pos[0].arg
+    return '' if not all_pos else all_pos[0].arg
 
 
 def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
@@ -436,40 +434,27 @@ def _build_cooperative_restore_edits(
     )
 
 
-def _render_forwarded_super_call(
-    subclass_method: FunctionNode,
-    mixin_method: FunctionNode,
-) -> str | None:
+def _render_forwarded_super_call(subclass_method: FunctionNode, mixin_method: FunctionNode) -> str | None:
     """Render `super().m(...)` forwarding all non-receiver parameters when signatures align."""
-
-    if isinstance(subclass_method, ast.AsyncFunctionDef) != isinstance(
-        mixin_method, ast.AsyncFunctionDef
-    ):
+    if isinstance(subclass_method, ast.AsyncFunctionDef) != isinstance(mixin_method, ast.AsyncFunctionDef):
         return None
     sub_pos = (*subclass_method.args.posonlyargs, *subclass_method.args.args)
     mix_pos = (*mixin_method.args.posonlyargs, *mixin_method.args.args)
-    if not sub_pos or not mix_pos:
-        return None
-    if len(sub_pos) != len(mix_pos):
+    if not sub_pos or not mix_pos or len(sub_pos) != len(mix_pos):
         return None
     sub_kwonly = [a.arg for a in subclass_method.args.kwonlyargs]
     mix_kwonly = [a.arg for a in mixin_method.args.kwonlyargs]
-    if sub_kwonly != mix_kwonly:
+    if sub_kwonly != mix_kwonly or bool(subclass_method.args.vararg) != bool(mixin_method.args.vararg) or bool(subclass_method.args.kwarg) != bool(mixin_method.args.kwarg):
         return None
-    if bool(subclass_method.args.vararg) != bool(mixin_method.args.vararg):
-        return None
-    if bool(subclass_method.args.kwarg) != bool(mixin_method.args.kwarg):
-        return None
-
     parts: list[str] = [a.arg for a in sub_pos[1:]]
     match subclass_method.args:
         case ast.arguments(vararg=ast.arg(arg=vararg_name)):
-            parts.append(f"*{vararg_name}")
+            parts.append(f'*{vararg_name}')
     for kw in sub_kwonly:
-        parts.append(f"{kw}={kw}")
+        parts.append(f'{kw}={kw}')
     match subclass_method.args:
         case ast.arguments(kwarg=ast.arg(arg=kwarg_name)):
-            parts.append(f"**{kwarg_name}")
+            parts.append(f'**{kwarg_name}')
     return f"super().{subclass_method.name}({', '.join(parts)})"
 
 

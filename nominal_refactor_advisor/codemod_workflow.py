@@ -1370,9 +1370,7 @@ class CodemodProjectedFindingReport(DataclassJsonReport):
 
     @json_report_property(omit_none=True)
     def projected_source_index(self) -> SourceIndex | None:
-        if self.include_source_index:
-            return self.after_scan.source_index
-        return None
+        return self.after_scan.source_index if self.include_source_index else None
 
     @json_report_cached_property()
     def finding_delta(self) -> CodemodFindingDelta:
@@ -1403,17 +1401,11 @@ class CodemodProjectedFindingReport(DataclassJsonReport):
 
     @json_report_property(omit_none=True)
     def projected_finding_recipe_plan(self) -> FindingRecipePlan | None:
-        if self.include_continuation:
-            return self.continuation_report.plan
-        return None
+        return self.continuation_report.plan if self.include_continuation else None
 
     @json_report_property(omit_none=True)
-    def projected_finding_continuation(
-        self,
-    ) -> CodemodPlanSequenceContinuationReport | None:
-        if self.include_continuation:
-            return self.continuation_report
-        return None
+    def projected_finding_continuation(self) -> CodemodPlanSequenceContinuationReport | None:
+        return self.continuation_report if self.include_continuation else None
 
     def class_plan_delta_report(
         self,
@@ -1931,45 +1923,14 @@ class CodemodSimulationFindingProjection:
             text_files=self.text_files_after,
         )
 
-    def changed_findings(
-        self,
-        projected_modules: tuple[ParsedModule, ...],
-        changed_paths: frozenset[str],
-        *,
-        detector_types: tuple[type[IssueDetector], ...],
-    ) -> list[RefactorFinding]:
+    def changed_findings(self, projected_modules: tuple[ParsedModule, ...], changed_paths: frozenset[str], *, detector_types: tuple[type[IssueDetector], ...]) -> list[RefactorFinding]:
         if not detector_types:
             return []
         changed_modules = self.changed_modules(projected_modules, changed_paths)
-        if not changed_modules:
-            return []
-        return analyze_detector_types(
-            changed_modules,
-            self.config,
-            detector_types=detector_types,
-            semantic_descent_source=self.projected_semantic_descent_source(
-                projected_modules,
-                detector_types,
-            ),
-            analysis_workers=self.analysis_workers,
-            detector_type_minimum_auto_work_items=4,
-        )
+        return [] if not changed_modules else analyze_detector_types(changed_modules, self.config, detector_types=detector_types, semantic_descent_source=self.projected_semantic_descent_source(projected_modules, detector_types), analysis_workers=self.analysis_workers, detector_type_minimum_auto_work_items=4)
 
-    def projected_semantic_descent_source(
-        self,
-        projected_modules: tuple[ParsedModule, ...],
-        detector_types: tuple[type[IssueDetector], ...],
-    ) -> SemanticDescentGraphAnalysisSource:
-        if not any(
-            issubclass(detector_type, SemanticDescentGraphIssueDetector)
-            for detector_type in detector_types
-        ):
-            return self.semantic_descent_source
-        return SemanticDescentGraphAnalysisSource(
-            cached_graph=self.semantic_descent_source.graph_for_modules(
-                ParsedModuleSet.of(projected_modules)
-            )
-        )
+    def projected_semantic_descent_source(self, projected_modules: tuple[ParsedModule, ...], detector_types: tuple[type[IssueDetector], ...]) -> SemanticDescentGraphAnalysisSource:
+        return self.semantic_descent_source if not any((issubclass(detector_type, SemanticDescentGraphIssueDetector) for detector_type in detector_types)) else SemanticDescentGraphAnalysisSource(cached_graph=self.semantic_descent_source.graph_for_modules(ParsedModuleSet.of(projected_modules)))
 
     def changed_modules(
         self,
@@ -2257,16 +2218,7 @@ class _Stage0Prewarm:
             gc.enable()
         return cls(done_r=done_r, mem_fd=mem_fd, pid=pid)
 
-    def read_entries(
-        self,
-    ) -> dict[
-        str,
-        tuple[
-            str,
-            dict[type[CollectedFamily], tuple[tuple[object, ...], str]],
-            list[RefactorFinding],
-        ],
-    ] | None:
+    def read_entries(self) -> dict[str, tuple[str, dict[type[CollectedFamily], tuple[tuple[object, ...], str]], list[RefactorFinding]]] | None:
         if self._closed:
             return None
         try:
@@ -2283,10 +2235,8 @@ class _Stage0Prewarm:
             offset += len(chunk)
         if not chunks:
             return None
-        ok, payload = pickle.loads(b"".join(chunks))
-        if not ok:
-            return None
-        return payload
+        ok, payload = pickle.loads(b''.join(chunks))
+        return None if not ok else payload
 
     def close(self) -> None:
         if self._closed:
@@ -2478,24 +2428,11 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
     """A picker's owner choices, applied to every scan's extract-mixin findings."""
 
     def starting_scan(self) -> CodemodWorkflowScan:
-        if self.initial_scan is None:
-            return self.fresh_scan()
-        if not self.report_roots:
-            return self.initial_scan
-        return replace(
-            self.initial_scan,
-            findings=self.report_scoped_findings(self.initial_scan.findings),
-        )
+        return self.fresh_scan() if self.initial_scan is None else self.initial_scan if not self.report_roots else replace(self.initial_scan, findings=self.report_scoped_findings(self.initial_scan.findings))
 
     def effective_analysis_workers(self) -> int:
         """Worker count for the next scan this goal runs."""
-
-        if self.analysis_workers == 0:
-            return DetectorAnalysisWorkerPlan(
-                requested_worker_count=0,
-                work_item_count=16,
-            ).effective_worker_count
-        return self.analysis_workers
+        return DetectorAnalysisWorkerPlan(requested_worker_count=0, work_item_count=16).effective_worker_count if self.analysis_workers == 0 else self.analysis_workers
 
     def _pooled_exact_reproof_workers(self, effective_workers: int) -> int:
         """Worker count for pooled cross-module reproofs overlapped with mypy."""
@@ -3288,60 +3225,30 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
 
         return self.migration_type.stage_proof.certified(self, scan)
 
-    def report_scoped_findings(
-        self,
-        findings: Iterable[RefactorFinding],
-    ) -> list[RefactorFinding]:
-        scoped = AnalysisPathScope(
-            analysis_roots=self.roots,
-            report_roots=self.report_roots,
-        ).filter_findings(list(findings))
-        if self.owner_picks is None:
-            return scoped
-        return self.owner_picks.applied(scoped)[0]
+    def report_scoped_findings(self, findings: Iterable[RefactorFinding]) -> list[RefactorFinding]:
+        scoped = AnalysisPathScope(analysis_roots=self.roots, report_roots=self.report_roots).filter_findings(list(findings))
+        return scoped if self.owner_picks is None else self.owner_picks.applied(scoped)[0]
 
     def run(self) -> CodemodRefactorGoalReport:
         with ScanCache.scope():
-            with self.progress.phase("starting scan") as details:
+            with self.progress.phase('starting scan') as details:
                 starting_scan = self.starting_scan()
-                details.append(f"{len(starting_scan.findings)} findings")
+                details.append(f'{len(starting_scan.findings)} findings')
             register_base_modules_for_class_digests(starting_scan.modules)
             if self.owner_picks is not None:
-                starting_scan = replace(
-                    starting_scan,
-                    findings=self.owner_picks.applied(starting_scan.findings)[0],
-                )
+                starting_scan = replace(starting_scan, findings=self.owner_picks.applied(starting_scan.findings)[0])
             runner = self
             if runner.initial_scan is None and starting_scan.scan_mode.exact:
                 runner = replace(runner, initial_scan=starting_scan)
             report = runner.proved_run(starting_scan)
-            if self.owner_picks is None:
-                return report
-            return replace(
-                report, owner_picks=self.owner_picks.applied(starting_scan.findings)[1]
-            )
+            return report if self.owner_picks is None else replace(report, owner_picks=self.owner_picks.applied(starting_scan.findings)[1])
 
     def proved_run(self, starting_scan: CodemodWorkflowScan) -> CodemodRefactorGoalReport:
         trajectory_proof = self.prove_trajectory(starting_scan)
         if not trajectory_proof.status.proved:
-            return self.report(
-                (),
-                starting_scan,
-                trajectory_proof.status.stop_reason,
-                trajectory_proof,
-            )
+            return self.report((), starting_scan, trajectory_proof.status.stop_reason, trajectory_proof)
         terminal = trajectory_proof.proved_terminal
-        if not terminal.stages:
-            return self.report(
-                (),
-                terminal.state.scan,
-                terminal.stop_reason,
-                trajectory_proof,
-            )
-        return self.achieved_report(
-            terminal=terminal,
-            trajectory_proof=trajectory_proof,
-        )
+        return self.report((), terminal.state.scan, terminal.stop_reason, trajectory_proof) if not terminal.stages else self.achieved_report(terminal=terminal, trajectory_proof=trajectory_proof)
 
     def prove_trajectory(
         self,
@@ -4278,9 +4185,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         return tuple(finding for finding in findings if finding.stable_id in picked)
 
     def class_plan_root(self) -> Path:
-        if self.roots:
-            return self.roots[0]
-        return Path.cwd()
+        return self.roots[0] if self.roots else Path.cwd()
 
     def stage(
         self,

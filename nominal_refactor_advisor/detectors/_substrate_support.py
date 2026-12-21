@@ -53,13 +53,7 @@ class _SelectorAttributeProjection(_AstNodeProjection[str | None]):
 
 class _DataclassDecoratorProjection(_AstNodeProjection[bool]):
     def __call__(self, node: ast.AST) -> bool:
-        if isinstance(node, ast.Name):
-            return node.id == "dataclass"
-        if isinstance(node, ast.Call):
-            return self(node.func)
-        if isinstance(node, ast.Attribute):
-            return node.attr == "dataclass"
-        return False
+        return node.id == 'dataclass' if isinstance(node, ast.Name) else self(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False
 
 
 _selector_attribute_name = _SelectorAttributeProjection()
@@ -76,9 +70,7 @@ def _camel_case(value: str) -> str:
 
 
 def _constant_string(node: ast.AST | None) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    return None
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 @dataclass(frozen=True)
@@ -216,15 +208,9 @@ class ClassIndexProjection:
             )
         return tuple(descendants)
 
-    def display_name(
-        self,
-        indexed_class: IndexedClass,
-        class_index: ClassFamilyIndex,
-    ) -> str:
+    def display_name(self, indexed_class: IndexedClass, class_index: ClassFamilyIndex) -> str:
         simple_name = indexed_class.simple_name
-        if len(class_index.symbols_by_simple_name.get(simple_name, ())) <= 1:
-            return simple_name
-        return indexed_class.symbol
+        return simple_name if len(class_index.symbols_by_simple_name.get(simple_name, ())) <= 1 else indexed_class.symbol
 
     def display_names(
         self, indexed_classes: tuple[IndexedClass, ...], class_index: ClassFamilyIndex

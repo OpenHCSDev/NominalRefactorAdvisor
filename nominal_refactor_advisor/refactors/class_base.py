@@ -423,11 +423,7 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
             *self.post_replacement_edits(snapshot),
         )
 
-    def post_replacement_edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del snapshot
+    def post_replacement_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         return ()
 
 
@@ -1678,14 +1674,12 @@ class _EllipsisConstantProbe(ShallowAstNodeProbe):
 def _memberless_statement_probe(node: ast.AST) -> bool:
     match node:
         case ast.Pass():
-            del node
             return True
         case ast.Expr():
             probe = _EllipsisConstantProbe()
             probe.visit(node.value)
             return probe.is_ellipsis
         case _:
-            del node
             return False
 
 

@@ -132,26 +132,14 @@ class StringKeyedFamilyDetector(
         (ObservationTag.STRING_DISPATCH,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: DeclaredIdentities,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        families = StringFamily.joined(
-            site
-            for module in StringKeySiteFamily.modules_in(projections_by_family)
-            for site in module.sites
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: DeclaredIdentities, config: DetectorConfig) -> list[RefactorFinding]:
+        families = StringFamily.joined((site for module in StringKeySiteFamily.modules_in(projections_by_family) for site in module.sites))
         found = []
         for family in sorted(families, key=lambda family: -family.weight):
             declared = context.members.get(family.key)
-            extended = (
-                () if declared is None else declared.families_spelling(family.literals)
-            )
+            extended = () if declared is None else declared.families_spelling(family.literals)
             spelled = {value for _base, group in extended for value, _location in group}
-            if self.admits(family) and not set(family.literals) <= spelled:
+            if self.admits(family) and (not set(family.literals) <= spelled):
                 found.append(self._finding(family, extended, spelled))
         return found
 

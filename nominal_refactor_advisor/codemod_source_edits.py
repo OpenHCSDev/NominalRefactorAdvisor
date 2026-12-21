@@ -106,20 +106,11 @@ class SourceTokenDelimiter(Family, ABC, root=True, affix="Delimiter"):
     @classmethod
     def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
         """Step forward scan for a function signature's terminating colon; returns True when reached."""
-
-        del state
         return False
 
     @classmethod
-    def advance_enclosing_scan(
-        cls,
-        state: TokenDelimiterScanState,
-        tok_end: int,
-        rel_end: int,
-    ) -> bool:
+    def advance_enclosing_scan(cls, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
         """Step forward scan for balanced closing delimiter past `rel_end`; returns True on match."""
-
-        del state, tok_end, rel_end
         return False
 
 
@@ -131,13 +122,7 @@ class _OpeningDelimiter(SourceTokenDelimiter, abstract=True):
         return False
 
     @classmethod
-    def advance_enclosing_scan(
-        cls,
-        state: TokenDelimiterScanState,
-        tok_end: int,
-        rel_end: int,
-    ) -> bool:
-        del tok_end, rel_end
+    def advance_enclosing_scan(cls, state: TokenDelimiterScanState, tok_end: int, rel_end: int) -> bool:
         state.depth += 1
         return False
 
@@ -221,9 +206,7 @@ class SourceNodeDecoratorPolicy(Case):
     @classmethod
     def node_start_line(cls, node, self):
         """Return the starting line of a node according to this decorator policy."""
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            return self.decorated_node_start_line(node)
-        return node.lineno
+        return self.decorated_node_start_line(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else node.lineno
 
 
 Exclude = declare_member('Exclude', (SourceNodeDecoratorPolicy,), value='exclude', includes_decorators=False, node_start_line=classmethod(lambda cls, node, self: node.lineno))
@@ -420,7 +403,6 @@ class NominalSourceEdit(ABC):
     @classmethod
     def peer_coalescence_conflicts(cls, left: Self, right: Self) -> bool:
         """Whether two peers of this exact declaration conflict when coalesced."""
-        del left, right
         return False
 
     @classmethod
@@ -603,17 +585,9 @@ class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
         )
 
     @classmethod
-    def coalesced_window_peers(
-        cls, windows: tuple[SourceEditWindowABC, ...], context: CodemodSelectorContext
-    ) -> tuple[SourceEditWindowABC, ...]:
+    def coalesced_window_peers(cls, windows: tuple[SourceEditWindowABC, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]:
         """Retain actual window groups through the existing physical merge law."""
-        del context
-        return tuple(
-            CoalescedSourceWindow(group)
-            for group in cls.projected_peer_groups(
-                windows, lambda window: window.physical_edit
-            )
-        )
+        return tuple((CoalescedSourceWindow(group) for group in cls.projected_peer_groups(windows, lambda window: window.physical_edit)))
 
     @classmethod
     @abstractmethod
@@ -637,11 +611,7 @@ class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
     def physical_edit(self) -> PhysicalSourceEdit:
         return self
 
-    def resolved_windows(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        del context
+    def resolved_windows(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
         return (self,)
 
     @abstractmethod
@@ -737,35 +707,9 @@ class SourceSpanEdit(PhysicalSourceEdit):
             raise ValueError("Source span edits require a non-empty span")
 
     @classmethod
-    def from_replacement_lines(
-        cls,
-        *,
-        file_path: str,
-        start_line: int,
-        end_line: int,
-        replacement_lines: tuple[str, ...],
-        rationale: str = "",
-        contributors: tuple[SourceRewriteContributor, ...] = (),
-        origins: tuple[SourceEditOrigin, ...] = (),
-    ) -> SourceSpanEdit:
+    def from_replacement_lines(cls, *, file_path: str, start_line: int, end_line: int, replacement_lines: tuple[str, ...], rationale: str='', contributors: tuple[SourceRewriteContributor, ...]=(), origins: tuple[SourceEditOrigin, ...]=()) -> SourceSpanEdit:
         """Classify replacement output once at the physical-edit boundary."""
-
-        if not replacement_lines:
-            return SourceSpanDeletion(
-                file_path=file_path,
-                span=SourceLineSpan(start_line, end_line),
-                rationale=rationale,
-                contributors=contributors,
-                origins=origins,
-            )
-        return SourceSpanReplacement(
-            file_path=file_path,
-            span=SourceLineSpan(start_line, end_line),
-            replacement_lines=replacement_lines,
-            rationale=rationale,
-            contributors=contributors,
-            origins=origins,
-        )
+        return SourceSpanDeletion(file_path=file_path, span=SourceLineSpan(start_line, end_line), rationale=rationale, contributors=contributors, origins=origins) if not replacement_lines else SourceSpanReplacement(file_path=file_path, span=SourceLineSpan(start_line, end_line), replacement_lines=replacement_lines, rationale=rationale, contributors=contributors, origins=origins)
 
     def conflicts_with(self, other: PhysicalSourceEdit) -> bool:
         return other.conflicts_with_span(self.start_line, self.end_line)
@@ -773,19 +717,8 @@ class SourceSpanEdit(PhysicalSourceEdit):
     def conflicts_with_span(self, start_line: int, end_line: int) -> bool:
         return self.start_line <= end_line and start_line <= self.end_line
 
-    def conflicts_with_insertion(
-        self,
-        insertion_line: int,
-        enclosing_header_lines: tuple[int, ...] = (),
-    ) -> bool:
-        if self.start_line < insertion_line <= self.end_line:
-            return True
-        if self.end_line < insertion_line - 1:
-            return False
-        return any(
-            self.start_line <= header_line < self.end_line
-            for header_line in enclosing_header_lines
-        )
+    def conflicts_with_insertion(self, insertion_line: int, enclosing_header_lines: tuple[int, ...]=()) -> bool:
+        return True if self.start_line < insertion_line <= self.end_line else False if self.end_line < insertion_line - 1 else any((self.start_line <= header_line < self.end_line for header_line in enclosing_header_lines))
 
 
 class KeyedSourceEdit(NominalSourceEdit):
@@ -845,14 +778,8 @@ class KeyedSourceEditCoalescence(KeyedSourceEdit):
             raise ValueError("Coalescence requires one nonempty source peer group")
         return cls._coalesced_owned_group(groups[0])
 
-    def coalesced_with_peers(
-        self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
-    ) -> tuple[NominalSourceEdit, ...]:
-        del context
-        return tuple(
-            self._coalesced_owned_group(group)
-            for group in self.peer_groups(cast(tuple[Self, ...], peers))
-        )
+    def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+        return tuple((self._coalesced_owned_group(group) for group in self.peer_groups(cast(tuple[Self, ...], peers))))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -938,17 +865,8 @@ class SourceSpanDeletion(SourceSpanEdit):
     def conflicts_with(self, other: PhysicalSourceEdit) -> bool:
         return other.conflicts_with_deletion(self.start_line, self.end_line)
 
-    def conflicts_with_insertion(
-        self,
-        insertion_line: int,
-        enclosing_header_lines: tuple[int, ...] = (),
-    ) -> bool:
-        if super().conflicts_with_insertion(insertion_line, enclosing_header_lines):
-            return True
-        return any(
-            self.start_line <= header_line <= self.end_line
-            for header_line in enclosing_header_lines
-        )
+    def conflicts_with_insertion(self, insertion_line: int, enclosing_header_lines: tuple[int, ...]=()) -> bool:
+        return True if super().conflicts_with_insertion(insertion_line, enclosing_header_lines) else any((self.start_line <= header_line <= self.end_line for header_line in enclosing_header_lines))
 
     @classmethod
     def target_span(
@@ -1080,22 +998,14 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
 
     replacement_lines = AliasProperty[tuple[str, ...]]('inserted_lines')
 
-    def _with_enclosing_headers(
-        self, context: CodemodSelectorContext
-    ) -> SourceInsertion:
+    def _with_enclosing_headers(self, context: CodemodSelectorContext) -> SourceInsertion:
         if self.enclosing_header_lines:
             return self
         source = context.sources_by_file_path.get(self.file_path)
         if source is None:
             return self
-        enclosing = SourceTextGeometry(source).enclosing_header_lines_for_insertion(
-            self.insertion_line,
-            self.inserted_lines,
-            module_node=context.module_nodes_by_file_path.get(self.file_path),
-        )
-        if not enclosing:
-            return self
-        return replace(self, enclosing_header_lines=enclosing)
+        enclosing = SourceTextGeometry(source).enclosing_header_lines_for_insertion(self.insertion_line, self.inserted_lines, module_node=context.module_nodes_by_file_path.get(self.file_path))
+        return self if not enclosing else replace(self, enclosing_header_lines=enclosing)
 
     def resolved_peer_windows(
         self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
@@ -1112,29 +1022,12 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         )
 
     def conflicts_with_span(self, start_line: int, end_line: int) -> bool:
-        if start_line < self.insertion_line <= end_line:
-            return True
-        if end_line < self.insertion_line - 1:
-            return False
-        return any(
-            start_line <= header_line < end_line
-            for header_line in self.enclosing_header_lines
-        )
+        return True if start_line < self.insertion_line <= end_line else False if end_line < self.insertion_line - 1 else any((start_line <= header_line < end_line for header_line in self.enclosing_header_lines))
 
     def conflicts_with_deletion(self, start_line: int, end_line: int) -> bool:
-        if self.conflicts_with_span(start_line, end_line):
-            return True
-        return any(
-            start_line <= header_line <= end_line
-            for header_line in self.enclosing_header_lines
-        )
+        return True if self.conflicts_with_span(start_line, end_line) else any((start_line <= header_line <= end_line for header_line in self.enclosing_header_lines))
 
-    def conflicts_with_insertion(
-        self,
-        insertion_line: int,
-        enclosing_header_lines: tuple[int, ...] = (),
-    ) -> bool:
-        del insertion_line, enclosing_header_lines
+    def conflicts_with_insertion(self, insertion_line: int, enclosing_header_lines: tuple[int, ...]=()) -> bool:
         return False
 
     @staticmethod
@@ -1257,18 +1150,11 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
         paths = Counter(creation.file_path for creation in creations)
         return tuple(sorted(path for path, count in paths.items() if count > 1))
 
-    def coalesced_with_peers(
-        self,
-        peers: tuple[NominalSourceEdit, ...],
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del context
-        creations = SourceFileCreation.distinct(cast(SourceFileCreation, peer) for peer in peers)
+    def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+        creations = SourceFileCreation.distinct((cast(SourceFileCreation, peer) for peer in peers))
         duplicate_paths = SourceFileCreation.conflicting_paths(creations)
         if duplicate_paths:
-            raise ValueError(
-                f"Source files require one creation authority: {duplicate_paths!r}"
-            )
+            raise ValueError(f'Source files require one creation authority: {duplicate_paths!r}')
         return creations
 
     def resolved_windows(
@@ -1357,32 +1243,17 @@ class TextFileEdit(TextFileChange):
     @classmethod
     def folded(cls, changes: tuple[TextFileEdit, ...]) -> tuple[TextFileRewrite, ...]:
         """Edits of one file must read the same text and touch disjoint spans."""
-
         file_path = changes[0].file_path
         sources = {edit.source for edit in changes}
         if len(sources) != 1:
-            raise PhysicalSourceEditConflictError(f"Text edits of {file_path!r} read different texts")
-        (source,) = sources
-        spans = sorted(
-            {
-                (replacement.start_offset, replacement.end_offset, replacement.replacement_source)
-                for edit in changes
-                for replacement in edit.replacements
-            }
-        )
+            raise PhysicalSourceEditConflictError(f'Text edits of {file_path!r} read different texts')
+        source, = sources
+        spans = sorted({(replacement.start_offset, replacement.end_offset, replacement.replacement_source) for edit in changes for replacement in edit.replacements})
         for (_, first_end, _), (second_start, _, _) in pairwise(spans):
             if second_start < first_end:
-                raise PhysicalSourceEditConflictError(f"Text edits of {file_path!r} overlap at offset {second_start}")
+                raise PhysicalSourceEditConflictError(f'Text edits of {file_path!r} overlap at offset {second_start}')
         rewritten = cls.applied(source, spans)
-        if rewritten == source:
-            return ()
-        return (
-            TextFileRewrite(
-                file_path=file_path,
-                before=PresentFileText(source),
-                after=PresentFileText(rewritten),
-            ),
-        )
+        return () if rewritten == source else (TextFileRewrite(file_path=file_path, before=PresentFileText(source), after=PresentFileText(rewritten)),)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2202,9 +2073,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
 
     def node_offsets(self, node: ast.AST) -> tuple[int, int] | None:
         span = SourceByteSpan.from_node(node)
-        if span is None or not span.fits_lines(self.lines):
-            return None
-        return self.byte_span_offsets(span)
+        return None if span is None or not span.fits_lines(self.lines) else self.byte_span_offsets(span)
 
     def required_node_offsets(self, node: ast.AST) -> tuple[int, int]:
         offsets = self.node_offsets(node)
@@ -2279,18 +2148,13 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             )
         )
 
-    def _line_start_insertion_line(
-        self,
-        replacement: SourceTextSpanReplacement,
-    ) -> int | None:
+    def _line_start_insertion_line(self, replacement: SourceTextSpanReplacement) -> int | None:
         if replacement.start_offset != replacement.end_offset:
             return None
         for line_index, line_offset in enumerate(self.line_offsets):
             if replacement.start_offset == line_offset:
                 return line_index + 1
-        if replacement.start_offset == self.end_offset:
-            return len(self.lines) + 1
-        return None
+        return len(self.lines) + 1 if replacement.start_offset == self.end_offset else None
 
     def line_number_for_offset(self, offset: int) -> int:
         line_number = 1
@@ -2577,27 +2441,8 @@ class SourceLineSpan:
         source_lines = source.splitlines(keepends=True)
         return "".join(source_lines[self.start_line - 1 : self.end_line])
 
-    def line_replacement(
-        self,
-        *,
-        file_path: str,
-        replacement_lines: tuple[str, ...],
-        rationale: str = "",
-    ) -> PhysicalSourceEdit:
-        if self.start_line > self.end_line:
-            return SourceInsertion(
-                file_path=file_path,
-                insertion_line=self.start_line,
-                inserted_lines=replacement_lines,
-                rationale=rationale,
-            )
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=file_path,
-            start_line=self.start_line,
-            end_line=self.end_line,
-            replacement_lines=replacement_lines,
-            rationale=rationale,
-        )
+    def line_replacement(self, *, file_path: str, replacement_lines: tuple[str, ...], rationale: str='') -> PhysicalSourceEdit:
+        return SourceInsertion(file_path=file_path, insertion_line=self.start_line, inserted_lines=replacement_lines, rationale=rationale) if self.start_line > self.end_line else SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=self.start_line, end_line=self.end_line, replacement_lines=replacement_lines, rationale=rationale)
 
     def line_deletion(
         self,
@@ -2804,9 +2649,7 @@ class CodemodSourceRevision(CodemodPayloadRecord):
     hash_source = staticmethod(python_source_cache_signature)
 
     def matches_source(self, source: str | None) -> bool:
-        if source is None:
-            return self.source_hash is None
-        return self.source_hash == self.hash_source(source)
+        return self.source_hash is None if source is None else self.source_hash == self.hash_source(source)
 
     def require_path_state(
         self,
@@ -2873,19 +2716,12 @@ def _insertion_indentation(inserted_lines: tuple[str, ...]) -> int:
     return min(indents) if indents else 0
 
 
-def _gap_preserves_block(
-    lines: Sequence[str],
-    end_lineno: int,
-    insertion_line: int,
-    block_col_offset: int,
-) -> bool:
-    for line in lines[end_lineno : insertion_line - 1]:
-        stripped = line.lstrip(" \t")
+def _gap_preserves_block(lines: Sequence[str], end_lineno: int, insertion_line: int, block_col_offset: int) -> bool:
+    for line in lines[end_lineno:insertion_line - 1]:
+        stripped = line.lstrip(' \t')
         if not stripped.strip():
             continue
-        if not stripped.startswith("#"):
-            return False
-        if len(line) - len(stripped) <= block_col_offset:
+        if not stripped.startswith('#') or len(line) - len(stripped) <= block_col_offset:
             return False
     return True
 

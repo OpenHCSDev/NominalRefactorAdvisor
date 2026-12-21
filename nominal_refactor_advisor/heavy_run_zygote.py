@@ -129,16 +129,7 @@ class QueuedJob[Request]:
 
     @cached_property
     def memory_cost(self) -> HeavyJobMemoryCost:
-        # The server derives this once through the original request authority.
-        # The generic zygote never imports a concrete request or reads its corpus.
-        if self.memory_workload_identity is not None:
-            return WorkloadMemoryCost.for_workload(
-                self.repository,
-                self.memory_workload_identity,
-                lane=self.admission_lane,
-                module_count=self.module_count,
-            )
-        return HeavyJobMemoryCost.at(self.repository)
+        return WorkloadMemoryCost.for_workload(self.repository, self.memory_workload_identity, lane=self.admission_lane, module_count=self.module_count) if self.memory_workload_identity is not None else HeavyJobMemoryCost.at(self.repository)
 
 
 @dataclass(frozen=True)
@@ -485,7 +476,6 @@ class ZygoteReplyTarget[Answer](ABC):
 
     def worker_ready(self, job_id: str) -> None:
         """A single-job worker finished post-job cleanup and can accept its next job."""
-        del job_id
 
 
 class ZygoteReply[Answer](ABC):
@@ -792,24 +782,19 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
 
     def _handle_worker_poll(self, running: RunningJob[Request], mask: int) -> tuple[bool, bool]:
         if running.pid not in self.admission.running:
-            return True, False
+            return (True, False)
         if mask & select.POLLOUT:
             try:
                 running.answers.flush()
             except (BrokenPipeError, EOFError, OSError):
-                self._fail_disconnected_worker(
-                    running, "its worker disconnected before receiving reply"
-                )
-                return True, True
-        if not (mask & (select.POLLIN | select.POLLHUP | select.POLLERR)):
-            return True, False
-        return True, self._drain_worker(running)
+                self._fail_disconnected_worker(running, 'its worker disconnected before receiving reply')
+                return (True, True)
+        return (True, False) if not mask & (select.POLLIN | select.POLLHUP | select.POLLERR) else (True, self._drain_worker(running))
 
     def _handle_seed_poll(self, slot: WarmBuildSlot, mask: int) -> tuple[bool, bool]:
-        del mask
         slot.advance()
         self._deliver(slot)
-        return True, True
+        return (True, True)
 
     def _reap_forked_residents(self) -> None:
         """Non-blocking reap of forked `ResidentAnalyzer` children so none linger as zombies."""

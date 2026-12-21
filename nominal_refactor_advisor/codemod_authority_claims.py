@@ -140,69 +140,12 @@ class AuthorityClaimSourceIndexResolver:
     def resolve(self, claim: AuthorityClaim) -> AuthorityClaimResolution:
         candidates = self._candidate_targets(claim)
         searched_symbols = claim.searched_symbols
-        if candidates:
-            return AuthorityClaimResolution.from_proof_edges(
-                claim,
-                tuple(
-                    AuthorityProofEdge(
-                        edge_kind=AuthorityProofEdgeKind.SOURCE_INDEX_TARGET,
-                        authority_id=target.target_id,
-                        authority_kind=claim.authority_kind,
-                        file_path=target.file_path,
-                        line=target.line,
-                        symbol=target.qualname,
-                        detail="claim matched source-index AST target",
-                    )
-                    for target in candidates
-                ),
-                searched_symbols=searched_symbols,
-                ambiguity_reason=(
-                    "multiple source-index targets match the authority claim"
-                ),
-            )
-        if any(
-            claim.matches_declared_claim(declared_claim)
-            for declared_claim in self.declared_claims
-        ):
-            return AuthorityClaimResolution.declared(
-                claim,
-                detail="recipe operation declares this authority boundary",
-            )
-        return AuthorityClaimResolution.unresolved(
-            claim,
-            searched_symbols=searched_symbols,
-            reason="no source-index target or declaring operation matched the claim",
-        )
+        return AuthorityClaimResolution.from_proof_edges(claim, tuple((AuthorityProofEdge(edge_kind=AuthorityProofEdgeKind.SOURCE_INDEX_TARGET, authority_id=target.target_id, authority_kind=claim.authority_kind, file_path=target.file_path, line=target.line, symbol=target.qualname, detail='claim matched source-index AST target') for target in candidates)), searched_symbols=searched_symbols, ambiguity_reason='multiple source-index targets match the authority claim') if candidates else AuthorityClaimResolution.declared(claim, detail='recipe operation declares this authority boundary') if any((claim.matches_declared_claim(declared_claim) for declared_claim in self.declared_claims)) else AuthorityClaimResolution.unresolved(claim, searched_symbols=searched_symbols, reason='no source-index target or declaring operation matched the claim')
 
     def _candidate_targets(self, claim: AuthorityClaim) -> tuple[AstTargetDigest, ...]:
         if claim.authority_id:
             target = self.source_index.target_by_id.get(claim.authority_id)
-            if target is None:
-                return ()
-            return (
-                (target,)
-                if claim.matches_source_identity(
-                    authority_id=target.target_id,
-                    name=target.name,
-                    file_path=target.file_path,
-                    qualname=target.qualname,
-                )
-                else ()
-            )
+            return () if target is None else (target,) if claim.matches_source_identity(authority_id=target.target_id, name=target.name, file_path=target.file_path, qualname=target.qualname) else ()
         symbols = claim.searched_symbols
-        indexed_candidates = {
-            target.target_id: target
-            for symbol in symbols
-            for target in self.source_index.targets_matching_symbol(symbol)
-        }
-        return tuple(
-            target
-            for target in indexed_candidates.values()
-            if not target.node_kind.is_module
-            and claim.matches_source_identity(
-                authority_id=target.target_id,
-                name=target.name,
-                file_path=target.file_path,
-                qualname=target.qualname,
-            )
-        )
+        indexed_candidates = {target.target_id: target for symbol in symbols for target in self.source_index.targets_matching_symbol(symbol)}
+        return tuple((target for target in indexed_candidates.values() if not target.node_kind.is_module and claim.matches_source_identity(authority_id=target.target_id, name=target.name, file_path=target.file_path, qualname=target.qualname)))

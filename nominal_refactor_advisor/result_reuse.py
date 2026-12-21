@@ -33,11 +33,8 @@ class ReuseKey[Value](ABC):
     def reused(self, value: Value) -> Value:
         """`value`, served again under this key: say so where the requester reads, return it."""
 
-    def matches_diff_sources(
-        self, repo_root: str, fork_point: str, module_sources: str
-    ) -> bool:
+    def matches_diff_sources(self, repo_root: str, fork_point: str, module_sources: str) -> bool:
         """Whether this key represents a cached diff report for the exact same source state."""
-        del repo_root, fork_point, module_sources
         return False
 
 
@@ -94,17 +91,12 @@ class ForgottenResults(ResultMemo):
     """A one-shot `nra` process: it answers once and exits, so it keeps nothing."""
 
     def has_matching(self, predicate: Callable[[ReuseKey[object]], bool]) -> bool:
-        del predicate
         return False
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         return compute()
 
-    def peek_many[Value](
-        self,
-        keys: Sequence[ReuseKey[Value]],
-    ) -> dict[ReuseKey[Value], Value]:
-        del keys
+    def peek_many[Value](self, keys: Sequence[ReuseKey[Value]]) -> dict[ReuseKey[Value], Value]:
         return {}
 
     def recall_many[Value](
@@ -159,9 +151,7 @@ class KeptResults(ResultMemo):
                 self._results[stored] = Future()
             self._results.move_to_end(stored)
             result = cast(Future[Value], self._results[stored])
-        if first:
-            return self._compute(stored, result, compute)
-        return key.reused(result.result())
+        return self._compute(stored, result, compute) if first else key.reused(result.result())
 
     def _compute[Value](
         self, key: ReuseKey[object], result: Future[Value], compute: Callable[[], Value]

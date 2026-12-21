@@ -67,38 +67,17 @@ class ProductFactorizationMetrics(DeclaredBasePickMetrics, CrossingGapCertificat
     def has_cartesian_grid(self) -> bool:
         return self.product_rows >= 2 and self.product_cols >= 2
 
-    def base_pick_owner_name(
-        self, evidence: tuple[SourceLocation, ...]
-    ) -> str | None:
-        if self.shared_base_symbols:
-            return self.shared_base_symbols[0].rpartition(".")[-1]
-        if self.classes:
-            return self.classes[0].rpartition(".")[-1]
-        return evidence[0].subject_symbol if evidence else None
+    def base_pick_owner_name(self, evidence: tuple[SourceLocation, ...]) -> str | None:
+        return self.shared_base_symbols[0].rpartition('.')[-1] if self.shared_base_symbols else self.classes[0].rpartition('.')[-1] if self.classes else evidence[0].subject_symbol if evidence else None
 
     def base_pick_owner_label(self) -> str:
         return "crossing product family"
 
-    def default_base_pick_spec(
-        self,
-        evidence: tuple[SourceLocation, ...],
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del evidence, used_names
-        # Naming orthogonal domain mixins is always an explicit picker decision;
-        # never auto-synthesize attribute-concatenated or numbered mixin names.
+    def default_base_pick_spec(self, evidence: tuple[SourceLocation, ...], used_names: set[str]) -> DefaultBasePickSpec | None:
         return None
 
-    def finding_identity(
-        self,
-        summary: str,
-        evidence: tuple[SourceLocation, ...],
-    ) -> tuple[str, ...]:
-        del summary, evidence
-        return (
-            "manual_product_enumeration",
-            *sorted(self.classes),
-        )
+    def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
+        return ('manual_product_enumeration', *sorted(self.classes))
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         return (finding.detector_id, *sorted(self.classes))
@@ -118,9 +97,7 @@ class ProductFactorizationMetrics(DeclaredBasePickMetrics, CrossingGapCertificat
         )
 
     def product_factorization_family_base(self) -> str:
-        if self.shared_base_symbols:
-            return self.shared_base_symbols[0]
-        return self.classes[0] if self.classes else ""
+        return self.shared_base_symbols[0] if self.shared_base_symbols else self.classes[0] if self.classes else ''
 
     def plan_class_names(self) -> tuple[str, ...]:
         return tuple(sorted({sym.rpartition(".")[-1] for sym in self.classes}))

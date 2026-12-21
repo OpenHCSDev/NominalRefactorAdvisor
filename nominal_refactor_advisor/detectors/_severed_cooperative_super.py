@@ -182,13 +182,7 @@ class SeveredCooperativeSuperProjectionFamily(
         yield from collector.sites
 
 
-def _compact_method_calls_super_or_mixin(
-    methods: dict[str, CompactMethodSuperSite],
-    resolvable: dict[str, CompactMethodSuperSite],
-    start_method: str,
-    target_method_name: str,
-    mixin_names: frozenset[str],
-) -> bool:
+def _compact_method_calls_super_or_mixin(methods: dict[str, CompactMethodSuperSite], resolvable: dict[str, CompactMethodSuperSite], start_method: str, target_method_name: str, mixin_names: frozenset[str]) -> bool:
     """Whether the override reaches the chain: a `super()` call in a method the overriding
     class owns, or an explicit mixin call, through own-class helpers resolved along the MRO.
 
@@ -196,7 +190,6 @@ def _compact_method_calls_super_or_mixin(
     through its MRO, nearest owner first. A helper on a base can call back into an own method
     that calls `super()` (toad `ToadApp._close_all` -> `close_client` -> `close_native_views`),
     while a `super()` inside a base's method continues that base's chain, not this one."""
-
     visited: set[str] = set()
     stack: list[str] = [start_method]
     while stack:
@@ -207,12 +200,7 @@ def _compact_method_calls_super_or_mixin(
         method_site = resolvable.get(current)
         if not method_site:
             continue
-        if methods.get(current) is method_site and target_method_name in method_site.super_called_methods:
-            return True
-        if any(
-            owner_name in mixin_names and attr_name == target_method_name
-            for owner_name, attr_name in method_site.direct_class_calls
-        ):
+        if methods.get(current) is method_site and target_method_name in method_site.super_called_methods or any((owner_name in mixin_names and attr_name == target_method_name for owner_name, attr_name in method_site.direct_class_calls)):
             return True
         for helper in method_site.called_own_helpers:
             if helper in resolvable and helper not in visited:
@@ -408,20 +396,10 @@ class SeveredCooperativeSuperDetector(
             )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
-        method_modules = SeveredCooperativeSuperProjectionFamily.modules_in(
-            projections_by_family
-        )
-        return self._findings_from_sites(
-            _find_severed_supers_from_compact(class_index, method_modules)
-        )
+        method_modules = SeveredCooperativeSuperProjectionFamily.modules_in(projections_by_family)
+        return self._findings_from_sites(_find_severed_supers_from_compact(class_index, method_modules))
 
     def action_keys_for_finding(
         self,

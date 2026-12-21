@@ -91,8 +91,6 @@ class ImportBlockInsertionPointABC(ABC):
 
     def starts_separated_import_section(self, index: int) -> bool:
         """Return whether `index` opens a post-bootstrap import section."""
-
-        del index
         return False
 
     def insertion_index_for(self, addition: RequestedImportStatement) -> int:
@@ -192,21 +190,9 @@ class ImportInsertionSlot(ABC):
     index: int
 
     @staticmethod
-    def of(
-        point: ImportBlockInsertionPointABC,
-        index: int,
-        addition: RequestedImportStatement,
-    ) -> ImportInsertionSlot:
+    def of(point: ImportBlockInsertionPointABC, index: int, addition: RequestedImportStatement) -> ImportInsertionSlot:
         imports = point.leading_import_statements
-        if index < len(imports) and (
-            point.starts_separated_import_section(index)
-            or RequestedImportStatement(imports[index], scope=point.scope).source_group_in(
-                point.file_path
-            )
-            is addition.source_group_in(point.file_path)
-        ):
-            return StartOfNextFamily(index)
-        return AfterPreviousImport(index)
+        return StartOfNextFamily(index) if index < len(imports) and (point.starts_separated_import_section(index) or RequestedImportStatement(imports[index], scope=point.scope).source_group_in(point.file_path) is addition.source_group_in(point.file_path)) else AfterPreviousImport(index)
 
     @abstractmethod
     def line_number(self, point: ImportBlockInsertionPointABC) -> int:
@@ -274,23 +260,17 @@ class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
             module = ast.parse(self.source, filename=self.file_path)
         return module
 
-    def _partitioned_top_level_imports(
-        self,
-    ) -> tuple[tuple[ImportStatement, ...], int | None]:
+    def _partitioned_top_level_imports(self) -> tuple[tuple[ImportStatement, ...], int | None]:
         body = self.module.body
         if not body:
-            return (), None
-        guard_ids = frozenset(
-            id(guard) for guard in TypeCheckingGuardProjection.from_module(self.module).guards
-        )
+            return ((), None)
+        guard_ids = frozenset((id(guard) for guard in TypeCheckingGuardProjection.from_module(self.module).guards))
         scanner = _TopLevelImportSectionScanner(guard_ids)
-        for statement in body[self._first_statement_index_after_docstring(body) :]:
+        for statement in body[self._first_statement_index_after_docstring(body):]:
             scanner.scan_statement(statement)
             if scanner.stopped:
                 break
-        if not scanner.post_bootstrap:
-            return tuple(scanner.pre_bootstrap), None
-        return (*scanner.pre_bootstrap, *scanner.post_bootstrap), len(scanner.pre_bootstrap)
+        return (tuple(scanner.pre_bootstrap), None) if not scanner.post_bootstrap else ((*scanner.pre_bootstrap, *scanner.post_bootstrap), len(scanner.pre_bootstrap))
 
     @property
     def leading_import_statements(
@@ -304,20 +284,12 @@ class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
 
     def insertion_index_for(self, addition: RequestedImportStatement) -> int:
         post_start = self._partitioned_top_level_imports()[1]
-        if post_start is not None and not addition.source_group_in(self.file_path).stays_before_bootstrap:
-            return self._insertion_index_from(addition, start_index=post_start)
-        return self._insertion_index_from(addition, start_index=0)
+        return self._insertion_index_from(addition, start_index=post_start) if post_start is not None and (not addition.source_group_in(self.file_path).stays_before_bootstrap) else self._insertion_index_from(addition, start_index=0)
 
     @staticmethod
     def _first_statement_index_after_docstring(body: list[ast.stmt]) -> int:
         first = body[0]
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            return 1
-        return 0
+        return 1 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str) else 0
 
 
 @dataclass(frozen=True)
@@ -377,10 +349,7 @@ def _indented_source_for_statement(
     )
 
 
-def _statement_comment(
-    source: str,
-    statement: ast.stmt,
-) -> tuple[str, bool] | None:
+def _statement_comment(source: str, statement: ast.stmt) -> tuple[str, bool] | None:
     """Return `(comment, on_opening_line)` when `statement` has a single statement-level comment.
 
     Single-line statements match a trailing comment after the statement's end column.
@@ -388,28 +357,18 @@ def _statement_comment(
     statement contains exactly one comment token and it sits on the opening or closing
     line rather than inside the alias list.
     """
-
     if statement.lineno == statement.end_lineno:
         for end_column in end_column_offsets(statement):
             line = source.splitlines()[statement.lineno - 1].encode()
             tail = line[end_column:].decode().strip()
-            return (tail, True) if tail.startswith("#") else None
+            return (tail, True) if tail.startswith('#') else None
         return None
     end_lineno = statement.end_lineno or statement.lineno
-    comments = [
-        token
-        for token in SourceTextGeometry(source).tokens
-        if token.type == tokenize.COMMENT
-        and statement.lineno <= token.start[0] <= end_lineno
-    ]
+    comments = [token for token in SourceTextGeometry(source).tokens if token.type == tokenize.COMMENT and statement.lineno <= token.start[0] <= end_lineno]
     if len(comments) != 1:
         return None
     comment_token = comments[0]
-    if comment_token.start[0] == statement.lineno:
-        return (comment_token.string.strip(), True)
-    if comment_token.start[0] == end_lineno:
-        return (comment_token.string.strip(), False)
-    return None
+    return (comment_token.string.strip(), True) if comment_token.start[0] == statement.lineno else (comment_token.string.strip(), False) if comment_token.start[0] == end_lineno else None
 
 
 def node_contains_comment(source: str, node: ast.AST) -> bool:
@@ -465,15 +424,12 @@ class _TopLevelImportSectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.saw_bootstrap = True
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
         self.stopped = True
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
         self.stopped = True
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self.saw_bootstrap = True
 
 
@@ -1670,19 +1626,10 @@ class ImportSourceGroup(AttributedStrEnum):
         return self._canonical_rank
 
     @classmethod
-    def from_declaration(
-        cls, declaration: ImportDeclarationABC, first_party: frozenset[str]
-    ) -> tuple[ImportSourceGroup, ...]:
+    def from_declaration(cls, declaration: ImportDeclarationABC, first_party: frozenset[str]) -> tuple[ImportSourceGroup, ...]:
         """`first_party` is the importing repository's own top-level modules
-        (`DeclaredRoot.first_party_for`): they sort after third-party imports."""
-        if declaration.is_future_import:
-            return (cls.FUTURE,)
-        return tuple(
-            dict.fromkeys(
-                cls.from_module_reference(reference, first_party)
-                for reference in declaration.module_references
-            )
-        )
+            (`DeclaredRoot.first_party_for`): they sort after third-party imports."""
+        return (cls.FUTURE,) if declaration.is_future_import else tuple(dict.fromkeys((cls.from_module_reference(reference, first_party) for reference in declaration.module_references)))
 
     @classmethod
     def from_module_reference(
@@ -1710,86 +1657,29 @@ class RequestedImportStatement:
         return ImportBoundNameProjection(self.statement).declaration
 
     @classmethod
-    def from_source(
-        cls,
-        source: str,
-        *,
-        scope: ModuleImportScope = ModuleImportScope.RUNTIME,
-    ) -> tuple[RequestedImportStatement, ...]:
-        module = ast.parse(source, filename="<requested-import>")
-        if not all(
-            isinstance(statement, (ast.Import, ast.ImportFrom))
-            for statement in module.body
-        ):
-            return ()
-        return tuple(
-            requirement
-            for statement in module.body
-            for requirement in cls.from_statement(statement, scope=scope)
-        )
+    def from_source(cls, source: str, *, scope: ModuleImportScope=ModuleImportScope.RUNTIME) -> tuple[RequestedImportStatement, ...]:
+        module = ast.parse(source, filename='<requested-import>')
+        return () if not all((isinstance(statement, (ast.Import, ast.ImportFrom)) for statement in module.body)) else tuple((requirement for statement in module.body for requirement in cls.from_statement(statement, scope=scope)))
 
     @classmethod
-    def from_statement(
-        cls,
-        statement: ImportStatement,
-        *,
-        scope: ModuleImportScope = ModuleImportScope.RUNTIME,
-    ) -> tuple[RequestedImportStatement, ...]:
+    def from_statement(cls, statement: ImportStatement, *, scope: ModuleImportScope=ModuleImportScope.RUNTIME) -> tuple[RequestedImportStatement, ...]:
         """Normalize a direct import to one source group per requirement."""
-
-        if isinstance(statement, ast.ImportFrom):
-            return (cls(statement, scope=scope),)
-        return tuple(
-            cls(ast.Import(names=[alias]), scope=scope) for alias in statement.names
-        )
+        return (cls(statement, scope=scope),) if isinstance(statement, ast.ImportFrom) else tuple((cls(ast.Import(names=[alias]), scope=scope) for alias in statement.names))
 
     aliases = AliasProperty[tuple[ImportAlias, ...]]('declaration.aliases')
 
     @property
     def module_name(self) -> ImportFromModuleName | None:
-        if not isinstance(self.statement, ast.ImportFrom):
-            return None
-        return ImportFromModuleName.from_node(self.statement)
+        return None if not isinstance(self.statement, ast.ImportFrom) else ImportFromModuleName.from_node(self.statement)
 
-    def family_identity_in(
-        self, file_path: str
-    ) -> tuple[
-        ModuleImportScope,
-        ImportSourceGroup,
-        type[ImportStatement],
-        int,
-        str | None,
-    ]:
+    def family_identity_in(self, file_path: str) -> tuple[ModuleImportScope, ImportSourceGroup, type[ImportStatement], int, str | None]:
         group = self.source_group_in(file_path)
-        if isinstance(self.statement, ast.Import):
-            return self.scope, group, ast.Import, 0, None
-        return (
-            self.scope,
-            group,
-            ast.ImportFrom,
-            self.statement.level,
-            self.statement.module,
-        )
+        return (self.scope, group, ast.Import, 0, None) if isinstance(self.statement, ast.Import) else (self.scope, group, ast.ImportFrom, self.statement.level, self.statement.module)
 
     def family_key_in(self, file_path: str) -> tuple[int, int, str, int, str]:
         """This statement's place in `file_path`'s import order."""
-
         group = self.source_group_in(file_path)
-        if isinstance(self.statement, ast.Import):
-            return (
-                self.scope.canonical_rank,
-                group.canonical_rank,
-                type(self.statement).__name__,
-                0,
-                "",
-            )
-        return (
-            self.scope.canonical_rank,
-            group.canonical_rank,
-            type(self.statement).__name__,
-            self.statement.level,
-            self.statement.module or "",
-        )
+        return (self.scope.canonical_rank, group.canonical_rank, type(self.statement).__name__, 0, '') if isinstance(self.statement, ast.Import) else (self.scope.canonical_rank, group.canonical_rank, type(self.statement).__name__, self.statement.level, self.statement.module or '')
 
     is_future_import = AliasProperty[bool]('declaration.is_future_import')
 
@@ -1833,42 +1723,11 @@ class RequestedImportStatement:
         return self._rendered(OneLineImportLayout())
 
     def _rendered(self, layout: ImportLayout) -> str:
-        if isinstance(self.statement, ast.Import):
-            return "".join(
-                f"import {ImportFromSource.alias_source(alias)}\n"
-                for alias in self.statement.names
-            )
-        return ImportFromSource(
-            module_name=ImportFromModuleName.from_node(self.statement).source,
-            aliases=tuple(self.statement.names),
-            layout=layout,
-        ).source
+        return ''.join((f'import {ImportFromSource.alias_source(alias)}\n' for alias in self.statement.names)) if isinstance(self.statement, ast.Import) else ImportFromSource(module_name=ImportFromModuleName.from_node(self.statement).source, aliases=tuple(self.statement.names), layout=layout).source
 
-    def with_aliases(
-        self,
-        aliases: Iterable[ImportAlias],
-    ) -> RequestedImportStatement:
-        alias_nodes = [
-            alias.ast_alias for alias in aliases
-        ]
-        # The merged statement takes the original's location, so its layout is
-        # the one the original was written in.
-        if isinstance(self.statement, ast.Import):
-            return RequestedImportStatement(
-                ast.copy_location(ast.Import(names=alias_nodes), self.statement),
-                scope=self.scope,
-            )
-        return RequestedImportStatement(
-            ast.copy_location(
-                ast.ImportFrom(
-                    module=self.statement.module,
-                    names=alias_nodes,
-                    level=self.statement.level,
-                ),
-                self.statement,
-            ),
-            scope=self.scope,
-        )
+    def with_aliases(self, aliases: Iterable[ImportAlias]) -> RequestedImportStatement:
+        alias_nodes = [alias.ast_alias for alias in aliases]
+        return RequestedImportStatement(ast.copy_location(ast.Import(names=alias_nodes), self.statement), scope=self.scope) if isinstance(self.statement, ast.Import) else RequestedImportStatement(ast.copy_location(ast.ImportFrom(module=self.statement.module, names=alias_nodes, level=self.statement.level), self.statement), scope=self.scope)
 
 
 @dataclass(frozen=True)
@@ -1906,11 +1765,8 @@ class ImportLayout(ABC):
 
     def render(self, head: str, alias_sources: tuple[str, ...]) -> str:
         """The import `head` (``from x import ``) of these aliases."""
-
         line = self.one_line(head, alias_sources)
-        if self.fits_one_line(line, alias_sources):
-            return line
-        return self.column(head, alias_sources)
+        return line if self.fits_one_line(line, alias_sources) else self.column(head, alias_sources)
 
     @abstractmethod
     def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
@@ -1972,9 +1828,7 @@ class ImportFromSource:
 
     @property
     def source(self) -> str:
-        if not self.aliases:
-            return ""
-        return self.layout.render(f"from {self.module_name} import ", self.alias_sources)
+        return '' if not self.aliases else self.layout.render(f'from {self.module_name} import ', self.alias_sources)
 
     @property
     def alias_sources(self) -> tuple[str, ...]:

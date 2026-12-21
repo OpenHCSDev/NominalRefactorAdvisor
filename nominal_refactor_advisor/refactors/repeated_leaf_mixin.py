@@ -87,8 +87,7 @@ def _plain_base_expr_check_fn(_target: ast.AST):
 
 
 def _is_plain_base_expression(node: ast.expr) -> bool:
-    _check_is_plain = _plain_base_expr_check_fn(node)
-    return _check_is_plain
+    return _plain_base_expr_check_fn(node)
 
 
 def _class_member_names(indexed: CompactIndexedClass) -> frozenset[str]:
@@ -114,17 +113,9 @@ def _mixin_lineage_member_names(
     return frozenset(names)
 
 
-def _jumps_ahead(
-    other: str,
-    anchor: str,
-    before_pos: Mapping[str, int],
-    after_pos: Mapping[str, int],
-) -> bool:
+def _jumps_ahead(other: str, anchor: str, before_pos: Mapping[str, int], after_pos: Mapping[str, int]) -> bool:
     """`other` followed `anchor` in the MRO before and precedes it after."""
-
-    if other not in after_pos:
-        return False
-    return before_pos[anchor] < before_pos[other] and after_pos[other] < after_pos[anchor]
+    return False if other not in after_pos else before_pos[anchor] < before_pos[other] and after_pos[other] < after_pos[anchor]
 
 
 def _first_changed_lookup(
@@ -357,10 +348,7 @@ def _identity_discriminated_names_for_modules(
 
 
 @ScanCache.cached
-def _identity_discriminated_name_results(
-    modules: tuple[ParsedModule, ...],
-) -> dict[str, bool]:
-    del modules
+def _identity_discriminated_name_results(modules: tuple[ParsedModule, ...]) -> dict[str, bool]:
     return {}
 
 
@@ -426,26 +414,12 @@ def identity_discriminated_predicate(
 
 
 def _is_hoistable_mixin(indexed: CompactIndexedClass) -> bool:
-    if "." in indexed.qualname or indexed.simple_name.startswith("_"):
-        return False
-    if indexed.enum_declaration.identity_reasons:
-        return False
-    if indexed.dataclass_declaration.generates_construction:
-        return False
-    return (
-        not indexed.is_abstract
-        and not indexed.abstract_method_names
-        and not indexed.is_registration_authority
-    )
+    return False if '.' in indexed.qualname or indexed.simple_name.startswith('_') or indexed.enum_declaration.identity_reasons else False if indexed.dataclass_declaration.generates_construction else not indexed.is_abstract and (not indexed.abstract_method_names) and (not indexed.is_registration_authority)
 
 
 def _is_pure_constant_mixin_shape(indexed: CompactIndexedClass) -> bool:
     members = _class_member_names(indexed)
-    if indexed.resolved_base_symbols or indexed.method_names:
-        return False
-    return len(members) >= _MIN_PURE_MIXIN_MEMBERS and not (
-        members & _LIFECYCLE_MEMBER_NAMES
-    )
+    return False if indexed.resolved_base_symbols or indexed.method_names else len(members) >= _MIN_PURE_MIXIN_MEMBERS and (not members & _LIFECYCLE_MEMBER_NAMES)
 
 
 def _is_non_discriminating_constant_mixin(

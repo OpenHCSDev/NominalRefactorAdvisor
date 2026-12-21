@@ -120,7 +120,6 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
                 self._assigned_pretrained[target_id] = loaded
 
     def _record_from_pretrained(self, node: ast.Call, receiver_id: int) -> None:
-        del receiver_id
         chain = ExpressionReference.decoded(node.func).attribute_chain
         if not chain or len(chain) < 2:
             return
@@ -128,7 +127,7 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
         if not _is_hf_model_loader_name(loader_name):
             return
         kw_names = frozenset(CallKeywords.of(node.keywords).names)
-        if not (kw_names & _DIRECT_DEVICE_LOAD_KWARGS):
+        if not kw_names & _DIRECT_DEVICE_LOAD_KWARGS:
             self._pretrained_by_id[id(node)] = (node, loader_name)
 
     def _record_device_transfer(self, node: ast.Call, receiver_id: int) -> None:
@@ -214,18 +213,10 @@ class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        labels = _listed(detail for site in sites for detail in site.detail)
-        return (
-            f"`{symbol}` stages pretrained weights on host CPU ({labels}) without `device_map=` or `low_cpu_mem_usage=True` — "
-            "load straight onto the target device with `low_cpu_mem_usage=True, device_map={'': str(device)}`."
-        )
+        labels = _listed((detail for site in sites for detail in site.detail))
+        return f"`{symbol}` stages pretrained weights on host CPU ({labels}) without `device_map=` or `low_cpu_mem_usage=True` — load straight onto the target device with `low_cpu_mem_usage=True, device_map={{'': str(device)}}`."
 
 
 def _loop_tensor_hash_probe(_roots: Iterable[ast.AST]):
@@ -311,18 +302,10 @@ class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        iters = _listed(detail for site in sites for detail in site.detail)
-        return (
-            f"`{symbol}` iterates `{iters}` and feeds raw tensor bytes into a hasher on CPU — "
-            "replace with `FileDigestIndexCache` over the checkpoint files or an on-device scalar reduction."
-        )
+        iters = _listed((detail for site in sites for detail in site.detail))
+        return f'`{symbol}` iterates `{iters}` and feeds raw tensor bytes into a hasher on CPU — replace with `FileDigestIndexCache` over the checkpoint files or an on-device scalar reduction.'
 
 
 __all__ = [

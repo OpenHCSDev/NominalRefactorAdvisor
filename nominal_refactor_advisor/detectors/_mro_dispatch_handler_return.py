@@ -56,9 +56,7 @@ _DISPATCH_CALL_METHODS = frozenset({"dispatch", "consume_handlers"})
 
 def _clean_single_type_string(text: str) -> str:
     stripped = text.strip()
-    if not stripped or any(ch in stripped for ch in "[| "):
-        return ""
-    return stripped.rpartition(".")[2]
+    return '' if not stripped or any((ch in stripped for ch in '[| ')) else stripped.rpartition('.')[2]
 
 
 def _split_union_type_string(text: str) -> tuple[str, ...]:
@@ -276,8 +274,7 @@ def _constructed_class_probe_fn(_target: ast.AST) -> str:
 
 
 def _constructed_class_name(expr: ast.expr) -> str:
-    _probe_class_name = _constructed_class_probe_fn(expr)
-    return _probe_class_name
+    return _constructed_class_probe_fn(expr)
 
 
 def _dispatch_method_call_probe_fn(_target: ast.AST):
@@ -479,20 +476,11 @@ def _ancestors_of(
     return frozenset(visited)
 
 
-def _is_compatible_return_type(
-    return_type: str,
-    handled_types: tuple[str, ...],
-    bases_by_class: Mapping[str, set[str]],
-    ancestors_cache: dict[str, frozenset[str]],
-) -> bool:
+def _is_compatible_return_type(return_type: str, handled_types: tuple[str, ...], bases_by_class: Mapping[str, set[str]], ancestors_cache: dict[str, frozenset[str]]) -> bool:
     if return_type in _ALLOWED_RETURN_NAMES:
         return True
     for handled in handled_types:
-        if handled in _ALLOWED_RETURN_NAMES or return_type == handled:
-            return True
-        if return_type in _BUILTIN_SUPERCLASSES and handled in _BUILTIN_SUPERCLASSES[return_type]:
-            return True
-        if handled in _BUILTIN_SUPERCLASSES and return_type in _BUILTIN_SUPERCLASSES[handled]:
+        if handled in _ALLOWED_RETURN_NAMES or return_type == handled or (return_type in _BUILTIN_SUPERCLASSES and handled in _BUILTIN_SUPERCLASSES[return_type]) or (handled in _BUILTIN_SUPERCLASSES and return_type in _BUILTIN_SUPERCLASSES[handled]):
             return True
         if return_type not in ancestors_cache:
             ancestors_cache[return_type] = _ancestors_of(return_type, bases_by_class)
@@ -500,9 +488,7 @@ def _is_compatible_return_type(
             ancestors_cache[handled] = _ancestors_of(handled, bases_by_class)
         if handled in ancestors_cache[return_type] or return_type in ancestors_cache[handled]:
             return True
-    if return_type in _BUILTIN_VALUE_TYPES or return_type in bases_by_class:
-        return False
-    return True
+    return not (return_type in _BUILTIN_VALUE_TYPES or return_type in bases_by_class)
 
 
 MroDispatchContractContext = declare_record('MroDispatchContractContext', [('incompatible_details', 'Mapping[str, str]')])

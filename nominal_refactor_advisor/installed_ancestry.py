@@ -106,18 +106,13 @@ class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttri
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
     """The attributes an installed class's methods assign on `self`, read from its source.
     A source that cannot be read or parsed contributes none: its other members still count."""
-
-    cached_items = InstalledModule.family_items(
-        declaration.module_name, InstalledClassSelfAttributesFamily
-    )
+    cached_items = InstalledModule.family_items(declaration.module_name, InstalledClassSelfAttributesFamily)
     if cached_items is not None:
         matched: InstalledClassSelfAttributes | None = None
         for item in cached_items:
             if item.simple_name == declaration.simple_name and item.line <= declaration.line <= item.end_line:
                 matched = item
-        if matched is not None:
-            return matched.names
-        return frozenset()
+        return matched.names if matched is not None else frozenset()
     try:
         module = _installed_module(declaration.file_path)
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
@@ -206,33 +201,14 @@ def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
         return False
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         try:
-            node = ast.parse(node.value, mode="eval").body
+            node = ast.parse(node.value, mode='eval').body
         except SyntaxError:
             return False
     if isinstance(node, ast.Subscript):
         base = node.value
-        base_name = (
-            base.id
-            if isinstance(base, ast.Name)
-            else base.attr
-            if isinstance(base, ast.Attribute)
-            else ""
-        )
-        if base_name in ("tuple", "Tuple"):
-            return (
-                isinstance(node.slice, ast.Tuple)
-                and len(node.slice.elts) == 2
-                and isinstance(node.slice.elts[1], ast.Constant)
-                and node.slice.elts[1].value is Ellipsis
-            )
-        return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
-    base_name = (
-        node.id
-        if isinstance(node, ast.Name)
-        else node.attr
-        if isinstance(node, ast.Attribute)
-        else ""
-    )
+        base_name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ''
+        return isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2 and isinstance(node.slice.elts[1], ast.Constant) and (node.slice.elts[1].value is Ellipsis) if base_name in ('tuple', 'Tuple') else base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
+    base_name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ''
     return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
 
 

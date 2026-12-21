@@ -450,17 +450,15 @@ class ReferenceClassNameOperation(ReferenceNamedClassOperation):
 
     def named(self, detail, identities, path):
         binding, holding, literal = detail[-3:]
-        reference = f"{literal}.{self.NAME_OF_CLASS}"
+        reference = f'{literal}.{self.NAME_OF_CLASS}'
         if binding:
-            return reference, NameImport(literal)
+            return (reference, NameImport(literal))
         owners = identities.class_names
         statement = owners.importable(path, int(holding), literal)
         if statement is not None:
-            return reference, NameImport(literal, statement=statement.index)
+            return (reference, NameImport(literal, statement=statement.index))
         owner = owners.new_import(path, int(holding), literal)
-        if owner is not None:
-            return reference, NameImport(literal, created=owner)
-        return None
+        return (reference, NameImport(literal, created=owner)) if owner is not None else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -485,9 +483,7 @@ class ReferenceEnumMemberOperation(ReferenceNamedClassOperation):
     def named(self, detail, identities, path):
         _tag, _holding, name, literal = detail
         member = identities.typed_member(path, name, literal)
-        if member is None:
-            return None
-        return f"{name}.{member.member}", NameImport(name)
+        return None if member is None else (f'{name}.{member.member}', NameImport(name))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -583,11 +579,8 @@ class DeclarationReferenceFindingRecipeSynthesizer(
     @staticmethod
     def reference_metrics(finding: RefactorFinding) -> DeclarationReferenceMetrics:
         """How the finding stands toward the scan's reference rewrites; a finding the detector gave no such record carries and is covered by none."""
-
         metrics = finding.metrics
-        if isinstance(metrics, DeclarationReferenceMetrics):
-            return metrics
-        return DeclarationReferenceMetrics()
+        return metrics if isinstance(metrics, DeclarationReferenceMetrics) else DeclarationReferenceMetrics()
 
     def carried(
         self, finding: RefactorFinding
@@ -599,19 +592,9 @@ class DeclarationReferenceFindingRecipeSynthesizer(
             if kind in operation.position_tags
         )
 
-    def action_keys_for_finding(
-        self, finding: RefactorFinding
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         evidence = finding.primary_evidence
-        if evidence is None:
-            return ()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            tuple(
-                (evidence.file_path, f"<{operation.operation_key()}>")
-                for operation, _files in self.carried(finding)
-            ),
-        )
+        return () if evidence is None else FindingRecipeActionKey.from_finding_file_subjects(finding, tuple(((evidence.file_path, f'<{operation.operation_key()}>') for operation, _files in self.carried(finding))))
 
     def evaluate_recipe_for_finding(
         self,

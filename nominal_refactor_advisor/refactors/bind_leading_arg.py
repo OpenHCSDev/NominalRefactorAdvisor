@@ -239,52 +239,35 @@ class _BoundMethod:
     @classmethod
     def of(cls, file_path: str, method: Method, name: str) -> _BoundMethod | None:
         """The declaration if it takes `name` right after its receiver; None if it does not
-        (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
-        refusal if a nested scope shadows it."""
-
+            (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
+            refusal if a nested scope shadows it."""
         positional = [*method.args.posonlyargs, *method.args.args]
         names = [argument.arg for argument in (*positional, *method.args.kwonlyargs)]
-        if name not in names:
-            return None
-        if len(positional) < 2 or positional[1].arg != name:
-            return None
-        if any(
-            ExpressionReference.decoded(decorator).attribute_chain in {("staticmethod",), ("classmethod",)}
-            for decorator in method.decorator_list
-        ):
-            return None
-        return cls.from_parameter(file_path, method, positional[1])
+        return None if name not in names or len(positional) < 2 or positional[1].arg != name else None if any((ExpressionReference.decoded(decorator).attribute_chain in {('staticmethod',), ('classmethod',)} for decorator in method.decorator_list)) else cls.from_parameter(file_path, method, positional[1])
 
     @classmethod
     def from_parameter(cls, file_path: str, method: Method, parameter: ast.arg) -> Self:
         """Retain body bindings independently of the descriptor's parameter position."""
-
         name = parameter.arg
-        where = f"{file_path}:{method.lineno} `{method.name}`"
+        where = f'{file_path}:{method.lineno} `{method.name}`'
         positional = (*method.args.posonlyargs, *method.args.args)
         position = positional.index(parameter)
         if position >= len(positional) - len(method.args.defaults):
-            raise NeedsInput(f"{where} gives `{name}` a default", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
         normalizing = first if first is not None and first.single_name == name else None
-        discards = tuple(
-            cast(ast.Delete, statement)
-            for statement in DeleteStatement.within(body)
-            if any(ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets)
-        )
+        discards = tuple((cast(ast.Delete, statement) for statement in DeleteStatement.within(body) if any((ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets))))
         discarded = {target for statement in discards for target in statement.targets}
         scope = ScopeBindingCollector()
         for statement in method.body:
             scope.visit(statement)
         stores = [node for node in scope.binding_nodes.get(name, ()) if node not in discarded]
-        localized = any(normalizing is None or node is not normalizing.targets[0] for node in stores)
-        for parameters in _Parameters.within(node for statement in method.body for node in ast.walk(statement)):
+        localized = any((normalizing is None or node is not normalizing.targets[0] for node in stores))
+        for parameters in _Parameters.within((node for statement in method.body for node in ast.walk(statement))):
             if name in _Parameters.parameter_names(parameters):
-                raise NeedsInput(f"{where} has a nested scope taking its own `{name}`", NeededInput.SOURCE_CHANGE)
-        if localized:
-            return cls(file_path, method, parameter, None, discards, localized=True)
-        return cls(file_path, method, parameter, None if normalizing is None else normalizing.value, discards)
+                raise NeedsInput(f'{where} has a nested scope taking its own `{name}`', NeededInput.SOURCE_CHANGE)
+        return cls(file_path, method, parameter, None, discards, localized=True) if localized else cls(file_path, method, parameter, None if normalizing is None else normalizing.value, discards)
 
     def edit(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         """Edit the signature and its body using the same retained parameter binding."""
@@ -353,32 +336,24 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     binding_kind: ClassVar[CompactFunctionBindingKind]
 
     @classmethod
-    def of_native(
-        cls,
-        file_path: str,
-        method: Method,
-        name: str,
-        descriptor: SourceDefinitionResultABC,
-    ) -> _ConstructorBoundMethod | None:
+    def of_native(cls, file_path: str, method: Method, name: str, descriptor: SourceDefinitionResultABC) -> _ConstructorBoundMethod | None:
         """Select a body editor from the original raw-function descriptor proof.
 
-        This does not admit callers, remove decorators or prove a constructor.
-        """
+            This does not admit callers, remove decorators or prove a constructor.
+            """
         application = descriptor.native_method_descriptor()
         if application.creation.node is not method:
-            raise NeedsInput("Descriptor belongs to another original method", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
         constructor = application.native_descriptor_constructor()
         variant = cls.__registry__.get(constructor)
         if variant is None:
-            raise NeedsInput("Native descriptor method binding remains unproved", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
         positional = (*method.args.posonlyargs, *method.args.args)
         parameter_index = variant.binding_kind.implicit_parameter_count
         if len(positional) <= parameter_index:
             return None
         parameter = positional[parameter_index]
-        if parameter.arg != name:
-            return None
-        return variant.from_parameter(file_path, method, parameter)
+        return None if parameter.arg != name else variant.from_parameter(file_path, method, parameter)
 
 
     def edit_constructor(

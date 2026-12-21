@@ -85,12 +85,10 @@ class RunReceipt:
     def submitted(self) -> RunReceipt:
         raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
 
-    def local_waiting(self, owner: ProcessIdentity | None = None) -> RunReceipt:
-        del owner
+    def local_waiting(self, owner: ProcessIdentity | None=None) -> RunReceipt:
         raise RuntimeError('Only a prepared operation may start waiting for local admission')
 
-    def local_started(self, owner: ProcessIdentity | None = None) -> RunReceipt:
-        del owner
+    def local_started(self, owner: ProcessIdentity | None=None) -> RunReceipt:
         raise RuntimeError('Only an operation waiting for local admission may start locally')
 
     def local_interrupted(self, interruption: str) -> RunReceipt:
@@ -137,12 +135,7 @@ class RunReceipt:
             f'its retained state is {type(self).__name__}. Nothing will be submitted'
         )
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel, cancel_local
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
     def after_local_cancellation(self, acknowledged: bool) -> RunReceipt:
@@ -190,24 +183,14 @@ class LocalProcessRun(RunReceipt):
 
     owner: ProcessIdentity | None = None
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         if cancel_local is None:
-            raise RuntimeError(
-                f'Operation {self.request.operation.hex} requires operation-scoped '
-                'local cancellation; its caller process must not be signalled'
-            )
+            raise RuntimeError(f'Operation {self.request.operation.hex} requires operation-scoped local cancellation; its caller process must not be signalled')
         return cancel_local()
 
     def summary(self) -> dict[str, object]:
         base = super().summary()
-        if self.owner is None:
-            return base
-        return {**base, 'local_pid': self.owner.pid}
+        return base if self.owner is None else {**base, 'local_pid': self.owner.pid}
 
 
 PreparedRun = declare_record('PreparedRun', _bases=(LocalAdmissionPending,), namespace={'submitted': lambda self: SubmittedRun(self.request, self.inputs), 'local_waiting': lambda self, owner=None: LocalWaitingRun(self.request, self.inputs, owner=owner)})
@@ -268,12 +251,7 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
         return read(self.execution_id)
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel_local
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         return cancel(self.execution_id)
 
     def summary(self) -> dict[str, object]:
@@ -291,12 +269,7 @@ AnsweredRun = declare_member('AnsweredRun', (RunReceipt,), wait_for_terminal=lam
 class TerminalRun(AnsweredRun, AdmittedExecution):
     record: ExecutionRecord
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel_local
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         return cancel(self.record.execution_id)
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
@@ -523,10 +496,7 @@ class MissingRecordedRuntime(RecordedRuntime):
     def needs_reexec(self) -> bool:
         return False
 
-    def run_recovery_subprocess(
-        self, module_name: str, entry_name: str, arguments: Sequence[str]
-    ) -> int:
-        del module_name, entry_name, arguments
+    def run_recovery_subprocess(self, module_name: str, entry_name: str, arguments: Sequence[str]) -> int:
         raise FileNotFoundError(self.recorded_runtime)
 
     def render_summary(
@@ -749,9 +719,7 @@ class HeavyOutcome(ABC):
     def from_record(receipt: RunReceipt, record: ExecutionRecord) -> HeavyOutcome:
         """Only an original terminal record establishes the execution's outcome."""
         receipt.require_terminal(record)
-        if record.status == ExecutionStatus.CANCELLED.value:
-            return ServerCancelled(receipt.completed(record))
-        return ServerAnswered(HeavyAnswer.of(record))
+        return ServerCancelled(receipt.completed(record)) if record.status == ExecutionStatus.CANCELLED.value else ServerAnswered(HeavyAnswer.of(record))
 
     @abstractmethod
     def result(self, own: Callable[[], int]) -> int:

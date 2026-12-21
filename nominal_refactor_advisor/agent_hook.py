@@ -259,17 +259,8 @@ class EditUse(ToolUse):
 
     @staticmethod
     def hint(tool_input: Mapping[str, object], cwd: Path) -> Hint | None:
-        path = _python_file(tool_input.get("file_path"))
-        if not path:
-            return None
-        return Hint(
-            path,
-            (
-                (FILE_CONTEXT, FILE_CONTEXT.command.replace("path/to/file.py", path)),
-                (_CODEMOD, _CODEMOD.command),
-                (MERGE_GATE, MERGE_GATE.command.replace("PATHS", path)),
-            ),
-        )
+        path = _python_file(tool_input.get('file_path'))
+        return None if not path else Hint(path, ((FILE_CONTEXT, FILE_CONTEXT.command.replace('path/to/file.py', path)), (_CODEMOD, _CODEMOD.command), (MERGE_GATE, MERGE_GATE.command.replace('PATHS', path))))
 
 
 @dataclass(frozen=True)
@@ -291,9 +282,7 @@ class GrepInput:
 
     def over_python(self, cwd: Path) -> bool:
         """A `.py` path or glob, the Python type, or no filter over a directory holding a package."""
-        if ".py" in self.where() or self.type == "py":
-            return True
-        return not (self.glob or self.type) and _holds_package(cwd / (self.path or "."))
+        return True if '.py' in self.where() or self.type == 'py' else not (self.glob or self.type) and _holds_package(cwd / (self.path or '.'))
 
 
 class GrepUse(ToolUse):
@@ -460,28 +449,14 @@ class SessionMemory:
 
 def staleness_note() -> str:
     """`installed NRA abc1234 is behind main def5678` when it is, else ""."""
-
-    origin = json.loads(
-        metadata.distribution("nominal-refactor-advisor").read_text("direct_url.json") or "{}"
-    )
-    installed = origin.get("vcs_info", {}).get("commit_id", "")
-    revision = origin.get("vcs_info", {}).get("requested_revision", "")
+    origin = json.loads(metadata.distribution('nominal-refactor-advisor').read_text('direct_url.json') or '{}')
+    installed = origin.get('vcs_info', {}).get('commit_id', '')
+    revision = origin.get('vcs_info', {}).get('requested_revision', '')
     if not installed or not revision:
-        return ""
-    listed = subprocess.run(
-        ("git", "ls-remote", origin["url"], revision),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    ).stdout.split()
+        return ''
+    listed = subprocess.run(('git', 'ls-remote', origin['url'], revision), capture_output=True, text=True, timeout=5, check=False).stdout.split()
     latest = listed[0] if listed else installed
-    if latest == installed:
-        return ""
-    return (
-        f" Installed NRA {installed[:8]} is behind {revision} {latest[:8]}: newer verbs and gates "
-        "exist; reinstall to get them."
-    )
+    return '' if latest == installed else f' Installed NRA {installed[:8]} is behind {revision} {latest[:8]}: newer verbs and gates exist; reinstall to get them.'
 
 
 @dataclass(frozen=True)

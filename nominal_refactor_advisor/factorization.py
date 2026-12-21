@@ -126,56 +126,20 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
     def from_rows(cls, rows: Iterable[FactorizationRow]) -> FormalConceptLattice:
         row_tuple = tuple(rows)
         objects = frozenset((row.object_name for row in row_tuple))
-        attributes = frozenset(
-            (attribute for row in row_tuple for attribute in row.axis_values)
-        )
+        attributes = frozenset((attribute for row in row_tuple for attribute in row.axis_values))
         rows_by_object = {row.object_name: row for row in row_tuple}
 
         def shared_intent(extent: frozenset[str]) -> frozenset[ConceptAttribute]:
-            if not extent:
-                return attributes
-            return frozenset.intersection(
-                *(
-                    frozenset(rows_by_object[object_name].axis_values)
-                    for object_name in extent
-                )
-            )
+            return attributes if not extent else frozenset.intersection(*(frozenset(rows_by_object[object_name].axis_values) for object_name in extent))
 
         def matching_extent(intent: frozenset[ConceptAttribute]) -> frozenset[str]:
-            return frozenset(
-                (
-                    row.object_name
-                    for row in row_tuple
-                    if intent <= frozenset(row.axis_values)
-                )
-            )
-
-        concepts = {
-            FormalConcept(
-                extent=matching_extent(intent),
-                intent=shared_intent(matching_extent(intent)),
-            )
-            for intent in (
-                frozenset(attribute_subset)
-                for size in range(len(attributes) + 1)
-                for attribute_subset in combinations(attributes, size)
-            )
-        }
+            return frozenset((row.object_name for row in row_tuple if intent <= frozenset(row.axis_values)))
+        concepts = {FormalConcept(extent=matching_extent(intent), intent=shared_intent(matching_extent(intent))) for intent in (frozenset(attribute_subset) for size in range(len(attributes) + 1) for attribute_subset in combinations(attributes, size))}
         if not row_tuple:
             concepts.add(FormalConcept(frozenset(), frozenset()))
         elif objects:
             concepts.add(FormalConcept(objects, shared_intent(objects)))
-        return cls(
-            sorted_tuple(
-                concepts,
-                key=lambda concept: (
-                    -len(concept.extent),
-                    len(concept.intent),
-                    sorted_tuple(concept.extent),
-                    repr(sorted_tuple(concept.intent, key=repr)),
-                ),
-            )
-        )
+        return cls(sorted_tuple(concepts, key=lambda concept: (-len(concept.extent), len(concept.intent), sorted_tuple(concept.extent), repr(sorted_tuple(concept.intent, key=repr)))))
 
     def refines(self, child: FormalConcept, parent: FormalConcept) -> bool:
         return child.refines(parent)
@@ -437,61 +401,23 @@ class OwnershipClosure:
 
     def dominators(self, target_name: str) -> frozenset[str]:
         paths = self.paths_to(target_name)
-        if not paths:
-            return frozenset()
-        return frozenset.intersection(*(frozenset(path) for path in paths))
+        return frozenset() if not paths else frozenset.intersection(*(frozenset(path) for path in paths))
 
     def postdominators(self, source_name: str) -> frozenset[str]:
         paths = self.paths_from(source_name)
-        if not paths:
-            return frozenset()
-        return frozenset.intersection(*(frozenset(path) for path in paths))
+        return frozenset() if not paths else frozenset.intersection(*(frozenset(path) for path in paths))
 
-    def nearest_dominator(
-        self, target_name: str, *, include_target: bool = False
-    ) -> str | None:
+    def nearest_dominator(self, target_name: str, *, include_target: bool=False) -> str | None:
         dominators = self.dominators(target_name)
         if not include_target:
             dominators = dominators - {target_name}
-        if not dominators:
-            return None
-        return sorted_tuple(
-            dominators,
-            key=lambda node: (
-                -max(
-                    (
-                        path.index(node)
-                        for path in self.paths_to(target_name)
-                        if node in path
-                    ),
-                    default=0,
-                ),
-                node,
-            ),
-        )[0]
+        return None if not dominators else sorted_tuple(dominators, key=lambda node: (-max((path.index(node) for path in self.paths_to(target_name) if node in path), default=0), node))[0]
 
-    def nearest_postdominator(
-        self, source_name: str, *, include_source: bool = False
-    ) -> str | None:
+    def nearest_postdominator(self, source_name: str, *, include_source: bool=False) -> str | None:
         postdominators = self.postdominators(source_name)
         if not include_source:
             postdominators = postdominators - {source_name}
-        if not postdominators:
-            return None
-        return sorted_tuple(
-            postdominators,
-            key=lambda node: (
-                min(
-                    (
-                        path.index(node)
-                        for path in self.paths_from(source_name)
-                        if node in path
-                    ),
-                    default=0,
-                ),
-                node,
-            ),
-        )[0]
+        return None if not postdominators else sorted_tuple(postdominators, key=lambda node: (min((path.index(node) for path in self.paths_from(source_name) if node in path), default=0), node))[0]
 
     def boundary_edges(
         self, owner_name: str, target_names: Iterable[str]

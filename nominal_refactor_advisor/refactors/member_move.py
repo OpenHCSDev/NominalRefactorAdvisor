@@ -399,9 +399,7 @@ class SourceShape(metaclass=AutoRegisterMeta):
 
     def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
         target = self.leading_body_rename_target()
-        if self.leading_name is None or target is None:
-            return ()
-        return tuple((node, target) for node in self.moved.body_reads(self.leading_name))
+        return () if self.leading_name is None or target is None else tuple(((node, target) for node in self.moved.body_reads(self.leading_name)))
 
     def free_names(self) -> frozenset[str]:
         return frozenset()
@@ -500,12 +498,8 @@ class ClassBoundSource(SourceShape):
     """A staticmethod or classmethod: calls are spelled on the class itself, by its binding, or
     inside it on cls or self; the destination member takes no receiver from them."""
 
-    def bound_class(
-        self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...],
-    ) -> ClassBinding | None:
-        if isinstance(receiver, ast.Name) and receiver.id in {"cls", "self"}:
-            return None if enclosing not in self.moved.family else ImplicitClass(enclosing)
-        return super().bound_class(receiver, file_path, enclosing, scopes)
+    def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
+        return (None if enclosing not in self.moved.family else ImplicitClass(enclosing)) if isinstance(receiver, ast.Name) and receiver.id in {'cls', 'self'} else super().bound_class(receiver, file_path, enclosing, scopes)
 
 
 StaticSource = declare_record('StaticSource', [('decorators', 'ClassVar[tuple[str, ...] | None]', ('staticmethod',)), ('describes', 'ClassVar[str]', 'a staticmethod')], _bases=(ClassBoundSource,))
@@ -723,9 +717,7 @@ class DestinationClassMethod(DestinationMember):
     def signature_edits(self, signature: SignatureText) -> tuple[_Edit, ...]:
         receiver = self.moved.receiver_parameter
         leading = signature.leading(self.moved.source.leading_name)
-        if receiver is not None and leading is not None:
-            return (signature.replaced(leading, f"cls, {receiver}"),)
-        return () if leading is not None else (signature.prepended("cls"),)
+        return (signature.replaced(leading, f'cls, {receiver}'),) if receiver is not None and leading is not None else () if leading is not None else (signature.prepended('cls'),)
 
     def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
         return super().body_renames() + tuple((node, "cls") for node in self.moved.destination_reads)
@@ -772,9 +764,7 @@ def _edited(source: str, start: int, end: int, edits: tuple[_Edit, ...]) -> str:
 
 
 def _shifted(line: str, shift: int) -> str:
-    if shift >= 0:
-        return " " * shift + line if line.strip() else line
-    return line[min(-shift, len(line) - len(line.lstrip(" "))):]
+    return (' ' * shift + line if line.strip() else line) if shift >= 0 else line[min(-shift, len(line) - len(line.lstrip(' '))):]
 
 
 @dataclass(frozen=True)
@@ -831,53 +821,41 @@ class SignatureText:
         comma = self.source.rfind(",", self.opening, start)
         return (comma if comma >= 0 else start), end, ""
 
-    def prepended(self, text: str, without: ast.arg | None = None) -> _Edit:
+    def prepended(self, text: str, without: ast.arg | None=None) -> _Edit:
         """A new first parameter, on its own line when the first one stands on its own."""
-
-        remaining = tuple(parameter for parameter in self.parameters if parameter is not without)
+        remaining = tuple((parameter for parameter in self.parameters if parameter is not without))
         if not remaining:
-            return self.opening, self.opening, text
+            return (self.opening, self.opening, text)
         first = remaining[0]
         first_start = self.geometry.required_node_offsets(first)[0]
-        if "\n" in self.source[self.opening:first_start]:
-            return first_start, first_start, f"{text},\n{' ' * first.col_offset}"
-        return first_start, first_start, f"{text}, "
+        return (first_start, first_start, f"{text},\n{' ' * first.col_offset}") if '\n' in self.source[self.opening:first_start] else (first_start, first_start, f'{text}, ')
 
     def appended_keyword(self, text: str) -> _Edit:
         """A new keyword-only parameter: before `**kwargs` when the header takes them, else
-        after the last parameter, on its own line when that one stands on its own. A bare
-        `*` opens the keyword-only parameters when the header has neither `*args` nor any."""
-
+            after the last parameter, on its own line when that one stands on its own. A bare
+            `*` opens the keyword-only parameters when the header has neither `*args` nor any."""
         arguments = self.method.args
-        entries = (text,) if vararg_parameters(arguments) or arguments.kwonlyargs else ("*", text)
-        inline = ", ".join(entries)
+        entries = (text,) if vararg_parameters(arguments) or arguments.kwonlyargs else ('*', text)
+        inline = ', '.join(entries)
         for kwarg in kwarg_parameters(arguments):
-            stars = self.source.rindex("**", self.opening, self.geometry.required_node_offsets(kwarg)[0])
-            line_start = self.source.rfind("\n", self.opening, stars) + 1
+            stars = self.source.rindex('**', self.opening, self.geometry.required_node_offsets(kwarg)[0])
+            line_start = self.source.rfind('\n', self.opening, stars) + 1
             indent = self.source[line_start:stars]
-            if line_start and not indent.strip():
-                return stars, stars, "".join(f"{entry},\n{indent}" for entry in entries)
-            return stars, stars, f"{inline}, "
-        ends = [
-            self.geometry.required_node_offsets(node)[1]
-            for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults)
-            if node is not None
-        ]
+            return (stars, stars, ''.join((f'{entry},\n{indent}' for entry in entries))) if line_start and (not indent.strip()) else (stars, stars, f'{inline}, ')
+        ends = [self.geometry.required_node_offsets(node)[1] for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults) if node is not None]
         if not ends:
-            return self.opening, self.opening, inline
+            return (self.opening, self.opening, inline)
         end = max(ends)
-        last_start = max(self.geometry.required_node_offsets(node)[0] for node in self.parameters)
-        line_start = self.source.rfind("\n", 0, last_start) + 1
+        last_start = max((self.geometry.required_node_offsets(node)[0] for node in self.parameters))
+        line_start = self.source.rfind('\n', 0, last_start) + 1
         indent = self.source[line_start:last_start]
-        stands_alone = line_start > self.opening and not indent.strip() and (
-            re.match(r"[ \t]*,?[ \t]*(#[^\n]*)?\n", self.source[end:]) is not None
-        )
-        comma = re.match(r"[ \t]*,", self.source[end:])
+        stands_alone = line_start > self.opening and (not indent.strip()) and (re.match('[ \\t]*,?[ \\t]*(#[^\\n]*)?\\n', self.source[end:]) is not None)
+        comma = re.match('[ \\t]*,', self.source[end:])
         after = end if comma is None else end + comma.end()
         if stands_alone:
-            lines = "".join(f"\n{indent}{entry}," for entry in entries)
-            return after, after, lines if comma is not None else f",{lines[:-1]}"
-        return after, after, f" {inline}" if comma is not None else f", {inline}"
+            lines = ''.join((f'\n{indent}{entry},' for entry in entries))
+            return (after, after, lines if comma is not None else f',{lines[:-1]}')
+        return (after, after, f' {inline}' if comma is not None else f', {inline}')
 
 
 def carried_imports(

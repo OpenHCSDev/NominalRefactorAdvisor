@@ -75,15 +75,12 @@ class CapabilityGuard:
 
     def raised_on(self, receiver: str) -> str:
         """The raise with the subject read as the method's own receiver."""
-
         subject = ast.dump(self.subject)
 
         class Receiver(ast.NodeTransformer):
-            def visit(self, node: ast.AST) -> ast.AST:
-                if isinstance(node, ast.expr) and ast.dump(node) == subject:
-                    return ast.Name(id=receiver, ctx=ast.Load())
-                return super().visit(node)
 
+            def visit(self, node: ast.AST) -> ast.AST:
+                return ast.Name(id=receiver, ctx=ast.Load()) if isinstance(node, ast.expr) and ast.dump(node) == subject else super().visit(node)
         return ast.unparse(Receiver().visit(copy.deepcopy(self.raised)))
 
 

@@ -53,20 +53,8 @@ class PrefixedCapabilityClassDetector(
 
     supports_focused_report_scope = True
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[PrefixedCapabilityClassCandidate, ...]:
-        del config
-        if context.focused_class_symbols is not None:
-            if not context.focused_class_symbols:
-                return ()
-            return prefixed_capability_candidates(
-                context.class_index,
-                target_symbols=context.focused_class_symbols,
-            )
-        return prefixed_capability_candidates(context.class_index)
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[PrefixedCapabilityClassCandidate, ...]:
+        return (() if not context.focused_class_symbols else prefixed_capability_candidates(context.class_index, target_symbols=context.focused_class_symbols)) if context.focused_class_symbols is not None else prefixed_capability_candidates(context.class_index)
 
     def detect_focused_report_scope(
         self,

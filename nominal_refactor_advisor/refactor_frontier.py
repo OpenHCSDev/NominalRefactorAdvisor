@@ -349,24 +349,8 @@ def _unification_stage_cache_path(
     return cache_dir / "unification-stage-v1" / token[:2] / f"{token}.pkl"
 
 
-def _rewrite_stage_entries_root(
-    entries: tuple[tuple[str, str, int, int, str, str], ...],
-    old_root: str,
-    new_root: str,
-) -> tuple[tuple[str, str, int, int, str, str], ...]:
-    if old_root == new_root or not entries:
-        return entries
-    return tuple(
-        (
-            entry[0],
-            entry[1],
-            entry[2],
-            entry[3],
-            entry[4].replace(old_root, new_root) if old_root in entry[4] else entry[4],
-            entry[5],
-        )
-        for entry in entries
-    )
+def _rewrite_stage_entries_root(entries: tuple[tuple[str, str, int, int, str, str], ...], old_root: str, new_root: str) -> tuple[tuple[str, str, int, int, str, str], ...]:
+    return entries if old_root == new_root or not entries else tuple(((entry[0], entry[1], entry[2], entry[3], entry[4].replace(old_root, new_root) if old_root in entry[4] else entry[4], entry[5]) for entry in entries))
 
 
 def _cached_unification_stage(
@@ -836,19 +820,8 @@ def collect_horizontal_unification_candidates(
 _UNIFICATION_ROOT_TOKEN = "\x00NRA_UNIFICATION_ROOT\x00"
 
 
-def _rewrite_unification_candidates_root(
-    candidates: tuple[HorizontalUnificationCandidate, ...],
-    old_root: str,
-    new_root: str,
-) -> tuple[HorizontalUnificationCandidate, ...]:
-    if old_root == new_root or not candidates:
-        return candidates
-    return tuple(
-        replace(item, command=item.command.replace(old_root, new_root))
-        if old_root in item.command
-        else item
-        for item in candidates
-    )
+def _rewrite_unification_candidates_root(candidates: tuple[HorizontalUnificationCandidate, ...], old_root: str, new_root: str) -> tuple[HorizontalUnificationCandidate, ...]:
+    return candidates if old_root == new_root or not candidates else tuple((replace(item, command=item.command.replace(old_root, new_root)) if old_root in item.command else item for item in candidates))
 
 
 def _unification_cache_path(

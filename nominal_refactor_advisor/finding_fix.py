@@ -21,12 +21,9 @@ from nominal_refactor_advisor.source_location import SourceLocation
 def display_path(path: str | Path) -> str:
     """A file as the reader would type it: relative to the working directory when
     it sits below it."""
-
     resolved = Path(path).resolve()
     cwd = Path.cwd()
-    if resolved.is_relative_to(cwd):
-        return str(resolved.relative_to(cwd))
-    return str(resolved)
+    return str(resolved.relative_to(cwd)) if resolved.is_relative_to(cwd) else str(resolved)
 
 
 @dataclass(frozen=True)
@@ -92,24 +89,14 @@ class FixAnchor:
         return shlex.join(parts)
 
 
-def findings_matching_stable_id(
-    findings: Iterable[RefactorFinding],
-    stable_id: str,
-) -> tuple[RefactorFinding, ...]:
+def findings_matching_stable_id(findings: Iterable[RefactorFinding], stable_id: str) -> tuple[RefactorFinding, ...]:
     """Match findings by exact ``stable_id``, or by unambiguous prefix (length >= 8)."""
-
     token = stable_id.strip()
     if not token:
         return ()
     candidates = tuple(findings)
-    exact = tuple(finding for finding in candidates if finding.stable_id == token)
-    if exact:
-        return exact
-    if len(token) < 8:
-        return ()
-    return tuple(
-        finding for finding in candidates if finding.stable_id.startswith(token)
-    )
+    exact = tuple((finding for finding in candidates if finding.stable_id == token))
+    return exact if exact else () if len(token) < 8 else tuple((finding for finding in candidates if finding.stable_id.startswith(token)))
 
 
 @dataclass(frozen=True)
@@ -191,14 +178,8 @@ class OwnerPickNeedPrompt(FindingNeedPrompt):
     def rerun_command(self) -> str:
         owner, _because, _candidates = self.template_defaults
         anchor = FixAnchor.of_finding(self.finding)
-        picks = (
-            *(() if owner else (("owner", self.OWNER_PLACEHOLDER),)),
-            ("name", self.NEW_NAME_PLACEHOLDER),
-            ("judgement", self.JUDGEMENT_PLACEHOLDER),
-        )
-        if anchor is None:
-            return ""
-        return anchor.command(detector_id=self.finding.detector_id, picks=picks)
+        picks = (*(() if owner else (('owner', self.OWNER_PLACEHOLDER),)), ('name', self.NEW_NAME_PLACEHOLDER), ('judgement', self.JUDGEMENT_PLACEHOLDER))
+        return '' if anchor is None else anchor.command(detector_id=self.finding.detector_id, picks=picks)
 
     @property
     def next_step(self) -> str:

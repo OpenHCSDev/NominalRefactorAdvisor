@@ -120,13 +120,11 @@ class InheritanceAmortizationCache:
         key = self.key_for(modules)
         entry_path = self._entry_path(key)
         try:
-            with entry_path.open("rb") as handle:
+            with entry_path.open('rb') as handle:
                 stored_key, value = pickle.load(handle)
         except (FileNotFoundError, OSError, pickle.PickleError, EOFError, ValueError, TypeError):
             return None
-        if stored_key != key or not isinstance(value, InheritanceAmortization):
-            return None
-        return value
+        return None if stored_key != key or not isinstance(value, InheritanceAmortization) else value
 
     def store(
         self,
@@ -176,9 +174,7 @@ class InheritedMethods:
     @cached_property
     def all_declared_methods(self) -> frozenset[str]:
         """Every non-dunder method name declared by any scanned class."""
-        if not self.own_by_symbol:
-            return frozenset()
-        return frozenset().union(*self.own_by_symbol.values())
+        return frozenset() if not self.own_by_symbol else frozenset().union(*self.own_by_symbol.values())
 
     def own(self, symbol: str) -> frozenset[str]:
         return self.own_by_symbol.get(symbol, frozenset())

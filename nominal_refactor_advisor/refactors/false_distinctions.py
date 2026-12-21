@@ -141,10 +141,7 @@ class CollapseIdenticalArmsOperation(ScopeBranchOperation):
     def matching_targets(self, scope: Scope) -> list[object]:
         return [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line]
 
-    def collapse_target(
-        self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        del fit
+    def collapse_target(self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
         return (cast(IdenticalArms, target).collapse(geometry),)
 
 
@@ -433,12 +430,8 @@ class ClassTargetFindingRecipeSynthesizer(
 
     collapse_operation_type: ClassVar[type[SourceRewritePlanItem] | None] = None
 
-    def operation_for(
-        self, target: SourceRewriteTarget, context: CodemodSelectorContext
-    ) -> RefactorRecipeOperation:
+    def operation_for(self, target: SourceRewriteTarget, context: CodemodSelectorContext) -> RefactorRecipeOperation:
         """The operation on `target`; a ValueError when current source admits none."""
-
-        del context
         op_type = self.collapse_operation_type
         if op_type is None:
             raise NotImplementedError

@@ -706,14 +706,8 @@ def _consume_reparented_hollow_leaves(
     return tuple(used_indices)
 
 
-def _match_evidence_subset(
-    head_ev: Counter[tuple[str, str]],
-    base_ev: Counter[tuple[str, str]],
-    resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]],
-) -> Counter[tuple[str, str]] | None:
-    if not head_ev or not base_ev:
-        return None
-    if not all(sym for _fp, sym in head_ev):
+def _match_evidence_subset(head_ev: Counter[tuple[str, str]], base_ev: Counter[tuple[str, str]], resolve_keys: Callable[[str, str], tuple[tuple[str, str], ...]]) -> Counter[tuple[str, str]] | None:
+    if not head_ev or not base_ev or (not all((sym for _fp, sym in head_ev))):
         return None
     remaining = Counter(base_ev)
     consumed: Counter[tuple[str, str]] = Counter()
@@ -918,44 +912,18 @@ class DiffBaseArgumentError(ValueError):
     failure inside the analysis is a defect and surfaces with its traceback."""
 
 
-def _project_base_modules(
-    repo_root: Path,
-    head_modules: ParsedModuleSet,
-    analysis_roots: tuple[Path, ...],
-    source_policy: PythonSourcePathPolicy,
-    *,
-    git_changes: _GitPythonDiffChanges,
-    untracked_paths: tuple[str, ...],
-    base_sources: Mapping[str, str],
-) -> ParsedModuleSet:
+def _project_base_modules(repo_root: Path, head_modules: ParsedModuleSet, analysis_roots: tuple[Path, ...], source_policy: PythonSourcePathPolicy, *, git_changes: _GitPythonDiffChanges, untracked_paths: tuple[str, ...], base_sources: Mapping[str, str]) -> ParsedModuleSet:
     """Build the captured base ParsedModuleSet in memory, reusing all unchanged
     `ParsedModule` instances and their already-computed family batches."""
-
     resolved_root = repo_root.resolve()
-    resolved_analysis_roots = tuple(root.resolve() for root in analysis_roots)
-    root_exacts = frozenset(os.fspath(root) for root in resolved_analysis_roots)
-    root_prefixes = tuple(
-        text if text.endswith("/") else f"{text}/"
-        for text in root_exacts
-    )
+    resolved_analysis_roots = tuple((root.resolve() for root in analysis_roots))
+    root_exacts = frozenset((os.fspath(root) for root in resolved_analysis_roots))
+    root_prefixes = tuple((text if text.endswith('/') else f'{text}/' for text in root_exacts))
 
     def within_analysis_roots_text(resolved_text: str) -> bool:
-        if resolved_text in root_exacts:
-            return True
-        return any(resolved_text.startswith(prefix) for prefix in root_prefixes)
-
-    added_or_untracked_resolved = {
-        str((resolved_root / rel).resolve())
-        for rel in (*git_changes.added_since_base, *untracked_paths)
-    }
-
-    retained_head = tuple(
-        module
-        for module in head_modules
-        if module.resolved_file_path not in added_or_untracked_resolved
-        and within_analysis_roots_text(module.resolved_file_path)
-    )
-
+        return True if resolved_text in root_exacts else any((resolved_text.startswith(prefix) for prefix in root_prefixes))
+    added_or_untracked_resolved = {str((resolved_root / rel).resolve()) for rel in (*git_changes.added_since_base, *untracked_paths)}
+    retained_head = tuple((module for module in head_modules if module.resolved_file_path not in added_or_untracked_resolved and within_analysis_roots_text(module.resolved_file_path)))
     overlay: dict[str, str] = {}
     for rel in git_changes.restore_from_base:
         abs_path = (resolved_root / rel).resolve()
@@ -965,16 +933,9 @@ def _project_base_modules(
         if not source_policy.allows_file_path(abs_path):
             continue
         overlay[abs_text] = base_sources[rel]
-
     if not overlay:
         return ParsedModuleSet.of(retained_head)
-
-    projected = ParsedModuleSourceProjection(
-        modules=retained_head,
-        source_overlay_by_file_path=overlay,
-        analysis_roots=analysis_roots,
-        persist_cache=True,
-    ).projected_modules
+    projected = ParsedModuleSourceProjection(modules=retained_head, source_overlay_by_file_path=overlay, analysis_roots=analysis_roots, persist_cache=True).projected_modules
     return ParsedModuleSet.of(projected)
 
 
@@ -994,11 +955,9 @@ class _IdentityOpProbe(_AstPredicateProbe):
     """Detect `is` / `is not` comparison operators."""
 
     def visit_Is(self, node: ast.Is) -> None:
-        del node
         self.matched = True
 
     def visit_IsNot(self, node: ast.IsNot) -> None:
-        del node
         self.matched = True
 
 
@@ -1018,22 +977,13 @@ class _TypeCheckCalleeProbe(_AstPredicateProbe):
         self.matched = node.id in self._NAMES
 
 
-def _cross_subpackage_edge(
-    source_module: str,
-    target_module: str,
-) -> str | None:
-    root_package = source_module.partition(".")[0]
-    if not target_module or target_module.partition(".")[0] != root_package:
+def _cross_subpackage_edge(source_module: str, target_module: str) -> str | None:
+    root_package = source_module.partition('.')[0]
+    if not target_module or target_module.partition('.')[0] != root_package:
         return None
     source_subpackage = top_subpackage(source_module)
     target_subpackage = top_subpackage(target_module)
-    if (
-        source_subpackage == root_package
-        or target_subpackage == root_package
-        or target_subpackage == source_subpackage
-    ):
-        return None
-    return f"{source_subpackage} -> {target_subpackage}"
+    return None if source_subpackage == root_package or target_subpackage == root_package or target_subpackage == source_subpackage else f'{source_subpackage} -> {target_subpackage}'
 
 
 def _cross_subpackage_edges_in_module(module: ParsedModule) -> frozenset[str]:
@@ -1273,15 +1223,8 @@ class _DeclarationSpanCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._record(node)
 
 
-def _line_overlaps_changed(
-    start: int,
-    stop: int,
-    changed_lines: frozenset[int],
-    whole_file: bool,
-) -> bool:
-    if whole_file:
-        return True
-    return any(start <= line <= stop for line in changed_lines)
+def _line_overlaps_changed(start: int, stop: int, changed_lines: frozenset[int], whole_file: bool) -> bool:
+    return True if whole_file else any((start <= line <= stop for line in changed_lines))
 
 
 def _touched_symbol_existing_findings(
@@ -1382,11 +1325,9 @@ class TouchedClassFamilyContext(DataclassJsonReport):
         return "- " + " | ".join(parts)
 
 
-def _format_callout_preview(items: Sequence[str], *, limit: int = 8) -> str:
-    preview = ", ".join(items[:limit])
-    if len(items) > limit:
-        return f"{preview} (+{len(items) - limit} more)"
-    return preview
+def _format_callout_preview(items: Sequence[str], *, limit: int=8) -> str:
+    preview = ', '.join(items[:limit])
+    return f'{preview} (+{len(items) - limit} more)' if len(items) > limit else preview
 
 
 @dataclass(frozen=True)
@@ -1818,30 +1759,19 @@ def _build_partial_base_cluster_callouts(
     return tuple(callouts)
 
 
-def _template_owner_class_symbol(
-    symbol: str,
-    class_index: CompactClassFamilyIndex,
-) -> str:
+def _template_owner_class_symbol(symbol: str, class_index: CompactClassFamilyIndex) -> str:
     """Return the owning repo class FQN for a template method symbol, or '' for module-level helpers."""
-    owner, _, _ = symbol.rpartition(".")
-    if owner in class_index.classes_by_symbol:
-        return owner
-    return ""
+    owner, _, _ = symbol.rpartition('.')
+    return owner if owner in class_index.classes_by_symbol else ''
 
 
-def _share_template_family_ancestry(
-    added_owner: str,
-    untouched_owner: str,
-    class_index: CompactClassFamilyIndex,
-) -> bool:
+def _share_template_family_ancestry(added_owner: str, untouched_owner: str, class_index: CompactClassFamilyIndex) -> bool:
     """True when two template sites belong to the same repo-local class family (or either is module-level)."""
-    if not added_owner or not untouched_owner:
-        return True
-    if added_owner == untouched_owner:
+    if not added_owner or not untouched_owner or added_owner == untouched_owner:
         return True
     added_lineage = {added_owner, *class_index.ancestor_symbols(added_owner)}
     untouched_lineage = {untouched_owner, *class_index.ancestor_symbols(untouched_owner)}
-    shared_repo_ancestors = (added_lineage & untouched_lineage) & class_index.classes_by_symbol.keys()
+    shared_repo_ancestors = added_lineage & untouched_lineage & class_index.classes_by_symbol.keys()
     return bool(shared_repo_ancestors)
 
 
@@ -1964,22 +1894,11 @@ def _has_stricter_declaring_subfamily(
     return False
 
 
-def _method_owned_by_stricter_ancestor(
-    base_sym: str,
-    method_name: str,
-    touching_syms: frozenset[str],
-    class_index: CompactClassFamilyIndex,
-    declared_by_sym: Mapping[str, frozenset[str]],
-) -> bool:
+def _method_owned_by_stricter_ancestor(base_sym: str, method_name: str, touching_syms: frozenset[str], class_index: CompactClassFamilyIndex, declared_by_sym: Mapping[str, frozenset[str]]) -> bool:
     """True when every class touching `method_name` sits under a stricter base below `base_sym`."""
     if not touching_syms or base_sym in touching_syms:
         return False
-    if all(
-        _has_stricter_declaring_subfamily(
-            sym, base_sym, method_name, class_index, declared_by_sym
-        )
-        for sym in touching_syms
-    ):
+    if all((_has_stricter_declaring_subfamily(sym, base_sym, method_name, class_index, declared_by_sym) for sym in touching_syms)):
         return True
     it = iter(touching_syms)
     first = next(it)
@@ -1993,9 +1912,7 @@ def _method_owned_by_stricter_ancestor(
             continue
         if base_sym not in class_index.ancestor_symbols(sub_sym):
             continue
-        if method_name in declared_by_sym.get(sub_sym, frozenset()):
-            return True
-        if _concrete_descendant_count(sub_sym, class_index) >= 2:
+        if method_name in declared_by_sym.get(sub_sym, frozenset()) or _concrete_descendant_count(sub_sym, class_index) >= 2:
             return True
     return False
 
@@ -2872,14 +2789,7 @@ class DiffBaseReport(DataclassJsonReport):
 
     def is_clean_pass(self) -> bool:
         """Return whether this diff report has zero new findings, zero class-complete survivors, and passes compression gate."""
-
-        if self.new_findings:
-            return False
-        if self.compression_gate is not None and not self.compression_gate.passed:
-            return False
-        if self.yield_gate is not None and not self.yield_gate.passed:
-            return False
-        return self.class_complete is None or not self.class_complete.survivors
+        return False if self.new_findings or (self.compression_gate is not None and (not self.compression_gate.passed)) else False if self.yield_gate is not None and (not self.yield_gate.passed) else self.class_complete is None or not self.class_complete.survivors
 
     @classmethod
     def empty(
@@ -3600,16 +3510,7 @@ class NewTopLevelImportCycle(_LocatedGateFinding):
     @property
     def summary(self) -> str:
         init_layering = _package_init_cycle_layering_advice(self.cycle_text)
-        if init_layering is not None:
-            return (
-                f"`{self.importer}` adds a top-level import closing a runtime import cycle: "
-                f"`{self.cycle_text}`. {init_layering}{self.cut_note}"
-            )
-        return (
-            f"`{self.importer}` adds a top-level import closing a runtime import cycle: "
-            f"`{self.cycle_text}`. Cut the cycle by moving shared declarations below "
-            f"both modules instead of hoisting a cycle-closing import.{self.cut_note}"
-        )
+        return f'`{self.importer}` adds a top-level import closing a runtime import cycle: `{self.cycle_text}`. {init_layering}{self.cut_note}' if init_layering is not None else f'`{self.importer}` adds a top-level import closing a runtime import cycle: `{self.cycle_text}`. Cut the cycle by moving shared declarations below both modules instead of hoisting a cycle-closing import.{self.cut_note}'
 
 
 def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
@@ -4086,9 +3987,7 @@ class _ModuleDiffGateContextFacts(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.refs_by_name: dict[str, set[str]] = defaultdict(set)
 
     def _current_scope(self) -> str:
-        if not self._scope_stack:
-            return self._module.module_name
-        return f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
+        return self._module.module_name if not self._scope_stack else f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         is_target_domain = (
@@ -4432,7 +4331,6 @@ class _DeclaredMemberNames(_StatementBlockWalker):
         return self.names_by_class.setdefault(fqn, set())
 
     def _enter_class(self, node: ast.ClassDef) -> None:
-        del node
         self._current_class_names()
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -4661,13 +4559,7 @@ def _diff_query_retention_policy(
     )
 
 
-def _newly_orphaned_attribute_read_findings(
-    head_modules: ParsedModuleSet,
-    base_modules: ParsedModuleSet,
-    *,
-    index: RepositoryQueryIndex,
-    changed_files: Sequence[str],
-) -> tuple[RefactorFinding, ...]:
+def _newly_orphaned_attribute_read_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, index: RepositoryQueryIndex, changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
     """Gate a member deleted from a class while a typed reader still reads it.
 
     A name a changed class declared at the base and no longer declares at head
@@ -4681,38 +4573,22 @@ def _newly_orphaned_attribute_read_findings(
     left without an owner when the diff deleted the repository's last
     declaration of the name: no class declares it and nothing assigns it
     (agent-comms Overhaul 18 read `channel.listed` off an untyped `view`)."""
-
     resolved_root = index.root
-    changed_paths = frozenset(
-        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
-    )
+    changed_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
     base_names = _declared_member_names(base_modules, changed_paths)
     head_names = _declared_member_names(head_modules, changed_paths)
-    deleted_by_class = {
-        fqn: names - head_names[fqn]
-        for fqn, names in base_names.items()
-        if fqn in head_names and names - head_names[fqn]
-    }
+    deleted_by_class = {fqn: names - head_names[fqn] for fqn, names in base_names.items() if fqn in head_names and names - head_names[fqn]}
     if not deleted_by_class:
         return ()
-    deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
+    deleted_names = frozenset((name for names in deleted_by_class.values() for name in names))
     writes_by_name = index.accesses_for_names(deleted_names, WriteAccess)
     instance_writes: dict[str, set[str]] = defaultdict(set)
-    written_anywhere = frozenset(name for name in deleted_names if name in writes_by_name)
+    written_anywhere = frozenset((name for name in deleted_names if name in writes_by_name))
     for name in written_anywhere:
         for _path, _line, _scope, _mode, _hint, _loop, receiver in writes_by_name[name]:
             if receiver:
                 instance_writes[receiver].add(name)
-    declared_anywhere = written_anywhere | {
-        name
-        for record in index.classes_by_fqn.values()
-        for name in (
-            *(member[0] for member in record.members),
-            *(field[0] for field in record.dataclass_fields),
-        )
-        if name in deleted_names
-    } | {name for module in index.modules for name in module.namespace_dests if name in deleted_names}
-
+    declared_anywhere = written_anywhere | {name for record in index.classes_by_fqn.values() for name in (*(member[0] for member in record.members), *(field[0] for field in record.dataclass_fields)) if name in deleted_names} | {name for module in index.modules for name in module.namespace_dests if name in deleted_names}
     unscanned = CompactRepositoryPublicExposureIndex(())
     external_cache: dict[str, InstalledAncestry | None] = {}
 
@@ -4720,13 +4596,8 @@ def _newly_orphaned_attribute_read_findings(
         """Whether `cls` itself serves `name`: a concrete body, a field, an
         attribute, or `self.<name> =`; or an external base of it whose installed
         source declares the name or cannot be read (then nothing is claimed)."""
-
         record = index.classes_by_fqn[cls]
-        if (
-            any(member[0] == name and not member[4] for member in record.members)
-            or any(field[0] == name for field in record.dataclass_fields)
-            or name in instance_writes.get(cls, ())
-        ):
+        if any((member[0] == name and (not member[4]) for member in record.members)) or any((field[0] == name for field in record.dataclass_fields)) or name in instance_writes.get(cls, ()):
             return True
         for base in record.resolved_bases:
             if base in index.classes_by_fqn:
@@ -4737,12 +4608,7 @@ def _newly_orphaned_attribute_read_findings(
         return False
 
     def reaches_concrete(cls: str, name: str) -> bool:
-        return any(
-            concretely_declares(ancestor, name)
-            for ancestor in index.c3_mro(cls)
-            if ancestor in index.classes_by_fqn
-        )
-
+        return any((concretely_declares(ancestor, name) for ancestor in index.c3_mro(cls) if ancestor in index.classes_by_fqn))
     effective_abstract_cache: dict[str, bool] = {}
 
     def is_effectively_abstract(cls: str) -> bool:
@@ -4750,7 +4616,6 @@ def _newly_orphaned_attribute_read_findings(
         member itself (`record.is_abstract`) or inherits an unimplemented
         `@abstractmethod` from an ancestor in its head C3 MRO (e.g. after
         hoisting an `@abstractmethod` onto a newly added parent class)."""
-
         cached = effective_abstract_cache.get(cls)
         if cached is not None:
             return cached
@@ -4779,7 +4644,6 @@ def _newly_orphaned_attribute_read_findings(
                 break
         effective_abstract_cache[cls] = result
         return result
-
     base_class_index: CompactClassFamilyIndex | None = None
 
     def base_ancestors(fqn: str) -> tuple[str, ...]:
@@ -4794,44 +4658,19 @@ def _newly_orphaned_attribute_read_findings(
         was already `receiver` or one of its subclasses at the base can have lost
         `name` for its readers: a class that joins the family in this diff without
         the member deleted nothing from it."""
-
         owners: set[str] = set()
         for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
             if is_effectively_abstract(record.fqn):
                 continue
             mro = index.c3_mro(record.fqn)
-            lost = {
-                owner
-                for owner, names in deleted_by_class.items()
-                if name in names and owner in mro
-            }
+            lost = {owner for owner, names in deleted_by_class.items() if name in names and owner in mro}
             if not lost or reaches_concrete(record.fqn, name):
                 continue
-            if (
-                record.fqn != receiver
-                and receiver not in base_ancestors(record.fqn)
-            ):
+            if record.fqn != receiver and receiver not in base_ancestors(record.fqn):
                 continue
             owners |= lost
         return tuple(sorted(owners))
-
-    builtin_attr_owners: tuple[type[object], ...] = (
-        object,
-        type,
-        dict,
-        list,
-        set,
-        frozenset,
-        tuple,
-        str,
-        bytes,
-        bytearray,
-        int,
-        float,
-        bool,
-        BaseException,
-        Exception,
-    )
+    builtin_attr_owners: tuple[type[object], ...] = (object, type, dict, list, set, frozenset, tuple, str, bytes, bytearray, int, float, bool, BaseException, Exception)
     external_owner_cache: dict[str, bool] = {}
     repo_external_imports: frozenset[str] | None = None
     repo_external_symbol_fqns: frozenset[str] | None = None
@@ -4847,9 +4686,7 @@ def _newly_orphaned_attribute_read_findings(
                 for member_name, (member_type, _elem_type) in index.class_member_types(cls_fqn).items():
                     if member_type:
                         by_attr[member_name].add(member_type)
-            attr_member_types_cache = {
-                k: tuple(sorted(v)) for k, v in by_attr.items()
-            }
+            attr_member_types_cache = {k: tuple(sorted(v)) for k, v in by_attr.items()}
         return attr_member_types_cache.get(attr_name, ())
 
     def cached_external_source_path(mod_name: str) -> Path | None:
@@ -4860,39 +4697,37 @@ def _newly_orphaned_attribute_read_findings(
     def ensure_repo_external_catalog() -> tuple[frozenset[str], frozenset[str]]:
         nonlocal repo_external_imports, repo_external_symbol_fqns
         if repo_external_imports is not None and repo_external_symbol_fqns is not None:
-            return repo_external_imports, repo_external_symbol_fqns
-        scanned_roots = {m.module_name.split(".")[0] for m in head_modules}
+            return (repo_external_imports, repo_external_symbol_fqns)
+        scanned_roots = {m.module_name.split('.')[0] for m in head_modules}
         imports: set[str] = set()
         symbol_fqns: set[str] = set()
         for mod in index.modules:
             for target, imported_names, _line, _top_level in mod.import_edges:
                 if not target:
                     continue
-                top = target.split(".")[0]
+                top = target.split('.')[0]
                 if top not in scanned_roots:
                     imports.add(target)
                     imports.add(top)
                     for imported_name in imported_names:
-                        if imported_name and imported_name != "*":
-                            symbol_fqns.add(f"{target}.{imported_name}")
+                        if imported_name and imported_name != '*':
+                            symbol_fqns.add(f'{target}.{imported_name}')
         for cls_fqn in index.classes_by_fqn:
             for _member_name, (member_type, _elem_type) in index.class_member_types(cls_fqn).items():
                 if member_type and member_type not in index.classes_by_fqn:
-                    top = member_type.split(".")[0]
+                    top = member_type.split('.')[0]
                     if top not in scanned_roots:
                         symbol_fqns.add(member_type)
         repo_external_imports = frozenset(imports)
         repo_external_symbol_fqns = frozenset(symbol_fqns)
-        return repo_external_imports, repo_external_symbol_fqns
+        return (repo_external_imports, repo_external_symbol_fqns)
 
     def module_class_member_names(ext_mod: str, source_file: Path) -> frozenset[str]:
         try:
             st = source_file.stat()
         except OSError:
             return frozenset()
-        cached_members = ResidentRepoStore.get_external_members(
-            ext_mod, st.st_mtime_ns, st.st_size
-        )
+        cached_members = ResidentRepoStore.get_external_members(ext_mod, st.st_mtime_ns, st.st_size)
         if cached_members is not None:
             return cached_members
         parsed = InstalledModule.parsed(ext_mod)
@@ -4901,27 +4736,19 @@ def _newly_orphaned_attribute_read_findings(
         else:
             collector = _DeclaredMemberNames(ext_mod)
             collector.visit(parsed.module)
-            cached_members = frozenset(
-                member_name
-                for class_members in collector.names_by_class.values()
-                for member_name in class_members
-            )
-        ResidentRepoStore.put_external_members(
-            ext_mod, st.st_mtime_ns, st.st_size, cached_members
-        )
+            cached_members = frozenset((member_name for class_members in collector.names_by_class.values() for member_name in class_members))
+        ResidentRepoStore.put_external_members(ext_mod, st.st_mtime_ns, st.st_size, cached_members)
         return cached_members
-
     reads_by_name = index.accesses_for_names(deleted_names, ReadAccess)
 
     def declared_by_imported_external(name: str) -> bool:
         """Whether a builtin type, a typed external receiver, or an installed/stdlib
         class or module imported by the repository declares a member named `name`
         (following re-exports, external MROs, dataclass fields, and `self.<name>` writes)."""
-
         cached = external_owner_cache.get(name)
         if cached is not None:
             return cached
-        if any(hasattr(builtin_type, name) for builtin_type in builtin_attr_owners):
+        if any((hasattr(builtin_type, name) for builtin_type in builtin_attr_owners)):
             external_owner_cache[name] = True
             return True
         for _p, _l, _s, _m, _h, _lp, r_recv in reads_by_name.get(name, ()):
@@ -4953,43 +4780,32 @@ def _newly_orphaned_attribute_read_findings(
         `stream_kwargs.viewer_transport.host`), consult the declared types of `<attr>` across
         the repository: `()` means served, a non-empty tuple lists stranded owners, and `None`
         means inconclusive."""
-
-        if "." not in hint:
+        if '.' not in hint:
             return None
-        tail_attr = hint.rsplit(".", 1)[-1]
-        if not tail_attr.isidentifier() or tail_attr in ("self", "cls"):
+        tail_attr = hint.rsplit('.', 1)[-1]
+        if not tail_attr.isidentifier() or tail_attr in ('self', 'cls'):
             return None
         candidate_types = member_types_for_attr(tail_attr)
         if not candidate_types:
             return None
-        internal_types = tuple(t for t in candidate_types if t in index.classes_by_fqn)
-        external_types = tuple(t for t in candidate_types if t not in index.classes_by_fqn)
+        internal_types = tuple((t for t in candidate_types if t in index.classes_by_fqn))
+        external_types = tuple((t for t in candidate_types if t not in index.classes_by_fqn))
         for ext_fqn in external_types:
             ancestry = installed_external_ancestry(ext_fqn, unscanned, external_cache)
             if ancestry is None or ancestry.may_declare(name):
                 return ()
-        if internal_types and not external_types:
-            return tuple(
-                sorted({owner for cls in internal_types for owner in stranded(cls, name)})
-            )
-        return None
-
-    scanned_top_roots = frozenset(m.module_name.split(".")[0] for m in head_modules)
-    modules_by_resolved_path = {
-        str(Path(mod.source_path).resolve()): mod for mod in index.modules
-    }
+        return tuple(sorted({owner for cls in internal_types for owner in stranded(cls, name)})) if internal_types and (not external_types) else None
+    scanned_top_roots = frozenset((m.module_name.split('.')[0] for m in head_modules))
+    modules_by_resolved_path = {str(Path(mod.source_path).resolve()): mod for mod in index.modules}
     importers_by_mod: dict[str, set[str]] = defaultdict(set)
     for mod in index.modules:
         for imported_mod in mod.all_internal_imports:
             importers_by_mod[imported_mod].add(mod.import_name)
 
-    def untouched_disconnected_external_module(
-        source_path: Path, owners: tuple[str, ...]
-    ) -> bool:
+    def untouched_disconnected_external_module(source_path: Path, owners: tuple[str, ...]) -> bool:
         """Whether `source_path` is untouched by this diff, imports an unreadable external
         dependency (e.g. optional `omero.gateway` not installed in the analyzing venv), and
         has no import or reference coupling to any deleting class's module."""
-
         resolved_str = str(source_path)
         if resolved_str in changed_paths:
             return False
@@ -4998,29 +4814,12 @@ def _newly_orphaned_attribute_read_findings(
             return False
         has_unreadable_ext = unreadable_external_mod_cache.get(read_mod.source_path)
         if has_unreadable_ext is None:
-            has_unreadable_ext = any(
-                cached_external_source_path(target) is None
-                for target, _names, _line, _top in read_mod.import_edges
-                if target and target.split(".")[0] not in scanned_top_roots
-            )
+            has_unreadable_ext = any((cached_external_source_path(target) is None for target, _names, _line, _top in read_mod.import_edges if target and target.split('.')[0] not in scanned_top_roots))
             unreadable_external_mod_cache[read_mod.source_path] = has_unreadable_ext
         if not has_unreadable_ext:
             return False
-        deleting_mods = {owner.rsplit(".", 1)[0] for owner in owners}
-        if read_mod.import_name in deleting_mods:
-            return False
-        if not deleting_mods.isdisjoint(read_mod.all_internal_imports):
-            return False
-        if not deleting_mods.isdisjoint(importers_by_mod.get(read_mod.import_name, ())):
-            return False
-        if any(
-            str(Path(ref_path).resolve()) == resolved_str
-            for owner in owners
-            for ref_path, *_ in index.references_to(owner, short_name=owner.rsplit(".", 1)[-1])
-        ):
-            return False
-        return True
-
+        deleting_mods = {owner.rsplit('.', 1)[0] for owner in owners}
+        return not (read_mod.import_name in deleting_mods or not deleting_mods.isdisjoint(read_mod.all_internal_imports) or (not deleting_mods.isdisjoint(importers_by_mod.get(read_mod.import_name, ()))) or any((str(Path(ref_path).resolve()) == resolved_str for owner in owners for ref_path, *_ in index.references_to(owner, short_name=owner.rsplit('.', 1)[-1]))))
     findings: list[RefactorFinding] = []
     for name in sorted(deleted_names):
         for path, line, scope, _mode, hint, _loop, receiver in reads_by_name.get(name, ()):
@@ -5031,43 +4830,28 @@ def _newly_orphaned_attribute_read_findings(
                 owners = stranded(receiver, name)
                 if not owners:
                     continue
-                receiver_text = f"a receiver typed `{receiver}`"
-                no_owner_text = "no class in that family declares it any more"
+                receiver_text = f'a receiver typed `{receiver}`'
+                no_owner_text = 'no class in that family declares it any more'
             elif not receiver:
                 chain_owners = chained_tail_stranded_owners(hint, name)
                 if chain_owners is not None:
                     if not chain_owners:
                         continue
                     owners = chain_owners
-                    receiver_text = f"a chained attribute receiver `{hint}`"
-                    no_owner_text = "no class in that family declares it any more"
-                elif (
-                    name not in declared_anywhere
-                    and not declared_by_imported_external(name)
-                ):
-                    owners = tuple(
-                        owner for owner, names in deleted_by_class.items() if name in names
-                    )
+                    receiver_text = f'a chained attribute receiver `{hint}`'
+                    no_owner_text = 'no class in that family declares it any more'
+                elif name not in declared_anywhere and (not declared_by_imported_external(name)):
+                    owners = tuple((owner for owner, names in deleted_by_class.items() if name in names))
                     if untouched_disconnected_external_module(source_path, owners):
                         continue
-                    receiver_text = "an untyped receiver"
-                    no_owner_text = "no class in the repository declares or assigns it any more"
+                    receiver_text = 'an untyped receiver'
+                    no_owner_text = 'no class in the repository declares or assigns it any more'
                 else:
                     continue
             else:
                 continue
             rel_path = source_path.relative_to(resolved_root).as_posix()
-            findings.append(
-                DeletedMemberRead(
-                    location=f"{rel_path}:{line}",
-                    scope=scope,
-                    expression=f"{hint}.{name}",
-                    member=name,
-                    owners=owners,
-                    receiver_text=receiver_text,
-                    no_owner_text=no_owner_text,
-                ).finding()
-            )
+            findings.append(DeletedMemberRead(location=f'{rel_path}:{line}', scope=scope, expression=f'{hint}.{name}', member=name, owners=owners, receiver_text=receiver_text, no_owner_text=no_owner_text).finding())
     return tuple(findings)
 
 
@@ -5204,43 +4988,12 @@ class DiffReportKey(
         )
 
 
-def run_diff_base_analysis(
-    requested_paths: Sequence[Path],
-    *,
-    base_ref: str,
-    config: DetectorConfig,
-    source_policy: PythonSourcePathPolicy,
-    cache_dir: Path | None,
-    use_parse_cache: bool,
-    analysis_workers: int,
-    auto_context_root: bool,
-    context_roots: Sequence[Path] = (),
-    class_complete: bool = False,
-    target_class_tokens: Sequence[str] = (),
-    require_compression: bool = False,
-    min_net_reduction: int | None = None,
-    prove_recipes: bool = False,
-    min_gone: int | None = None,
-    drain_plan: bool = False,
-) -> DiffBaseReport:
+def run_diff_base_analysis(requested_paths: Sequence[Path], *, base_ref: str, config: DetectorConfig, source_policy: PythonSourcePathPolicy, cache_dir: Path | None, use_parse_cache: bool, analysis_workers: int, auto_context_root: bool, context_roots: Sequence[Path]=(), class_complete: bool=False, target_class_tokens: Sequence[str]=(), require_compression: bool=False, min_net_reduction: int | None=None, prove_recipes: bool=False, min_gone: int | None=None, drain_plan: bool=False) -> DiffBaseReport:
     """Analyze changed Python files against `base_ref` and classify NEW/GONE/UNCHANGED."""
-
     t_start = time.perf_counter()
-    invocation = DiffInvocation(
-        requested_paths=tuple(str(path) for path in requested_paths),
-        working_directory=str(ExecutionWorkingDirectory.current()),
-        context_roots=tuple(str(path) for path in context_roots),
-        auto_context_root=auto_context_root,
-        class_complete=class_complete,
-        target_class_tokens=tuple(target_class_tokens),
-        use_parse_cache=use_parse_cache,
-        cache_dir=str(cache_dir) if cache_dir is not None else None,
-        analysis_workers=analysis_workers,
-    )
+    invocation = DiffInvocation(requested_paths=tuple((str(path) for path in requested_paths)), working_directory=str(ExecutionWorkingDirectory.current()), context_roots=tuple((str(path) for path in context_roots)), auto_context_root=auto_context_root, class_complete=class_complete, target_class_tokens=tuple(target_class_tokens), use_parse_cache=use_parse_cache, cache_dir=str(cache_dir) if cache_dir is not None else None, analysis_workers=analysis_workers)
     environment = ReportEnvironment.capture()
-    explicit_class_detector_ids = resolve_detector_ids_for_class_tokens(
-        target_class_tokens, config=config
-    )
+    explicit_class_detector_ids = resolve_detector_ids_for_class_tokens(target_class_tokens, config=config)
     submitted = DiffInputSelection.current().resolve(invocation, base_ref, source_policy)
     repo_root = submitted.submitted_ref.repo_root
     base_commit = submitted.submitted_ref.merge_base
@@ -5252,313 +5005,103 @@ def run_diff_base_analysis(
     if not changed_files:
         empty_class_complete: ClassCompleteAuditReport | None = None
         if explicit_class_detector_ids:
-            empty_class_complete = run_class_zero_audit(
-                requested_paths,
-                target_class_tokens=target_class_tokens,
-                config=config,
-                source_policy=source_policy,
-                cache_dir=cache_dir,
-                use_parse_cache=use_parse_cache,
-                auto_context_root=auto_context_root,
-                context_roots=requested_context_roots,
-            )
+            empty_class_complete = run_class_zero_audit(requested_paths, target_class_tokens=target_class_tokens, config=config, source_policy=source_policy, cache_dir=cache_dir, use_parse_cache=use_parse_cache, auto_context_root=auto_context_root, context_roots=requested_context_roots)
         elif class_complete:
-            empty_class_complete = ClassCompleteAuditReport(
-                checked_detector_ids=(),
-                survivors=(),
-                audit_seconds=0.0,
-            )
-        empty_report = DiffBaseReport.empty(
-            base_ref=base_ref,
-            base_commit=base_commit,
-            repo_root=str(repo_root),
-            total_seconds=round(time.perf_counter() - t_start, 3),
-            class_complete=empty_class_complete,
-            omitted_changed_files=diff_scope.omitted_changed_files,
-            inputs=DiffInputReceipt(
-                invocation=invocation, environment=environment, analysis_roots=(),
-                head=None, base=None, project_declarations_identity=None,
-                submitted_git_ref=submitted.submitted_ref,
-                source_policy=submitted.source_policy, untracked_paths=untracked_paths,
-                head_files=diff_scope.head_files, base_files=diff_scope.base_files,
-                config=config,
-            ),
-        )
-        if (min_gone is not None and min_gone > 0) or drain_plan:
-            return replace(
-                empty_report,
-                yield_gate=evaluate_yield_gate(
-                    actual_gone=0,
-                    min_gone=min_gone or 0,
-                    drain_plan=drain_plan,
-                    autofix_coverage=AutoFixPlanCoverage(),
-                ),
-            )
-        return empty_report
-
+            empty_class_complete = ClassCompleteAuditReport(checked_detector_ids=(), survivors=(), audit_seconds=0.0)
+        empty_report = DiffBaseReport.empty(base_ref=base_ref, base_commit=base_commit, repo_root=str(repo_root), total_seconds=round(time.perf_counter() - t_start, 3), class_complete=empty_class_complete, omitted_changed_files=diff_scope.omitted_changed_files, inputs=DiffInputReceipt(invocation=invocation, environment=environment, analysis_roots=(), head=None, base=None, project_declarations_identity=None, submitted_git_ref=submitted.submitted_ref, source_policy=submitted.source_policy, untracked_paths=untracked_paths, head_files=diff_scope.head_files, base_files=diff_scope.base_files, config=config))
+        return replace(empty_report, yield_gate=evaluate_yield_gate(actual_gone=0, min_gone=min_gone or 0, drain_plan=drain_plan, autofix_coverage=AutoFixPlanCoverage())) if min_gone is not None and min_gone > 0 or drain_plan else empty_report
     head_scope = submitted.head_scope
     base_scope = submitted.base_scope
     anchor_scope = head_scope if head_scope is not None else base_scope
     assert anchor_scope is not None
     anchor_analysis_root = anchor_scope.analysis_roots[0]
-
     with ScanCache.isolated_scope():
-        with InstalledModule.cached_for_parse_cache(
-            parse_cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-            scanned=anchor_analysis_root,
-        ):
+        with InstalledModule.cached_for_parse_cache(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache, scanned=anchor_analysis_root):
             t_head = time.perf_counter()
-            head_modules = parse_python_module_roots(
-                anchor_scope.analysis_roots,
-                cache_dir=cache_dir,
-                use_parse_cache=use_parse_cache,
-                source_policy=source_policy,
-            )
+            head_modules = parse_python_module_roots(anchor_scope.analysis_roots, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy)
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
-            analysis_root_strings = tuple(str(path) for path in anchor_scope.analysis_roots)
+            analysis_root_strings = tuple((str(path) for path in anchor_scope.analysis_roots))
             declarations_digest = _declaration_files_digest(head_modules)
 
-            def _load_head_query_index(
-                retention: QueryRetentionPolicy | None = None,
-            ) -> RepositoryQueryIndex:
-                return RepositoryQueryIndex.from_inputs(
-                    repo_root,
-                    include_tests=True,
-                    parsed_modules=head_modules.modules,
-                    parsed_source_type=CapturedSourceQuerySource,
-                    complete_parsed_modules=(
-                        anchor_scope.analysis_roots == (repo_root,)
-                        and not RepositoryQueryIndex.vendored_import_bases(repo_root)
-                    ),
-                    retention=retention,
-                )
-
-            effective_prove_recipes = bool(
-                prove_recipes
-                or require_compression
-                or (min_net_reduction is not None and min_net_reduction > 0)
-            )
+            def _load_head_query_index(retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
+                return RepositoryQueryIndex.from_inputs(repo_root, include_tests=True, parsed_modules=head_modules.modules, parsed_source_type=CapturedSourceQuerySource, complete_parsed_modules=anchor_scope.analysis_roots == (repo_root,) and (not RepositoryQueryIndex.vendored_import_bases(repo_root)), retention=retention)
+            effective_prove_recipes = bool(prove_recipes or require_compression or (min_net_reduction is not None and min_net_reduction > 0))
 
             def _make_report_key(query_readers: QueryIndexIdentity) -> DiffReportKey:
-                return DiffReportKey(
-                    submitted_git_ref=submitted.submitted_ref,
-                    repo_root=str(repo_root),
-                    base_ref=base_ref,
-                    fork_point=base_commit,
-                    invocation=invocation,
-                    environment=environment,
-                    analysis_roots=analysis_root_strings,
-                    git_changes=(
-                        git_changes.present_in_head,
-                        git_changes.restore_from_base,
-                        git_changes.added_since_base,
-                        tuple(f"{old}\0{new}" for old, new in sorted(git_changes.renamed.items())),
-                    ),
-                    untracked_paths=untracked_paths,
-                    head_files=diff_scope.head_files,
-                    base_files=diff_scope.base_files,
-                    module_sources=head_input.identity,
-                    query_readers=query_readers,
-                    declarations=declarations_digest,
-                    prove_recipes=effective_prove_recipes,
-                    config=config,
-                    source_policy=source_policy,
-                    code=detector_suite_semantic_identity(),
-                )
-
+                return DiffReportKey(submitted_git_ref=submitted.submitted_ref, repo_root=str(repo_root), base_ref=base_ref, fork_point=base_commit, invocation=invocation, environment=environment, analysis_roots=analysis_root_strings, git_changes=(git_changes.present_in_head, git_changes.restore_from_base, git_changes.added_since_base, tuple((f'{old}\x00{new}' for old, new in sorted(git_changes.renamed.items())))), untracked_paths=untracked_paths, head_files=diff_scope.head_files, base_files=diff_scope.base_files, module_sources=head_input.identity, query_readers=query_readers, declarations=declarations_digest, prove_recipes=effective_prove_recipes, config=config, source_policy=source_policy, code=detector_suite_semantic_identity())
             deferred_query_readers: list[QueryIndexIdentity] = []
-            eager_head_query_index: RepositoryQueryIndex | None = (
-                _load_head_query_index()
-                if ResultReuse.reports.has_matching(
-                    lambda key: key.matches_diff_sources(
-                        str(repo_root), base_commit, head_input.identity
-                    )
-                )
-                else None
-            )
+            eager_head_query_index: RepositoryQueryIndex | None = _load_head_query_index() if ResultReuse.reports.has_matching(lambda key: key.matches_diff_sources(str(repo_root), base_commit, head_input.identity)) else None
 
             def report() -> DiffBaseReport:
                 """The report over the parsed head: both sides' findings and every
                 diff-only gate."""
-
                 head_preparation_seconds = time.perf_counter() - t_head
                 t_projection = time.perf_counter()
-                base_modules = _project_base_modules(
-                    repo_root,
-                    head_modules,
-                    base_scope.analysis_roots if base_scope is not None else anchor_scope.analysis_roots,
-                    source_policy,
-                    git_changes=git_changes,
-                    untracked_paths=untracked_paths,
-                    base_sources=submitted.base_sources,
-                )
+                base_modules = _project_base_modules(repo_root, head_modules, base_scope.analysis_roots if base_scope is not None else anchor_scope.analysis_roots, source_policy, git_changes=git_changes, untracked_paths=untracked_paths, base_sources=submitted.base_sources)
                 base_input = DiffSourceInput.captured(base_modules, _module_sources_digest(base_modules))
                 base_preparation_seconds = time.perf_counter() - t_projection
                 base_state = SourceTexts(tuple(base_modules))
                 current_inputs = PythonModuleInputs.current()
                 baseline_inputs: PythonModuleInputs = current_inputs
                 if isinstance(current_inputs, SubmittedSourceCorpus):
-                    overridden_paths = frozenset(
-                        path for path, _name, _text in base_state.state
-                    )
-                    excluded_paths = frozenset(
-                        str((repo_root / rel).resolve())
-                        for rel in (*git_changes.added_since_base, *untracked_paths)
-                    ) | frozenset(
-                        str(repo_root / rel)
-                        for rel in (*git_changes.added_since_base, *untracked_paths)
-                    )
+                    overridden_paths = frozenset((path for path, _name, _text in base_state.state))
+                    excluded_paths = frozenset((str((repo_root / rel).resolve()) for rel in (*git_changes.added_since_base, *untracked_paths))) | frozenset((str(repo_root / rel) for rel in (*git_changes.added_since_base, *untracked_paths)))
                     base_bytes_by_path: dict[str, bytes] = {}
                     for rel, text in submitted.base_sources.items():
-                        encoded = text.encode("utf-8")
+                        encoded = text.encode('utf-8')
                         base_bytes_by_path[str(repo_root / rel)] = encoded
                         base_bytes_by_path[str((repo_root / rel).resolve())] = encoded
-                    baseline_inputs = current_inputs.for_baseline_providers(
-                        overridden_paths=overridden_paths,
-                        excluded_paths=excluded_paths,
-                        base_bytes_by_path=base_bytes_by_path,
-                        exclude_tests=not source_policy.include_tests,
-                    )
+                    baseline_inputs = current_inputs.for_baseline_providers(overridden_paths=overridden_paths, excluded_paths=excluded_paths, base_bytes_by_path=base_bytes_by_path, exclude_tests=not source_policy.include_tests)
                 changed_file_set = frozenset(changed_files)
-                relocated_symbols = _RelocatedSymbols.from_modules(
-                    head_modules,
-                    base_modules,
-                    repo_root=repo_root,
-                    changed_files=changed_file_set,
-                )
-                pending_type_errors = start_type_errors_written(
-                    head_modules,
-                    base_modules,
-                    repo_root,
-                    git_changes.renamed,
-                    ForkPointKey.of(
-                        repo_root=str(repo_root),
-                        fork_point=base_commit,
-                        base=base_state,
-                        code=type_checker_semantic_identity(),
-                        baseline_inputs=baseline_inputs,
-                    ),
-                    baseline_inputs=baseline_inputs,
-                    relocated_symbols=relocated_symbols.head_to_base_fqns,
-                )
+                relocated_symbols = _RelocatedSymbols.from_modules(head_modules, base_modules, repo_root=repo_root, changed_files=changed_file_set)
+                pending_type_errors = start_type_errors_written(head_modules, base_modules, repo_root, git_changes.renamed, ForkPointKey.of(repo_root=str(repo_root), fork_point=base_commit, base=base_state, code=type_checker_semantic_identity(), baseline_inputs=baseline_inputs), baseline_inputs=baseline_inputs, relocated_symbols=relocated_symbols.head_to_base_fqns)
                 head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
                 with pending_type_errors.overlapping():
                     t_head_analysis = time.perf_counter()
-                    head_analysis_cache_dir = ParseCacheDirectory(
-                        parse_cache_dir=cache_dir,
-                        use_parse_cache=use_parse_cache,
-                    ).analysis_cache_dir
-
+                    head_analysis_cache_dir = ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache).analysis_cache_dir
                     base_cache_dir = head_analysis_cache_dir
                     commit_baseline_key: DiffCommitBaselineKey | None = None
                     root_by_label: dict[str | None, Path] = {}
                     requested_labels: tuple[str | None, ...] = ()
                     preloaded_normalized_base: tuple[RefactorFinding, ...] | None = None
                     if base_scope is not None:
-                        commit_baseline_key = DiffCommitBaselineKey.from_base_snapshot(
-                            fork_point=base_commit,
-                            repo_root=repo_root,
-                            base_scope=base_scope,
-                            base_modules=base_modules,
-                            declaration_names=_DECLARATION_FILE_NAMES,
-                            config=config,
-                            source_policy=source_policy,
-                            code=detector_suite_semantic_identity(),
-                        )
-                        root_by_label = {
-                            checkout_relative_path(root, base_scope.analysis_roots): root
-                            for root in base_scope.report_roots
-                        }
-                        requested_labels = (
-                            tuple(root_by_label) if root_by_label else (None,)
-                        )
-                        preloaded_normalized_base = diff_baseline_store_peek_cached_roots(
-                            (base_cache_dir,) if base_cache_dir is not None else (),
-                            commit_baseline_key,
-                            requested_labels,
-                        )
-
+                        commit_baseline_key = DiffCommitBaselineKey.from_base_snapshot(fork_point=base_commit, repo_root=repo_root, base_scope=base_scope, base_modules=base_modules, declaration_names=_DECLARATION_FILE_NAMES, config=config, source_policy=source_policy, code=detector_suite_semantic_identity())
+                        root_by_label = {checkout_relative_path(root, base_scope.analysis_roots): root for root in base_scope.report_roots}
+                        requested_labels = tuple(root_by_label) if root_by_label else (None,)
+                        preloaded_normalized_base = diff_baseline_store_peek_cached_roots((base_cache_dir,) if base_cache_dir is not None else (), commit_baseline_key, requested_labels)
                     head_findings_raw: tuple[RefactorFinding, ...] = ()
                     if head_scope is None:
                         head_findings: tuple[RefactorFinding, ...] = ()
                     else:
-                        head_carry_forward: (
-                            Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None
-                        ) = None
+                        head_carry_forward: Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None = None
                         if preloaded_normalized_base is not None and base_scope is not None:
                             _preloaded_base = preloaded_normalized_base
                             _base_scope = base_scope
                             _head_scope = head_scope
 
-                            def _carry_forward_to_head() -> Mapping[
-                                str, tuple[RefactorFinding, ...]
-                            ]:
-                                return carry_forward_pure_compact_detector_findings(
-                                    source_modules=base_modules,
-                                    target_modules=head_modules,
-                                    source_findings_raw=_preloaded_base,
-                                    source_scope=_base_scope,
-                                    target_scope=_head_scope,
-                                    config=config,
-                                    source_findings_repo_root=repo_root,
-                                )
-
+                            def _carry_forward_to_head() -> Mapping[str, tuple[RefactorFinding, ...]]:
+                                return carry_forward_pure_compact_detector_findings(source_modules=base_modules, target_modules=head_modules, source_findings_raw=_preloaded_base, source_scope=_base_scope, target_scope=_head_scope, config=config, source_findings_repo_root=repo_root)
                             head_carry_forward = _carry_forward_to_head
                         with ScanCache.isolated_scope():
                             StructuralProgress('Analyzing head detectors').publish()
-                            head_result = analyze_modules_with_cache(
-                                head_scope.analysis_roots,
-                                head_modules,
-                                config,
-                                analysis_cache_dir=head_analysis_cache_dir,
-                                analysis_workers=analysis_workers,
-                                source_policy=source_policy,
-                                report_scope=head_scope,
-                                carry_forward_findings=head_carry_forward,
-                            )
+                            head_result = analyze_modules_with_cache(head_scope.analysis_roots, head_modules, config, analysis_cache_dir=head_analysis_cache_dir, analysis_workers=analysis_workers, source_policy=source_policy, report_scope=head_scope, carry_forward_findings=head_carry_forward)
                             head_findings_raw = tuple(head_result.findings)
-                            head_findings = tuple(
-                                _normalize_finding_paths(finding, repo_root)
-                                for finding in head_findings_raw
-                            )
+                            head_findings = tuple((_normalize_finding_paths(finding, repo_root) for finding in head_findings_raw))
                             if preloaded_normalized_base is not None or base_scope is None:
                                 head_class_index_holder.index()
-                        needs_fresh_base = (
-                            preloaded_normalized_base is None and base_scope is not None
-                        )
-                        base_shared_ids = (
-                            frozenset(id(module) for module in base_modules.modules)
-                            if needs_fresh_base
-                            else frozenset()
-                        )
-                        deferred_head_batch_releases: tuple[ParsedModule, ...] = (
-                            tuple(
-                                module
-                                for module in head_modules.modules
-                                if id(module) not in base_shared_ids
-                            )
-                            if needs_fresh_base and head_scope is not None
-                            else ()
-                        )
-                        release_differing_head_batches_now = (
-                            needs_fresh_base and head_scope is None
-                        )
+                        needs_fresh_base = preloaded_normalized_base is None and base_scope is not None
+                        base_shared_ids = frozenset((id(module) for module in base_modules.modules)) if needs_fresh_base else frozenset()
+                        deferred_head_batch_releases: tuple[ParsedModule, ...] = tuple((module for module in head_modules.modules if id(module) not in base_shared_ids)) if needs_fresh_base and head_scope is not None else ()
+                        release_differing_head_batches_now = needs_fresh_base and head_scope is None
                         for module in head_modules.modules:
                             module.release_transient_ast_caches()
-                            if (
-                                release_differing_head_batches_now
-                                and id(module) not in base_shared_ids
-                            ):
+                            if release_differing_head_batches_now and id(module) not in base_shared_ids:
                                 module.release_family_batches()
                         if needs_fresh_base:
                             ResidentRepoStore.trim_between_sides()
                             gc.collect(1)
                             release_process_heap_pages()
-                    head_seconds = round(
-                        head_preparation_seconds + time.perf_counter() - t_head_analysis, 3,
-                    )
-
+                    head_seconds = round(head_preparation_seconds + time.perf_counter() - t_head_analysis, 3)
                     t_base = time.perf_counter()
                     if base_scope is None:
                         base_findings: tuple[RefactorFinding, ...] = ()
@@ -5569,85 +5112,28 @@ def run_diff_base_analysis(
                         else:
                             StructuralProgress('Analyzing baseline detectors').publish()
 
-                            def _compute_missing_base_findings(
-                                missing_labels: tuple[str | None, ...],
-                            ) -> dict[str | None, tuple[RefactorFinding, ...]]:
-                                missing_scope = (
-                                    base_scope
-                                    if missing_labels == (None,)
-                                    else AnalysisPathScope(
-                                        analysis_roots=base_scope.analysis_roots,
-                                        report_roots=tuple(
-                                            root_by_label[label] for label in missing_labels
-                                        ),
-                                    )
-                                )
-                                prior_lookup: (
-                                    tuple[Path, DiffCommitBaselineKey, tuple[str | None, ...]]
-                                    | None
-                                ) = (
-                                    (base_cache_dir, commit_baseline_key, tuple(missing_labels))
-                                    if base_cache_dir is not None
-                                    and commit_baseline_key is not None
-                                    and missing_labels
-                                    else None
-                                )
-                                base_carry_forward: (
-                                    Callable[[], Mapping[str, tuple[RefactorFinding, ...]]]
-                                    | None
-                                ) = None
+                            def _compute_missing_base_findings(missing_labels: tuple[str | None, ...]) -> dict[str | None, tuple[RefactorFinding, ...]]:
+                                missing_scope = base_scope if missing_labels == (None,) else AnalysisPathScope(analysis_roots=base_scope.analysis_roots, report_roots=tuple((root_by_label[label] for label in missing_labels)))
+                                prior_lookup: tuple[Path, DiffCommitBaselineKey, tuple[str | None, ...]] | None = (base_cache_dir, commit_baseline_key, tuple(missing_labels)) if base_cache_dir is not None and commit_baseline_key is not None and missing_labels else None
+                                base_carry_forward: Callable[[], Mapping[str, tuple[RefactorFinding, ...]]] | None = None
                                 if head_scope is not None or prior_lookup is not None:
                                     _src_head_scope = head_scope
                                     _prior_lookup = prior_lookup
 
-                                    def _carry_forward_to_base() -> Mapping[
-                                        str, tuple[RefactorFinding, ...]
-                                    ]:
+                                    def _carry_forward_to_base() -> Mapping[str, tuple[RefactorFinding, ...]]:
                                         carried: dict[str, tuple[RefactorFinding, ...]] = {}
                                         try:
                                             if _src_head_scope is not None:
-                                                carried.update(
-                                                    carry_forward_pure_compact_detector_findings(
-                                                        source_modules=head_modules,
-                                                        target_modules=base_modules,
-                                                        source_findings_raw=head_findings_raw,
-                                                        source_scope=_src_head_scope,
-                                                        target_scope=missing_scope,
-                                                        config=config,
-                                                    )
-                                                )
+                                                carried.update(carry_forward_pure_compact_detector_findings(source_modules=head_modules, target_modules=base_modules, source_findings_raw=head_findings_raw, source_scope=_src_head_scope, target_scope=missing_scope, config=config))
                                             if _prior_lookup is not None:
                                                 prior_cache_dir, target_commit_key, prior_roots = _prior_lookup
-                                                prior_entry = diff_baseline_store_load_shared_prior(
-                                                    prior_cache_dir,
-                                                    target_commit_key,
-                                                    prior_roots,
-                                                )
+                                                prior_entry = diff_baseline_store_load_shared_prior(prior_cache_dir, target_commit_key, prior_roots)
                                                 if prior_entry is not None:
                                                     prior_commit_key, prior_findings = prior_entry
-                                                    prior_modules = _project_prior_commit_modules(
-                                                        repo_root,
-                                                        base_modules,
-                                                        missing_scope.analysis_roots,
-                                                        source_policy,
-                                                        prior_commit=prior_commit_key.fork_point,
-                                                        target_commit=target_commit_key.fork_point,
-                                                        expected_base_sources=prior_commit_key.base_sources,
-                                                    )
+                                                    prior_modules = _project_prior_commit_modules(repo_root, base_modules, missing_scope.analysis_roots, source_policy, prior_commit=prior_commit_key.fork_point, target_commit=target_commit_key.fork_point, expected_base_sources=prior_commit_key.base_sources)
                                                     if prior_modules is not None:
                                                         try:
-                                                            carried.update(
-                                                                carry_forward_pure_compact_detector_findings(
-                                                                    source_modules=prior_modules,
-                                                                    target_modules=base_modules,
-                                                                    source_findings_raw=prior_findings,
-                                                                    source_scope=missing_scope,
-                                                                    target_scope=missing_scope,
-                                                                    config=config,
-                                                                    source_findings_repo_root=repo_root,
-                                                                    exclude_detector_ids=frozenset(carried),
-                                                                )
-                                                            )
+                                                            carried.update(carry_forward_pure_compact_detector_findings(source_modules=prior_modules, target_modules=base_modules, source_findings_raw=prior_findings, source_scope=missing_scope, target_scope=missing_scope, config=config, source_findings_repo_root=repo_root, exclude_detector_ids=frozenset(carried)))
                                                         finally:
                                                             for module in prior_modules.modules:
                                                                 if id(module) not in base_shared_ids:
@@ -5656,199 +5142,51 @@ def run_diff_base_analysis(
                                         finally:
                                             for module in deferred_head_batch_releases:
                                                 module.release_family_batches()
-
                                     base_carry_forward = _carry_forward_to_base
                                 with ScanCache.isolated_scope():
                                     StructuralProgress('Running baseline detector analysis').publish()
-                                    base_result = analyze_modules_with_cache(
-                                        missing_scope.analysis_roots,
-                                        base_modules,
-                                        config,
-                                        analysis_cache_dir=base_cache_dir,
-                                        analysis_workers=analysis_workers,
-                                        source_policy=source_policy,
-                                        report_scope=missing_scope,
-                                        cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                                        carry_forward_findings=base_carry_forward,
-                                    )
+                                    base_result = analyze_modules_with_cache(missing_scope.analysis_roots, base_modules, config, analysis_cache_dir=base_cache_dir, analysis_workers=analysis_workers, source_policy=source_policy, report_scope=missing_scope, cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity, carry_forward_findings=base_carry_forward)
                                 for module in base_modules.modules:
                                     module.release_transient_ast_caches()
-                                    module.release_family_batches(
-                                        keep=(CompactModuleClassProjectionFamily,)
-                                    )
+                                    module.release_family_batches(keep=(CompactModuleClassProjectionFamily,))
                                 _reclaim_diff_base_memory()
                                 if len(missing_labels) == 1:
-                                    return {
-                                        missing_labels[0]: tuple(
-                                            _normalize_finding_paths(finding, repo_root)
-                                            for finding in base_result.findings
-                                        )
-                                    }
-                                per_root_scopes = tuple(
-                                    (
-                                        label,
-                                        AnalysisPathScope(
-                                            analysis_roots=base_scope.analysis_roots,
-                                            report_roots=(root_by_label[label],),
-                                        ),
-                                    )
-                                    for label in missing_labels
-                                )
-                                return {
-                                    label: tuple(
-                                        sort(
-                                            _normalize_finding_paths(finding, repo_root)
-                                            for finding in root_scope.filter_findings(
-                                                base_result.findings
-                                            )
-                                        )
-                                    )
-                                    for label, root_scope in per_root_scopes
-                                }
-
+                                    return {missing_labels[0]: tuple((_normalize_finding_paths(finding, repo_root) for finding in base_result.findings))}
+                                per_root_scopes = tuple(((label, AnalysisPathScope(analysis_roots=base_scope.analysis_roots, report_roots=(root_by_label[label],))) for label in missing_labels))
+                                return {label: tuple(sort((_normalize_finding_paths(finding, repo_root) for finding in root_scope.filter_findings(base_result.findings)))) for label, root_scope in per_root_scopes}
                             try:
-                                normalized_base = diff_baseline_store_recall_roots(base_cache_dir, 
-                                    commit_baseline_key,
-                                    requested_labels,
-                                    _compute_missing_base_findings,
-                                )
+                                normalized_base = diff_baseline_store_recall_roots(base_cache_dir, commit_baseline_key, requested_labels, _compute_missing_base_findings)
                             finally:
                                 for module in deferred_head_batch_releases:
                                     module.release_family_batches()
-                        base_findings = (
-                            tuple(
-                                finding.with_normalized_paths(git_changes.head_path)
-                                for finding in normalized_base
-                            )
-                            if git_changes.renamed
-                            else normalized_base
-                        )
+                        base_findings = tuple((finding.with_normalized_paths(git_changes.head_path) for finding in normalized_base)) if git_changes.renamed else normalized_base
                     base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
-
-
                     StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
-                    new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
-                        head_findings,
-                        base_findings,
-                        changed_files=changed_file_set,
-                        relocated=relocated_symbols,
-                    )
-                    gone_findings, surviving_unchanged = (
-                        _filter_surviving_cross_file_gone_findings(
-                            gone_findings,
-                            head_modules,
-                            config=config,
-                            repo_root=repo_root,
-                            changed_files=changed_file_set,
-                            analysis_roots=anchor_scope.analysis_roots,
-                            analysis_cache_dir=head_analysis_cache_dir,
-                            analysis_workers=analysis_workers,
-                            source_policy=source_policy,
-                        )
-                    )
-                    new_findings, unlocked_cascade_findings = _split_unlocked_cascade_findings(
-                        new_findings,
-                        gone_findings,
-                        base_modules=base_modules,
-                        head_modules=head_modules,
-                    )
+                    new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(head_findings, base_findings, changed_files=changed_file_set, relocated=relocated_symbols)
+                    gone_findings, surviving_unchanged = _filter_surviving_cross_file_gone_findings(gone_findings, head_modules, config=config, repo_root=repo_root, changed_files=changed_file_set, analysis_roots=anchor_scope.analysis_roots, analysis_cache_dir=head_analysis_cache_dir, analysis_workers=analysis_workers, source_policy=source_policy)
+                    new_findings, unlocked_cascade_findings = _split_unlocked_cascade_findings(new_findings, gone_findings, base_modules=base_modules, head_modules=head_modules)
                     unchanged_count = len(unchanged_findings) + surviving_unchanged
                     class_complete_report: ClassCompleteAuditReport | None = None
                     if class_complete or explicit_class_detector_ids:
                         StructuralProgress('Checking complete class coverage').publish()
-                        audit_detector_ids = tuple(
-                            sorted(
-                                {
-                                    *(
-                                        finding.detector_id
-                                        for finding in gone_findings
-                                        if class_complete
-                                    ),
-                                    *explicit_class_detector_ids,
-                                }
-                            )
-                        )
-                        class_complete_report = _run_class_complete_audit_on_modules(
-                            head_modules,
-                            detector_ids=audit_detector_ids,
-                            config=config,
-                            repo_root=repo_root,
-                            analysis_roots=anchor_scope.analysis_roots,
-                            analysis_cache_dir=head_analysis_cache_dir,
-                            analysis_workers=analysis_workers,
-                            source_policy=source_policy,
-                        )
-
+                        audit_detector_ids = tuple(sorted({*(finding.detector_id for finding in gone_findings if class_complete), *explicit_class_detector_ids}))
+                        class_complete_report = _run_class_complete_audit_on_modules(head_modules, detector_ids=audit_detector_ids, config=config, repo_root=repo_root, analysis_roots=anchor_scope.analysis_roots, analysis_cache_dir=head_analysis_cache_dir, analysis_workers=analysis_workers, source_policy=source_policy)
                     StructuralProgress('Inspecting touched symbols and class families').publish()
-                    changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
-                    touched_symbol_existing = _touched_symbol_existing_findings(
-                        unchanged_findings,
-                        head_modules,
-                        repo_root=repo_root,
-                        changed_lines_by_file=changed_lines_by_file,
-                        whole_files=whole_files,
-                    )
+                    changed_lines_by_file, whole_files = (submitted.changed_lines, submitted.whole_files)
+                    touched_symbol_existing = _touched_symbol_existing_findings(unchanged_findings, head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files)
                     head_import_graph = SourceModuleImportGraph.of_modules(head_modules)
                     base_import_graph = SourceModuleImportGraph.of_modules(base_modules)
                     partial_class_survivors: tuple[RefactorFinding, ...] = ()
                     unrelated_class_survivor_count = 0
                     if gone_findings and class_complete_report is None:
-                        import_only_changed_files = _import_only_changed_files(
-                            head_modules,
-                            repo_root=repo_root,
-                            changed_lines_by_file=changed_lines_by_file,
-                            whole_files=whole_files,
-                        )
-                        partial_class_survivors, unrelated_class_survivor_count = (
-                            partition_partial_class_survivors(
-                                unchanged_findings=unchanged_findings,
-                                gone_findings=gone_findings,
-                                changed_file_set=changed_file_set,
-                                import_only_changed_files=import_only_changed_files,
-                                head_import_graph=head_import_graph,
-                                head_class_index=head_class_index_holder.index(),
-                                repo_root=repo_root,
-                            )
-                        )
-                    touched_family_contexts = _build_touched_family_contexts(
-                        head_modules,
-                        repo_root=repo_root,
-                        changed_lines_by_file=changed_lines_by_file,
-                        whole_files=whole_files,
-                        class_index_holder=head_class_index_holder,
-                    )
-                    partial_family_callouts = _build_partial_family_sweep_callouts(
-                        head_modules,
-                        base_modules,
-                        repo_root=repo_root,
-                        changed_lines_by_file=changed_lines_by_file,
-                        whole_files=whole_files,
-                        changed_file_set=changed_file_set,
-                        class_index_holder=head_class_index_holder,
-                        relocated=relocated_symbols,
-                    )
+                        import_only_changed_files = _import_only_changed_files(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files)
+                        partial_class_survivors, unrelated_class_survivor_count = partition_partial_class_survivors(unchanged_findings=unchanged_findings, gone_findings=gone_findings, changed_file_set=changed_file_set, import_only_changed_files=import_only_changed_files, head_import_graph=head_import_graph, head_class_index=head_class_index_holder.index(), repo_root=repo_root)
+                    touched_family_contexts = _build_touched_family_contexts(head_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files, class_index_holder=head_class_index_holder)
+                    partial_family_callouts = _build_partial_family_sweep_callouts(head_modules, base_modules, repo_root=repo_root, changed_lines_by_file=changed_lines_by_file, whole_files=whole_files, changed_file_set=changed_file_set, class_index_holder=head_class_index_holder, relocated=relocated_symbols)
                     StructuralProgress('Comparing structure and checking dependency cycles').publish()
-                    size_delta = compute_changed_code_size_delta(
-                        repo_root=repo_root,
-                        head_modules=head_modules,
-                        base_modules=base_modules,
-                        changed_files=changed_files,
-                    )
-                    structural_delta = StructuralCouplingDelta.from_module_sets(
-                        head_modules,
-                        base_modules,
-                        repo_root=repo_root,
-                        changed_files=changed_files,
-                        size_delta=size_delta,
-                    )
-                    cycle_findings = _newly_introduced_top_level_cycle_findings(
-                        head_modules,
-                        base_modules,
-                        repo_root=repo_root,
-                        changed_files=changed_files,
-                        head_graph=head_import_graph,
-                        base_graph=base_import_graph,
-                    )
+                    size_delta = compute_changed_code_size_delta(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)
+                    structural_delta = StructuralCouplingDelta.from_module_sets(head_modules, base_modules, repo_root=repo_root, changed_files=changed_files, size_delta=size_delta)
+                    cycle_findings = _newly_introduced_top_level_cycle_findings(head_modules, base_modules, repo_root=repo_root, changed_files=changed_files, head_graph=head_import_graph, base_graph=base_import_graph)
                     StructuralProgress('Checking orphaned attribute readers').publish()
                     head_query_index: RepositoryQueryIndex | None = eager_head_query_index
                     if head_query_index is None and changed_files:
@@ -5860,31 +5198,12 @@ def run_diff_base_analysis(
                             if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
                                 module.release_transient_ast_caches()
                         _reclaim_diff_base_memory()
-                        head_query_index = _load_head_query_index(
-                            retention=_diff_query_retention_policy(
-                                repo_root,
-                                head_modules,
-                                base_modules,
-                                changed_files,
-                            ),
-                        )
+                        head_query_index = _load_head_query_index(retention=_diff_query_retention_policy(repo_root, head_modules, base_modules, changed_files))
                         deferred_query_readers.append(head_query_index.captured_identity())
                     if head_query_index is not None:
-                        orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
-                            head_modules,
-                            base_modules,
-                            index=head_query_index,
-                            changed_files=changed_files,
-                        )
+                        orphaned_reader_findings = _newly_orphaned_attribute_read_findings(head_modules, base_modules, index=head_query_index, changed_files=changed_files)
                         StructuralProgress('Checking newly written member references').publish()
-                        stale_read_findings = _newly_written_index_findings(
-                            head_modules,
-                            base_modules,
-                            index=head_query_index,
-                            changed_files=changed_files,
-                            renamed=git_changes.renamed,
-                            relocated=relocated_symbols,
-                        )
+                        stale_read_findings = _newly_written_index_findings(head_modules, base_modules, index=head_query_index, changed_files=changed_files, renamed=git_changes.renamed, relocated=relocated_symbols)
                         if eager_head_query_index is None:
                             head_query_index = None
                             _reclaim_diff_base_memory()
@@ -5894,33 +5213,15 @@ def run_diff_base_analysis(
                     StructuralProgress('Checking newly written expressions and declarations').publish()
                     existed_at_base = frozenset(submitted.base_sources)
                     moved_from = git_changes.base_path_of
-                    base_sources_by_path = {
-                        path: submitted.base_sources[moved_from.get(path, path)]
-                        for path in changed_files
-                        if moved_from.get(path, path) in existed_at_base
-                    }
-                    head_by_path = tuple(
-                        (_relative_posix(str(module.path), repo_root), module) for module in head_modules
-                    )
-                    head_path_set = frozenset(path for path, _ in head_by_path)
+                    base_sources_by_path = {path: submitted.base_sources[moved_from.get(path, path)] for path in changed_files if moved_from.get(path, path) in existed_at_base}
+                    head_by_path = tuple(((_relative_posix(str(module.path), repo_root), module) for module in head_modules))
+                    head_path_set = frozenset((path for path, _ in head_by_path))
                     renamed_sources = frozenset(moved_from.values())
-                    deleted_base_paths = tuple(
-                        sorted(
-                            path
-                            for path in submitted.base_sources
-                            if path not in head_path_set and path not in renamed_sources
-                        )
-                    )
+                    deleted_base_paths = tuple(sorted((path for path in submitted.base_sources if path not in head_path_set and path not in renamed_sources)))
                     text_gate_base_sources = dict(base_sources_by_path)
                     for path in changed_files:
-                        contrib_rels = (
-                            relocated_symbols.contributor_rel_paths_by_head_rel.get(path, frozenset())
-                            if relocated_symbols is not None
-                            else frozenset()
-                        )
-                        extra_base_paths = tuple(
-                            dict.fromkeys((*sorted(contrib_rels), *deleted_base_paths))
-                        )
+                        contrib_rels = relocated_symbols.contributor_rel_paths_by_head_rel.get(path, frozenset()) if relocated_symbols is not None else frozenset()
+                        extra_base_paths = tuple(dict.fromkeys((*sorted(contrib_rels), *deleted_base_paths)))
                         if not extra_base_paths:
                             continue
                         parts = [base_sources_by_path[path]] if path in base_sources_by_path else []
@@ -5929,165 +5230,31 @@ def run_diff_base_analysis(
                             if contrib_src is not None:
                                 parts.append(contrib_src)
                         if parts:
-                            text_gate_base_sources[path] = "\n".join(parts)
+                            text_gate_base_sources[path] = '\n'.join(parts)
                     base_changed_rel_set = changed_file_set | frozenset(git_changes.restore_from_base)
-                    base_changed_by_path = tuple(
-                        (rel, module)
-                        for module in base_modules
-                        if (rel := _relative_posix(str(module.path), repo_root)) in base_changed_rel_set
-                    )
-                    written_text_findings = tuple(
-                        _normalize_finding_paths(written.finding(), repo_root)
-                        for written in (
-                            *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
-                            *string_identity_written(
-                                head_by_path, frozenset(changed_files), text_gate_base_sources
-                            ),
-                            *repeated_measurements_written(
-                                head_by_path, frozenset(changed_files), text_gate_base_sources
-                            ),
-                            *remembered_facts_written(
-                                head_by_path, frozenset(changed_files), text_gate_base_sources
-                            ),
-                            *spelled_locations_written(
-                                head_by_path,
-                                frozenset(changed_files),
-                                base_sources_by_path,
-                                DeclaredRoot.project_name(repo_root),
-                                base_changed_modules=base_changed_by_path,
-                            ),
-                            *pending_type_errors.finish(),
-                        )
-                    )
+                    base_changed_by_path = tuple(((rel, module) for module in base_modules if (rel := _relative_posix(str(module.path), repo_root)) in base_changed_rel_set))
+                    written_text_findings = tuple((_normalize_finding_paths(written.finding(), repo_root) for written in (*unresolved_names_written(repo_root, changed_files, base_sources_by_path), *string_identity_written(head_by_path, frozenset(changed_files), text_gate_base_sources), *repeated_measurements_written(head_by_path, frozenset(changed_files), text_gate_base_sources), *remembered_facts_written(head_by_path, frozenset(changed_files), text_gate_base_sources), *spelled_locations_written(head_by_path, frozenset(changed_files), base_sources_by_path, DeclaredRoot.project_name(repo_root), base_changed_modules=base_changed_by_path), *pending_type_errors.finish())))
                 StructuralProgress('Checking implementation adoption and factories').publish()
                 uncovered_root_entries = anchor_scope.uncovered_context_root_details()
-                uncovered_roots = tuple(entry.root for entry in uncovered_root_entries)
-                adoption_gate_findings, unverified_zero_callers = (
-                    _newly_introduced_adoption_and_factory_findings(
-                        head_modules,
-                        base_modules,
-                        repo_root=repo_root,
-                        changed_files=changed_files,
-                        class_index_holder=head_class_index_holder,
-                        base_relocation_files=git_changes.restore_from_base,
-                        uncovered_context_roots=uncovered_roots,
-                    )
-                )
-
-                widening_findings = newly_introduced_type_widening_findings(
-                    repo_root=repo_root,
-                    head_modules=head_modules,
-                    base_modules=base_modules,
-                    changed_files=changed_files,
-                )
-                split_record = detect_uncompressed_hierarchy_split(
-                    size_delta,
-                    gone_findings,
-                    head_findings=head_findings,
-                    changed_files=changed_files,
-                    provenance=(head_class_index_holder.index(), repo_root),
-                )
-                cross_repo_delta = compute_cross_repo_prod_net_loc(
-                    size_delta.loc_delta,
-                    requested_context_roots,
-                    primary_repo_root=repo_root,
-                )
-                split_findings: tuple[RefactorFinding, ...] = (
-                    (
-                        UncompressedHierarchySplit(
-                            location=SourceLocation(
-                                split_record.rel_path,
-                                split_record.line,
-                                split_record.symbol,
-                            ),
-                            record=split_record,
-                        ).finding(),
-                    )
-                    if split_record is not None
-                    else ()
-                )
-                gen_tax_records = detect_generalization_tax(
-                    size_delta,
-                    repo_root=repo_root,
-                    head_modules=head_modules,
-                    changed_files=changed_files,
-                    context_roots=requested_context_roots,
-                    cross_repo_net_loc=cross_repo_delta,
-                )
-                gen_tax_findings: tuple[RefactorFinding, ...] = tuple(
-                    GeneralizationTax(
-                        location=SourceLocation(rec.rel_path, rec.line, rec.symbol),
-                        record=rec,
-                    ).finding()
-                    for rec in gen_tax_records
-                )
-                thin_leaf_records = size_delta.detect_thin_leaf_creation(
-                    repo_root=repo_root,
-                    head_modules=head_modules,
-                )
-                thin_leaf_findings: tuple[RefactorFinding, ...] = tuple(
-                    ThinLeafCreation(
-                        location=SourceLocation(rec.rel_path, rec.line, rec.symbol),
-                        record=rec,
-                    ).finding()
-                    for rec in thin_leaf_records
-                )
-                extra_diff_findings = (
-                    *cycle_findings,
-                    *widening_findings,
-                    *split_findings,
-                    *gen_tax_findings,
-                    *thin_leaf_findings,
-                    *adoption_gate_findings,
-                    *orphaned_reader_findings,
-                    *stale_read_findings,
-                    *written_text_findings,
-                )
+                uncovered_roots = tuple((entry.root for entry in uncovered_root_entries))
+                adoption_gate_findings, unverified_zero_callers = _newly_introduced_adoption_and_factory_findings(head_modules, base_modules, repo_root=repo_root, changed_files=changed_files, class_index_holder=head_class_index_holder, base_relocation_files=git_changes.restore_from_base, uncovered_context_roots=uncovered_roots)
+                widening_findings = newly_introduced_type_widening_findings(repo_root=repo_root, head_modules=head_modules, base_modules=base_modules, changed_files=changed_files)
+                split_record = detect_uncompressed_hierarchy_split(size_delta, gone_findings, head_findings=head_findings, changed_files=changed_files, provenance=(head_class_index_holder.index(), repo_root))
+                cross_repo_delta = compute_cross_repo_prod_net_loc(size_delta.loc_delta, requested_context_roots, primary_repo_root=repo_root)
+                split_findings: tuple[RefactorFinding, ...] = (UncompressedHierarchySplit(location=SourceLocation(split_record.rel_path, split_record.line, split_record.symbol), record=split_record).finding(),) if split_record is not None else ()
+                gen_tax_records = detect_generalization_tax(size_delta, repo_root=repo_root, head_modules=head_modules, changed_files=changed_files, context_roots=requested_context_roots, cross_repo_net_loc=cross_repo_delta)
+                gen_tax_findings: tuple[RefactorFinding, ...] = tuple((GeneralizationTax(location=SourceLocation(rec.rel_path, rec.line, rec.symbol), record=rec).finding() for rec in gen_tax_records))
+                thin_leaf_records = size_delta.detect_thin_leaf_creation(repo_root=repo_root, head_modules=head_modules)
+                thin_leaf_findings: tuple[RefactorFinding, ...] = tuple((ThinLeafCreation(location=SourceLocation(rec.rel_path, rec.line, rec.symbol), record=rec).finding() for rec in thin_leaf_records))
+                extra_diff_findings = (*cycle_findings, *widening_findings, *split_findings, *gen_tax_findings, *thin_leaf_findings, *adoption_gate_findings, *orphaned_reader_findings, *stale_read_findings, *written_text_findings)
                 if extra_diff_findings:
                     new_findings = (*new_findings, *extra_diff_findings)
-                proactive_clean_clusters, proactive_taint_reports = (
-                    compute_proactive_stratum_nudges(
-                        head_import_graph=head_import_graph,
-                        repo_root=repo_root,
-                        changed_files=changed_files,
-                        stratum_graph=DeclaredRoot.stratum_graph_for(repo_root),
-                    )
-                )
-                next_related_batch = _build_next_related_unedited_batch(
-                    unchanged_findings=unchanged_findings,
-                    gone_findings=gone_findings,
-                    changed_files=changed_files,
-                    touched_family_contexts=touched_family_contexts,
-                    head_import_graph=head_import_graph,
-                    repo_root=repo_root,
-                )
-                co_relocation_clusters = compute_co_relocation_clusters(
-                    head_import_graph=head_import_graph,
-                    base_import_graph=base_import_graph,
-                    repo_root=repo_root,
-                    changed_files=changed_files,
-                )
-                seam_growth_comparisons = compute_seam_growth_comparisons(
-                    head_modules=head_modules,
-                    base_modules=base_modules,
-                    head_import_graph=head_import_graph,
-                    base_import_graph=base_import_graph,
-                    repo_root=repo_root,
-                    changed_files=changed_files,
-                )
-                compression_required = require_compression or (
-                    min_net_reduction is not None and min_net_reduction > 0
-                )
-                achieved_composition = (
-                    certify_nominal_composition_compression(
-                        base_modules=base_modules,
-                        head_modules=head_modules,
-                    )
-                    if compression_required
-                    else None
-                )
-                # Shed baseline/detector caches and transient ASTs before recipe proving
-                # so `_build_diff_refactor_frontier` does not stack onto the diff heap.
+                proactive_clean_clusters, proactive_taint_reports = compute_proactive_stratum_nudges(head_import_graph=head_import_graph, repo_root=repo_root, changed_files=changed_files, stratum_graph=DeclaredRoot.stratum_graph_for(repo_root))
+                next_related_batch = _build_next_related_unedited_batch(unchanged_findings=unchanged_findings, gone_findings=gone_findings, changed_files=changed_files, touched_family_contexts=touched_family_contexts, head_import_graph=head_import_graph, repo_root=repo_root)
+                co_relocation_clusters = compute_co_relocation_clusters(head_import_graph=head_import_graph, base_import_graph=base_import_graph, repo_root=repo_root, changed_files=changed_files)
+                seam_growth_comparisons = compute_seam_growth_comparisons(head_modules=head_modules, base_modules=base_modules, head_import_graph=head_import_graph, base_import_graph=base_import_graph, repo_root=repo_root, changed_files=changed_files)
+                compression_required = require_compression or (min_net_reduction is not None and min_net_reduction > 0)
+                achieved_composition = certify_nominal_composition_compression(base_modules=base_modules, head_modules=head_modules) if compression_required else None
                 for module in (*head_modules, *base_modules):
                     module.release_transient_ast_caches()
                 head_class_index_holder.release()
@@ -6095,126 +5262,20 @@ def run_diff_base_analysis(
                 ScanCache.clear_active()
                 ResidentRepoStore.trim_post_job(run_gc=False)
                 _reclaim_diff_base_memory()
-
-                diff_frontier = _build_diff_refactor_frontier(
-                    (*new_findings, *partial_class_survivors, *touched_symbol_existing),
-                    repo_root,
-                    head_modules=head_modules,
-                    query_index=None,
-                    analysis_cache_dir=head_analysis_cache_dir,
-                    prove_recipes=effective_prove_recipes,
-                )
+                diff_frontier = _build_diff_refactor_frontier((*new_findings, *partial_class_survivors, *touched_symbol_existing), repo_root, head_modules=head_modules, query_index=None, analysis_cache_dir=head_analysis_cache_dir, prove_recipes=effective_prove_recipes)
                 for module in head_modules:
                     module.release_transient_ast_caches()
                 ScanCache.clear_active()
                 ResidentRepoStore.trim_post_job(run_gc=False)
                 _reclaim_diff_base_memory()
-
-                return DiffBaseReport(
-                    base_ref=base_ref,
-                    base_commit=base_commit,
-                    repo_root=str(repo_root),
-                    changed_files=changed_files,
-                    head_finding_count=len(head_findings) + len(extra_diff_findings) + surviving_unchanged,
-                    base_finding_count=len(base_findings),
-                    unchanged_count=unchanged_count,
-                    new_findings=new_findings,
-                    gone_findings=gone_findings,
-                    head_seconds=head_seconds,
-                    base_seconds=base_seconds,
-                    total_seconds=round(time.perf_counter() - t_start, 3),
-                    structural_delta=structural_delta,
-                    touched_symbol_existing=touched_symbol_existing,
-                    touched_family_contexts=touched_family_contexts,
-                    partial_family_callouts=partial_family_callouts,
-                    omitted_changed_files=diff_scope.omitted_changed_files,
-                    partial_class_survivors=partial_class_survivors,
-                    unrelated_class_survivor_count=unrelated_class_survivor_count,
-                    next_related_batch=next_related_batch,
-                    co_relocation_clusters=co_relocation_clusters,
-                    clean_sibling_clusters=proactive_clean_clusters,
-                    transitive_taint_reports=proactive_taint_reports,
-                    seam_growth_comparisons=seam_growth_comparisons,
-                    unlocked_cascade_findings=unlocked_cascade_findings,
-                    refactor_frontier=diff_frontier,
-                    autofix_coverage=_compute_autofix_plan_coverage(
-                        gone_findings=gone_findings,
-                        remaining_findings=(*unchanged_findings, *new_findings),
-                    ),
-                    yield_gate=None,
-                    cross_repo_net_loc=cross_repo_delta,
-                    compression_gate=(
-                        evaluate_compression_gate(
-                            size_delta,
-                            min_net_reduction=min_net_reduction or 0,
-                            certified_mdl_savings=(
-                                float(achieved_composition.certified_description_length_savings)
-                                if achieved_composition is not None
-                                else 0.0
-                            ),
-                            gone_finding_count=len(gone_findings),
-                            cross_repo_net_loc=cross_repo_delta,
-                        )
-                        if compression_required
-                        else None
-                    ),
-                    class_complete=class_complete_report,
-                    unverified_zero_caller_candidates=unverified_zero_callers,
-                    uncovered_context_roots=tuple(
-                        _relative_posix(str(root), repo_root) for root in uncovered_roots
-                    ),
-                    uncovered_context_root_details=tuple(
-                        UncoveredContextRootDetail(
-                            root=_relative_posix(str(entry.root), repo_root),
-                            relation=entry.relation,
-                            triggered_by=tuple(
-                                _relative_posix(str(src), repo_root)
-                                for src in entry.triggered_by
-                            ),
-                            suggested_with=f"--with {_relative_posix(str(entry.root), repo_root)}",
-                            reason=(
-                                f"{'enclosing package' if entry.relation == 'enclosing_package' else 'sibling package'} "
-                                f"of {', '.join(_relative_posix(str(src), repo_root) for src in entry.triggered_by)}; "
-                                f"pass `--with {_relative_posix(str(entry.root), repo_root)}`"
-                            ),
-                        )
-                        for entry in uncovered_root_entries
-                    ),
-                    inputs=DiffInputReceipt(
-                        invocation=invocation, environment=environment,
-                        analysis_roots=analysis_root_strings, head=head_input,
-                        base=base_input, project_declarations_identity=declarations_digest,
-                        submitted_git_ref=submitted.submitted_ref,
-                        source_policy=submitted.source_policy, untracked_paths=untracked_paths,
-                        head_files=diff_scope.head_files, base_files=diff_scope.base_files,
-                        config=config,
-                    ),
-                )
-
+                return DiffBaseReport(base_ref=base_ref, base_commit=base_commit, repo_root=str(repo_root), changed_files=changed_files, head_finding_count=len(head_findings) + len(extra_diff_findings) + surviving_unchanged, base_finding_count=len(base_findings), unchanged_count=unchanged_count, new_findings=new_findings, gone_findings=gone_findings, head_seconds=head_seconds, base_seconds=base_seconds, total_seconds=round(time.perf_counter() - t_start, 3), structural_delta=structural_delta, touched_symbol_existing=touched_symbol_existing, touched_family_contexts=touched_family_contexts, partial_family_callouts=partial_family_callouts, omitted_changed_files=diff_scope.omitted_changed_files, partial_class_survivors=partial_class_survivors, unrelated_class_survivor_count=unrelated_class_survivor_count, next_related_batch=next_related_batch, co_relocation_clusters=co_relocation_clusters, clean_sibling_clusters=proactive_clean_clusters, transitive_taint_reports=proactive_taint_reports, seam_growth_comparisons=seam_growth_comparisons, unlocked_cascade_findings=unlocked_cascade_findings, refactor_frontier=diff_frontier, autofix_coverage=_compute_autofix_plan_coverage(gone_findings=gone_findings, remaining_findings=(*unchanged_findings, *new_findings)), yield_gate=None, cross_repo_net_loc=cross_repo_delta, compression_gate=evaluate_compression_gate(size_delta, min_net_reduction=min_net_reduction or 0, certified_mdl_savings=float(achieved_composition.certified_description_length_savings) if achieved_composition is not None else 0.0, gone_finding_count=len(gone_findings), cross_repo_net_loc=cross_repo_delta) if compression_required else None, class_complete=class_complete_report, unverified_zero_caller_candidates=unverified_zero_callers, uncovered_context_roots=tuple((_relative_posix(str(root), repo_root) for root in uncovered_roots)), uncovered_context_root_details=tuple((UncoveredContextRootDetail(root=_relative_posix(str(entry.root), repo_root), relation=entry.relation, triggered_by=tuple((_relative_posix(str(src), repo_root) for src in entry.triggered_by)), suggested_with=f'--with {_relative_posix(str(entry.root), repo_root)}', reason=f"{('enclosing package' if entry.relation == 'enclosing_package' else 'sibling package')} of {', '.join((_relative_posix(str(src), repo_root) for src in entry.triggered_by))}; pass `--with {_relative_posix(str(entry.root), repo_root)}`") for entry in uncovered_root_entries)), inputs=DiffInputReceipt(invocation=invocation, environment=environment, analysis_roots=analysis_root_strings, head=head_input, base=base_input, project_declarations_identity=declarations_digest, submitted_git_ref=submitted.submitted_ref, source_policy=submitted.source_policy, untracked_paths=untracked_paths, head_files=diff_scope.head_files, base_files=diff_scope.base_files, config=config))
             if eager_head_query_index is not None:
                 report_key = _make_report_key(eager_head_query_index.captured_identity())
                 result_report = ResultReuse.reports.recall(report_key, report)
             else:
                 built_report = report()
-                result_report = (
-                    ResultReuse.reports.recall(
-                        _make_report_key(deferred_query_readers[0]),
-                        lambda: built_report,
-                    )
-                    if deferred_query_readers
-                    else built_report
-                )
-        if (min_gone is not None and min_gone > 0) or drain_plan:
-            return replace(
-                result_report,
-                yield_gate=evaluate_yield_gate(
-                    actual_gone=len(result_report.gone_findings),
-                    min_gone=min_gone or 0,
-                    drain_plan=drain_plan,
-                    autofix_coverage=result_report.autofix_coverage or AutoFixPlanCoverage(),
-                ),
-            )
-        return result_report
+                result_report = ResultReuse.reports.recall(_make_report_key(deferred_query_readers[0]), lambda: built_report) if deferred_query_readers else built_report
+        return replace(result_report, yield_gate=evaluate_yield_gate(actual_gone=len(result_report.gone_findings), min_gone=min_gone or 0, drain_plan=drain_plan, autofix_coverage=result_report.autofix_coverage or AutoFixPlanCoverage())) if min_gone is not None and min_gone > 0 or drain_plan else result_report
 
 
 def _installed_nra_version() -> str:
@@ -6277,9 +5338,7 @@ def diff_baseline_store_load(analysis_cache_dir: Path, key: DiffRootBaselineKey)
     path = _diff_baseline_store_entry_path(analysis_cache_dir, key)
     try:
         saved_key, findings = pickle.loads(path.read_bytes())
-        if saved_key != key:
-            return None
-        return tuple(findings)
+        return None if saved_key != key else tuple(findings)
     except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
         return None
 
@@ -6292,42 +5351,23 @@ def _diff_baseline_store_latest_slot_path(
     return analysis_cache_dir / "diff-baselines" / "latest" / token[:2] / f"{token}.pkl"
 
 
-def _diff_baseline_store_load_exact_latest_prior(
-    analysis_cache_dir: Path,
-    target_key: DiffRootBaselineKey,
-) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
+def _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir: Path, target_key: DiffRootBaselineKey) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
     """Load the most recently cached baseline from a different commit for an exact report-root slot."""
-
     path = _diff_baseline_store_latest_slot_path(analysis_cache_dir, target_key)
     try:
         saved_key: DiffRootBaselineKey = pickle.loads(path.read_bytes())
-        if (
-            saved_key.latest_slot_identity() != target_key.latest_slot_identity()
-            or saved_key.commit.fork_point == target_key.commit.fork_point
-        ):
+        if saved_key.latest_slot_identity() != target_key.latest_slot_identity() or saved_key.commit.fork_point == target_key.commit.fork_point:
             return None
     except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
         return None
     findings = diff_baseline_store_load(analysis_cache_dir, saved_key)
-    if findings is None:
-        return None
-    return (saved_key, findings)
+    return None if findings is None else (saved_key, findings)
 
 
-def diff_baseline_store_load_latest_prior(
-    analysis_cache_dir: Path,
-    target_key: DiffRootBaselineKey,
-) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
+def diff_baseline_store_load_latest_prior(analysis_cache_dir: Path, target_key: DiffRootBaselineKey) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
     """Load the most recently cached prior-commit baseline for target_key or a covering ancestor."""
-
     exact = _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir, target_key)
-    if exact is not None:
-        return exact
-    return target_key.resolve_latest_prior_from_covering_root(
-        lambda covering_key: _diff_baseline_store_load_exact_latest_prior(
-            analysis_cache_dir, covering_key
-        )
-    )
+    return exact if exact is not None else target_key.resolve_latest_prior_from_covering_root(lambda covering_key: _diff_baseline_store_load_exact_latest_prior(analysis_cache_dir, covering_key))
 
 
 def diff_baseline_store_load_shared_prior(

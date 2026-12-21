@@ -134,12 +134,9 @@ class NativeStandIn:
     @staticmethod
     def stops(entry: type, member_name: str) -> bool | None:
         """Whether a lookup of `member_name` stops at `entry`, or None when `entry`
-        stands for no native."""
-
+            stands for no native."""
         stand_in = NativeStandIn.for_qualified_name(entry.__name__)
-        if stand_in is None or stand_in.entry is not entry:
-            return None
-        return member_name in stand_in.names
+        return None if stand_in is None or stand_in.entry is not entry else member_name in stand_in.names
 
 
 def native_root_type(qualified_name: str) -> type | None:
@@ -241,8 +238,6 @@ class ClassMroResolution(ABC):
 
     def append_mro_type_or_failure(self, bases: list[type]) -> ClassMroResolution | None:
         """Append the resolved MRO type to `bases`, or return this unresolved outcome."""
-
-        del bases
         return self
 
     def require_mro_type(self) -> DeclarationMroType[CompactIndexedClass]:
@@ -382,10 +377,7 @@ class DeclaredBases(MroBasePolicy):
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
         return True
 
-    def subscripted_bases_failure(
-        self, declaration: CompactIndexedClass, bases: list[type]
-    ) -> DynamicClassDeclaration | None:
-        del declaration, bases
+    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> DynamicClassDeclaration | None:
         return None
 
     def foreign_base(self, qualified_name: str) -> type | None:
@@ -491,21 +483,10 @@ class ClassMroAuthority:
         if declaration is None:
             return MissingDeclaration(symbol)
         static = self.bases.creation_is_static(declaration)
-        if not static and not self.bases.creation_may_keep_order(declaration):
+        if not static and (not self.bases.creation_may_keep_order(declaration)):
             return DynamicClassDeclaration(symbol)
-        native_bases = tuple(
-            (
-                None
-                if reference.qualified_name in self.classes_by_symbol
-                else self.bases.foreign_base(reference.qualified_name)
-            )
-            for reference in declaration.base_references
-        )
-        if (
-            not declaration.base_references_are_complete
-            or len(declaration.resolved_base_symbols)
-            != sum(base is None for base in native_bases)
-        ):
+        native_bases = tuple((None if reference.qualified_name in self.classes_by_symbol else self.bases.foreign_base(reference.qualified_name) for reference in declaration.base_references))
+        if not declaration.base_references_are_complete or len(declaration.resolved_base_symbols) != sum((base is None for base in native_bases)):
             return UnresolvedBases(symbol)
         if declaration.base_bindings.unbound:
             return UnresolvedBases(symbol)
@@ -534,6 +515,4 @@ class ClassMroAuthority:
             projected = DeclarationMroType.from_declaration(declaration, tuple(bases))
         except TypeError:
             return InconsistentHierarchy(symbol)
-        if not static and not self.bases.creation_keeps_order(declaration, projected.declarations):
-            return DynamicClassDeclaration(symbol)
-        return ResolvedClassMro(symbol, projected)
+        return DynamicClassDeclaration(symbol) if not static and (not self.bases.creation_keeps_order(declaration, projected.declarations)) else ResolvedClassMro(symbol, projected)

@@ -101,31 +101,18 @@ def _is_abstractmethod_stub(method: FunctionNode) -> bool:
     if len(method.decorator_list) != 1:
         return False
     dec = method.decorator_list[0]
-    has_abstract = (isinstance(dec, ast.Name) and dec.id == "abstractmethod") or (
-        isinstance(dec, ast.Attribute) and dec.attr == "abstractmethod"
-    )
+    has_abstract = isinstance(dec, ast.Name) and dec.id == 'abstractmethod' or (isinstance(dec, ast.Attribute) and dec.attr == 'abstractmethod')
     if not has_abstract:
         return False
     stmts = list(method.body)
-    if (
-        stmts
-        and isinstance(stmts[0], ast.Expr)
-        and isinstance(stmts[0].value, ast.Constant)
-        and isinstance(stmts[0].value.value, str)
-    ):
+    if stmts and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
         stmts = stmts[1:]
     if not stmts:
         return True
     if len(stmts) != 1:
         return False
     only = stmts[0]
-    if isinstance(only, ast.Pass):
-        return True
-    return (
-        isinstance(only, ast.Expr)
-        and isinstance(only.value, ast.Constant)
-        and only.value.value is Ellipsis
-    )
+    return True if isinstance(only, ast.Pass) else isinstance(only, ast.Expr) and isinstance(only.value, ast.Constant) and (only.value.value is Ellipsis)
 
 
 def _signature_key(method: FunctionNode) -> str:
@@ -148,171 +135,79 @@ def _method_uses_super_or_class_cell(method: FunctionNode) -> bool:
 
 
 def _strip_leading_docstring(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
-    if (
-        statements
-        and isinstance(statements[0], ast.Expr)
-        and isinstance(statements[0].value, ast.Constant)
-        and isinstance(statements[0].value.value, str)
-    ):
-        return tuple(statements[1:])
-    return tuple(statements)
+    return tuple(statements[1:]) if statements and isinstance(statements[0], ast.Expr) and isinstance(statements[0].value, ast.Constant) and isinstance(statements[0].value.value, str) else tuple(statements)
 
 
 def _constant_key(value: object) -> tuple[type, object]:
     return (type(value), value)
 
 
-def _anti_unify_bodies(
-    bodies: Sequence[tuple[ast.stmt, ...]],
-    self_param: str,
-) -> tuple[tuple[ast.stmt, ...], tuple[_ConstantResidueSlot, ...]]:
+def _anti_unify_bodies(bodies: Sequence[tuple[ast.stmt, ...]], self_param: str) -> tuple[tuple[ast.stmt, ...], tuple[_ConstantResidueSlot, ...]]:
     """Anti-unify `bodies` into one template AST plus constant-only `ClassVar` slots."""
-
-    if not bodies or any(len(body) != len(bodies[0]) for body in bodies):
-        raise NeedsInput(
-            "sibling methods have different statement counts; pure ClassVar hoisting does not apply",
-            NeededInput.OPERATION,
-        )
-
+    if not bodies or any((len(body) != len(bodies[0]) for body in bodies)):
+        raise NeedsInput('sibling methods have different statement counts; pure ClassVar hoisting does not apply', NeededInput.OPERATION)
     slots: list[_ConstantResidueSlot] = []
     slot_by_key: dict[tuple[tuple[type, object], ...], str] = {}
 
-    def _unify_node(
-        nodes: Sequence[ast.AST],
-        *,
-        allow_constant_slot: bool,
-        inside_joined_str: bool = False,
-    ) -> ast.AST:
+    def _unify_node(nodes: Sequence[ast.AST], *, allow_constant_slot: bool, inside_joined_str: bool=False) -> ast.AST:
         first = nodes[0]
-        if (
-            allow_constant_slot
-            and all(isinstance(node, ast.Constant) for node in nodes)
-            and all(
-                isinstance(node.value, _PRIMITIVE_CONSTANT_TYPES)
-                for node in nodes
-                if isinstance(node, ast.Constant)
-            )
-        ):
-            values = tuple(
-                node.value
-                for node in nodes
-                if isinstance(node, ast.Constant)
-                and isinstance(node.value, _PRIMITIVE_CONSTANT_TYPES)
-            )
-            keys = tuple(_constant_key(value) for value in values)
+        if allow_constant_slot and all((isinstance(node, ast.Constant) for node in nodes)) and all((isinstance(node.value, _PRIMITIVE_CONSTANT_TYPES) for node in nodes if isinstance(node, ast.Constant))):
+            values = tuple((node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, _PRIMITIVE_CONSTANT_TYPES)))
+            keys = tuple((_constant_key(value) for value in values))
             if len(set(keys)) == 1:
                 return copy.deepcopy(first)
             placeholder = slot_by_key.get(keys)
             if placeholder is None:
-                placeholder = f"__nra_overlap_slot_{len(slots)}__"
+                placeholder = f'__nra_overlap_slot_{len(slots)}__'
                 slot_by_key[keys] = placeholder
-                slots.append(
-                    _ConstantResidueSlot(
-                        placeholder_name=placeholder,
-                        values=values,
-                    )
-                )
-            attr_node = ast.Attribute(
-                value=ast.Name(id=self_param, ctx=ast.Load()),
-                attr=placeholder,
-                ctx=ast.Load(),
-            )
-            if inside_joined_str:
-                return ast.FormattedValue(
-                    value=attr_node,
-                    conversion=-1,
-                    format_spec=None,
-                )
-            return attr_node
-
+                slots.append(_ConstantResidueSlot(placeholder_name=placeholder, values=values))
+            attr_node = ast.Attribute(value=ast.Name(id=self_param, ctx=ast.Load()), attr=placeholder, ctx=ast.Load())
+            return ast.FormattedValue(value=attr_node, conversion=-1, format_spec=None) if inside_joined_str else attr_node
         node_type = type(first)
-        if any(type(node) is not node_type for node in nodes):
-            raise NeedsInput(
-                "sibling methods vary outside constant literals; hook/property factoring needs a separate operation",
-                NeededInput.OPERATION,
-            )
-
+        if any((type(node) is not node_type for node in nodes)):
+            raise NeedsInput('sibling methods vary outside constant literals; hook/property factoring needs a separate operation', NeededInput.OPERATION)
         rebuilt_fields: dict[str, object] = {}
         child_allows_slot = not isinstance(first, ast.MatchValue)
         child_in_joined_str = isinstance(first, ast.JoinedStr)
         for field_name in node_type._fields:
-            field_values = tuple(getattr(node, field_name) for node in nodes)
+            field_values = tuple((getattr(node, field_name) for node in nodes))
             sample = field_values[0]
             if isinstance(sample, list):
-                if any(
-                    not isinstance(val, list) or len(val) != len(sample)
-                    for val in field_values
-                ):
-                    raise NeedsInput(
-                        "sibling methods differ structurally; hook/property factoring needs a separate operation",
-                        NeededInput.OPERATION,
-                    )
+                if any((not isinstance(val, list) or len(val) != len(sample) for val in field_values)):
+                    raise NeedsInput('sibling methods differ structurally; hook/property factoring needs a separate operation', NeededInput.OPERATION)
                 rebuilt_list: list[object] = []
                 for idx in range(len(sample)):
-                    elem_group = tuple(val[idx] for val in field_values)
-                    if all(isinstance(elem, ast.AST) for elem in elem_group):
-                        rebuilt_list.append(
-                            _unify_node(
-                                elem_group,
-                                allow_constant_slot=(
-                                    child_allows_slot
-                                    and isinstance(elem_group[0], ast.expr)
-                                ),
-                                inside_joined_str=(
-                                    child_in_joined_str and field_name == "values"
-                                ),
-                            )
-                        )
-                    elif all(elem is None for elem in elem_group):
+                    elem_group = tuple((val[idx] for val in field_values))
+                    if all((isinstance(elem, ast.AST) for elem in elem_group)):
+                        rebuilt_list.append(_unify_node(elem_group, allow_constant_slot=child_allows_slot and isinstance(elem_group[0], ast.expr), inside_joined_str=child_in_joined_str and field_name == 'values'))
+                    elif all((elem is None for elem in elem_group)):
                         rebuilt_list.append(None)
                     elif len({elem for elem in elem_group}) == 1:
                         rebuilt_list.append(elem_group[0])
                     else:
-                        raise NeedsInput(
-                            "sibling methods differ in non-constant syntax; hook/property factoring needs a separate operation",
-                            NeededInput.OPERATION,
-                        )
+                        raise NeedsInput('sibling methods differ in non-constant syntax; hook/property factoring needs a separate operation', NeededInput.OPERATION)
                 rebuilt_fields[field_name] = rebuilt_list
             elif isinstance(sample, ast.AST):
-                if any(not isinstance(val, ast.AST) for val in field_values):
-                    raise NeedsInput(
-                        "sibling methods differ structurally; hook/property factoring needs a separate operation",
-                        NeededInput.OPERATION,
-                    )
-                rebuilt_fields[field_name] = _unify_node(
-                    field_values,
-                    allow_constant_slot=(
-                        child_allows_slot and isinstance(sample, ast.expr)
-                    ),
-                )
-            elif all(val is None for val in field_values):
+                if any((not isinstance(val, ast.AST) for val in field_values)):
+                    raise NeedsInput('sibling methods differ structurally; hook/property factoring needs a separate operation', NeededInput.OPERATION)
+                rebuilt_fields[field_name] = _unify_node(field_values, allow_constant_slot=child_allows_slot and isinstance(sample, ast.expr))
+            elif all((val is None for val in field_values)):
                 rebuilt_fields[field_name] = None
             elif len({_constant_key(val) for val in field_values}) == 1:
                 rebuilt_fields[field_name] = sample
             else:
-                raise NeedsInput(
-                    "sibling methods differ in non-constant attributes; hook/property factoring needs a separate operation",
-                    NeededInput.OPERATION,
-                )
+                raise NeedsInput('sibling methods differ in non-constant attributes; hook/property factoring needs a separate operation', NeededInput.OPERATION)
         return node_type(**rebuilt_fields)
-
     template_stmts: list[ast.stmt] = []
     for stmt_idx in range(len(bodies[0])):
-        stmt_group = tuple(body[stmt_idx] for body in bodies)
+        stmt_group = tuple((body[stmt_idx] for body in bodies))
         unified = _unify_node(stmt_group, allow_constant_slot=False)
         if not isinstance(unified, ast.stmt):
-            raise NeedsInput(
-                "unified template node is not a statement",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('unified template node is not a statement', NeededInput.PROOF)
         template_stmts.append(unified)
-
     if not slots:
-        raise NeedsInput(
-            "sibling methods have no varying constant residue; use exact method promotion instead",
-            NeededInput.OPERATION,
-        )
-    return tuple(template_stmts), tuple(slots)
+        raise NeedsInput('sibling methods have no varying constant residue; use exact method promotion instead', NeededInput.OPERATION)
+    return (tuple(template_stmts), tuple(slots))
 
 
 def _substitute_placeholders(
@@ -757,10 +652,7 @@ class FactorSemanticOverlapMethodOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-def _common_lowest_base_symbol(
-    snapshot: CodemodSourceSnapshot,
-    sibling_symbols: tuple[str, ...],
-) -> str | None:
+def _common_lowest_base_symbol(snapshot: CodemodSourceSnapshot, sibling_symbols: tuple[str, ...]) -> str | None:
     index = snapshot.overlap_class_index
     classes = index.classes_by_symbol
     common = set(index.ancestor_symbols(sibling_symbols[0]))
@@ -769,15 +661,8 @@ def _common_lowest_base_symbol(
     scanned_common = [sym for sym in common if sym in classes]
     if not scanned_common:
         return None
-    # Keep the most specific (deepest) common ancestors: those with no descendant in `scanned_common`.
-    most_specific = [
-        sym
-        for sym in scanned_common
-        if not (set(index.descendant_symbols(sym)) & set(scanned_common))
-    ]
-    if len(most_specific) == 1:
-        return most_specific[0]
-    return None
+    most_specific = [sym for sym in scanned_common if not set(index.descendant_symbols(sym)) & set(scanned_common)]
+    return most_specific[0] if len(most_specific) == 1 else None
 
 
 class SemanticOverlapMethodFindingRecipeSynthesizer(

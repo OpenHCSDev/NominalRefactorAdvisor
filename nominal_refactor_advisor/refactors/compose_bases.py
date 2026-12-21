@@ -181,12 +181,8 @@ class ListedBases:
 
 def _explicit_metaclass_identity(owner: OverlapClass) -> str:
     """Resolved metaclass identity when `owner` spells an explicit `metaclass=...` keyword."""
-    meta_kw = next((kw for kw in owner.node.keywords if kw.arg == "metaclass"), None)
-    if meta_kw is None:
-        return ""
-    if owner.facts.metaclass_names:
-        return owner.facts.metaclass_names[0]
-    return ast.unparse(meta_kw.value)
+    meta_kw = next((kw for kw in owner.node.keywords if kw.arg == 'metaclass'), None)
+    return '' if meta_kw is None else owner.facts.metaclass_names[0] if owner.facts.metaclass_names else ast.unparse(meta_kw.value)
 
 
 def _explicit_metaclass_keyword_text(
@@ -251,28 +247,11 @@ class ExplicitTargetIntrospectionSite(DirectBaseIntrospectionSite):
     target_expr: ast.expr
     target_parts: tuple[str, ...]
 
-    def matched_bundle_symbols(
-        self,
-        *,
-        readers: BasesReaders,
-        parsed: ParsedModule,
-        bundle: frozenset[str],
-        lineage_by_base: Mapping[str, frozenset[str]],
-    ) -> tuple[str, ...]:
-        del lineage_by_base
+    def matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]:
         resolved = readers.named(parsed, self.target_expr)
-        if resolved is not None and resolved in bundle:
-            return (resolved,)
-        return ()
+        return (resolved,) if resolved is not None and resolved in bundle else ()
 
-    def record_query_targets(
-        self,
-        *,
-        resolve_parts: Callable[[tuple[str, ...]], str | None],
-        probed: set[str],
-        cls_probed_roots: set[str],
-    ) -> None:
-        del cls_probed_roots
+    def record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
         fqn = resolve_parts(self.target_parts)
         if fqn is not None:
             probed.add(fqn)
@@ -284,27 +263,10 @@ class EnclosingClassIntrospectionSite(DirectBaseIntrospectionSite):
 
     enclosing_class: str
 
-    def matched_bundle_symbols(
-        self,
-        *,
-        readers: BasesReaders,
-        parsed: ParsedModule,
-        bundle: frozenset[str],
-        lineage_by_base: Mapping[str, frozenset[str]],
-    ) -> tuple[str, ...]:
-        del readers, parsed, bundle
-        return tuple(
-            sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage
-        )
+    def matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]:
+        return tuple((sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage))
 
-    def record_query_targets(
-        self,
-        *,
-        resolve_parts: Callable[[tuple[str, ...]], str | None],
-        probed: set[str],
-        cls_probed_roots: set[str],
-    ) -> None:
-        del resolve_parts, probed
+    def record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
         cls_probed_roots.add(self.enclosing_class)
 
 
@@ -328,15 +290,13 @@ class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor
         return self._recursive_subclasses_fn
 
     @staticmethod
-    def _function_is_recursive_subclasses_walker(
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> bool:
+    def _function_is_recursive_subclasses_walker(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         subclasses_calls = 0
         calls_self_name = False
         while_walks_subclasses = False
         for child in ast.walk(node):
             match child:
-                case ast.Call(func=ast.Attribute(attr="__subclasses__")):
+                case ast.Call(func=ast.Attribute(attr='__subclasses__')):
                     subclasses_calls += 1
                 case ast.Call(func=ast.Attribute(attr=attr_name)) if attr_name == node.name:
                     calls_self_name = True
@@ -346,13 +306,9 @@ class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor
                     for stmt in loop_body:
                         for sub in ast.walk(stmt):
                             match sub:
-                                case ast.Call(func=ast.Attribute(attr="__subclasses__")):
+                                case ast.Call(func=ast.Attribute(attr='__subclasses__')):
                                     while_walks_subclasses = True
-        if subclasses_calls >= 2:
-            return True
-        if while_walks_subclasses:
-            return True
-        return subclasses_calls >= 1 and calls_self_name
+        return True if subclasses_calls >= 2 or while_walks_subclasses else subclasses_calls >= 1 and calls_self_name
 
     @staticmethod
     def _is_classmethod_def(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -817,12 +773,9 @@ class BaseBundle:
 
     def shared_metaclass_keyword(self, snapshot: CodemodSourceSnapshot) -> str:
         """When every source class declares the same explicit `metaclass=...`, return
-        the anchor's exact keyword text so the composite inherits that metaclass."""
-
-        unique = frozenset(_explicit_metaclass_identity(each) for each in self.sources)
-        if "" in unique or len(unique) != 1:
-            return ""
-        return _explicit_metaclass_keyword_text(snapshot, self.anchor)
+            the anchor's exact keyword text so the composite inherits that metaclass."""
+        unique = frozenset((_explicit_metaclass_identity(each) for each in self.sources))
+        return '' if '' in unique or len(unique) != 1 else _explicit_metaclass_keyword_text(snapshot, self.anchor)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1143,64 +1096,10 @@ class CompositeSlot:
         return False
 
     @classmethod
-    def _is_mro_read_invariant(
-        cls,
-        attr_node: ast.Attribute,
-        parents: dict[ast.AST, ast.AST],
-        *,
-        snapshot: CodemodSourceSnapshot,
-        owner_module: ParsedModule,
-        before: tuple[str, ...],
-        after: tuple[str, ...],
-        swapped: set[str],
-        resolver: MemberResolver,
-        inert_external: frozenset[str],
-    ) -> bool:
+    def _is_mro_read_invariant(cls, attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, before: tuple[str, ...], after: tuple[str, ...], swapped: set[str], resolver: MemberResolver, inert_external: frozenset[str]) -> bool:
         """Whether reading `.__mro__` at `attr_node` yields the identical result under
-        `after` as under `before`."""
-
-        if cls._is_order_independent_mro_read(attr_node, parents):
-            return True
-        if _is_first_own_member_mro_read_invariant(
-            attr_node,
-            parents,
-            snapshot=snapshot,
-            before=before,
-            after=after,
-            swapped=swapped,
-            resolver=resolver,
-            inert_external=inert_external,
-        ):
-            return True
-        if _is_unique_keyed_dict_mro_read(attr_node, parents):
-            return True
-        if _is_annotation_matched_mro_loop_invariant(
-            attr_node,
-            parents,
-            snapshot=snapshot,
-            before=before,
-            after=after,
-        ):
-            return True
-        if _is_subclass_filtered_mro_comp_invariant(
-            attr_node,
-            parents,
-            snapshot=snapshot,
-            owner_module=owner_module,
-            before=before,
-            after=after,
-        ):
-            return True
-        if _is_first_family_member_mro_read_invariant(
-            attr_node,
-            parents,
-            snapshot=snapshot,
-            owner_module=owner_module,
-            before=before,
-            after=after,
-        ):
-            return True
-        return False
+            `after` as under `before`."""
+        return True if cls._is_order_independent_mro_read(attr_node, parents) or _is_first_own_member_mro_read_invariant(attr_node, parents, snapshot=snapshot, before=before, after=after, swapped=swapped, resolver=resolver, inert_external=inert_external) or _is_unique_keyed_dict_mro_read(attr_node, parents) or _is_annotation_matched_mro_loop_invariant(attr_node, parents, snapshot=snapshot, before=before, after=after) else bool(_is_subclass_filtered_mro_comp_invariant(attr_node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after) or _is_first_family_member_mro_read_invariant(attr_node, parents, snapshot=snapshot, owner_module=owner_module, before=before, after=after))
 
     @classmethod
     def _class_body_nodes(cls, class_node: ast.ClassDef) -> tuple[list[ast.AST], dict[ast.AST, ast.AST]]:
@@ -1722,11 +1621,7 @@ def _is_dataclass_class_def(node: ast.ClassDef) -> bool:
     return False
 
 
-def _dataclass_base_has_no_creation_hooks(
-    module: ParsedModule,
-    base: ast.expr,
-    class_defs: Mapping[str, ast.ClassDef],
-) -> bool:
+def _dataclass_base_has_no_creation_hooks(module: ParsedModule, base: ast.expr, class_defs: Mapping[str, ast.ClassDef]) -> bool:
     if not isinstance(base, ast.Name):
         return False
     base_cls = class_defs.get(base.id)
@@ -1742,13 +1637,7 @@ def _dataclass_base_has_no_creation_hooks(
                             break
             if base_cls is not None:
                 break
-    if base_cls is None:
-        return False
-    return not any(
-        isinstance(member, ast.FunctionDef)
-        and member.name in ("__new__", "__post_init__")
-        for member in base_cls.body
-    )
+    return False if base_cls is None else not any((isinstance(member, ast.FunctionDef) and member.name in ('__new__', '__post_init__') for member in base_cls.body))
 
 
 def _pure_init_class_names(
@@ -1894,115 +1783,32 @@ def _is_pure_local_assign_target(target: ast.expr, local_containers: set[str]) -
     return False
 
 
-def _pure_helper_stmt(
-    stmt: ast.stmt,
-    *,
-    local_containers: set[str],
-    allowed_calls: frozenset[str],
-    receiver_name: str | None = None,
-    allow_yield: bool = True,
-) -> bool:
+def _pure_helper_stmt(stmt: ast.stmt, *, local_containers: set[str], allowed_calls: frozenset[str], receiver_name: str | None=None, allow_yield: bool=True) -> bool:
     match stmt:
         case ast.Pass() | ast.Break() | ast.Continue() | ast.Expr(value=ast.Constant(value=str())):
             return True
         case ast.Return(value=val):
-            return val is None or _expr_is_pure_read(
-                val, extra_calls=allowed_calls, allow_yield=allow_yield
-            )
+            return val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
         case ast.Expr(value=ast.Yield(value=val) | ast.YieldFrom(value=val)) if allow_yield:
-            return val is None or _expr_is_pure_read(
-                val, extra_calls=allowed_calls, allow_yield=allow_yield
-            )
-        case ast.Assign(targets=targets, value=val) if all(
-            _is_pure_local_assign_target(t, local_containers) for t in targets
-        ) and _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield):
+            return val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
+        case ast.Assign(targets=targets, value=val) if all((_is_pure_local_assign_target(t, local_containers) for t in targets)) and _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield):
             if _is_fresh_local_container(val) or _is_fresh_receiver_ctor_call(val, receiver_name):
                 for t in targets:
                     if isinstance(t, ast.Name):
                         local_containers.add(t.id)
             return True
-        case ast.AnnAssign(target=ast.Name(id=var_name), value=val) if (
-            val is None
-            or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
-        ):
+        case ast.AnnAssign(target=ast.Name(id=var_name), value=val) if val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield):
             if val is not None and _is_fresh_local_container(val):
                 local_containers.add(var_name)
             return True
-        case ast.Expr(
-            value=ast.Call(
-                func=ast.Attribute(value=container_expr, attr=method_name),
-                args=args,
-                keywords=keywords,
-            )
-        ) if (
-            _dotted_local_container(container_expr) in local_containers
-            and method_name in _SAFE_LOCAL_CONTAINER_MUTATORS
-            and all(_expr_is_pure_read(a, extra_calls=allowed_calls) for a in args)
-            and all(_expr_is_pure_read(kw.value, extra_calls=allowed_calls) for kw in keywords)
-        ):
+        case ast.Expr(value=ast.Call(func=ast.Attribute(value=container_expr, attr=method_name), args=args, keywords=keywords)) if _dotted_local_container(container_expr) in local_containers and method_name in _SAFE_LOCAL_CONTAINER_MUTATORS and all((_expr_is_pure_read(a, extra_calls=allowed_calls) for a in args)) and all((_expr_is_pure_read(kw.value, extra_calls=allowed_calls) for kw in keywords)):
             return True
-        case ast.For(target=target, iter=iter_expr, body=body, orelse=[]) if (
-            _target_is_local_names(target)
-            and _expr_is_pure_read(iter_expr, extra_calls=allowed_calls)
-        ):
-            return all(
-                _pure_helper_stmt(
-                    s,
-                    local_containers=local_containers,
-                    allowed_calls=allowed_calls,
-                    receiver_name=receiver_name,
-                    allow_yield=allow_yield,
-                )
-                for s in body
-            )
-        case ast.If(test=test, body=body, orelse=orelse) if _expr_is_pure_read(
-            test, extra_calls=allowed_calls
-        ):
-            if len(body) == 1 and isinstance(body[0], ast.Raise) and not orelse:
-                return True
-            return all(
-                _pure_helper_stmt(
-                    s,
-                    local_containers=local_containers,
-                    allowed_calls=allowed_calls,
-                    receiver_name=receiver_name,
-                    allow_yield=allow_yield,
-                )
-                for s in body
-            ) and all(
-                _pure_helper_stmt(
-                    s,
-                    local_containers=local_containers,
-                    allowed_calls=allowed_calls,
-                    receiver_name=receiver_name,
-                    allow_yield=allow_yield,
-                )
-                for s in orelse
-            )
+        case ast.For(target=target, iter=iter_expr, body=body, orelse=[]) if _target_is_local_names(target) and _expr_is_pure_read(iter_expr, extra_calls=allowed_calls):
+            return all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in body))
+        case ast.If(test=test, body=body, orelse=orelse) if _expr_is_pure_read(test, extra_calls=allowed_calls):
+            return True if len(body) == 1 and isinstance(body[0], ast.Raise) and (not orelse) else all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in body)) and all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in orelse))
         case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
-            return (
-                all(
-                    _pure_helper_stmt(
-                        s,
-                        local_containers=local_containers,
-                        allowed_calls=allowed_calls,
-                        receiver_name=receiver_name,
-                        allow_yield=allow_yield,
-                    )
-                    for s in (*body, *orelse, *finalbody)
-                )
-                and all(
-                    _pure_helper_stmt(
-                        s,
-                        local_containers=local_containers,
-                        allowed_calls=allowed_calls,
-                        receiver_name=receiver_name,
-                        allow_yield=allow_yield,
-                    )
-                    for h in handlers
-                    for s in h.body
-                )
-            )
+            return all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in (*body, *orelse, *finalbody))) and all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for h in handlers for s in h.body))
         case _:
             return False
 
@@ -2210,22 +2016,13 @@ def _metaclass_is_empty_combiner(
     return True
 
 
-def _metaclass_inert_for_empty_composite(
-    snapshot: CodemodSourceSnapshot,
-    meta: str,
-    *,
-    direct_bases: tuple[str, ...],
-    creation_keywords: tuple[str, ...],
-) -> bool:
+def _metaclass_inert_for_empty_composite(snapshot: CodemodSourceSnapshot, meta: str, *, direct_bases: tuple[str, ...], creation_keywords: tuple[str, ...]) -> bool:
     """Whether metaclass `meta` is proved inert on an empty composite created with `creation_keywords`."""
-
-    if _metaclass_is_empty_combiner(snapshot, meta):
+    if _metaclass_is_empty_combiner(snapshot, meta) or _metaclass_only_validates_own_namespace_prefix(snapshot, meta):
         return True
-    if _metaclass_only_validates_own_namespace_prefix(snapshot, meta):
-        return True
-    if "declared_name" not in creation_keywords:
+    if 'declared_name' not in creation_keywords:
         return False
-    if meta.rsplit(".", 1)[-1] == "FamilyMeta":
+    if meta.rsplit('.', 1)[-1] == 'FamilyMeta':
         return True
     if not _metaclass_inherits_family_meta(snapshot, meta):
         return False
@@ -2233,24 +2030,16 @@ def _metaclass_inert_for_empty_composite(
     if located is None:
         return False
     meta_node, meta_module = located
-    methods = {
-        stmt.name: stmt
-        for stmt in meta_node.body
-        if isinstance(stmt, ast.FunctionDef)
-    }
-    if "__init__" in methods or "__new__" not in methods:
+    methods = {stmt.name: stmt for stmt in meta_node.body if isinstance(stmt, ast.FunctionDef)}
+    if '__init__' in methods or '__new__' not in methods:
         return False
-    new_fn = methods["__new__"]
+    new_fn = methods['__new__']
     new_params = [arg.arg for arg in (*new_fn.args.posonlyargs, *new_fn.args.args)]
     if len(new_params) < 3:
         return False
     bases_param = new_params[2]
     filter_var, filter_callee = _declaration_filter_new_pattern(new_fn.body, bases_param)
-    if filter_var is None or filter_callee is None:
-        return False
-    if not _declaration_filter_returns_empty_for_meta_and_plain(
-        meta_module, filter_callee, meta_name=meta_node.name
-    ):
+    if filter_var is None or filter_callee is None or (not _declaration_filter_returns_empty_for_meta_and_plain(meta_module, filter_callee, meta_name=meta_node.name)):
         return False
     for base_sym in direct_bases:
         if not _base_excluded_from_family_declaration_filter(snapshot, base_sym, meta):
@@ -2454,11 +2243,8 @@ def _declaration_filter_returns_empty_for_meta_and_plain(
     )
 
 
-def _base_excluded_from_family_declaration_filter(
-    snapshot: CodemodSourceSnapshot, base_symbol: str, meta_symbol: str
-) -> bool:
+def _base_excluded_from_family_declaration_filter(snapshot: CodemodSourceSnapshot, base_symbol: str, meta_symbol: str) -> bool:
     """Whether `base_symbol` is proved not to be a registered non-`meta_symbol` `FamilyMeta` member."""
-
     verdicts = snapshot.class_overlap_verdicts
     try:
         base_mro = verdicts.linearized(base_symbol)
@@ -2467,20 +2253,9 @@ def _base_excluded_from_family_declaration_filter(
     base_indexed = verdicts.ancestor(base_symbol)
     if base_indexed is None:
         return False
-    ancestry = tuple(
-        indexed
-        for sym in base_mro
-        if NativeMroBase.for_qualified_name(sym) is None
-        and (indexed := verdicts.ancestor(sym)) is not None
-    )
-    base_metas = frozenset(
-        ClassCreationProof.constructing(snapshot, base_indexed, ancestry).metaclasses()
-    )
-    if meta_symbol in base_metas:
-        return True
-    if not any(_metaclass_inherits_family_meta(snapshot, m) for m in base_metas):
-        return True
-    if base_symbol.rsplit(".", 1)[-1] == DeclaredFamily.__name__:
+    ancestry = tuple((indexed for sym in base_mro if NativeMroBase.for_qualified_name(sym) is None and (indexed := verdicts.ancestor(sym)) is not None))
+    base_metas = frozenset(ClassCreationProof.constructing(snapshot, base_indexed, ancestry).metaclasses())
+    if meta_symbol in base_metas or not any((_metaclass_inherits_family_meta(snapshot, m) for m in base_metas)) or base_symbol.rsplit('.', 1)[-1] == DeclaredFamily.__name__:
         return True
     located = _class_def_and_module(snapshot, base_symbol)
     if located is None:
@@ -2488,7 +2263,7 @@ def _base_excluded_from_family_declaration_filter(
     base_node, _ = located
     for kw in base_node.keywords:
         match kw:
-            case ast.keyword(arg="declared_name", value=ast.Constant(value=None)):
+            case ast.keyword(arg='declared_name', value=ast.Constant(value=None)):
                 return True
     return False
 
@@ -2705,11 +2480,7 @@ def _expr_is_pure_read(
 
 
 def _target_is_local_names(target: ast.expr) -> bool:
-    if isinstance(target, ast.Name):
-        return True
-    if isinstance(target, (ast.Tuple, ast.List)):
-        return all(_target_is_local_names(elt) for elt in target.elts)
-    return False
+    return True if isinstance(target, ast.Name) else all((_target_is_local_names(elt) for elt in target.elts)) if isinstance(target, (ast.Tuple, ast.List)) else False
 
 
 def _target_is_own_cls_non_dunder_attr(target: ast.expr, cls_param: str) -> bool:
@@ -3205,23 +2976,12 @@ def _is_annotation_matched_mro_loop_invariant(
     return before_matching == after_matching
 
 
-def _is_subclass_filtered_mro_comp_invariant(
-    attr_node: ast.Attribute,
-    parents: dict[ast.AST, ast.AST],
-    *,
-    snapshot: CodemodSourceSnapshot,
-    owner_module: ParsedModule,
-    before: tuple[str, ...],
-    after: tuple[str, ...],
-) -> bool:
+def _is_subclass_filtered_mro_comp_invariant(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, before: tuple[str, ...], after: tuple[str, ...]) -> bool:
     """`(... for p in x.__mro__ if issubclass(p, Base) [and ...])` is invariant when the
     subsequence of classes inheriting `Base` is identical in `before` and `after`."""
-
     comp_gen = parents.get(attr_node)
     match comp_gen:
-        case ast.comprehension(target=ast.Name(id=loop_var), iter=iterated, ifs=[cond], is_async=0) if (
-            iterated is attr_node
-        ):
+        case ast.comprehension(target=ast.Name(id=loop_var), iter=iterated, ifs=[cond], is_async=0) if iterated is attr_node:
             pass
         case _:
             return False
@@ -3229,97 +2989,44 @@ def _is_subclass_filtered_mro_comp_invariant(
     base_expr: ast.expr | None = None
     for part in checks:
         match part:
-            case ast.Call(
-                func=ast.Name(id="issubclass"),
-                args=[ast.Name(id=tested), candidate],
-                keywords=[],
-            ) if tested == loop_var:
+            case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=tested), candidate], keywords=[]) if tested == loop_var:
                 base_expr = candidate
                 break
     if base_expr is None:
         return False
-    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-        owner_module, base_expr, line=len(owner_module.source.splitlines()) + 1
-    )
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(owner_module, base_expr, line=len(owner_module.source.splitlines()) + 1)
     if witness is None:
         return False
     base_sym = witness.qualified_name
     verdicts = snapshot.class_overlap_verdicts
 
     def inherits(sym: str) -> bool:
-        if verdicts.class_index.class_for(sym) is None:
-            return sym == base_sym
-        return base_sym in verdicts.linearized(sym)
-
-    return tuple(c for c in before if inherits(c)) == tuple(c for c in after if inherits(c))
+        return sym == base_sym if verdicts.class_index.class_for(sym) is None else base_sym in verdicts.linearized(sym)
+    return tuple((c for c in before if inherits(c))) == tuple((c for c in after if inherits(c)))
 
 
-def _is_first_family_member_mro_read_invariant(
-    attr_node: ast.Attribute,
-    parents: dict[ast.AST, ast.AST],
-    *,
-    snapshot: CodemodSourceSnapshot,
-    owner_module: ParsedModule,
-    before: tuple[str, ...],
-    after: tuple[str, ...],
-) -> bool:
+def _is_first_family_member_mro_read_invariant(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, before: tuple[str, ...], after: tuple[str, ...]) -> bool:
     """`next((m for base in cls.__mro__ for m in Family.members if base is m), default)`
     depends only on the relative order of `Family` subclasses in `cls.__mro__`."""
-
     gen0 = parents.get(attr_node)
     comp = parents.get(gen0) if gen0 is not None else None
-    match gen0, comp:
-        case (
-            ast.comprehension(target=ast.Name(id=base_var), iter=iterated, ifs=[], is_async=0),
-            ast.GeneratorExp(
-                elt=ast.Name(id=elt_var),
-                generators=[
-                    first_gen,
-                    ast.comprehension(
-                        target=ast.Name(id=member_var),
-                        iter=ast.Attribute(value=family_expr, attr="members")
-                        | ast.Call(func=ast.Attribute(value=family_expr, attr="members"), args=[], keywords=[]),
-                        ifs=[
-                            ast.Compare(
-                                left=ast.Name(id=lhs),
-                                ops=[ast.Is()],
-                                comparators=[ast.Name(id=rhs)],
-                            )
-                        ],
-                        is_async=0,
-                    ),
-                ],
-            ),
-        ) if (
-            iterated is attr_node
-            and first_gen is gen0
-            and elt_var in (base_var, member_var)
-            and {lhs, rhs} == {base_var, member_var}
-        ):
+    match (gen0, comp):
+        case [ast.comprehension(target=ast.Name(id=base_var), iter=iterated, ifs=[], is_async=0), ast.GeneratorExp(elt=ast.Name(id=elt_var), generators=[first_gen, ast.comprehension(target=ast.Name(id=member_var), iter=ast.Attribute(value=family_expr, attr='members') | ast.Call(func=ast.Attribute(value=family_expr, attr='members'), args=[], keywords=[]), ifs=[ast.Compare(left=ast.Name(id=lhs), ops=[ast.Is()], comparators=[ast.Name(id=rhs)])], is_async=0)])] if iterated is attr_node and first_gen is gen0 and (elt_var in (base_var, member_var)) and ({lhs, rhs} == {base_var, member_var}):
             pass
         case _:
             return False
     call = parents.get(comp)
     match call:
-        case ast.Call(func=ast.Name(id="next"), args=[first_arg, *_], keywords=[]) if (
-            first_arg is comp
-        ):
+        case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp:
             pass
         case _:
             return False
-    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-        owner_module, family_expr, line=len(owner_module.source.splitlines()) + 1
-    )
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(owner_module, family_expr, line=len(owner_module.source.splitlines()) + 1)
     if witness is None:
         return False
     family_sym = witness.qualified_name
     verdicts = snapshot.class_overlap_verdicts
 
     def inherits_family(sym: str) -> bool:
-        if verdicts.class_index.class_for(sym) is None:
-            return sym == family_sym
-        return family_sym in verdicts.linearized(sym)
-
-    return tuple(c for c in before if inherits_family(c)) == tuple(
-        c for c in after if inherits_family(c)
-    )
+        return sym == family_sym if verdicts.class_index.class_for(sym) is None else family_sym in verdicts.linearized(sym)
+    return tuple((c for c in before if inherits_family(c))) == tuple((c for c in after if inherits_family(c)))

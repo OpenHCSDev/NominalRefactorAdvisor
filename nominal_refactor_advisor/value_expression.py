@@ -52,9 +52,7 @@ class LiteralExpressionEffects:
 
     @property
     def value(self) -> object:
-        if isinstance(self.node, ast.Constant):
-            return self.node.value
-        return ast.literal_eval(self.node)
+        return self.node.value if isinstance(self.node, ast.Constant) else ast.literal_eval(self.node)
 
     def require_closed(self) -> None:
         _ = self.value
@@ -123,9 +121,7 @@ class ValueExpressionShapeABC(ABC):
 
     def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None:
         """Use the first literal unless this second member is a string literal."""
-        if self.constant_string is not None:
-            return None
-        return first.constant_string
+        return None if self.constant_string is not None else first.constant_string
 
     @property
     def iterated_pair_keys(self) -> frozenset[str]:
@@ -151,14 +147,8 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
         """Require native literal equality; lexical spelling supplies no such proof."""
         raise ValueError("Source mapping key equality remains unproved")
 
-    def resolve_mapping_key(
-        self,
-        resolver: MappingKeyResolverABC[ResolutionContextT],
-        context: ResolutionContextT,
-    ) -> Hashable:
+    def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable:
         """Resolve literals locally and delegate declaration-owned key semantics."""
-
-        del resolver, context
         return self.require_mapping_key()
 
     @property
@@ -275,9 +265,7 @@ class LexicalValueReference(CompactValueExpression):
         while isinstance(current, ast.Attribute):
             parts.append(current.attr)
             current = current.value
-        if not isinstance(current, ast.Name):
-            return None
-        return cls(current.id, tuple(reversed(parts)))
+        return None if not isinstance(current, ast.Name) else cls(current.id, tuple(reversed(parts)))
 
     @property
     def lexical_reference(self) -> Self:
@@ -357,5 +345,4 @@ def _project_value_expression(node: ast.AST) -> CompactValueExpression:
         case ast.Lambda():
             return FunctionExpression()
         case _:
-            del node
             return OpaqueValueExpression()

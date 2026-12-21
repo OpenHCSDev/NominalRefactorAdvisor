@@ -156,11 +156,7 @@ def _body_referenced_classes_by_owner(
 
 
 def _is_capability_mixin_candidate(indexed: CompactIndexedClass) -> bool:
-    if indexed.dataclass_declaration.fields or indexed.direct_enum_member_names:
-        return False
-    if indexed.simple_name.startswith("_"):
-        return False
-    return bool(indexed.method_names or indexed.abstract_method_names or indexed.body_declarations)
+    return False if indexed.dataclass_declaration.fields or indexed.direct_enum_member_names or indexed.simple_name.startswith('_') else bool(indexed.method_names or indexed.abstract_method_names or indexed.body_declarations)
 
 
 def _universal_registry_framework_roots(
@@ -441,12 +437,7 @@ class UnderHoistedCapabilityDetector(
         metrics=lambda candidate: candidate.metrics(),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> Sequence[UnderHoistedCapabilityCandidate]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> Sequence[UnderHoistedCapabilityCandidate]:
         return _under_hoisted_capability_candidates(context)
 
     def detect_focused_report_scope(

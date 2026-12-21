@@ -122,9 +122,7 @@ class ProvedClassBodyDeclaration(ClassBodyDeclaration):
 
     @property
     def identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        if self.field_identity is None or self.field_identity == self.identity:
-            return (self.identity,)
-        return (self.identity, self.field_identity)
+        return (self.identity,) if self.field_identity is None or self.field_identity == self.identity else (self.identity, self.field_identity)
 
     @property
     def field_identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
@@ -187,9 +185,7 @@ class SharedClassBodyDeclaration(NamedTuple):
 
     @property
     def receipt_text(self) -> str:
-        if self.declaration_differs:
-            return f"`{self.name}` is the same field, declared differently"
-        return f"`{self.name}` is declared identically"
+        return f'`{self.name}` is the same field, declared differently' if self.declaration_differs else f'`{self.name}` is declared identically'
 
 
 class ResolvedClassBodyDeclaration(NamedTuple):

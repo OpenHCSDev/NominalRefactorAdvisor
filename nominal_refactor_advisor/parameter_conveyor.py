@@ -526,29 +526,9 @@ class ClosedParameterConveyorComponentBuilder(
             intervening_mutation_roots=intervening_mutation_roots,
         )
 
-    def _forwarded_edge(
-        self,
-        authority: CompactProductAuthority,
-        call_edge: CompactResolvedFunctionCall,
-        caller_parameters_by_field: dict[str, str],
-    ) -> ForwardedProductCallEdge | None:
-        bindings = self._field_bindings(
-            authority,
-            call_edge,
-            {
-                field_name: frozenset(
-                    (LexicalValueReference(caller_parameters_by_field[field_name]),)
-                )
-                for field_name in authority.field_names
-            },
-        )
-        if bindings is None:
-            return None
-        return ForwardedProductCallEdge(
-            product_authority=authority,
-            resolved_call=call_edge,
-            field_bindings=bindings,
-        )
+    def _forwarded_edge(self, authority: CompactProductAuthority, call_edge: CompactResolvedFunctionCall, caller_parameters_by_field: dict[str, str]) -> ForwardedProductCallEdge | None:
+        bindings = self._field_bindings(authority, call_edge, {field_name: frozenset((LexicalValueReference(caller_parameters_by_field[field_name]),)) for field_name in authority.field_names})
+        return None if bindings is None else ForwardedProductCallEdge(product_authority=authority, resolved_call=call_edge, field_bindings=bindings)
 
     def _field_bindings(
         self,

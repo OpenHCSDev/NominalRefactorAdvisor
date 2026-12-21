@@ -91,9 +91,7 @@ def _is_str_value_str(_value: str) -> bool:
 def _is_not_implemented_raise(stmt: ast.stmt) -> bool:
     match stmt:
         case ast.Raise():
-            if stmt.exc is None:
-                return False
-            return _leaf_name(stmt.exc) == 'NotImplementedError'
+            return False if stmt.exc is None else _leaf_name(stmt.exc) == 'NotImplementedError'
     return False
 
 
@@ -136,9 +134,7 @@ def _class_has_abc_contract(cls_node: ast.ClassDef) -> bool:
 
 
 def _class_has_only_known_concrete_or_empty_bases(cls_node: ast.ClassDef) -> bool:
-    if not cls_node.bases:
-        return True
-    return all(_leaf_name(base) in _KNOWN_CONCRETE_BASES for base in cls_node.bases)
+    return True if not cls_node.bases else all((_leaf_name(base) in _KNOWN_CONCRETE_BASES for base in cls_node.bases))
 
 
 # ---------------------------------------------------------------------------
@@ -229,18 +225,10 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        reasons = _listed(site.group for site in sites)
-        return (
-            f"`{symbol}` raises `NotImplementedError` ({reasons}) — "
-            "missing overrides will not fail at instantiation time."
-        )
+        reasons = _listed((site.group for site in sites))
+        return f'`{symbol}` raises `NotImplementedError` ({reasons}) — missing overrides will not fail at instantiation time.'
 
 
 # ---------------------------------------------------------------------------
@@ -281,9 +269,7 @@ def _is_false_constant(expr: ast.expr) -> bool:
 def _field_has_default(expr: ast.expr) -> bool:
     match expr:
         case ast.Call():
-            if not _is_dc_field_call(expr):
-                return True
-            return any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
+            return True if not _is_dc_field_call(expr) else any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
     return True
 
 
@@ -407,18 +393,10 @@ class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetect
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        fields = _listed(site.group for site in sites)
-        return (
-            f"`{symbol}` constructs its own dataclass while omitting defaulted field(s) {fields} — "
-            "this silently drops those fields back to defaults."
-        )
+        fields = _listed((site.group for site in sites))
+        return f'`{symbol}` constructs its own dataclass while omitting defaulted field(s) {fields} — this silently drops those fields back to defaults.'
 
 
 # ---------------------------------------------------------------------------
@@ -446,9 +424,7 @@ def _method_shape_shingles(method: _FunctionNode) -> set[tuple[str, str, str]]:
             continue
         for node in ast.walk(stmt):
             tokens.append(_node_shape_token(node))
-    if len(tokens) < 3:
-        return set()
-    return {(tokens[i], tokens[i + 1], tokens[i + 2]) for i in range(len(tokens) - 2)}
+    return set() if len(tokens) < 3 else {(tokens[i], tokens[i + 1], tokens[i + 2]) for i in range(len(tokens) - 2)}
 
 
 @singledispatch
@@ -565,18 +541,10 @@ class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        peers = _listed(site.group for site in sites)
-        return (
-            f"`{symbol}` duplicates the control-flow body of sibling method(s) {peers} — "
-            "parameterize the shared state machine into one helper."
-        )
+        peers = _listed((site.group for site in sites))
+        return f'`{symbol}` duplicates the control-flow body of sibling method(s) {peers} — parameterize the shared state machine into one helper.'
 
 
 # ---------------------------------------------------------------------------
@@ -588,9 +556,7 @@ def _bound_source_pair(expr: ast.AST) -> tuple[str, str] | None:
     match expr:
         case ast.Attribute():
             recv = _leaf_name(expr.value)
-            if recv and recv not in {'self', 'cls'}:
-                return (recv, expr.attr)
-            return None
+            return (recv, expr.attr) if recv and recv not in {'self', 'cls'} else None
         case ast.Call():
             return _bound_source_pair(expr.func)
     return None
@@ -776,18 +742,10 @@ class SplitPredicateFeatureEnvyDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        groups = _listed(site.group for site in sites)
-        return (
-            f"`{symbol}` re-implements a compound bound predicate inline over {groups} — "
-            "move the check to one predicate method on the owner."
-        )
+        groups = _listed((site.group for site in sites))
+        return f'`{symbol}` re-implements a compound bound predicate inline over {groups} — move the check to one predicate method on the owner.'
 
 
 __all__ = [

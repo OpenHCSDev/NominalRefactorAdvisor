@@ -63,15 +63,8 @@ _REUSABLE_CONTEXT_NAMES = frozenset(
 _CM_DECORATOR_NAMES = frozenset({"contextmanager", "asynccontextmanager"})
 
 
-def _decorator_leaf_names(
-    function: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> frozenset[str]:
-    if not function.decorator_list:
-        return frozenset()
-    return frozenset(
-        ast.unparse(decorator).split("(", 1)[0].rsplit(".", 1)[-1]
-        for decorator in function.decorator_list
-    )
+def _decorator_leaf_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    return frozenset() if not function.decorator_list else frozenset((ast.unparse(decorator).split('(', 1)[0].rsplit('.', 1)[-1] for decorator in function.decorator_list))
 
 
 
@@ -199,15 +192,10 @@ class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
         param_name, ann_leaf = site.detail
-        typed = f": {ann_leaf}" if ann_leaf else ""
-        return (
-            f"`{site.symbol}` enters `with {param_name}` on borrowed parameter "
-            f"`{param_name}{typed}` without constructing it, invoking `__exit__` on "
-            "the caller's handle."
-        )
+        typed = f': {ann_leaf}' if ann_leaf else ''
+        return f"`{site.symbol}` enters `with {param_name}` on borrowed parameter `{param_name}{typed}` without constructing it, invoking `__exit__` on the caller's handle."
 
 
 __all__ = (

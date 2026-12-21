@@ -845,31 +845,20 @@ class MentioningSiblingTests(SiblingTestFilter):
         if not names:
             return EMPTY_SIBLING_TESTS
         ordered = sorted(names)
-        str_pattern = re.compile("|".join(re.escape(name) for name in ordered))
-        if all(name.isascii() for name in ordered):
-            return AsciiMentioningSiblingTests(
-                str_pattern=str_pattern,
-                bytes_pattern=re.compile(
-                    b"|".join(re.escape(name.encode("ascii")) for name in ordered)
-                ),
-            )
-        return cls(str_pattern=str_pattern)
+        str_pattern = re.compile('|'.join((re.escape(name) for name in ordered)))
+        return AsciiMentioningSiblingTests(str_pattern=str_pattern, bytes_pattern=re.compile(b'|'.join((re.escape(name.encode('ascii')) for name in ordered)))) if all((name.isascii() for name in ordered)) else cls(str_pattern=str_pattern)
 
     def matches_bytes(self, raw: bytes) -> bool:
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode('utf-8')
         except UnicodeDecodeError:
             return True
-        if self.str_pattern.search(text) is not None:
-            return True
-        return self.str_pattern.search(unicodedata.normalize("NFKC", text)) is not None
+        return True if self.str_pattern.search(text) is not None else self.str_pattern.search(unicodedata.normalize('NFKC', text)) is not None
 
     def matches(self, path: Path) -> bool:
         if ScanCache.active() is not None:
             raw = _cached_sibling_test_bytes(path)
-            if raw is None:
-                return True
-            return self.matches_bytes(raw)
+            return True if raw is None else self.matches_bytes(raw)
         try:
             raw = path.read_bytes()
         except OSError:
@@ -892,9 +881,7 @@ class AsciiMentioningSiblingTests(MentioningSiblingTests):
     bytes_pattern: re.Pattern[bytes]
 
     def matches_bytes(self, raw: bytes) -> bool:
-        if raw.isascii():
-            return self.bytes_pattern.search(raw) is not None
-        return super().matches_bytes(raw)
+        return self.bytes_pattern.search(raw) is not None if raw.isascii() else super().matches_bytes(raw)
 
 
 @ScanCache.cached
@@ -911,12 +898,8 @@ def _repository_test_paths(root: Path, pyproject: Path | None) -> tuple[Path, ..
 @ScanCache.cached
 def _cached_sibling_test_name_uses(root: Path, path: Path) -> frozenset[NameUse]:
     policy = PythonSourcePathPolicy(include_tests=True)
-    parsed = PythonModuleRootParser.for_root(root, source_policy=policy).parsed_source_paths(
-        (path,)
-    )
-    if not parsed:
-        return frozenset()
-    return NameUse.in_module(parsed[0])
+    parsed = PythonModuleRootParser.for_root(root, source_policy=policy).parsed_source_paths((path,))
+    return frozenset() if not parsed else NameUse.in_module(parsed[0])
 
 
 @dataclass(frozen=True)
@@ -1003,18 +986,11 @@ class SiblingTestModules(ParsedModuleSetFact):
     @staticmethod
     def repository(import_root: Path, file_path: Path) -> tuple[Path, Path | None]:
         """The directory a scanned file's repository is, with its `pyproject.toml`."""
-
         pyproject = DeclaredRoot.nearest_pyproject(file_path)
-        if pyproject is None:
-            return import_root.resolve(), None
-        return pyproject.parent, pyproject
+        return (import_root.resolve(), None) if pyproject is None else (pyproject.parent, pyproject)
 
     @staticmethod
-    def _relative_under_root(
-        lexical_path: Path,
-        resolved_path: Path,
-        root: Path,
-    ) -> Path:
+    def _relative_under_root(lexical_path: Path, resolved_path: Path, root: Path) -> Path:
         resolved_root = root.resolve()
         if resolved_path.is_relative_to(resolved_root):
             return resolved_path.relative_to(resolved_root)
@@ -1023,9 +999,7 @@ class SiblingTestModules(ParsedModuleSetFact):
         if lexical_abs.is_relative_to(lexical_root):
             return lexical_abs.relative_to(lexical_root)
         parent_resolved = lexical_abs.parent.resolve() / lexical_abs.name
-        if parent_resolved.is_relative_to(resolved_root):
-            return parent_resolved.relative_to(resolved_root)
-        return lexical_abs
+        return parent_resolved.relative_to(resolved_root) if parent_resolved.is_relative_to(resolved_root) else lexical_abs
 
     @classmethod
     def holds(cls, parsed_module: ParsedModule) -> bool:
@@ -2017,9 +1991,7 @@ class EnumMemberIndex:
     @staticmethod
     def plain_enum(class_index: CompactClassFamilyIndex, symbol: str, name: str) -> bool:
         indexed = class_index.classes_by_symbol.get(symbol)
-        if indexed is None or class_index.symbols_by_simple_name.get(name) != (symbol,):
-            return False
-        return indexed.enum_declaration.plain_enum_declaration(indexed)
+        return False if indexed is None or class_index.symbols_by_simple_name.get(name) != (symbol,) else indexed.enum_declaration.plain_enum_declaration(indexed)
 
     @staticmethod
     def undistinguished(uses: Sequence[EnumMemberUse]) -> tuple[tuple[str, ...], ...]:

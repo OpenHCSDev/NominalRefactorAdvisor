@@ -36,16 +36,8 @@ class CompactManualSubclassRegistrationSite:
     selector_attr_name: str | None
     requires_concrete_subclass: bool
 
-    def selects_descendant(
-        self,
-        direct_non_none_assignment_names: frozenset[str],
-        is_abstract: bool,
-    ) -> bool:
-        if self.selector_attr_name is not None:
-            return self.selector_attr_name in direct_non_none_assignment_names
-        if self.requires_concrete_subclass:
-            return not is_abstract
-        return True
+    def selects_descendant(self, direct_non_none_assignment_names: frozenset[str], is_abstract: bool) -> bool:
+        return self.selector_attr_name in direct_non_none_assignment_names if self.selector_attr_name is not None else not is_abstract if self.requires_concrete_subclass else True
 
 
 CompactManualSubclassRosterRoot = declare_record('CompactManualSubclassRosterRoot', [('class_symbol', 'str'), ('init_subclass_line', 'int'), ('registration_sites', 'tuple[CompactManualSubclassRegistrationSite, ...]'), ('consumer_locations', 'tuple[tuple[str, int, str, str], ...]')])
@@ -73,41 +65,14 @@ class SelectionGuardKind(StrEnum):
         )
 
     @classmethod
-    def from_node(
-        cls,
-        node: ast.AST,
-        match_name: str,
-    ) -> SelectionGuardKind | None:
-        if (
-            isinstance(node, ast.UnaryOp)
-            and isinstance(node.op, ast.Not)
-            and isinstance(node.operand, ast.Name)
-            and node.operand.id == match_name
-        ):
+    def from_node(cls, node: ast.AST, match_name: str) -> SelectionGuardKind | None:
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Name) and (node.operand.id == match_name):
             return cls.EMPTY
-        if not (
-            isinstance(node, ast.Compare)
-            and len(node.ops) == 1
-            and len(node.comparators) == 1
-            and isinstance(node.left, ast.Call)
-            and isinstance(node.left.func, ast.Name)
-            and node.left.func.id == "len"
-            and len(node.left.args) == 1
-            and isinstance(node.left.args[0], ast.Name)
-            and node.left.args[0].id == match_name
-            and isinstance(node.comparators[0], ast.Constant)
-            and isinstance(node.comparators[0].value, int)
-        ):
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and (len(node.comparators) == 1) and isinstance(node.left, ast.Call) and isinstance(node.left.func, ast.Name) and (node.left.func.id == 'len') and (len(node.left.args) == 1) and isinstance(node.left.args[0], ast.Name) and (node.left.args[0].id == match_name) and isinstance(node.comparators[0], ast.Constant) and isinstance(node.comparators[0].value, int)):
             return None
         operator = node.ops[0]
         comparator = node.comparators[0].value
-        if isinstance(operator, ast.NotEq) and comparator == 1:
-            return cls.NOT_EXACTLY_ONE
-        if isinstance(operator, ast.Gt) and comparator == 1:
-            return cls.AMBIGUOUS
-        if isinstance(operator, ast.Eq) and comparator == 0:
-            return cls.EMPTY
-        return None
+        return cls.NOT_EXACTLY_ONE if isinstance(operator, ast.NotEq) and comparator == 1 else cls.AMBIGUOUS if isinstance(operator, ast.Gt) and comparator == 1 else cls.EMPTY if isinstance(operator, ast.Eq) and comparator == 0 else None
 
 
 CompactManualSelectorAxis = declare_record('CompactManualSelectorAxis', [('family_name', 'str'), ('selector_method_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
@@ -351,65 +316,20 @@ def _compact_manual_subclass_registration_sites(
     return tuple(sites[name] for name in sorted(sites))
 
 
-def _compact_registration_append_registry_name(
-    node: ast.AST, registry_names: tuple[str, ...], owner_name: str
-) -> str | None:
-    if not (
-        isinstance(node, ast.Call)
-        and len(node.args) == 1
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "append"
-        and isinstance(node.func.value, ast.Attribute)
-        and node.func.value.attr in registry_names
-        and isinstance(node.func.value.value, ast.Name)
-        and node.func.value.value.id in {"cls", "type", owner_name}
-        and _compact_looks_like_cls_registration_value(node.args[0])
-    ):
-        return None
-    return node.func.value.attr
+def _compact_registration_append_registry_name(node: ast.AST, registry_names: tuple[str, ...], owner_name: str) -> str | None:
+    return None if not (isinstance(node, ast.Call) and len(node.args) == 1 and isinstance(node.func, ast.Attribute) and (node.func.attr == 'append') and isinstance(node.func.value, ast.Attribute) and (node.func.value.attr in registry_names) and isinstance(node.func.value.value, ast.Name) and (node.func.value.value.id in {'cls', 'type', owner_name}) and _compact_looks_like_cls_registration_value(node.args[0])) else node.func.value.attr
 
 
 def _compact_looks_like_cls_registration_value(node: ast.AST) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id == "cls"
-    return bool(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "cast"
-        and node.args
-        and _compact_looks_like_cls_registration_value(node.args[-1])
-    )
+    return node.id == 'cls' if isinstance(node, ast.Name) else bool(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'cast') and node.args and _compact_looks_like_cls_registration_value(node.args[-1]))
 
 
 def _compact_class_dict_get_attr_name(node: ast.AST) -> str | None:
-    if not (
-        isinstance(node, ast.Call)
-        and len(node.args) == 1
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "get"
-        and isinstance(node.func.value, ast.Attribute)
-        and node.func.value.attr == "__dict__"
-        and isinstance(node.func.value.value, ast.Name)
-        and node.func.value.value.id == "cls"
-        and isinstance(node.args[0], ast.Constant)
-        and isinstance(node.args[0].value, str)
-    ):
-        return None
-    return node.args[0].value
+    return None if not (isinstance(node, ast.Call) and len(node.args) == 1 and isinstance(node.func, ast.Attribute) and (node.func.attr == 'get') and isinstance(node.func.value, ast.Attribute) and (node.func.value.attr == '__dict__') and isinstance(node.func.value.value, ast.Name) and (node.func.value.value.id == 'cls') and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)) else node.args[0].value
 
 
 def _compact_guarded_defined_attr_name(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Call):
-        return _compact_class_dict_get_attr_name(node)
-    if not (
-        isinstance(node, ast.Compare)
-        and len(node.ops) == 1
-        and isinstance(node.ops[0], (ast.IsNot, ast.NotEq))
-        and len(node.comparators) == 1
-        and CompactValueExpression.project(node.comparators[0]).value_is_none_literal
-    ):
-        return None
-    return _compact_class_dict_get_attr_name(node.left)
+    return _compact_class_dict_get_attr_name(node) if isinstance(node, ast.Call) else None if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.IsNot, ast.NotEq)) and (len(node.comparators) == 1) and CompactValueExpression.project(node.comparators[0]).value_is_none_literal) else _compact_class_dict_get_attr_name(node.left)
 
 
 def _compact_guard_requires_concrete_subclass(node: ast.AST) -> bool:
@@ -540,9 +460,7 @@ def _direct_class_assignments(node: ast.ClassDef) -> dict[str, ast.AST | None]:
 
 
 def _string_constant(node: ast.AST | None) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    return None
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _module_string_constant_assignments(
@@ -596,57 +514,24 @@ def _module_string_enum_member_assignments(
 
 
 def _enum_member_value_reference(node: ast.AST | None) -> tuple[str, str] | None:
-    if not (
-        isinstance(node, ast.Attribute)
-        and node.attr == "value"
-        and isinstance(node.value, ast.Attribute)
-        and isinstance(node.value.value, ast.Name)
-    ):
-        return None
-    return node.value.value.id, node.value.attr
+    return None if not (isinstance(node, ast.Attribute) and node.attr == 'value' and isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name)) else (node.value.value.id, node.value.attr)
 
 
-def _autoregister_constant_name(
-    node: ast.AST | None,
-    parsed_module: ParsedModule,
-) -> str | None:
-    if (string_value := _string_constant(node)) is not None:
-        return string_value
-    if (enum_ref := _enum_member_value_reference(node)) is not None:
-        return _module_string_enum_member_assignments(parsed_module).get(enum_ref)
-    if isinstance(node, ast.Name):
-        return (
-            _module_string_constant_assignments(parsed_module).get(node.id) or node.id
-        )
-    if isinstance(node, ast.Attribute) and node.attr == "__registry_key__":
-        return node.attr
-    return None
+def _autoregister_constant_name(node: ast.AST | None, parsed_module: ParsedModule) -> str | None:
+    return string_value if (string_value := _string_constant(node)) is not None else _module_string_enum_member_assignments(parsed_module).get(enum_ref) if (enum_ref := _enum_member_value_reference(node)) is not None else _module_string_constant_assignments(parsed_module).get(node.id) or node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) and node.attr == '__registry_key__' else None
 
 
 def _registry_family_key_attr_name(node: ast.AST | None) -> str | None:
-    if not isinstance(node, ast.Call):
-        return None
-    if _terminal_reference_name(node.func) != "RegistryFamily" or not node.args:
+    if not isinstance(node, ast.Call) or _terminal_reference_name(node.func) != 'RegistryFamily' or (not node.args):
         return None
     key_arg = node.args[0]
-    if (key_literal := _string_constant(key_arg)) is not None:
-        return key_literal
-    if isinstance(key_arg, ast.Attribute):
-        return key_arg.attr.lower()
-    return None
+    return key_literal if (key_literal := _string_constant(key_arg)) is not None else key_arg.attr.lower() if isinstance(key_arg, ast.Attribute) else None
 
 
-def _registry_config_keyword(
-    node: ast.AST | None,
-    keyword_name: str,
-) -> ast.AST | None:
-    if not isinstance(node, ast.Call):
+def _registry_config_keyword(node: ast.AST | None, keyword_name: str) -> ast.AST | None:
+    if not isinstance(node, ast.Call) or _terminal_reference_name(node.func) != 'RegistryConfig':
         return None
-    if _terminal_reference_name(node.func) != "RegistryConfig":
-        return None
-    values = tuple(
-        keyword.value for keyword in node.keywords if keyword.arg == keyword_name
-    )
+    values = tuple((keyword.value for keyword in node.keywords if keyword.arg == keyword_name))
     return values[0] if len(values) == 1 else None
 
 
@@ -669,7 +554,6 @@ class FamilyWalkRoot(ABC):
 
     def registers_file_without_import(self, file_path: str) -> bool:
         """Whether a member declared in `file_path` registers through this walk alone."""
-        del file_path
         return False
 
 
@@ -684,10 +568,8 @@ class PackageWalkRoot(FamilyWalkRoot):
     def walks(self, module: str) -> bool:
         if module == self.package:
             return True
-        prefix = f"{self.package}."
-        if not module.startswith(prefix):
-            return False
-        return self.recursive or "." not in module.removeprefix(prefix)
+        prefix = f'{self.package}.'
+        return False if not module.startswith(prefix) else self.recursive or '.' not in module.removeprefix(prefix)
 
     def walks_file_path(self, file_path: str) -> bool:
         """Whether `file_path` sits inside a directory matching `self.package`."""
@@ -762,35 +644,19 @@ def registry_config_walk_root(parsed_module: ParsedModule, node: ast.ClassDef) -
     return UnresolvedWalkRoot(ast.unparse(package if name is None else recursive))
 
 
-def _autoregister_registry_key_attr_name(
-    parsed_module: ParsedModule,
-    node: ast.ClassDef,
-) -> str | None:
+def _autoregister_registry_key_attr_name(parsed_module: ParsedModule, node: ast.ClassDef) -> str | None:
     assignments = _direct_class_assignments(node)
-    explicit_key = _autoregister_constant_name(
-        assignments.get("__registry_key__"), parsed_module
-    )
+    explicit_key = _autoregister_constant_name(assignments.get('__registry_key__'), parsed_module)
     if explicit_key is not None:
         return explicit_key
-    configured_key = _autoregister_constant_name(
-        _registry_config_keyword(
-            assignments.get("__registry_config__"),
-            "key_attribute",
-        ),
-        parsed_module,
-    )
+    configured_key = _autoregister_constant_name(_registry_config_keyword(assignments.get('__registry_config__'), 'key_attribute'), parsed_module)
     if configured_key is not None:
         return configured_key
-    stable_key_axis = assignments.get("stable_key_axis")
-    if (
-        isinstance(stable_key_axis, ast.Name)
-        and stable_key_axis.id == "__registry_key__"
-    ):
+    stable_key_axis = assignments.get('stable_key_axis')
+    if isinstance(stable_key_axis, ast.Name) and stable_key_axis.id == '__registry_key__':
         return stable_key_axis.id
     stable_key_name = _autoregister_constant_name(stable_key_axis, parsed_module)
-    if stable_key_name is not None:
-        return stable_key_name
-    return _registry_family_key_attr_name(assignments.get("__registry_family__"))
+    return stable_key_name if stable_key_name is not None else _registry_family_key_attr_name(assignments.get('__registry_family__'))
 
 
 def _is_registration_authority(node: ast.ClassDef) -> bool:

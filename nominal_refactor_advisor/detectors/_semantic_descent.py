@@ -121,21 +121,10 @@ class AliasOverlapClassKeySourceResolver:
 class SemanticMirrorClassKeySourceResolver(AliasOverlapClassKeySourceResolver):
     """Prefer a unique structured mapping key, then use alias overlap."""
 
-    def key_source_for(
-        self,
-        fact: SemanticFact,
-        projection: PresentationProjection,
-        matched_token_set: frozenset[str],
-    ) -> str | None:
+    def key_source_for(self, fact: SemanticFact, projection: PresentationProjection, matched_token_set: frozenset[str]) -> str | None:
         fact_aliases = frozenset(fact.normalized_aliases)
-        matches = tuple(
-            pair.key_source
-            for pair in projection.key_value_pairs
-            if fact_aliases & frozenset(pair.value_tokens)
-        )
-        if len(matches) == 1:
-            return matches[0]
-        return super().key_source_for(fact, projection, matched_token_set)
+        matches = tuple((pair.key_source for pair in projection.key_value_pairs if fact_aliases & frozenset(pair.value_tokens)))
+        return matches[0] if len(matches) == 1 else super().key_source_for(fact, projection, matched_token_set)
 
 
 @ScanCache.cached_for_families(
@@ -233,24 +222,11 @@ class SemanticProjectionDetector(
         )
 
     @staticmethod
-    def _semantic_repository(
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-    ) -> CompactSemanticDescentRepository:
-        if isinstance(context, CompactSemanticDescentRepository):
-            return context
-        return CompactSemanticDescentRepository.from_projection_groups(
-            projections_by_family,
-            class_index=CompactClassFamilyIndex.require(context),
-        )
+    def _semantic_repository(projections_by_family: CompactProjectionGroups, context: object | None) -> CompactSemanticDescentRepository:
+        return context if isinstance(context, CompactSemanticDescentRepository) else CompactSemanticDescentRepository.from_projection_groups(projections_by_family, class_index=CompactClassFamilyIndex.require(context))
 
     @classmethod
-    def context_signature(
-        cls,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> str:
-        del cls, config
+    def context_signature(cls, modules: ParsedModuleSet, config: DetectorConfig) -> str:
         return SemanticDescentGraphCacheIdentity.from_modules(modules).cache_token
 
 
@@ -300,16 +276,8 @@ class SemanticMirrorWithoutDescentDetector(
             )
         )
 
-    def _stream_findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> CompactFindingStream:
-        del config
-        return self._finding_stream_from_repository(
-            self._semantic_repository(projections_by_family, context)
-        )
+    def _stream_findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> CompactFindingStream:
+        return self._finding_stream_from_repository(self._semantic_repository(projections_by_family, context))
 
     def _finding_stream_from_repository(
         self,
@@ -347,39 +315,14 @@ class SemanticMirrorWithoutDescentDetector(
 
         return CompactFindingStream(len(edge_queue), finding_chunks())
 
-    def _collect_findings_from_graph(
-        self,
-        graph: SemanticDescentGraph,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del modules, config
-        return [
-            self._finding_for_resolved_certificate(
-                ResolvedDescentCertificate.from_graph(graph, certificate)
-            )
-            for certificate in graph.missing_descent_certificates
-        ]
+    def _collect_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        return [self._finding_for_resolved_certificate(ResolvedDescentCertificate.from_graph(graph, certificate)) for certificate in graph.missing_descent_certificates]
 
-    def _collect_focused_findings_from_graph(
-        self,
-        graph: SemanticDescentGraph,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        *,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del modules, config
+    def _collect_focused_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig, *, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         findings: list[RefactorFinding] = []
         for certificate in graph.missing_descent_certificates:
-            resolved = ResolvedDescentCertificate.from_graph(
-                graph,
-                certificate,
-            )
-            if not any(
-                includes_path(Path(evidence.file_path))
-                for evidence in resolved.evidence
-            ):
+            resolved = ResolvedDescentCertificate.from_graph(graph, certificate)
+            if not any((includes_path(Path(evidence.file_path)) for evidence in resolved.evidence)):
                 continue
             findings.append(self._finding_for_resolved_certificate(resolved))
         return findings
@@ -486,29 +429,17 @@ class UnmodeledRecordShapeDetector(
                 return True
         return False
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         repository = self._semantic_repository(projections_by_family, context)
         fields_by_owner: dict[str, set[str]] = defaultdict(set)
         for fact in repository.authority_catalog.facts:
             owner_fields = fields_by_owner[fact.authority_id]
             owner_fields.add(fact.name)
-            if fact.name.endswith("_") and keyword.iskeyword(fact.name[:-1]):
+            if fact.name.endswith('_') and keyword.iskeyword(fact.name[:-1]):
                 owner_fields.add(fact.name[:-1])
-        schemas_list: list[set[str]] = [
-            fields_by_owner[authority.authority_id]
-            for authority in repository.authority_catalog.authorities
-            if authority.kind is SemanticAuthorityKind.DATACLASS_SCHEMA
-        ]
+        schemas_list: list[set[str]] = [fields_by_owner[authority.authority_id] for authority in repository.authority_catalog.authorities if authority.kind is SemanticAuthorityKind.DATACLASS_SCHEMA]
         class_index = repository.class_index
-        unscanned_base_dataclass_schemas: dict[
-            str, list[tuple[int, int, set[str]]]
-        ] = defaultdict(list)
+        unscanned_base_dataclass_schemas: dict[str, list[tuple[int, int, set[str]]]] = defaultdict(list)
         for symbol, indexed_cls in class_index.classes_by_symbol.items():
             inherited_names = class_index.standard_dataclass_field_names(symbol)
             if not inherited_names or len(inherited_names) < 2:
@@ -516,13 +447,11 @@ class UnmodeledRecordShapeDetector(
             inherited_schema: set[str] = set()
             for name in inherited_names:
                 inherited_schema.add(name)
-                if name.endswith("_") and keyword.iskeyword(name[:-1]):
+                if name.endswith('_') and keyword.iskeyword(name[:-1]):
                     inherited_schema.add(name[:-1])
             schemas_list.append(inherited_schema)
             if len(indexed_cls.resolved_base_symbols) < len(indexed_cls.base_references):
-                unscanned_base_dataclass_schemas[indexed_cls.file_path].append(
-                    (indexed_cls.line, indexed_cls.end_line, inherited_schema)
-                )
+                unscanned_base_dataclass_schemas[indexed_cls.file_path].append((indexed_cls.line, indexed_cls.end_line, inherited_schema))
         schemas = tuple(schemas_list)
         schemas_by_field: dict[str, list[set[str]]] = defaultdict(list)
         for schema_fields in schemas:
@@ -538,7 +467,7 @@ class UnmodeledRecordShapeDetector(
                 if projection.class_symbols:
                     continue
                 keys = projection.normalized_tokens
-                if len(keys) < 3 or not all(key.isidentifier() for key in keys):
+                if len(keys) < 3 or not all((key.isidentifier() for key in keys)):
                     continue
                 modeled = key_modeled_cache.get(keys)
                 if modeled is None:
@@ -548,39 +477,20 @@ class UnmodeledRecordShapeDetector(
                         modeled = False
                     else:
                         key_set = set(keys)
-                        modeled = any(key_set <= fields for fields in candidates)
+                        modeled = any((key_set <= fields for fields in candidates))
                     key_modeled_cache[keys] = modeled
                 if not modeled and unscanned_base_dataclass_schemas:
                     loc = projection.location
                     key_set = set(keys)
-                    for start_line, end_line, partial_fields in (
-                        unscanned_base_dataclass_schemas.get(loc.file_path, ())
-                    ):
+                    for start_line, end_line, partial_fields in unscanned_base_dataclass_schemas.get(loc.file_path, ()):
                         if start_line <= loc.line <= end_line and partial_fields <= key_set:
                             modeled = True
                             break
-                if not modeled and self._is_boundary_decoded_by_owner_construction(
-                    projection,
-                    module.module_name,
-                    keys,
-                    resolver,
-                    class_index,
-                ):
+                if not modeled and self._is_boundary_decoded_by_owner_construction(projection, module.module_name, keys, resolver, class_index):
                     modeled = True
                 if not modeled:
                     groups[keys].append(projection.location)
-        return [
-            self.build_finding(
-                f"Unmodeled key set {', '.join(keys)} read at {len(sites)} function/subject sites; "
-                "no matching declared record schema in this scan context.",
-                tuple(sites),
-                metrics=MappingMetrics.from_field_names(
-                    mapping_site_count=len(sites),
-                    field_names=keys,
-                ),
-            )
-            for keys, sites in sorted(groups.items())
-        ]
+        return [self.build_finding(f"Unmodeled key set {', '.join(keys)} read at {len(sites)} function/subject sites; no matching declared record schema in this scan context.", tuple(sites), metrics=MappingMetrics.from_field_names(mapping_site_count=len(sites), field_names=keys)) for keys, sites in sorted(groups.items())]
 
     def action_keys_for_finding(
         self,

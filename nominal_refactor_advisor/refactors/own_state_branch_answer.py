@@ -123,15 +123,8 @@ class _FieldDefault(ABC):
     ) -> ast.expr | None:
         raise NotImplementedError
 
-    def require_factory_compatible(
-        self,
-        record_qualname: str,
-        field_name: str,
-        factory_name: str,
-        record_file_path: str,
-        record_bound_names: frozenset[str],
-    ) -> None:
-        del record_qualname, field_name, factory_name, record_file_path, record_bound_names
+    def require_factory_compatible(self, record_qualname: str, field_name: str, factory_name: str, record_file_path: str, record_bound_names: frozenset[str]) -> None:
+        pass
 
     def render_default_suffix(self) -> str:
         return ""
@@ -140,7 +133,6 @@ class _FieldDefault(ABC):
         return f"{name}: {ann_src}{self.render_default_suffix()}"
 
     def render_factory_prelude(self, name: str) -> tuple[str, ...]:
-        del name
         return ()
 
     def needs_missing_imports(self) -> bool:
@@ -170,10 +162,7 @@ class _FactoryFieldDefault(_FieldDefault):
     factory: ast.expr
     declaring_file_path: str
 
-    def bind_missing(
-        self, field_name: str, file_path: str, line: int
-    ) -> ast.expr | None:
-        del field_name, file_path, line
+    def bind_missing(self, field_name: str, file_path: str, line: int) -> ast.expr | None:
         return None
 
     def require_factory_compatible(
@@ -299,13 +288,7 @@ class _DataclassFieldKeywordRule(Family, ABC, root=True, affix="FieldKeyword"):
 
 class _InitFieldKeyword(_DataclassFieldKeywordRule, name="init"):
     @classmethod
-    def apply(
-        cls,
-        state: _DataclassFieldArgState,
-        value: ast.expr,
-        declaring_file_path: str,
-    ) -> None:
-        del declaring_file_path
+    def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None:
         match value:
             case ast.Constant(value=False):
                 state.init_enabled = False
@@ -313,13 +296,7 @@ class _InitFieldKeyword(_DataclassFieldKeywordRule, name="init"):
 
 class _KwOnlyFieldKeyword(_DataclassFieldKeywordRule, name="kw_only"):
     @classmethod
-    def apply(
-        cls,
-        state: _DataclassFieldArgState,
-        value: ast.expr,
-        declaring_file_path: str,
-    ) -> None:
-        del declaring_file_path
+    def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None:
         match value:
             case ast.Constant(value=True):
                 state.kw_only = True
@@ -327,13 +304,7 @@ class _KwOnlyFieldKeyword(_DataclassFieldKeywordRule, name="kw_only"):
 
 class _DefaultFieldKeyword(_DataclassFieldKeywordRule, name="default"):
     @classmethod
-    def apply(
-        cls,
-        state: _DataclassFieldArgState,
-        value: ast.expr,
-        declaring_file_path: str,
-    ) -> None:
-        del declaring_file_path
+    def apply(cls, state: _DataclassFieldArgState, value: ast.expr, declaring_file_path: str) -> None:
         state.default = _ExprFieldDefault(value)
 
 
@@ -600,14 +571,8 @@ def _is_expr_provably_non_none(
     return answer is not None and answer.is_provably_non_none()
 
 
-def _eval_predicate_statically(
-    expr: ast.expr,
-    bound: Mapping[str, ast.expr | None],
-    file_path: str,
-    inferred_types: Mapping[ReceiverSpan, ReceiverType],
-) -> bool | None:
+def _eval_predicate_statically(expr: ast.expr, bound: Mapping[str, ast.expr | None], file_path: str, inferred_types: Mapping[ReceiverSpan, ReceiverType]) -> bool | None:
     """Return `True`/`False` when `expr` is statically determined by `bound`, else `None`."""
-
     match expr:
         case ast.Constant(value=val):
             return bool(val)
@@ -619,7 +584,7 @@ def _eval_predicate_statically(
             return None if lit is None else bool(lit.value)
         case ast.UnaryOp(op=ast.Not(), operand=operand):
             inner = _eval_predicate_statically(operand, bound, file_path, inferred_types)
-            return None if inner is None else (not inner)
+            return None if inner is None else not inner
         case ast.BoolOp(op=ast.And(), values=values):
             all_true = True
             for val in values:
@@ -638,39 +603,19 @@ def _eval_predicate_statically(
                 if res is None:
                     all_false = False
             return False if all_false else None
-        case ast.Compare(
-            left=ast.Name(id=name),
-            ops=[ast.Is() | ast.IsNot() as op],
-            comparators=[ast.Constant(value=None)],
-        ) if name in bound:
+        case ast.Compare(left=ast.Name(id=name), ops=[ast.Is() | ast.IsNot() as op], comparators=[ast.Constant(value=None)]) if name in bound:
             arg = bound[name]
             if arg is None:
                 return None
             is_is = isinstance(op, ast.Is)
-            if _is_none_const(arg):
-                return is_is
-            if _is_expr_provably_non_none(arg, file_path, inferred_types):
-                return not is_is
-            return None
-        case ast.Compare(
-            left=ast.Name(id=name),
-            ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() as op],
-            comparators=[ast.Constant(value=const)],
-        ) if name in bound:
+            return is_is if _is_none_const(arg) else not is_is if _is_expr_provably_non_none(arg, file_path, inferred_types) else None
+        case ast.Compare(left=ast.Name(id=name), ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() as op], comparators=[ast.Constant(value=const)]) if name in bound:
             arg = bound[name]
             if arg is None:
                 return None
             lit = _static_literal(arg)
-            if lit is not None:
-                if isinstance(op, ast.Eq):
-                    return bool(lit.value == const)
-                if isinstance(op, ast.NotEq):
-                    return bool(lit.value != const)
-                if isinstance(op, ast.Is):
-                    return bool(lit.value is const)
-                return bool(lit.value is not const)
-            return None
-        case ast.Call(func=ast.Name(id="bool"), args=[arg], keywords=[]):
+            return (bool(lit.value == const) if isinstance(op, ast.Eq) else bool(lit.value != const) if isinstance(op, ast.NotEq) else bool(lit.value is const) if isinstance(op, ast.Is) else bool(lit.value is not const)) if lit is not None else None
+        case ast.Call(func=ast.Name(id='bool'), args=[arg], keywords=[]):
             return _eval_predicate_statically(arg, bound, file_path, inferred_types)
     return None
 
@@ -704,7 +649,6 @@ class _CtorRewrite(ABC):
         return False
 
     def needed_cross_module_subtype_file(self, record_file_path: str) -> str | None:
-        del record_file_path
         return None
 
 
@@ -757,15 +701,10 @@ _RewriteToFactoryCtor = declare_record('_RewriteToFactoryCtor', _bases=(_CalleeC
 def _call_type_arg_index(func: ast.AST) -> int | None:
     match func:
         case ast.Name():
-            if func.id in {'isinstance', 'issubclass'}:
-                return 1
-            if func.id == 'cast':
-                return 0
-            return None
+            return 1 if func.id in {'isinstance', 'issubclass'} else 0 if func.id == 'cast' else None
         case ast.Attribute():
             return 0 if func.attr == 'cast' else None
         case _:
-            del func
             return None
 
 
@@ -773,35 +712,23 @@ def _parent_type_position(parent: ast.AST, child: ast.AST, in_subscript_slice: b
     """Return True if `child` is in a type-only position, False to mark subscript-slice descent, else None."""
     match parent:
         case ast.AnnAssign():
-            del in_subscript_slice
             return True if parent.annotation is child else None
         case ast.arg():
-            del in_subscript_slice
             return True if parent.annotation is child else None
         case ast.FunctionDef():
-            del in_subscript_slice
             return True if parent.returns is child else None
         case ast.AsyncFunctionDef():
-            del in_subscript_slice
             return True if parent.returns is child else None
         case ast.TypeAlias():
-            del in_subscript_slice
             return True if parent.value is child else None
         case ast.Call():
-            del in_subscript_slice
             arg_index = _call_type_arg_index(parent.func)
-            if arg_index is None or len(parent.args) != 2:
-                return None
-            return True if parent.args[arg_index] is child else None
+            return None if arg_index is None or len(parent.args) != 2 else True if parent.args[arg_index] is child else None
         case ast.Subscript():
-            del in_subscript_slice
             return False if parent.slice is child else None
         case ast.ClassDef():
-            if in_subscript_slice and any((base is child for base in parent.bases)):
-                return True
-            return None
+            return True if in_subscript_slice and any((base is child for base in parent.bases)) else None
         case _:
-            del parent, child, in_subscript_slice
             return None
 
 
@@ -824,7 +751,6 @@ def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> b
 
 @singledispatch
 def _simple_name_id(node: ast.AST) -> str | None:
-    del node
     return None
 
 
@@ -836,21 +762,15 @@ def _(node: ast.Name) -> str | None:
 def _assigned_attr_name(stmt: ast.AST, value: ast.AST) -> str | None:
     match stmt:
         case ast.Assign():
-            if stmt.value is value and len(stmt.targets) == 1:
-                return _simple_name_id(stmt.targets[0])
-            return None
+            return _simple_name_id(stmt.targets[0]) if stmt.value is value and len(stmt.targets) == 1 else None
         case ast.AnnAssign():
-            if stmt.value is value:
-                return _simple_name_id(stmt.target)
-            return None
+            return _simple_name_id(stmt.target) if stmt.value is value else None
         case _:
-            del stmt, value
             return None
 
 
 @singledispatch
 def _enclosing_class_name(node: ast.AST) -> str | None:
-    del node
     return None
 
 
@@ -878,16 +798,10 @@ def _class_attribute_binding_label(
     return f"{owner_name}.{attr_name}" if owner_name is not None else None
 
 
-def _replace_call_mutates_predicate_fields(
-    call: ast.Call,
-    predicate_fields: frozenset[str],
-) -> bool:
+def _replace_call_mutates_predicate_fields(call: ast.Call, predicate_fields: frozenset[str]) -> bool:
     """True when `dataclasses.replace(obj, ...)` has `**kwargs` splats or touches any field in `predicate_fields`."""
-
     kw = CallKeywords.of(call.keywords)
-    if kw.splats:
-        return True
-    return any(named.name in predicate_fields for named in kw.named)
+    return True if kw.splats else any((named.name in predicate_fields for named in kw.named))
 
 
 def _collect_closed_constructions(
@@ -1096,33 +1010,15 @@ class _AncestorMemberDecl(ABC):
     def symbols_to_check(self, record_symbol: str) -> tuple[str, ...]:
         return (record_symbol,)
 
-    def apply_delete(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        ancestor_methods: tuple[tuple[str, str], ...],
-        geometry,
-        add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[str, str], ...]:
-        del snapshot, geometry, add_span, dropped_by_file
+    def apply_delete(self, snapshot: CodemodSourceSnapshot, ancestor_methods: tuple[tuple[str, str], ...], geometry, add_span, dropped_by_file: dict[str, list[ast.AST]]) -> tuple[tuple[str, str], ...]:
         return ancestor_methods
 
-    def apply_constantize_on_record(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        record_target: ResolvedClassTarget,
-        member_stmt: ast.FunctionDef,
-        record_methods: tuple[tuple[str, str], ...],
-        geometry,
-        add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[str, str], ...]:
-        del snapshot, dropped_by_file
+    def apply_constantize_on_record(self, snapshot: CodemodSourceSnapshot, record_target: ResolvedClassTarget, member_stmt: ast.FunctionDef, record_methods: tuple[tuple[str, str], ...], geometry, add_span, dropped_by_file: dict[str, list[ast.AST]]) -> tuple[tuple[str, str], ...]:
         geom = geometry(record_target.file_path)
         body_stmts = statements_after_docstring(member_stmt.body)
         first_start, _ = geom.required_node_offsets(body_stmts[0])
         _, last_end = geom.required_node_offsets(body_stmts[-1])
-        add_span(record_target.file_path, first_start, last_end, "return False")
+        add_span(record_target.file_path, first_start, last_end, 'return False')
         return record_methods
 
 
@@ -1138,11 +1034,9 @@ class _ConstantFalseAncestorDecl(_AncestorMemberDecl):
     stmt: ast.FunctionDef
 
     def owner_symbol(self, record_symbol: str) -> str:
-        del record_symbol
         return self.symbol
 
     def owner_target(self, record_target: ResolvedClassTarget) -> ResolvedClassTarget:
-        del record_target
         return self.target
 
     def symbols_to_check(self, record_symbol: str) -> tuple[str, ...]:
@@ -1278,9 +1172,7 @@ class _SwapNamesTransformer(ast.NodeTransformer):
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
         replacement = self._mapping.get(node.id)
-        if replacement is not None:
-            return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node)
-        return node
+        return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node) if replacement is not None else node
 
 
 _DoubleDispatchSecondStage = declare_record('_DoubleDispatchSecondStage', [('method_name', 'str'), ('first_param_name', 'str'), ('remaining_args', 'tuple[CapturedArgument, ...]'), ('false_body', 'tuple[ast.stmt, ...]'), ('true_body', 'tuple[ast.stmt, ...]'), ('consumed_test_node', 'ast.expr')])

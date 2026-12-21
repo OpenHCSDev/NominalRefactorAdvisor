@@ -100,9 +100,7 @@ class _TypeKeyedBehaviorSubjectRenamer(ast.NodeTransformer):
         self.subject_name = subject_name
 
     def visit_Name(self, node: ast.Name) -> ast.Name:
-        if node.id != self.subject_name:
-            return node
-        return ast.copy_location(ast.Name(id="self", ctx=node.ctx), node)
+        return node if node.id != self.subject_name else ast.copy_location(ast.Name(id='self', ctx=node.ctx), node)
 
 
 @dataclass(frozen=True)
@@ -243,22 +241,11 @@ class _TypeKeyedBehaviorMethodDescent:
         return body[1:], guard
 
     @staticmethod
-    def _negative_isinstance_type(
-        test: ast.expr,
-        *,
-        subject_name: str,
-    ) -> ast.expr | None:
+    def _negative_isinstance_type(test: ast.expr, *, subject_name: str) -> ast.expr | None:
         if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not):
             return None
         call = test.operand
-        if not (
-            BuiltinCallName.isinstance_arguments(call) is not None
-            and BuiltinCallName.is_isinstance_callee(call.func)
-            and isinstance(call.args[0], ast.Name)
-            and call.args[0].id == subject_name
-        ):
-            return None
-        return call.args[1]
+        return None if not (BuiltinCallName.isinstance_arguments(call) is not None and BuiltinCallName.is_isinstance_callee(call.func) and isinstance(call.args[0], ast.Name) and (call.args[0].id == subject_name)) else call.args[1]
 
     def _require_target_module_bindings(self, method: ast.FunctionDef) -> None:
         DeclarationModuleBindingTransfer(
@@ -361,64 +348,23 @@ class _ProjectionLookupSequence:
     statements: tuple[ast.stmt, ast.stmt, ast.stmt]
 
     @classmethod
-    def from_statements(
-        cls,
-        statements: Iterable[ast.stmt],
-        *,
-        lookup_method_name: str,
-        lookup_receiver_matches: Callable[[ast.expr], bool],
-        behavior_method_names: frozenset[str],
-    ) -> _ProjectionLookupSequence | None:
+    def from_statements(cls, statements: Iterable[ast.stmt], *, lookup_method_name: str, lookup_receiver_matches: Callable[[ast.expr], bool], behavior_method_names: frozenset[str]) -> _ProjectionLookupSequence | None:
         statement_tuple = tuple(statements)
         if len(statement_tuple) != 3:
             return None
         assignment, absent_guard, result = statement_tuple
-        assignment_shape = cls._assignment_shape(
-            assignment,
-            lookup_method_name=lookup_method_name,
-            lookup_receiver_matches=lookup_receiver_matches,
-        )
+        assignment_shape = cls._assignment_shape(assignment, lookup_method_name=lookup_method_name, lookup_receiver_matches=lookup_receiver_matches)
         if assignment_shape is None:
             return None
         projection_name, subject = assignment_shape
-        if not cls._is_absent_guard(
-            absent_guard,
-            projection_name=projection_name,
-        ):
+        if not cls._is_absent_guard(absent_guard, projection_name=projection_name):
             return None
-        behavior_method_name = cls._behavior_call_name(
-            result,
-            projection_name=projection_name,
-            subject=subject,
-        )
-        if behavior_method_name not in behavior_method_names:
-            return None
-        return cls(
-            subject=subject,
-            behavior_method_name=behavior_method_name,
-            statements=cast(tuple[ast.stmt, ast.stmt, ast.stmt], statement_tuple),
-        )
+        behavior_method_name = cls._behavior_call_name(result, projection_name=projection_name, subject=subject)
+        return None if behavior_method_name not in behavior_method_names else cls(subject=subject, behavior_method_name=behavior_method_name, statements=cast(tuple[ast.stmt, ast.stmt, ast.stmt], statement_tuple))
 
     @staticmethod
-    def _assignment_shape(
-        statement: ast.stmt,
-        *,
-        lookup_method_name: str,
-        lookup_receiver_matches: Callable[[ast.expr], bool],
-    ) -> tuple[str, ast.expr] | None:
-        if not (
-            isinstance(statement, ast.Assign)
-            and len(statement.targets) == 1
-            and isinstance(statement.targets[0], ast.Name)
-            and isinstance(statement.value, ast.Call)
-            and isinstance(statement.value.func, ast.Attribute)
-            and statement.value.func.attr == lookup_method_name
-            and lookup_receiver_matches(statement.value.func.value)
-            and len(statement.value.args) == 1
-            and not statement.value.keywords
-        ):
-            return None
-        return statement.targets[0].id, statement.value.args[0]
+    def _assignment_shape(statement: ast.stmt, *, lookup_method_name: str, lookup_receiver_matches: Callable[[ast.expr], bool]) -> tuple[str, ast.expr] | None:
+        return None if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute) and (statement.value.func.attr == lookup_method_name) and lookup_receiver_matches(statement.value.func.value) and (len(statement.value.args) == 1) and (not statement.value.keywords)) else (statement.targets[0].id, statement.value.args[0])
 
     @staticmethod
     def _is_absent_guard(
@@ -441,25 +387,8 @@ class _ProjectionLookupSequence:
         )
 
     @staticmethod
-    def _behavior_call_name(
-        statement: ast.stmt,
-        *,
-        projection_name: str,
-        subject: ast.expr,
-    ) -> str | None:
-        if not (
-            isinstance(statement, ast.Return)
-            and isinstance(statement.value, ast.Call)
-            and isinstance(statement.value.func, ast.Attribute)
-            and isinstance(statement.value.func.value, ast.Name)
-            and statement.value.func.value.id == projection_name
-            and len(statement.value.args) == 1
-            and not statement.value.keywords
-            and ast.dump(statement.value.args[0], include_attributes=False)
-            == ast.dump(subject, include_attributes=False)
-        ):
-            return None
-        return statement.value.func.attr
+    def _behavior_call_name(statement: ast.stmt, *, projection_name: str, subject: ast.expr) -> str | None:
+        return None if not (isinstance(statement, ast.Return) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute) and isinstance(statement.value.func.value, ast.Name) and (statement.value.func.value.id == projection_name) and (len(statement.value.args) == 1) and (not statement.value.keywords) and (ast.dump(statement.value.args[0], include_attributes=False) == ast.dump(subject, include_attributes=False))) else statement.value.func.attr
 
     @property
     def direct_call_source(self) -> str:
@@ -734,32 +663,14 @@ class _TypeKeyedBehaviorSourceDerivation:
         )
 
     @staticmethod
-    def _facade(
-        method: ast.FunctionDef,
-        *,
-        lookup_method_name: str,
-        behavior_method_names: frozenset[str],
-    ) -> _TypeKeyedBehaviorFacade | None:
+    def _facade(method: ast.FunctionDef, *, lookup_method_name: str, behavior_method_names: frozenset[str]) -> _TypeKeyedBehaviorFacade | None:
         parameters = (*method.args.posonlyargs, *method.args.args)
         body = statements_without_docstring(method.body)
         if len(parameters) != 2 or len(body) != 3:
             return None
-        cls_name, subject_name = parameters[0].arg, parameters[1].arg
-        sequence = _ProjectionLookupSequence.from_statements(
-            body,
-            lookup_method_name=lookup_method_name,
-            lookup_receiver_matches=lambda receiver: (
-                isinstance(receiver, ast.Name) and receiver.id == cls_name
-            ),
-            behavior_method_names=behavior_method_names,
-        )
-        if not (
-            sequence is not None
-            and isinstance(sequence.subject, ast.Name)
-            and sequence.subject.id == subject_name
-        ):
-            return None
-        return _TypeKeyedBehaviorFacade(method.name, sequence.behavior_method_name)
+        cls_name, subject_name = (parameters[0].arg, parameters[1].arg)
+        sequence = _ProjectionLookupSequence.from_statements(body, lookup_method_name=lookup_method_name, lookup_receiver_matches=lambda receiver: isinstance(receiver, ast.Name) and receiver.id == cls_name, behavior_method_names=behavior_method_names)
+        return None if not (sequence is not None and isinstance(sequence.subject, ast.Name) and (sequence.subject.id == subject_name)) else _TypeKeyedBehaviorFacade(method.name, sequence.behavior_method_name)
 
     def source_edits(self) -> tuple[NominalSourceEdit, ...]:
         self.require_native_uses()
@@ -964,22 +875,8 @@ class _TypeKeyedBehaviorSourceDerivation:
             )
         return {file_path: tuple(spans) for file_path, spans in spans_by_path.items()}
 
-    def _direct_facade_behavior(
-        self,
-        call: ast.Call,
-        *,
-        resolver: ModuleClassReferenceResolver,
-        facade_names: Mapping[str, str],
-    ) -> str | None:
-        if not (
-            isinstance(call.func, ast.Attribute)
-            and len(call.args) == 1
-            and not call.keywords
-            and resolver.symbol_for_reference(call.func.value)
-            == self.component.projection_root.symbol
-        ):
-            return None
-        return facade_names.get(call.func.attr)
+    def _direct_facade_behavior(self, call: ast.Call, *, resolver: ModuleClassReferenceResolver, facade_names: Mapping[str, str]) -> str | None:
+        return None if not (isinstance(call.func, ast.Attribute) and len(call.args) == 1 and (not call.keywords) and (resolver.symbol_for_reference(call.func.value) == self.component.projection_root.symbol)) else facade_names.get(call.func.attr)
 
     def _local_lookup_sequence_replacements(
         self,
@@ -1022,27 +919,9 @@ class _TypeKeyedBehaviorSourceDerivation:
                     )
                 )
 
-    def _local_lookup_sequence_source(
-        self,
-        sequence: list[ast.stmt],
-        *,
-        resolver: ModuleClassReferenceResolver,
-    ) -> str | None:
-        relation = _ProjectionLookupSequence.from_statements(
-            sequence,
-            lookup_method_name=self.lookup_method_name,
-            lookup_receiver_matches=lambda receiver: (
-                resolver.symbol_for_reference(receiver)
-                == self.component.projection_root.symbol
-            ),
-            behavior_method_names=frozenset(self.component.behavior_method_names),
-        )
-        if relation is None:
-            return None
-        return (
-            f"{' ' * relation.statements[0].col_offset}"
-            f"return {relation.direct_call_source}\n"
-        )
+    def _local_lookup_sequence_source(self, sequence: list[ast.stmt], *, resolver: ModuleClassReferenceResolver) -> str | None:
+        relation = _ProjectionLookupSequence.from_statements(sequence, lookup_method_name=self.lookup_method_name, lookup_receiver_matches=lambda receiver: resolver.symbol_for_reference(receiver) == self.component.projection_root.symbol, behavior_method_names=frozenset(self.component.behavior_method_names))
+        return None if relation is None else f"{' ' * relation.statements[0].col_offset}return {relation.direct_call_source}\n"
 
     @staticmethod
     def _offsets_within_any(

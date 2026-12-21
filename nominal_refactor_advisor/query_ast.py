@@ -101,9 +101,7 @@ class _TrueKeywordProbe(ShallowAstNodeProbe):
 
 def _expr_label(expr: ast.expr) -> str:
     dotted = _dotted_name(expr)
-    if dotted:
-        return dotted
-    return ast.unparse(expr)
+    return dotted if dotted else ast.unparse(expr)
 
 
 def _async_fn_prefix_probe_fn(_target: ast.AST):
@@ -225,8 +223,7 @@ def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_stri
 
 
 def _is_initvar_annotation(annotation: ast.expr) -> bool:
-    _probe_matched = _named_annotation_probe_fn(annotation, "InitVar", allow_string=False)
-    return _probe_matched
+    return _named_annotation_probe_fn(annotation, 'InitVar', allow_string=False)
 
 
 _DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
@@ -261,11 +258,8 @@ class _FieldDefaultProbe(ShallowAstNodeProbe):
     @property
     def summary(self) -> str:
         """The default as text, cut to 64 characters."""
-
         rendered = self.rendered
-        if len(rendered) > 64:
-            return f"{rendered[:61]}..."
-        return rendered
+        return f'{rendered[:61]}...' if len(rendered) > 64 else rendered
 
     @property
     def default_factories(self) -> tuple[ast.expr, ...]:
@@ -485,21 +479,16 @@ def _value_meaning_probe(node: ast.AST):
         case ast.Constant():
             return _CONSTANT_TYPE_NAMES.get(type(node.value), '')
         case ast.List():
-            del node
             return 'list'
         case ast.Dict():
-            del node
             return 'dict'
         case ast.Set():
-            del node
             return 'set'
         case ast.Tuple():
-            del node
             return 'tuple'
         case ast.Call():
             return ast.unparse(node.func)
         case _:
-            del node
             return ''
 
 
@@ -640,7 +629,6 @@ def _family_body_name_probe(node: ast.AST):
                         _result = raw
             return _result
         case _:
-            del node
             return ''
 
 
@@ -697,56 +685,29 @@ def _extract_enum_member_values(
     return tuple(entries)
 
 
-def _is_nominal_family_class(
-    class_node: ast.ClassDef,
-    raw_bases: tuple[str, ...],
-) -> bool:
+def _is_nominal_family_class(class_node: ast.ClassDef, raw_bases: tuple[str, ...]) -> bool:
     for base in raw_bases:
-        tail = base.rsplit(".", 1)[-1]
-        if tail.endswith("Family") or tail == "Case":
+        tail = base.rsplit('.', 1)[-1]
+        if tail.endswith('Family') or tail == 'Case':
             return True
     kw_names = {kw.arg for kw in class_node.keywords if kw.arg}
-    if not kw_names.isdisjoint({"affix", "declared_name"}):
-        return True
-    return any(
-        _dotted_name(kw.value).rsplit(".", 1)[-1] == "AutoRegisterMeta"
-        for kw in class_node.keywords
-    )
+    return True if not kw_names.isdisjoint({'affix', 'declared_name'}) else any((_dotted_name(kw.value).rsplit('.', 1)[-1] == 'AutoRegisterMeta' for kw in class_node.keywords))
 
 
-def _class_bases_with_pep695_generic(
-    cls_node: ast.ClassDef,
-    raw_bases: tuple[str, ...],
-    resolved_bases: tuple[str, ...],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _class_bases_with_pep695_generic(cls_node: ast.ClassDef, raw_bases: tuple[str, ...], resolved_bases: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Synthesize PEP-695's implicit `typing.Generic` base when `cls_node.type_params` is set."""
-
-    if not cls_node.type_params:
-        return raw_bases, resolved_bases
-    if any(
-        base == "typing.Generic" or base == "Generic"
-        for base in (*resolved_bases, *raw_bases)
-    ):
-        return raw_bases, resolved_bases
-    return (*raw_bases, "typing.Generic"), (*resolved_bases, "typing.Generic")
+    return (raw_bases, resolved_bases) if not cls_node.type_params else (raw_bases, resolved_bases) if any((base == 'typing.Generic' or base == 'Generic' for base in (*resolved_bases, *raw_bases))) else ((*raw_bases, 'typing.Generic'), (*resolved_bases, 'typing.Generic'))
 
 
-def _resolve_expr_to_symbol(
-    expr: ast.expr,
-    import_bindings: Mapping[str, str],
-    module_name: str,
-    local_top_level: frozenset[str],
-) -> str:
+def _resolve_expr_to_symbol(expr: ast.expr, import_bindings: Mapping[str, str], module_name: str, local_top_level: frozenset[str]) -> str:
     dotted = _dotted_name(expr)
     if not dotted:
         return ast.unparse(expr)
-    head, sep, rest = dotted.partition(".")
+    head, sep, rest = dotted.partition('.')
     if head in import_bindings:
         bound = import_bindings[head]
-        return f"{bound}.{rest}" if sep else bound
-    if head in local_top_level:
-        return f"{module_name}.{dotted}"
-    return dotted
+        return f'{bound}.{rest}' if sep else bound
+    return f'{module_name}.{dotted}' if head in local_top_level else dotted
 
 
 class _FreeNameCollector(AstNodeVisitor):
@@ -880,7 +841,6 @@ def _type_checking_guard_test_probe(node: ast.AST):
                 _result = True
             return _result
         case _:
-            del node
             return False
 
 
@@ -1091,14 +1051,12 @@ def _guard_test_probe_fn(_target: ast.AST):
 
 
 def _is_guard_test(test: ast.expr) -> bool:
-    _probe_is_guard = _guard_test_probe_fn(test)
-    return _probe_is_guard
+    return _guard_test_probe_fn(test)
 
 
 def _pure_declaration_stmt_probe(node: ast.AST):
     match node:
         case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.TypeAlias() | ast.Pass():
-            del node
             return True
         case ast.AnnAssign():
             return bool(_bare_name_id(node.target))
@@ -1107,7 +1065,6 @@ def _pure_declaration_stmt_probe(node: ast.AST):
         case ast.If():
             return _is_pure_declaration_if(node)
         case _:
-            del node
             return False
 
 

@@ -196,25 +196,13 @@ class TypeErasedParameterDetector(
                 )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        param_modules = TypeErasedParameterProjectionFamily.modules_in(
-            projections_by_family
-        )
-        if not any(mod.sites for mod in param_modules):
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        param_modules = TypeErasedParameterProjectionFamily.modules_in(projections_by_family)
+        if not any((mod.sites for mod in param_modules)):
             return []
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         class_index = CompactClassFamilyIndex.require(context)
-        return self._findings_from_param_modules(
-            param_modules, class_projections, class_index
-        )
+        return self._findings_from_param_modules(param_modules, class_projections, class_index)
 
     def detect_focused_report_scope(
         self,

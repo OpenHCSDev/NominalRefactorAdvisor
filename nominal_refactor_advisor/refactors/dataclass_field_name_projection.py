@@ -56,24 +56,14 @@ class DataclassFieldNameCollectionProjectionDerivation(
         return boundary.require_existing_runtime_authority(context, cls)
 
     @staticmethod
-    def projection_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DataclassFieldNameCollectionProjectionTarget,
-        dataclasses_reference: DataclassesModuleReference,
-    ) -> SourceTextReplacement | None:
+    def projection_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassFieldNameCollectionProjectionTarget, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         offsets = geometry.node_offsets(projection.collection_node)
         if offsets is None:
             return None
         replacement_span = SourceTextSpan.from_offsets(offsets)
-        if replacement_span.contains_comment(source):
-            return None
-        return replacement_span.replacement(
-            source,
-            projection.derived_source(dataclasses_reference, authority),
-        )
+        return None if replacement_span.contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority))
 
 
 @dataclass(frozen=True, kw_only=True)

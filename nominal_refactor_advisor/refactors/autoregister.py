@@ -399,26 +399,9 @@ class ConvertManualRegistryToAutoregisterOperation(
             )
         )
 
-    def current_source_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         targets = self.required_targets(context.execution_snapshot())
-        if targets.authority is not None:
-            return (
-                ast_target_authority_claim_from_target(
-                    targets.authority,
-                    authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY,
-                ),
-            )
-        return (
-            AuthorityClaim(
-                claimed_symbol=targets.component.authority_name,
-                authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY,
-                file_path=targets.file_path,
-                qualname=targets.component.authority_name,
-            ),
-        )
+        return (ast_target_authority_claim_from_target(targets.authority, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY),) if targets.authority is not None else (AuthorityClaim(claimed_symbol=targets.component.authority_name, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY, file_path=targets.file_path, qualname=targets.component.authority_name),)
 
     def required_targets(
         self,
@@ -496,27 +479,8 @@ class ConvertManualRegistryToAutoregisterOperation(
             ),
         )
 
-    def authority_replacements(
-        self,
-        source_path: str,
-        source: str,
-        component: DirectManualRegistryComponent,
-        authority_target: ResolvedClassTarget | None,
-        targets: ClassMemberPromotionTargets,
-    ) -> tuple[NominalSourceEdit, ...]:
-        if authority_target is None:
-            return (
-                self.generated_authority_insertion(component, targets),
-                *self.generated_authority_base_replacements(component, targets),
-            )
-        return (
-            *self.existing_authority_header_replacements(authority_target, source),
-            *self.existing_authority_declaration_replacements(
-                authority_target,
-                source,
-                component,
-            ),
-        )
+    def authority_replacements(self, source_path: str, source: str, component: DirectManualRegistryComponent, authority_target: ResolvedClassTarget | None, targets: ClassMemberPromotionTargets) -> tuple[NominalSourceEdit, ...]:
+        return (self.generated_authority_insertion(component, targets), *self.generated_authority_base_replacements(component, targets)) if authority_target is None else (*self.existing_authority_header_replacements(authority_target, source), *self.existing_authority_declaration_replacements(authority_target, source, component))
 
     def generated_authority_insertion(
         self,
@@ -559,40 +523,10 @@ class ConvertManualRegistryToAutoregisterOperation(
             )
         return tuple(replacements)
 
-    def existing_authority_header_replacements(
-        self,
-        authority_target: ResolvedClassTarget,
-        source: str,
-    ) -> tuple[SourceTextMutation, ...]:
+    def existing_authority_header_replacements(self, authority_target: ResolvedClassTarget, source: str) -> tuple[SourceTextMutation, ...]:
         header = ClassHeaderSpanSourceAuthority(authority_target.node, source)
-        metaclass_keywords = tuple(
-            keyword
-            for keyword in authority_target.node.keywords
-            if keyword.arg == "metaclass"
-        )
-        if metaclass_keywords:
-            # The operand's identity is proved on the result
-            # (NativeDefinitionUseRequirement), not read from its name.
-            return ()
-        return (
-            header.geometry.nominal_edit(
-                replacements=(
-                    header.header_replacement(
-                        header.with_items(
-                            header.base_items,
-                            (
-                                *header.keyword_items,
-                                f"metaclass={AUTOREGISTER_META_NAME}",
-                            ),
-                        )
-                    ),
-                ),
-                file_path=authority_target.file_path,
-                rationale=self.rationale_text(
-                    f"Make {authority_target.qualname!r} own class registration."
-                ),
-            ),
-        )
+        metaclass_keywords = tuple((keyword for keyword in authority_target.node.keywords if keyword.arg == 'metaclass'))
+        return () if metaclass_keywords else (header.geometry.nominal_edit(replacements=(header.header_replacement(header.with_items(header.base_items, (*header.keyword_items, f'metaclass={AUTOREGISTER_META_NAME}'))),), file_path=authority_target.file_path, rationale=self.rationale_text(f'Make {authority_target.qualname!r} own class registration.')),)
 
     def existing_authority_declaration_replacements(
         self,
@@ -674,17 +608,9 @@ class ConvertManualRegistryToAutoregisterOperation(
         )
 
     @staticmethod
-    def derived_registry_assignment_source(
-        statement: RegistryAssignment,
-        component: DirectManualRegistryComponent,
-    ) -> str:
-        value_source = f"{component.authority_name}.{REGISTRY_ATTRIBUTE_NAME}"
-        if isinstance(statement, ast.AnnAssign):
-            return (
-                f"{component.registry_name}: {ast.unparse(statement.annotation)} = "
-                f"{value_source}"
-            )
-        return f"{component.registry_name} = {value_source}"
+    def derived_registry_assignment_source(statement: RegistryAssignment, component: DirectManualRegistryComponent) -> str:
+        value_source = f'{component.authority_name}.{REGISTRY_ATTRIBUTE_NAME}'
+        return f'{component.registry_name}: {ast.unparse(statement.annotation)} = {value_source}' if isinstance(statement, ast.AnnAssign) else f'{component.registry_name} = {value_source}'
 
 
 
@@ -922,63 +848,31 @@ class AutoRegisterMroOrderingDerivation:
         return frozenset(descendants)
 
     @classmethod
-    def registered_leaf_targets(
-        cls,
-        class_nodes_by_name: Mapping[str, ResolvedClassTarget],
-        descendant_names: frozenset[str],
-        root_name: str,
-        registry_key_name: str,
-        ordering_field_name: str,
-    ) -> tuple[tuple[int, ResolvedClassTarget], ...] | None:
+    def registered_leaf_targets(cls, class_nodes_by_name: Mapping[str, ResolvedClassTarget], descendant_names: frozenset[str], root_name: str, registry_key_name: str, ordering_field_name: str) -> tuple[tuple[int, ResolvedClassTarget], ...] | None:
         family_names = descendant_names | {root_name}
         child_names_by_parent: dict[str, set[str]] = defaultdict(set)
         for class_name in descendant_names:
             target = class_nodes_by_name[class_name]
-            direct_assignment_names = frozenset(
-                name
-                for statement in target.node.body
-                for name in AssignmentStatementNameProjection(statement).names
-            )
-            if (
-                len(target.node.bases) != 1
-                or direct_assignment_names & AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES
-                or any(
-                    isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
-                    and statement.name == "__init_subclass__"
-                    for statement in target.node.body
-                )
-            ):
+            direct_assignment_names = frozenset((name for statement in target.node.body for name in AssignmentStatementNameProjection(statement).names))
+            if len(target.node.bases) != 1 or direct_assignment_names & AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES or any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == '__init_subclass__' for statement in target.node.body)):
                 return None
             base_name = ExpressionReference.decoded(target.node.bases[0]).terminal_name
             if base_name not in family_names:
                 return None
             child_names_by_parent[base_name].add(class_name)
-
         leaves = []
         for class_name in descendant_names:
             target = class_nodes_by_name[class_name]
-            registry_key = cls.direct_assignment_value(
-                target.node,
-                registry_key_name,
-            )
+            registry_key = cls.direct_assignment_value(target.node, registry_key_name)
             if registry_key is None or CompactValueExpression.project(registry_key).value_is_none_literal:
                 continue
             if child_names_by_parent[class_name]:
                 return None
-            priority = cls.direct_assignment_value(
-                target.node,
-                ordering_field_name,
-            )
-            if not (
-                isinstance(priority, ast.Constant)
-                and isinstance(priority.value, int)
-                and not isinstance(priority.value, bool)
-            ):
+            priority = cls.direct_assignment_value(target.node, ordering_field_name)
+            if not (isinstance(priority, ast.Constant) and isinstance(priority.value, int) and (not isinstance(priority.value, bool))):
                 return None
             leaves.append((priority.value, target))
-        if len({priority for priority, _target in leaves}) != len(leaves):
-            return None
-        return sorted_tuple(leaves, key=lambda row: row[0])
+        return None if len({priority for priority, _target in leaves}) != len(leaves) else sorted_tuple(leaves, key=lambda row: row[0])
 
     @classmethod
     def registered_leaves_exhaust_enum_key(
@@ -1047,13 +941,7 @@ class AutoRegisterMroOrderingDerivation:
 
     @staticmethod
     def enum_member_name(node: ast.expr | None, enum_name: str) -> str | None:
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == enum_name
-        ):
-            return node.attr
-        return None
+        return node.attr if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == enum_name) else None
 
     @staticmethod
     def direct_assignment_value(
@@ -1110,35 +998,14 @@ class AutoRegisterMroOrderingDerivation:
 
     @staticmethod
     def registry_ordering_field_name(node: ast.Call) -> str | None:
-        if not isinstance(node.func, ast.Name) or node.func.id != "sorted":
-            return None
-        if len(node.args) != 1 or len(node.keywords) != 1:
+        if not isinstance(node.func, ast.Name) or node.func.id != 'sorted' or len(node.args) != 1 or (len(node.keywords) != 1):
             return None
         registry_values = node.args[0]
-        if not (
-            isinstance(registry_values, ast.Call)
-            and not registry_values.args
-            and not registry_values.keywords
-            and isinstance(registry_values.func, ast.Attribute)
-            and registry_values.func.attr == "values"
-            and isinstance(registry_values.func.value, ast.Attribute)
-            and registry_values.func.value.attr == REGISTRY_ATTRIBUTE_NAME
-            and isinstance(registry_values.func.value.value, ast.Name)
-            and registry_values.func.value.value.id == "cls"
-        ):
+        if not (isinstance(registry_values, ast.Call) and (not registry_values.args) and (not registry_values.keywords) and isinstance(registry_values.func, ast.Attribute) and (registry_values.func.attr == 'values') and isinstance(registry_values.func.value, ast.Attribute) and (registry_values.func.value.attr == REGISTRY_ATTRIBUTE_NAME) and isinstance(registry_values.func.value.value, ast.Name) and (registry_values.func.value.value.id == 'cls')):
             return None
         keyword = node.keywords[0]
         key_function = keyword.value
-        if not (
-            keyword.arg == "key"
-            and isinstance(key_function, ast.Lambda)
-            and isinstance(key_function.body, ast.Attribute)
-            and isinstance(key_function.body.value, ast.Name)
-            and len(key_function.args.args) == 1
-            and key_function.body.value.id == key_function.args.args[0].arg
-        ):
-            return None
-        return key_function.body.attr
+        return None if not (keyword.arg == 'key' and isinstance(key_function, ast.Lambda) and isinstance(key_function.body, ast.Attribute) and isinstance(key_function.body.value, ast.Name) and (len(key_function.args.args) == 1) and (key_function.body.value.id == key_function.args.args[0].arg)) else key_function.body.attr
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1287,23 +1154,12 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
             )
         )
 
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         evidence = finding.primary_evidence
         if evidence is None:
             return ()
         registry_name = finding.metrics.plan_registry_name
-        if registry_name is None:
-            return ()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            (
-                (evidence.file_path, class_name)
-                for class_name in finding.metrics.plan_class_names
-            ),
-        )
+        return () if registry_name is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, class_name) for class_name in finding.metrics.plan_class_names))
 
 
 class RegistrationSemanticMirrorRecipeStrategy(
@@ -1399,67 +1255,27 @@ class AutoregisterInstanceViewRecipeBuilder(
 
     def recipe(self) -> RefactorRecipe | None:
         authority_target = self.authority_target()
-        if authority_target is None:
-            return None
-        return (
-            RefactorRecipe(
-                recipe_id=f"{self.finding.stable_id}-derive-autoregister-instance-view",
-                reason="Derive instance view from existing AutoRegisterMeta registry.",
-            )
-            .with_authority_claim(
-                ast_target_authority_claim_from_target(
-                    authority_target,
-                    authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY,
-                )
-            )
-            .with_operation(
-                DeriveAutoregisterInstanceViewOperation(
-                    target=SourceRewriteTarget(target_id=authority_target.target_id),
-                    rationale="",
-                )
-            )
-        )
+        return None if authority_target is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-autoregister-instance-view', reason='Derive instance view from existing AutoRegisterMeta registry.').with_authority_claim(ast_target_authority_claim_from_target(authority_target, authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY)).with_operation(DeriveAutoregisterInstanceViewOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale=''))
 
     def authority_target(self) -> AstTargetDigest | None:
         seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
         assignment_name = self.finding.metrics.plan_registry_name
         expected_class_names = frozenset(self.finding.metrics.plan_class_names)
-        if seed is None or assignment_name is None or not expected_class_names:
+        if seed is None or assignment_name is None or (not expected_class_names):
             return None
         projection_paths = self.resolve_source_paths((seed.projection.file_path,))
         if len(projection_paths) != 1:
             return None
         projection_path = next(iter(projection_paths))
-        authority_targets = ClassMemberPromotionTargets.resolve_or_none(
-            self,
-            source_path=projection_path,
-            class_names=(seed.authority.symbol,),
-        )
+        authority_targets = ClassMemberPromotionTargets.resolve_or_none(self, source_path=projection_path, class_names=(seed.authority.symbol,))
         if authority_targets is None:
             return None
         authority_target = authority_targets.targets[0]
         try:
-            component = AutoRegisterInstanceViewComponent.from_module_authority(
-                self.module_nodes_by_file_path[projection_path],
-                authority_target.name,
-            )
+            component = AutoRegisterInstanceViewComponent.from_module_authority(self.module_nodes_by_file_path[projection_path], authority_target.name)
         except ValueError:
             return None
-        if (
-            component.assignment_name != assignment_name
-            or frozenset(component.class_names) != expected_class_names
-        ):
-            return None
-        return authority_target
+        return None if component.assignment_name != assignment_name or frozenset(component.class_names) != expected_class_names else authority_target
 
     def rejection_reason(self) -> str:
-        if SemanticMirrorRecipeSeedLocations.from_finding(self.finding) is None:
-            return "semantic mirror finding does not expose projection and authority locations"
-        if self.finding.metrics.plan_registry_name is None:
-            return "semantic mirror finding exposes no instance-view assignment"
-        if self.authority_target() is not None:
-            return "instance-view derivation is available"
-        return (
-            "source does not prove one complete zero-argument constructor view "
-            "owned by the AutoRegisterMeta family"
-        )
+        return 'semantic mirror finding does not expose projection and authority locations' if SemanticMirrorRecipeSeedLocations.from_finding(self.finding) is None else 'semantic mirror finding exposes no instance-view assignment' if self.finding.metrics.plan_registry_name is None else 'instance-view derivation is available' if self.authority_target() is not None else 'source does not prove one complete zero-argument constructor view owned by the AutoRegisterMeta family'

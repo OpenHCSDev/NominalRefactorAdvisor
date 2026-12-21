@@ -328,13 +328,7 @@ class ScoredMove(SearchMove):
         return self
 
     def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
-        if self in front:
-            return ()
-        return (
-            f"dominated {self.concept}: -{self.findings_removed} finding(s) "
-            f"for {self.tokens} token(s), -{self.add_member_edits_removed} add-member "
-            f"edit(s), +{self.derived_gained} derived",
-        )
+        return () if self in front else (f'dominated {self.concept}: -{self.findings_removed} finding(s) for {self.tokens} token(s), -{self.add_member_edits_removed} add-member edit(s), +{self.derived_gained} derived',)
 
 
 @dataclass(frozen=True)
@@ -378,25 +372,9 @@ class PlayableMove(ScoredMove):
 
     end: EndState = json_report_field(included=False, compare=False, repr=False)
 
-    def looked_past(
-        self,
-        search: RefactorSearch,
-        scan: CodemodWorkflowScan,
-        widened: frozenset[str],
-        depth: int,
-    ) -> SearchMove:
-        played = ScoredMove(
-            concept=self.concept,
-            stages=self.stages,
-            tokens=self.tokens,
-            before=self.before,
-            after=self.after,
-        )
-        if self.concept not in widened:
-            return played
-        return replace(
-            played, following=search.turn(self.end.scan_from(scan), self.after, depth).front
-        )
+    def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
+        played = ScoredMove(concept=self.concept, stages=self.stages, tokens=self.tokens, before=self.before, after=self.after)
+        return played if self.concept not in widened else replace(played, following=search.turn(self.end.scan_from(scan), self.after, depth).front)
 
     def encode_for_worker(self, scan):
         return (type(self), self.concept, self.stages, self.tokens, self.before, self.after, _DeltaEndState.encode(scan, self.end))
@@ -432,12 +410,7 @@ class SearchTurn(SemanticRecord):
     @json_report_property()
     def frontier_status(self) -> str:
         """Distinguish an empty frontier with capped concepts from an exhausted subtree."""
-
-        if self.front:
-            return "moves_available"
-        if self.capped_concepts:
-            return "capped_unexplored"
-        return "exhausted"
+        return 'moves_available' if self.front else 'capped_unexplored' if self.capped_concepts else 'exhausted'
 
 
 SearchBudget = declare_record('SearchBudget', [('depth', 'int', field(default=2, metadata={'cli_help': 'how many moves ahead to look'})), ('width', 'int', field(default=2, metadata={'cli_help': 'how many best moves to look past'})), ('max_targets', 'int', field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})), ('workers', 'int', field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'}))], _bases=(SemanticRecord,))
@@ -1032,23 +1005,11 @@ class RefactorSearch:
                 play.abandon()
         return tuple(moves[concept] for concept in concepts)
 
-    def unplayed(
-        self, scan: CodemodWorkflowScan, concept: type[RefactorConcept]
-    ) -> UnscoredMove | None:
+    def unplayed(self, scan: CodemodWorkflowScan, concept: type[RefactorConcept]) -> UnscoredMove | None:
         """Why `concept` has no move to play from `scan`, or None when it has one to play."""
-
         key = concept.concept_key()
         targets = len(scan.concept_findings(concept))
-        if not targets:
-            return UnscoredMove(key, "no targets")
-        if targets > self.budget.max_targets:
-            return CappedMove(
-                key,
-                f"{targets} targets exceed the per-concept cap of {self.budget.max_targets}",
-                target_count=targets,
-                max_targets=self.budget.max_targets,
-            )
-        return None
+        return UnscoredMove(key, 'no targets') if not targets else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
 
     def move(
         self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]
@@ -1161,19 +1122,12 @@ def _parse_cpu_list(spec: str) -> tuple[int, ...]:
     return tuple(cpus)
 
 
-def _background_play_cpu_affinity(
-    priority_count: int,
-    background_count: int,
-) -> frozenset[int] | None:
+def _background_play_cpu_affinity(priority_count: int, background_count: int) -> frozenset[int] | None:
     """On Linux SMT hosts, keep ``search_nice > 0`` background plays off a slice of
     physical cores reserved for ``search_nice == 0`` critical-path plays and their
     speculative/reproof children. Critical-path plays keep full host affinity so they
     get uncontended physical cores while still spilling across idle cores freely."""
-    if (
-        not sys.platform.startswith("linux")
-        or priority_count <= 0
-        or background_count <= 0
-    ):
+    if not sys.platform.startswith('linux') or priority_count <= 0 or background_count <= 0:
         return None
     try:
         allowed = os.sched_getaffinity(0)
@@ -1184,28 +1138,20 @@ def _background_play_cpu_affinity(
     for cpu in sorted(allowed):
         if cpu in seen:
             continue
-        sib_path = Path(
-            f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list"
-        )
+        sib_path = Path(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list')
         try:
-            siblings = tuple(
-                c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed
-            )
+            siblings = tuple((c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed))
         except OSError:
             siblings = (cpu,)
         if not siblings:
             siblings = (cpu,)
         seen.update(siblings)
         cores.append(siblings)
-    if len(cores) < 4 or not any(len(group) > 1 for group in cores):
+    if len(cores) < 4 or not any((len(group) > 1 for group in cores)):
         return None
     reserved_core_count = min(len(cores) // 2, priority_count + 1)
-    background_cpus = frozenset(
-        cpu for group in cores[reserved_core_count:] for cpu in group
-    )
-    if not background_cpus:
-        return None
-    return background_cpus
+    background_cpus = frozenset((cpu for group in cores[reserved_core_count:] for cpu in group))
+    return None if not background_cpus else background_cpus
 
 
 @dataclass(eq=False)

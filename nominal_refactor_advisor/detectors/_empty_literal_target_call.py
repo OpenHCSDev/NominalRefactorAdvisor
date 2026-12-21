@@ -46,7 +46,6 @@ def _empty_collection_probe(node: ast.AST):
         case ast.List():
             return len(node.elts) == 0
         case _:
-            del node
             return False
 
 
@@ -194,17 +193,9 @@ class EmptyLiteralTargetCallDetector(
         (ObservationTag.PARTIAL_VIEW, ObservationTag.BUILDER_CALL),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: frozenset[str],
-    ) -> str:
-        del context
-        calls = _listed(f"`{site.detail[0]}`" for site in sites)
-        return (
-            f"{len(sites)} `with` scope(s) pass an empty literal target collection ({calls}) "
-            "where sibling callers pass real targets — silently disabling the policy."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
+        calls = _listed((f'`{site.detail[0]}`' for site in sites))
+        return f'{len(sites)} `with` scope(s) pass an empty literal target collection ({calls}) where sibling callers pass real targets — silently disabling the policy.'
 
 
 __all__ = [

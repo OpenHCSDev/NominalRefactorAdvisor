@@ -242,11 +242,7 @@ class TargetDeletionOperationABC(RefactorRecipeOperation):
 class DeleteTargetOperation(TargetDeletionOperationABC):
     """Delete one source-index target without adding a residual-use policy."""
 
-    def deletion_guard_rules(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ArchitectureGuardRule, ...]:
-        del context
+    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
         return ()
 
 _SAFE_DECLARATION_DECORATORS = frozenset(
@@ -514,9 +510,7 @@ _SAFE_PURE_BINDING_CALLS = frozenset(
 
 def _call_dotted_name(func: ast.expr) -> str:
     dotted = ast.unparse(func)
-    if dotted and all(part.isidentifier() for part in dotted.split(".")):
-        return dotted
-    return ""
+    return dotted if dotted and all((part.isidentifier() for part in dotted.split('.'))) else ''
 
 
 class _ModuleBindingPurityVisitor(ast.NodeVisitor):

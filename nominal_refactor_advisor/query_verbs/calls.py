@@ -28,10 +28,8 @@ class _QualifiedReferenceTarget:
 
     @classmethod
     def parse(cls, index: RepositoryQueryIndex, token: str) -> _QualifiedReferenceTarget:
-        head, _, member = token.rpartition(".")
-        if index.is_module_namespace(head):
-            return cls(token, head, member)
-        return _TypedMemberTarget.parse(index, token)
+        head, _, member = token.rpartition('.')
+        return cls(token, head, member) if index.is_module_namespace(head) else _TypedMemberTarget.parse(index, token)
 
     def matches_spelling(self, full_chain: str) -> bool:
         return False
@@ -93,9 +91,7 @@ class _TypedMemberTarget(_QualifiedReferenceTarget):
         return self.scope_note
 
     def admits_receiver(self, index: RepositoryQueryIndex, receiver_fqn: str) -> bool:
-        if self.class_fqn:
-            return self.class_fqn in index.c3_mro(receiver_fqn)
-        return receiver_fqn == self.head or receiver_fqn.endswith(f".{self.head}")
+        return self.class_fqn in index.c3_mro(receiver_fqn) if self.class_fqn else receiver_fqn == self.head or receiver_fqn.endswith(f'.{self.head}')
 
 
 class CallsQueryVerb(SubtreeScoped):

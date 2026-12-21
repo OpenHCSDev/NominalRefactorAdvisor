@@ -316,21 +316,13 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             )
 
 
-def _is_shadowing_default_member(
-    snapshot: CodemodSourceSnapshot,
-    owner_symbol: str,
-    member_name: str,
-) -> bool:
+def _is_shadowing_default_member(snapshot: CodemodSourceSnapshot, owner_symbol: str, member_name: str) -> bool:
     """True when `owner_symbol` declares `member_name` as an abstract or noop/default stub."""
     if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol:
         return False
     class_node = OverlapClass.for_symbol(snapshot, owner_symbol).node
     func = _find_method_on_class(class_node, member_name)
-    if func is None:
-        return False
-    if _is_abstract_method(func):
-        return True
-    return any(_MethodBodyDefaultProbe().classify(func))
+    return False if func is None else True if _is_abstract_method(func) else any(_MethodBodyDefaultProbe().classify(func))
 
 
 @dataclass(frozen=True, kw_only=True)

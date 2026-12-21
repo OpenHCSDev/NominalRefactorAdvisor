@@ -292,25 +292,11 @@ _KW_ONLY_ANNOTATIONS = frozenset(
 
 
 def _is_field_keyword_true(value: ast.expr | None, keyword_name: str) -> bool:
-    if not isinstance(value, ast.Call):
-        return False
-    return any(
-        kw.arg == keyword_name
-        and isinstance(kw.value, ast.Constant)
-        and kw.value.value is True
-        for kw in value.keywords
-    )
+    return False if not isinstance(value, ast.Call) else any((kw.arg == keyword_name and isinstance(kw.value, ast.Constant) and (kw.value.value is True) for kw in value.keywords))
 
 
 def _is_field_init_false(value: ast.expr | None) -> bool:
-    if not isinstance(value, ast.Call):
-        return False
-    return any(
-        kw.arg == "init"
-        and isinstance(kw.value, ast.Constant)
-        and kw.value.value is False
-        for kw in value.keywords
-    )
+    return False if not isinstance(value, ast.Call) else any((kw.arg == 'init' and isinstance(kw.value, ast.Constant) and (kw.value.value is False) for kw in value.keywords))
 
 
 def _is_field_defaulted(value: ast.expr) -> bool:
@@ -397,14 +383,10 @@ class _ProductionCallee:
     parameter_owners: dict[str, ParsedModule] | None = None
 
     def owner_for(self, parameter: str) -> ParsedModule:
-        if self.parameter_owners is not None:
-            return self.parameter_owners.get(parameter, self.owner)
-        return self.owner
+        return self.parameter_owners.get(parameter, self.owner) if self.parameter_owners is not None else self.owner
 
     def annotation_for(self, parameter: str) -> str | None:
-        if self.signature is None:
-            return None
-        return self.signature.annotations_by_name.get(parameter)
+        return None if self.signature is None else self.signature.annotations_by_name.get(parameter)
 
     def bind_call_arguments(
         self, call: ast.Call
@@ -748,9 +730,7 @@ class _TestModuleFakeFlow:
 
     def class_symbol(self, reference: ast.expr) -> str | None:
         symbol = self.references.symbol_for_node(reference)
-        if symbol in self.scope.index.classes_by_symbol:
-            return symbol
-        return None
+        return symbol if symbol in self.scope.index.classes_by_symbol else None
 
     def local_class(self, reference: ast.expr) -> ast.ClassDef | None:
         match reference:
@@ -789,50 +769,23 @@ class _TestModuleFakeFlow:
             or self.class_is_fake(call.func)
         )
 
-    def carried(
-        self,
-        expression: ast.AST,
-        visiting: frozenset[tuple[int, str]] = frozenset(),
-        *,
-        held: bool = False,
-    ) -> frozenset[ast.Call]:
+    def carried(self, expression: ast.AST, visiting: frozenset[tuple[int, str]]=frozenset(), *, held: bool=False) -> frozenset[ast.Call]:
         """The fakes an expression's value is or holds. A fake built inline inside
-        another (`held`) is part of it; one bound to a name is its own object."""
-
+            another (`held`) is part of it; one bound to a name is its own object."""
         match expression:
-            case ast.Call(args=args, keywords=keywords) if (
-                expression in self.fake_constructions
-            ):
-                inner = self._carried_all(
-                    (*args, *(keyword.value for keyword in keywords)), visiting, held=True
-                )
+            case ast.Call(args=args, keywords=keywords) if expression in self.fake_constructions:
+                inner = self._carried_all((*args, *(keyword.value for keyword in keywords)), visiting, held=True)
                 return inner if held else inner | {expression}
-            case ast.Call(func=func, args=[*_, value]) if (
-                self.references.imported_name_for_node(func) in _TYPE_CASTS
-            ):
+            case ast.Call(func=func, args=[*_, value]) if self.references.imported_name_for_node(func) in _TYPE_CASTS:
                 return self.carried(value, visiting, held=held)
-            case ast.Call(func=func, args=args, keywords=keywords) if (
-                self.qualified_names.qualified(func) in BuiltinCollection.member_names()
-            ):
-                return self._carried_all(
-                    (*args, *(keyword.value for keyword in keywords)), visiting, held=held
-                )
+            case ast.Call(func=func, args=args, keywords=keywords) if self.qualified_names.qualified(func) in BuiltinCollection.member_names():
+                return self._carried_all((*args, *(keyword.value for keyword in keywords)), visiting, held=held)
             case ast.Name(ctx=ast.Load()):
                 key = self.binding_key(expression)
-                if key is None or key in visiting:
-                    return frozenset()
-                return self._carried_all(
-                    self.bound_values.get(key, ()), visiting | {key}, held=False
-                )
-            case ast.Lambda(body=item) | ast.Starred(value=item) | ast.NamedExpr(
-                value=item
-            ) | ast.GeneratorExp(elt=item) | ast.ListComp(elt=item) | ast.SetComp(
-                elt=item
-            ) | ast.DictComp(value=item):
+                return frozenset() if key is None or key in visiting else self._carried_all(self.bound_values.get(key, ()), visiting | {key}, held=False)
+            case ast.Lambda(body=item) | ast.Starred(value=item) | ast.NamedExpr(value=item) | ast.GeneratorExp(elt=item) | ast.ListComp(elt=item) | ast.SetComp(elt=item) | ast.DictComp(value=item):
                 return self.carried(item, visiting, held=held)
-            case ast.Tuple(elts=items) | ast.List(elts=items) | ast.Set(
-                elts=items
-            ) | ast.Dict(values=items) | ast.BoolOp(values=items):
+            case ast.Tuple(elts=items) | ast.List(elts=items) | ast.Set(elts=items) | ast.Dict(values=items) | ast.BoolOp(values=items):
                 return self._carried_all(items, visiting, held=held)
             case ast.IfExp(body=body, orelse=orelse):
                 return self._carried_all((body, orelse), visiting, held=held)
@@ -889,7 +842,6 @@ class _TestModuleFakeFlow:
 
     def callee(self, func: ast.expr) -> _ProductionCallee | None:
         """The production code a call runs, resolved through imports and the class index."""
-
         class_symbol = self.class_symbol(func)
         if class_symbol is not None:
             return self.constructor(class_symbol)
@@ -902,35 +854,18 @@ class _TestModuleFakeFlow:
                 if instance_class is not None:
                     return self.method(instance_class, name, through_class=False)
         qualified_name = self.references.imported_name_for_node(func)
-        if qualified_name is None:
-            return None
-        return self.scope.function(qualified_name)
+        return None if qualified_name is None else self.scope.function(qualified_name)
 
     def constructor(self, symbol: str) -> _ProductionCallee | None:
-        found = self.scope.member(symbol, "__init__")
+        found = self.scope.member(symbol, '__init__')
         if found is not None:
             record, definition = found
-            if record.module_name not in self.scope.modules_by_name:
-                return None
-            return _ProductionCallee(
-                self.scope.index.classes_by_symbol[symbol].qualname,
-                None
-                if definition is None
-                else CompactFunctionSignature.from_arguments(
-                    definition.args
-                ).without_leading_parameters(1),
-                self.scope.modules_by_name[record.module_name],
-            )
+            return None if record.module_name not in self.scope.modules_by_name else _ProductionCallee(self.scope.index.classes_by_symbol[symbol].qualname, None if definition is None else CompactFunctionSignature.from_arguments(definition.args).without_leading_parameters(1), self.scope.modules_by_name[record.module_name])
         if not self.scope.declares(symbol):
             return None
         record = self.scope.index.classes_by_symbol[symbol]
         signature, parameter_owners = self._dataclass_signature(symbol)
-        return _ProductionCallee(
-            record.qualname,
-            signature,
-            self.scope.modules_by_name[record.module_name],
-            parameter_owners=parameter_owners,
-        )
+        return _ProductionCallee(record.qualname, signature, self.scope.modules_by_name[record.module_name], parameter_owners=parameter_owners)
 
     def _dataclass_signature(
         self, symbol: str
@@ -1076,11 +1011,7 @@ class _TestModuleFakeFlow:
 
     def declares_callable(self, callee: _ProductionCallee, parameter: str) -> bool:
         annotation = callee.annotation_for(parameter)
-        if annotation is None:
-            return False
-        return CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).holds(
-            ast.parse(annotation, mode="eval").body
-        )
+        return False if annotation is None else CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).holds(ast.parse(annotation, mode='eval').body)
 
     def _is_direct_fake_argument(self, fake: ast.Call, value: ast.expr) -> bool:
         if value is fake:
@@ -1094,29 +1025,13 @@ class _TestModuleFakeFlow:
     def _symbol_skips_production_initializer(self, symbol: str) -> bool:
         record = self.scope.index.classes_by_symbol.get(symbol)
         record_node = self.scope.class_node(record) if record is not None else None
-        if record_node is None or _class_calls_inherited_init(record_node):
-            return False
-        return self.scope.initializer(symbol) is not None
+        return False if record_node is None or _class_calls_inherited_init(record_node) else self.scope.initializer(symbol) is not None
 
-    def _local_class_skips_production_initializer(
-        self,
-        declaration: ast.ClassDef,
-    ) -> bool:
-        if _class_calls_inherited_init(declaration):
-            return False
-        return any(
-            (base_symbol := self.class_symbol(base)) is not None
-            and self.scope.initializer(base_symbol) is not None
-            for base in declaration.bases
-        )
+    def _local_class_skips_production_initializer(self, declaration: ast.ClassDef) -> bool:
+        return False if _class_calls_inherited_init(declaration) else any(((base_symbol := self.class_symbol(base)) is not None and self.scope.initializer(base_symbol) is not None for base in declaration.bases))
 
-    def inherited_qualified_bases(
-        self,
-        reference: ast.expr,
-        visiting: frozenset[str] = frozenset(),
-    ) -> frozenset[str]:
+    def inherited_qualified_bases(self, reference: ast.expr, visiting: frozenset[str]=frozenset()) -> frozenset[str]:
         """Qualified base class names inherited by a test-declared class whose `__init__` chain runs."""
-
         symbol = self.class_symbol(reference)
         if symbol is not None:
             if symbol in visiting:
@@ -1125,30 +1040,17 @@ class _TestModuleFakeFlow:
             if record is None or self._symbol_skips_production_initializer(symbol):
                 return frozenset()
             owner_module = self.scope.all_modules_by_name.get(record.module_name)
-            owner_names = (
-                owner_module.fact(QualifiedNames)
-                if owner_module is not None
-                else self.qualified_names
-            )
+            owner_names = owner_module.fact(QualifiedNames) if owner_module is not None else self.qualified_names
             bases: set[str] = set()
             seen = visiting | {symbol}
             for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
                 ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
                 if ancestor_record is None:
                     continue
-                if (
-                    ancestor_record.module_name not in self.scope.modules_by_name
-                    and self._symbol_skips_production_initializer(ancestor_symbol)
-                ):
+                if ancestor_record.module_name not in self.scope.modules_by_name and self._symbol_skips_production_initializer(ancestor_symbol):
                     return frozenset()
-                ancestor_module = self.scope.all_modules_by_name.get(
-                    ancestor_record.module_name
-                )
-                ancestor_names = (
-                    ancestor_module.fact(QualifiedNames)
-                    if ancestor_module is not None
-                    else owner_names
-                )
+                ancestor_module = self.scope.all_modules_by_name.get(ancestor_record.module_name)
+                ancestor_names = ancestor_module.fact(QualifiedNames) if ancestor_module is not None else owner_names
                 ancestor_node = self.scope.class_node(ancestor_record)
                 if ancestor_node is None:
                     continue
@@ -1156,19 +1058,13 @@ class _TestModuleFakeFlow:
                     qualified = ancestor_names.qualified(base)
                     if qualified:
                         bases.add(qualified)
-                    if (
-                        ancestor_symbol == symbol
-                        and ancestor_module is self.module
-                        and qualified not in seen
-                    ):
+                    if ancestor_symbol == symbol and ancestor_module is self.module and (qualified not in seen):
                         local = self.local_class(base)
                         if local is not None:
                             bases.update(self._local_class_bases(local, seen))
             return frozenset(bases)
         declaration = self.local_class(reference)
-        if declaration is None:
-            return frozenset()
-        return self._local_class_bases(declaration, visiting)
+        return frozenset() if declaration is None else self._local_class_bases(declaration, visiting)
 
     def _local_class_bases(
         self,
@@ -1343,33 +1239,20 @@ class _TestModuleFakeFlow:
             )
         return matches
 
-    def satisfies_declared_contract(
-        self,
-        fake: ast.Call,
-        value: ast.expr,
-        callee: _ProductionCallee,
-        parameter: str,
-    ) -> bool:
+    def satisfies_declared_contract(self, fake: ast.Call, value: ast.expr, callee: _ProductionCallee, parameter: str) -> bool:
         """Whether a test-declared class genuinely inherits the parameter's declared nominal type."""
-
         if self.references.imported_name_for_node(fake.func) in FakeConstructor.member_names():
             return False
         annotation = callee.annotation_for(parameter)
         if annotation is None:
             return False
         try:
-            annotation_expr = ast.parse(annotation, mode="eval").body
+            annotation_expr = ast.parse(annotation, mode='eval').body
         except SyntaxError:
             return False
         in_container = not self._is_direct_fake_argument(fake, value)
-        expected = CallableAnnotation(
-            callee.owner_for(parameter).fact(QualifiedNames)
-        ).declared_nominal_types(annotation_expr, allow_containers=in_container)
-        if not expected:
-            return False
-        if self.inherited_qualified_bases(fake.func) & expected:
-            return True
-        return self.satisfies_declared_protocol(fake.func, expected)
+        expected = CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).declared_nominal_types(annotation_expr, allow_containers=in_container)
+        return False if not expected else True if self.inherited_qualified_bases(fake.func) & expected else self.satisfies_declared_protocol(fake.func, expected)
 
     def satisfies_declared_protocol(
         self,
@@ -1462,11 +1345,7 @@ class _TestModuleFakeFlow:
             )
         return frozenset(required)
 
-    def _declared_class_members(
-        self,
-        reference: ast.expr,
-        visiting: frozenset[str] = frozenset(),
-    ) -> frozenset[str]:
+    def _declared_class_members(self, reference: ast.expr, visiting: frozenset[str]=frozenset()) -> frozenset[str]:
         symbol = self.class_symbol(reference)
         if symbol is not None:
             if symbol in visiting:
@@ -1477,33 +1356,21 @@ class _TestModuleFakeFlow:
             seen = visiting | {symbol}
             members: set[str] = set()
             for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
-                ancestor_record = self.scope.index.classes_by_symbol.get(
-                    ancestor_symbol
-                )
+                ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
                 if ancestor_record is None:
                     continue
                 ancestor_node = self.scope.class_node(ancestor_record)
                 if ancestor_node is None:
                     continue
-                members.update(
-                    _declared_class_member_names(
-                        ancestor_node,
-                        include_init_attributes=True,
-                    )
-                )
-                if ancestor_symbol == symbol and (
-                    self.scope.all_modules_by_name.get(ancestor_record.module_name)
-                    is self.module
-                ):
+                members.update(_declared_class_member_names(ancestor_node, include_init_attributes=True))
+                if ancestor_symbol == symbol and self.scope.all_modules_by_name.get(ancestor_record.module_name) is self.module:
                     for base in ancestor_node.bases:
                         local = self.local_class(base)
                         if local is not None:
                             members.update(self._local_class_members(local, seen))
             return frozenset(members)
         declaration = self.local_class(reference)
-        if declaration is None:
-            return frozenset()
-        return self._local_class_members(declaration, visiting)
+        return frozenset() if declaration is None else self._local_class_members(declaration, visiting)
 
     def _local_class_members(
         self,
@@ -1551,7 +1418,6 @@ class _TestModuleFakeFlow:
 
     def is_callback_mock(self, call: ast.Call) -> bool:
         """A recording mock the test only calls and asserts on: it stands in for a function."""
-
         if self.references.imported_name_for_node(call.func) not in RecordingMock.member_names():
             return False
         keywords = {keyword.arg for keyword in call.keywords}
@@ -1559,9 +1425,7 @@ class _TestModuleFakeFlow:
             return False
         keys = self.names_bound_to(call)
         reads = tuple(self.attribute_reads(keys))
-        if any(name not in _RECORDING_MOCK_INTERFACE for name in reads):
-            return False
-        return bool(keywords or reads)
+        return False if any((name not in _RECORDING_MOCK_INTERFACE for name in reads)) else bool(keywords or reads)
 
     def names_bound_to(self, call: ast.Call) -> frozenset[tuple[int, str]]:
         return frozenset(
@@ -1758,34 +1622,15 @@ class FakeStandInDetector(
         CompactClassFamilyIndex.from_projection_groups
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((module for module in modules if includes_path(module.path)))
         if not target_modules:
             return []
-        target_tests = tuple(
-            module
-            for module in target_modules
-            if SiblingTestModules.repository_test(module)
-        )
+        target_tests = tuple((module for module in target_modules if SiblingTestModules.repository_test(module)))
         if not target_tests:
             return []
         scope = _ProductionScope.of(modules)
-        candidates = sorted(
-            (
-                candidate
-                for module in target_tests
-                for candidate in _TestModuleFakeFlow(module, scope).candidates()
-            ),
-            key=lambda item: (item.file_path, item.line, item.fake),
-        )
+        candidates = sorted((candidate for module in target_tests for candidate in _TestModuleFakeFlow(module, scope).candidates()), key=lambda item: (item.file_path, item.line, item.fake))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     finding_spec = finding_spec_template(
@@ -1802,67 +1647,31 @@ class FakeStandInDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> Sequence[FakeStandInCandidate]:
-        del config
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[FakeStandInCandidate]:
         proj_modules = FakeStandInProjectionFamily.modules_in(projections_by_family)
-        all_sites = tuple(site for mod in proj_modules for site in mod.sites)
-        test_sites = tuple(site for site in all_sites if site.is_test)
+        all_sites = tuple((site for mod in proj_modules for site in mod.sites))
+        test_sites = tuple((site for site in all_sites if site.is_test))
         if not test_sites:
             return ()
-        class_index = typing.cast(
-            CompactClassFamilyIndex,
-            context
-            or CompactClassFamilyIndex.from_projection_groups(projections_by_family),
-        )
-        import_aliases_by_module_name: dict[str, dict[str, str]] = {
-            projection.module_name: dict(projection.import_aliases)
-            for projection in CompactModuleClassProjectionFamily.modules_in(
-                projections_by_family
-            )
-        }
-        scope, module_loader = _ProductionScope.from_compact_index(
-            class_index, all_sites, import_aliases_by_module_name
-        )
+        class_index = typing.cast(CompactClassFamilyIndex, context or CompactClassFamilyIndex.from_projection_groups(projections_by_family))
+        import_aliases_by_module_name: dict[str, dict[str, str]] = {projection.module_name: dict(projection.import_aliases) for projection in CompactModuleClassProjectionFamily.modules_in(projections_by_family)}
+        scope, module_loader = _ProductionScope.from_compact_index(class_index, all_sites, import_aliases_by_module_name)
         candidates: list[FakeStandInCandidate] = []
         try:
             for site in test_sites:
                 test_module = module_loader[site.module_name]
                 try:
-                    candidates.extend(
-                        _TestModuleFakeFlow(test_module, scope).candidates()
-                    )
+                    candidates.extend(_TestModuleFakeFlow(test_module, scope).candidates())
                 finally:
                     test_module.release_transient_ast_caches()
         finally:
             module_loader.release_all()
-        return tuple(
-            sorted(
-                candidates,
-                key=lambda item: (item.file_path, item.line, item.fake),
-            )
-        )
+        return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.fake)))
 
-    def _candidate_items(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> Sequence[FakeStandInCandidate]:
-        del config
+    def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> Sequence[FakeStandInCandidate]:
         scope = _ProductionScope.of(modules)
-        candidates = tuple(
-            candidate
-            for module in modules
-            if module.module_name not in scope.modules_by_name
-            for candidate in _TestModuleFakeFlow(module, scope).candidates()
-        )
-        return tuple(
-            sorted(candidates, key=lambda item: (item.file_path, item.line, item.fake))
-        )
+        candidates = tuple((candidate for module in modules if module.module_name not in scope.modules_by_name for candidate in _TestModuleFakeFlow(module, scope).candidates()))
+        return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.fake)))
 
     def _finding_for_candidate(
         self, candidate: FakeStandInCandidate

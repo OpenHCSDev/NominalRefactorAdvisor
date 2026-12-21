@@ -108,7 +108,6 @@ def _method_def_probe(node: ast.AST):
         case ast.AsyncFunctionDef():
             return node.name
         case _:
-            del node
             return ''
 
 
@@ -133,24 +132,17 @@ def _looks_like_class_name(name: str) -> bool:
     return bool(stripped) and stripped[0].isupper()
 
 
-def _resolve_relative_import_module(
-    current_module: str,
-    file_path: str,
-    module: str | None,
-    level: int,
-) -> str:
+def _resolve_relative_import_module(current_module: str, file_path: str, module: str | None, level: int) -> str:
     if level <= 0:
-        return module or ""
-    parts = current_module.split(".") if current_module else []
-    is_pkg_init = Path(file_path).name == "__init__.py"
+        return module or ''
+    parts = current_module.split('.') if current_module else []
+    is_pkg_init = Path(file_path).name == '__init__.py'
     pkg_parts = parts if is_pkg_init else parts[:-1]
     drop = level - 1
     if drop > len(pkg_parts):
-        return module or ""
-    base = pkg_parts[: len(pkg_parts) - drop] if drop else pkg_parts
-    if module:
-        return ".".join((*base, module))
-    return ".".join(base)
+        return module or ''
+    base = pkg_parts[:len(pkg_parts) - drop] if drop else pkg_parts
+    return '.'.join((*base, module)) if module else '.'.join(base)
 
 
 def _count_non_lifecycle_methods(cls_node: ast.ClassDef) -> int:
@@ -181,9 +173,7 @@ class _ModuleFactsVisitor(FunctionDefVisitorMixin, AstNodeVisitor):
         self._scope_stack: list[str] = []
 
     def _enclosing_scope(self) -> str:
-        if not self._scope_stack:
-            return self.module_name
-        return f"{self.module_name}.{'.'.join(self._scope_stack)}"
+        return self.module_name if not self._scope_stack else f"{self.module_name}.{'.'.join(self._scope_stack)}"
 
     def _record_annotation(self, expr: ast.expr | None) -> None:
         if not expr:
@@ -279,11 +269,7 @@ class _ModuleFactsVisitor(FunctionDefVisitorMixin, AstNodeVisitor):
 
 
 def _is_zero_base_wrapper_shape(cls_node: ast.ClassDef) -> bool:
-    if cls_node.keywords:
-        return False
-    if any(_base_simple_name(base) not in _TRIVIAL_WRAPPER_BASES for base in cls_node.bases):
-        return False
-    return all(_is_dataclass_decorator(dec) for dec in cls_node.decorator_list)
+    return False if cls_node.keywords or any((_base_simple_name(base) not in _TRIVIAL_WRAPPER_BASES for base in cls_node.bases)) else all((_is_dataclass_decorator(dec) for dec in cls_node.decorator_list))
 
 
 def _scope_inside_class(scope: str, class_fqn: str) -> bool:
@@ -401,14 +387,7 @@ def _has_excluded_base_or_ancestry(
 
 
 def _class_is_excluded(indexed: CompactIndexedClass) -> bool:
-    if indexed.simple_name in _EXCLUDED_BASE_NAMES:
-        return True
-    if any(base.rsplit(".", 1)[-1] in _EXCLUDED_BASE_NAMES for base in indexed.declared_base_names):
-        return True
-    return any(
-        ref.source_parts and ref.source_parts[-1] in _EXCLUDED_BASE_NAMES
-        for ref in indexed.base_references
-    )
+    return True if indexed.simple_name in _EXCLUDED_BASE_NAMES or any((base.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES for base in indexed.declared_base_names)) else any((ref.source_parts and ref.source_parts[-1] in _EXCLUDED_BASE_NAMES for ref in indexed.base_references))
 
 
 def _outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool:
@@ -677,19 +656,11 @@ class SingleCallerWrapperDetector(
         return matches
 
 
-def _is_wrapper_index_eligible(
-    cls_sym: str,
-    class_name: str,
-    class_index: CompactClassFamilyIndex,
-) -> bool:
-    if any(marker in class_name for marker in _OPEN_EXTENSION_NAME_MARKERS):
+def _is_wrapper_index_eligible(cls_sym: str, class_name: str, class_index: CompactClassFamilyIndex) -> bool:
+    if any((marker in class_name for marker in _OPEN_EXTENSION_NAME_MARKERS)):
         return False
     indexed = class_index.class_for(cls_sym)
-    if indexed is not None and indexed.is_abstract:
-        return False
-    if class_index.descendant_symbols(cls_sym):
-        return False
-    return not _has_excluded_base_or_ancestry(cls_sym, class_index)
+    return False if indexed is not None and indexed.is_abstract or class_index.descendant_symbols(cls_sym) else not _has_excluded_base_or_ancestry(cls_sym, class_index)
 
 
 def _has_external_wrapper_refs(
@@ -710,15 +681,7 @@ def _has_external_wrapper_refs(
     return False
 
 
-def _screen_wrapper_pair(
-    *,
-    wrapper_path: str,
-    wrapper_line: int,
-    wrapper_name: str,
-    caller_path: str,
-    call_lines: tuple[int, ...],
-    parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None],
-) -> WrapperCollapseMode | None:
+def _screen_wrapper_pair(*, wrapper_path: str, wrapper_line: int, wrapper_name: str, caller_path: str, call_lines: tuple[int, ...], parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None]) -> WrapperCollapseMode | None:
     wrapper_loaded = _load_parsed_file(wrapper_path, parsed_cache)
     caller_loaded = _load_parsed_file(caller_path, parsed_cache)
     if wrapper_loaded is None or caller_loaded is None:
@@ -726,15 +689,7 @@ def _screen_wrapper_pair(
     _w_src, wrapper_tree, wrapper_classes = wrapper_loaded
     _c_src, caller_tree, _caller_classes = caller_loaded
     wrapper_node = wrapper_classes.get(wrapper_line)
-    if wrapper_node is None:
-        return None
-    return screen_single_caller_wrapper_candidate(
-        wrapper_node=wrapper_node,
-        wrapper_module_tree=wrapper_tree,
-        caller_tree=caller_tree,
-        caller_lines_of_calls=call_lines,
-        wrapper_simple=wrapper_name,
-    )
+    return None if wrapper_node is None else screen_single_caller_wrapper_candidate(wrapper_node=wrapper_node, wrapper_module_tree=wrapper_tree, caller_tree=caller_tree, caller_lines_of_calls=call_lines, wrapper_simple=wrapper_name)
 
 
 
@@ -796,57 +751,21 @@ class CompoundWrapperTowerDetector(
         evidence=_tower_finding_evidence,
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[WrapperTowerCandidate, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[WrapperTowerCandidate, ...]:
         verdicts = self._verdicts_for_compact_context(context)
-        candidates = find_wrapper_tower_candidates(
-            verdicts.class_index,
-            class_uses=verdicts.uses,
-            declared_c3=verdicts,
-        )
+        candidates = find_wrapper_tower_candidates(verdicts.class_index, class_uses=verdicts.uses, declared_c3=verdicts)
         target_symbols = context.focused_class_symbols
-        if target_symbols is None:
-            return candidates
-        return tuple(
-            cand
-            for cand in candidates
-            if cand.leaf.symbol in target_symbols
-            or any(layer.symbol in target_symbols for layer in cand.layers)
-        )
+        return candidates if target_symbols is None else tuple((cand for cand in candidates if cand.leaf.symbol in target_symbols or any((layer.symbol in target_symbols for layer in cand.layers))))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
-        projections = tuple(
-            CompactModuleClassProjectionFamily._required_module_projection(mod)
-            if mod.has_family_batch(CompactModuleClassProjectionFamily)
-            else CompactModuleClassProjectionFamily.collect(mod)[0]
-            for mod in modules
-        )
+        projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(mod) if mod.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjectionFamily.collect(mod)[0] for mod in modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         verdicts = ClassOverlapVerdicts(projections, class_index)
-        candidates = find_wrapper_tower_candidates(
-            class_index,
-            class_uses=verdicts.uses,
-            declared_c3=verdicts,
-        )
-        return [
-            self._finding_for_candidate(cand)
-            for cand in candidates
-            if cand.leaf.symbol in target_symbols
-            or any(layer.symbol in target_symbols for layer in cand.layers)
-        ]
+        candidates = find_wrapper_tower_candidates(class_index, class_uses=verdicts.uses, declared_c3=verdicts)
+        return [self._finding_for_candidate(cand) for cand in candidates if cand.leaf.symbol in target_symbols or any((layer.symbol in target_symbols for layer in cand.layers))]
 
 __all__ = (
     "CompoundWrapperTowerDetector",

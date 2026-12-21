@@ -56,9 +56,7 @@ def _takes_cli_namespace(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 
 def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if fn.name.startswith("test_") or fn.name in _ENTRYPOINT_FUNCTION_NAMES:
-        return True
-    return _takes_cli_namespace(fn)
+    return True if fn.name.startswith('test_') or fn.name in _ENTRYPOINT_FUNCTION_NAMES else _takes_cli_namespace(fn)
 
 
 def _context_target_probe(node: ast.AST):
@@ -70,7 +68,6 @@ def _context_target_probe(node: ast.AST):
         case ast.Name():
             return node.id
         case _:
-            del node
             return ''
 
 
@@ -155,18 +152,10 @@ class AmbientGlobalRngMutationDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        targets = _listed(site.group for site in sites)
-        return (
-            f"`{symbol}` mutates ambient process-global RNG via {targets} — "
-            "upstream cache hits/misses will shift global RNG cursors and corrupt downstream state."
-        )
+        targets = _listed((site.group for site in sites))
+        return f'`{symbol}` mutates ambient process-global RNG via {targets} — upstream cache hits/misses will shift global RNG cursors and corrupt downstream state.'
 
 
 __all__ = [

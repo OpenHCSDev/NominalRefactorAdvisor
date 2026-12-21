@@ -84,10 +84,8 @@ def _camel_to_snake(name: str) -> str:
 
 
 def _prefixed_member_name(prefix: str, member_name: str) -> str:
-    clean_prefix = prefix.strip("_")
-    if member_name.startswith("_"):
-        return f"_{clean_prefix}_{member_name.lstrip('_')}"
-    return f"{clean_prefix}_{member_name}"
+    clean_prefix = prefix.strip('_')
+    return f"_{clean_prefix}_{member_name.lstrip('_')}" if member_name.startswith('_') else f'{clean_prefix}_{member_name}'
 
 
 # ---------------------------------------------------------------------------
@@ -123,11 +121,9 @@ class _NamespaceAstProbe:
     def zero_arg_call(node: ast.AST) -> tuple[str, tuple[str, str] | None]:
         call = as_ast(node, ast.Call)
         if call is None or call.args or call.keywords:
-            return "", None
+            return ('', None)
         callee = name_id(call.func)
-        if callee:
-            return callee, None
-        return "", _NamespaceAstProbe.simple_attr(call.func)
+        return (callee, None) if callee else ('', _NamespaceAstProbe.simple_attr(call.func))
 
     @staticmethod
     def decorator_terminal(dec: ast.expr) -> tuple[str, str]:
@@ -829,8 +825,7 @@ def _string_annotation_ref_probe_fn(_target: ast.AST, target_names: frozenset[st
                 return hit
             for name in target_names:
                 if re.search(f'\\b{re.escape(name)}\\b', text):
-                    hit = name
-                    return hit
+                    return name
     return hit
 
 

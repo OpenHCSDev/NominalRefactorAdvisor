@@ -456,28 +456,11 @@ class ConsumerDictAssemblyFamily(RestatingSiteFamily[ConsumerDictAssemblyModule]
         yield from collector.sites
 
 
-def _owning_family_root(
-    symbol: str,
-    index: CompactClassFamilyIndex,
-) -> str:
+def _owning_family_root(symbol: str, index: CompactClassFamilyIndex) -> str:
     """Return the highest scanned ancestor of ``symbol`` when unique, else ``symbol``."""
-
-    ancestors = [
-        anc
-        for anc in index.ancestor_symbols(symbol)
-        if anc in index.classes_by_symbol
-    ]
-    roots = [
-        anc
-        for anc in ancestors
-        if not any(
-            parent in index.classes_by_symbol
-            for parent in index.ancestor_symbols(anc)
-        )
-    ]
-    if len(roots) == 1:
-        return roots[0]
-    return symbol
+    ancestors = [anc for anc in index.ancestor_symbols(symbol) if anc in index.classes_by_symbol]
+    roots = [anc for anc in ancestors if not any((parent in index.classes_by_symbol for parent in index.ancestor_symbols(anc)))]
+    return roots[0] if len(roots) == 1 else symbol
 
 
 class RepeatedConsumerDictAssemblyDetector(
@@ -684,13 +667,7 @@ class RepeatedConsumerDictAssemblyDetector(
             )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: CompactClassFamilyIndex,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: CompactClassFamilyIndex, config: DetectorConfig) -> list[RefactorFinding]:
         projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         modules = ConsumerDictAssemblyFamily.modules_in(projections_by_family)
         typing = DeclaredReceiverTyping.from_projections(projections, context)

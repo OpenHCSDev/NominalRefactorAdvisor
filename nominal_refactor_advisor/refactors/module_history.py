@@ -108,22 +108,16 @@ _NAMESPACE_DEPENDENT_NAMES: frozenset[str] = frozenset({
 
 def _synthesizes_dynamic_exports(module: ParsedModule, explicit_names: frozenset[str]) -> bool:
     """True when a module synthesizes public exports dynamically at module scope."""
-    if "__getattr__" in explicit_names:
-        return True
-    if module_public_export_contract(module).exposure_for("_") is CompactPublicNameExposure.UNRESOLVED:
-        return True
-    return module.fact(ModuleNodeIndex).module_scope_loads("globals") > 0
+    return True if '__getattr__' in explicit_names or module_public_export_contract(module).exposure_for('_') is CompactPublicNameExposure.UNRESOLVED else module.fact(ModuleNodeIndex).module_scope_loads('globals') > 0
 
 
 def _has_namespace_dependent_exports(before: ParsedModule, after: ParsedModule) -> bool:
     """True when moving the module can change what dynamic exports it synthesizes."""
     index = before.fact(ModuleNodeIndex)
-    if any(index.names(name) for name in _NAMESPACE_DEPENDENT_NAMES):
+    if any((index.names(name) for name in _NAMESPACE_DEPENDENT_NAMES)):
         return True
-    package_changed = before.module_name.rpartition(".")[0] != after.module_name.rpartition(".")[0]
-    if package_changed and any(statement.level > 0 for statement in index.import_froms()):
-        return True
-    return False
+    package_changed = before.module_name.rpartition('.')[0] != after.module_name.rpartition('.')[0]
+    return bool(package_changed and any((statement.level > 0 for statement in index.import_froms())))
 
 
 @dataclass(frozen=True)
@@ -142,9 +136,7 @@ class _MovedProviderBindings(Mapping[str, str]):
         return len(self.source_names)
 
     def _admits_dynamic_name(self, name: str) -> bool:
-        if not self.preserves_dynamic_exports:
-            return False
-        return name.isidentifier() and not name.startswith("_")
+        return False if not self.preserves_dynamic_exports else name.isidentifier() and (not name.startswith('_'))
 
     def __getitem__(self, name: str) -> str:
         if name in self.source_names:
@@ -170,20 +162,16 @@ class _HistoryImportBoundary(ModuleNameRedirect):
         """Selected declaration imports alone belong to this redirect."""
         return name in self.destinations
 
-    def has_original_binding(
-        self, name: str, source_names: frozenset[str], context: CodemodSelectorContext,
-    ) -> bool:
+    def has_original_binding(self, name: str, source_names: frozenset[str], context: CodemodSelectorContext) -> bool:
         """Resolve an explicit, recorded, or indexed package-child binding."""
-        if name in source_names:
-            return True
-        if name in self.destinations:
+        if name in source_names or name in self.destinations:
             return True
         original = context.parsed_module_for_source_path(self.source_path)
         if Path(original.file_path).name != PACKAGE_INIT_FILE_NAME:
             return False
         graph = context.module_import_graph
         source_name = self.source_module_name(graph)
-        return graph.unique_source_file_for_module_name(f"{source_name}.{name}") is not None
+        return graph.unique_source_file_for_module_name(f'{source_name}.{name}') is not None
 
     def _validate_consumer_edits(
         self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
@@ -438,23 +426,12 @@ class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
         object.__setattr__(self, "source_revision", repository.revision(self.source_revision))
         object.__setattr__(self, "target_revision", repository.revision(self.target_revision))
 
-    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()) -> tuple[_RecordedModuleMove, ...]:
+    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...]=()) -> tuple[_RecordedModuleMove, ...]:
         repository = Repository(Path(self.provider_repository))
         before = _GitPythonRevision(repository, self.source_revision)
         after = _GitPythonRevision(repository, self.target_revision)
         caller_sources = (*metadata, *(module.source for module in callers))
-        moves = tuple(
-            _RecordedModuleMove(before.module(old), after.module(new))
-            for change in repository.changes(self.source_revision, self.target_revision)
-            for old, new in change.moved()
-            if repository.python(old) and repository.python(new)
-            and before.identity(old).import_name != after.identity(new).import_name
-            and any(
-                before.identity(old).import_name.rpartition(".")[2] in source
-                for source in caller_sources
-            )
-        )
-        return moves
+        return tuple((_RecordedModuleMove(before.module(old), after.module(new)) for change in repository.changes(self.source_revision, self.target_revision) for old, new in change.moved() if repository.python(old) and repository.python(new) and (before.identity(old).import_name != after.identity(new).import_name) and any((before.identity(old).import_name.rpartition('.')[2] in source for source in caller_sources))))
 
 
 @dataclass(frozen=True)

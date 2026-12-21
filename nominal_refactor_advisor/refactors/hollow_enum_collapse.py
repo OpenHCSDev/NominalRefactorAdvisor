@@ -145,10 +145,8 @@ class _LiteralValueProbe(ast.NodeVisitor):
 
 def _upper_snake(name: str) -> str:
     """Convert `CamelCase` or `snake_case` class name to `UPPER_SNAKE_CASE`."""
-    cleaned = name.lstrip("_")
-    if not cleaned:
-        return "MEMBER"
-    return _CAMEL_SPLIT_RE.sub("_", cleaned).replace("__", "_").upper()
+    cleaned = name.lstrip('_')
+    return 'MEMBER' if not cleaned else _CAMEL_SPLIT_RE.sub('_', cleaned).replace('__', '_').upper()
 
 
 def _unwrap_classvar_annotation(ann_src: str) -> str:
@@ -221,27 +219,21 @@ class _ConstantLiteralProbe(ast.NodeVisitor):
         self._depth -= 1
 
     def visit_Name(self, node: ast.Name) -> None:
-        del node
         self.is_pure = False
 
     def visit_Call(self, node: ast.Call) -> None:
-        del node
         self.is_pure = False
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        del node
         self.is_pure = False
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        del node
         self.is_pure = False
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        del node
         self.is_pure = False
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
         self.is_pure = False
 
 
@@ -520,10 +512,8 @@ _HollowEnumLeafSpec = declare_record('_HollowEnumLeafSpec', [('cls_obj', 'Overla
 def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:
     """Return literal `affix="..."` class keyword value if present, else empty string."""
     kw_by_name = {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}
-    affix_node = kw_by_name.get("affix")
-    if affix_node is None:
-        return ""
-    return _LiteralValueProbe().string_constant(affix_node) or ""
+    affix_node = kw_by_name.get('affix')
+    return '' if affix_node is None else _LiteralValueProbe().string_constant(affix_node) or ''
 
 
 def _class_keyword_refusal_reason(
@@ -1165,36 +1155,18 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-def is_stateless_hollow_enum_candidate_ast(
-    base_node: ast.ClassDef,
-    base_source: str,
-    leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
-) -> bool:
+def is_stateless_hollow_enum_candidate_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> bool:
     """Fast AST check whether `base_node` + `leaf_nodes_and_sources` form an Enum-collapsible family."""
-    if len(leaf_nodes_and_sources) < 2:
-        return False
-    if base_node.decorator_list or base_node.bases:
-        return False
-    if _class_keyword_refusal_reason(
-        base_node,
-        allow_standard_metaclass=True,
-    ):
+    if len(leaf_nodes_and_sources) < 2 or base_node.decorator_list or base_node.bases or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True):
         return False
     base_body = _ClassBodyAttrExtractor(base_source)
     base_body.inspect_class(base_node)
-    if base_body.unsupported_reason:
-        return False
-    if _ClassmethodOrInitCheck().check_methods(base_body.methods):
+    if base_body.unsupported_reason or _ClassmethodOrInitCheck().check_methods(base_body.methods):
         return False
     schema_attrs: set[str] = set(base_body.attr_order)
     leaf_attr_sets: list[set[str]] = []
     for leaf_node, leaf_source in leaf_nodes_and_sources:
-        if leaf_node.decorator_list or len(leaf_node.bases) != 1:
-            return False
-        if _class_keyword_refusal_reason(
-            leaf_node,
-            allow_standard_metaclass=False,
-        ):
+        if leaf_node.decorator_list or len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False):
             return False
         leaf_body = _ClassBodyAttrExtractor(leaf_source)
         leaf_body.inspect_class(leaf_node)
@@ -1205,10 +1177,9 @@ def is_stateless_hollow_enum_candidate_ast(
                 return False
             schema_attrs.add(attr)
         leaf_attr_sets.append(set(leaf_body.attr_order))
-
     for attr in schema_attrs:
         base_has_default = attr in base_body.attr_values and base_body.attr_is_pure.get(attr, False)
-        if not base_has_default and not all(attr in aset for aset in leaf_attr_sets):
+        if not base_has_default and (not all((attr in aset for aset in leaf_attr_sets))):
             return False
     return True
 

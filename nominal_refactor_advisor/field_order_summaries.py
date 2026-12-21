@@ -73,12 +73,8 @@ def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AS
             if len(node.generators) != 1:
                 return _result
             parent = parents.get(node)
-            if parent is None:
-                return _result
-            _result = _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
-            return _result
+            return _result if parent is None else _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
         case _:
-            del node, parents
             return False
 
 
@@ -561,15 +557,9 @@ class FunctionOrderSummary:
         )
 
     @staticmethod
-    def resolved(
-        expression: ast.expr,
-        module_name: str,
-        aliases: Mapping[str, str],
-        local: frozenset[str] | set[str],
-    ) -> str | None:
+    def resolved(expression: ast.expr, module_name: str, aliases: Mapping[str, str], local: frozenset[str] | set[str]) -> str | None:
         """The dotted name a call target binds: through the module's imports, or
-        one of its own top-level declarations."""
-
+            one of its own top-level declarations."""
         parts: list[str] = []
         while isinstance(expression, ast.Attribute):
             parts.append(expression.attr)
@@ -578,11 +568,7 @@ class FunctionOrderSummary:
             return None
         head = expression.id
         rest = list(reversed(parts))
-        if head in aliases:
-            return ".".join((aliases[head], *rest))
-        if head in local:
-            return ".".join((module_name, head, *rest))
-        return None
+        return '.'.join((aliases[head], *rest)) if head in aliases else '.'.join((module_name, head, *rest)) if head in local else None
 
 
 __all__ = ("FunctionOrderSummary", "HandedParameter", "READERS", "TABLE")

@@ -26,9 +26,7 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
     def forecast_kib(self, parent_resident_kib: int) -> int:
         """The measured peak, or the default heavy-audit cold floor before any."""
         measured = self.measured_kib()
-        if measured > 0:
-            return max(parent_resident_kib * 6 // 5, measured)
-        return max(parent_resident_kib * 6 // 5, HeavyAuditLane.cold_fallback_cap_kib)
+        return max(parent_resident_kib * 6 // 5, measured) if measured > 0 else max(parent_resident_kib * 6 // 5, HeavyAuditLane.cold_fallback_cap_kib)
 
     def _store_peak(self, recorded: int) -> None:
         self._session_peaks[self.record] = recorded
@@ -105,9 +103,7 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
         if not self.shares_repo_peak:
             return cold_floor
         repo_measured = self.repository_cost.measured_kib()
-        if repo_measured <= 0:
-            return cold_floor
-        return max(parent_resident_kib * 6 // 5, repo_measured, cold_floor)
+        return cold_floor if repo_measured <= 0 else max(parent_resident_kib * 6 // 5, repo_measured, cold_floor)
 
     def _propagated_costs(self) -> tuple[HeavyJobMemoryCost, ...]:
         return (self.repository_cost,) if self.shares_repo_peak else ()

@@ -604,13 +604,7 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
             )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         modules = FunctionCallsProjectionFamily.modules_in(projections_by_family)
         return self._findings_for_modules(class_index, modules)

@@ -568,13 +568,9 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
 
     attribute_flag: int
 
-    def function_attribute_attachments(
-        self, flag: int,
-    ) -> tuple[NativeFunctionAttributeValue, ...]:
+    def function_attribute_attachments(self, flag: int) -> tuple[NativeFunctionAttributeValue, ...]:
         attachments = self.function.function_attribute_attachments(flag)
-        if self.attribute_flag == flag:
-            return (*attachments, self)
-        return attachments
+        return (*attachments, self) if self.attribute_flag == flag else attachments
 
     def require_distinct_function_argument(self) -> NativeFunctionValue:
         function = self.function
@@ -1586,9 +1582,7 @@ class NativeOperandStack:
             raise ValueError('Native prepared protocol requires its next declared operation')
         self.expected_operation = None
         owner._capture(self, owner, instruction)
-        if owner.terminates_prefix:
-            return self.complete(instruction.offset)
-        return None
+        return self.complete(instruction.offset) if owner.terminates_prefix else None
 
 
 class NativePrimitiveOperation(Enum):
@@ -1815,9 +1809,7 @@ class NativeCodeObservation:
         """The ``count`` instructions observed right after the first one at ``offset``."""
         self._sync_walk_positions()
         position = self._walk_positions.get(offset)
-        if position is None:
-            return ()
-        return tuple(self._walk[position + 1 : position + 1 + count])
+        return () if position is None else tuple(self._walk[position + 1:position + 1 + count])
 
     @property
     def initial_instructions(self) -> tuple[dis.Instruction, ...]:
@@ -1905,15 +1897,8 @@ class NativeCodeObservation:
         walk_identities.add(identity)
         self._walk.append(instruction)
 
-    def observe_values(
-        self,
-        instruction: dis.Instruction,
-        previous: NativeCodeEmission | None,
-        *,
-        requires_prefix: bool,
-    ) -> None:
+    def observe_values(self, instruction: dis.Instruction, previous: NativeCodeEmission | None, *, requires_prefix: bool) -> None:
         """Code-only observations retain prefixes and creations without value streams."""
-        del instruction, previous, requires_prefix
 
 
 @dataclass(frozen=True, slots=True)
@@ -2082,9 +2067,7 @@ class NativeInstructionSite:
     @staticmethod
     def span_for(instruction: dis.Instruction) -> SourceByteSpan | None:
         line, end_line, column, end_column = instruction.positions
-        if line is None or end_line is None or column is None or end_column is None:
-            return None
-        return SourceByteSpan(line - 1, end_line - 1, column, end_column)
+        return None if line is None or end_line is None or column is None or (end_column is None) else SourceByteSpan(line - 1, end_line - 1, column, end_column)
 
     def require_source_span(self) -> None:
         """Raise when this instruction site lacks a source span."""
@@ -2423,23 +2406,10 @@ class NativeContinuationWindow(NativeOperandObservation):
         for binding in self.operands.bindings[before:]:
             self.record_store(binding)
 
-    def receipt(
-        self,
-        frame: NativeFrameOrigin,
-        receipt_type: type[NativeReturn] = NativeReturn,
-    ) -> NativeReturn | None:
+    def receipt(self, frame: NativeFrameOrigin, receipt_type: type[NativeReturn]=NativeReturn) -> NativeReturn | None:
         value = self.operands.returned
         offset = self.operands.return_offset
-        if value is None or offset is None:
-            return None
-        return receipt_type(
-            frame,
-            offset,
-            value,
-            tuple(self.operands.bindings),
-            tuple(self.stores.values()),
-            values=tuple(self.operands.values),
-        )
+        return None if value is None or offset is None else receipt_type(frame, offset, value, tuple(self.operands.bindings), tuple(self.stores.values()), values=tuple(self.operands.values))
 
 
 @dataclass
@@ -2633,18 +2603,9 @@ class NativeDeclarationObservation(NativeCodeObservation):
         self._window_items.append((instruction, self.current))
         self._window_depth = next_depth
 
-    def observe_values(
-        self,
-        instruction: dis.Instruction,
-        previous: NativeCodeEmission | None,
-        *,
-        requires_prefix: bool,
-    ) -> None:
-        del requires_prefix
+    def observe_values(self, instruction: dis.Instruction, previous: NativeCodeEmission | None, *, requires_prefix: bool) -> None:
         if previous is not None and previous.installation is not None:
-            previous.installation = self._observe_installation_store(
-                instruction, previous.installation
-            )
+            previous.installation = self._observe_installation_store(instruction, previous.installation)
             return
         self._observe_non_store_instruction(instruction)
 
@@ -2755,7 +2716,6 @@ class FullScopeInventory(NativeInventoryPolicy):
 
     @classmethod
     def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool:
-        del has_children, requires_prefix
         return True
 
     @classmethod
@@ -3152,34 +3112,14 @@ class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
         return self._constant_stores_by_key[key]
 
     def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture:
-        if self.has_incomplete_ranges:
-            return OpenNativeClassCapture(
-                self.compilation,
-                source_span,
-                NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES,
-            )
-        if source_span in self.class_captures:
-            return self.class_captures[source_span]
-        return OpenNativeClassCapture(
-            self.compilation, source_span, self.class_capture_fallback
-        )
+        return OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES) if self.has_incomplete_ranges else self.class_captures[source_span] if source_span in self.class_captures else OpenNativeClassCapture(self.compilation, source_span, self.class_capture_fallback)
 
     def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution:
         reason = self.unavailability_for(source_span)
-        if reason is not None:
-            return OpenNativeFunctionExecution(self.compilation, source_span, reason)
-        return self.declarations.unambiguous_declarations_by_handle[source_span]
+        return OpenNativeFunctionExecution(self.compilation, source_span, reason) if reason is not None else self.declarations.unambiguous_declarations_by_handle[source_span]
 
-    def unavailability_for(
-        self, source_span: SourceByteSpan
-    ) -> NativeExecutionUnavailable | None:
-        if self.has_incomplete_ranges:
-            return NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-        if source_span in self.declarations.ambiguous_handles:
-            return NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN
-        if source_span not in self.declarations.unambiguous_declarations_by_handle:
-            return NativeExecutionUnavailable.NO_EMITTED_CODE
-        return None
+    def unavailability_for(self, source_span: SourceByteSpan) -> NativeExecutionUnavailable | None:
+        return NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES if self.has_incomplete_ranges else NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN if source_span in self.declarations.ambiguous_handles else NativeExecutionUnavailable.NO_EMITTED_CODE if source_span not in self.declarations.unambiguous_declarations_by_handle else None
 
 
 @dataclass(eq=False)
@@ -3216,9 +3156,7 @@ class NativeCodeEmission:
         return NativeInstructionSite(self.containing_code, self.load).source_span
 
     def _advance_created(self, instruction, cls):
-        if self.source_span is None or self.application_prelude:
-            return None
-        if NativeInstructionSite(self.containing_code, instruction).source_span != self.source_span:
+        if self.source_span is None or self.application_prelude or NativeInstructionSite(self.containing_code, instruction).source_span != self.source_span:
             return None
         try:
             self.installation, = cls.operation.bindings(instruction)
@@ -3357,16 +3295,8 @@ class CreatedNativeFunctionOperation(NativeCreationOperation):
     __slots__ = ()
 
     @classmethod
-    def advance(
-        cls,
-        backend: ContiguousNativeCreationBackend,
-        current: NativeCodeEmission | None,
-        instruction: dis.Instruction,
-        emission: NativeCodeEmission | None,
-    ) -> NativeCodeEmission | None:
-        if current is None or current.creation is None:
-            return None
-        return cls._advance_created(backend, current, instruction)
+    def advance(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
+        return None if current is None or current.creation is None else cls._advance_created(backend, current, instruction)
 
     @classmethod
     @abstractmethod
@@ -4292,46 +4222,30 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
     def class_prologue(self, prefix: NativeCodeObservation) -> NativeClassPrologue:
         initial = prefix.initial_instructions
         if not initial:
-            return OpenNativeClassPrologue(
-                NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-            )
+            return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES)
         stack = NativeOperandStack(code=prefix.code)
         for instruction in initial:
             operation = self.primitive_operations.get(instruction.opcode)
             if instruction.is_jump_target:
-                return OpenNativeClassPrologue(
-                    NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                )
+                return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
             if operation is None:
                 creation = self.operations.get(instruction.opcode)
                 if creation is None:
-                    return OpenNativeClassPrologue(
-                        NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                    )
+                    return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
                 try:
                     creation.capture_prologue(stack, prefix, instruction)
                 except ValueError:
-                    return OpenNativeClassPrologue(
-                        NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                    )
+                    return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
                 continue
-            if None in instruction.positions and not operation.unpositioned_setup:
-                return OpenNativeClassPrologue(
-                    NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-                )
+            if None in instruction.positions and (not operation.unpositioned_setup):
+                return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES)
             try:
                 completion = operation.capture(stack, instruction)
             except ValueError:
-                return OpenNativeClassPrologue(
-                    NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                )
+                return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
             if completion is not None:
                 return completion
-        if prefix.boundary is None:
-            return OpenNativeClassPrologue(
-                NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-            )
-        return stack.complete(prefix.boundary.offset)
+        return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES) if prefix.boundary is None else stack.complete(prefix.boundary.offset)
 
     @cached_property
     def operations(self) -> dict[int, type[NativeCreationOperation]]:
@@ -4345,12 +4259,8 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
     def builder_opcode(self) -> int:
         return dis.opmap[NativePrimitiveOperation.LOAD_BUILD_CLASS.name]
 
-    def builder_load(
-        self, parent: CodeType, instruction: dis.Instruction
-    ) -> NativeInstructionSite | None:
-        if instruction.opcode != self.builder_opcode:
-            return None
-        return NativeInstructionSite(parent, instruction)
+    def builder_load(self, parent: CodeType, instruction: dis.Instruction) -> NativeInstructionSite | None:
+        return None if instruction.opcode != self.builder_opcode else NativeInstructionSite(parent, instruction)
 
     def proves_class_capture(
         self, builder: NativeInstructionSite, body: NativeCodeEmission
@@ -4376,18 +4286,11 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
             and builder.instruction.offset < body.load.offset < body.creation.offset
         )
 
-    def observe(
-        self,
-        current: NativeCodeEmission | None,
-        instruction: dis.Instruction,
-        emission: NativeCodeEmission | None,
-    ) -> NativeCodeEmission | None:
+    def observe(self, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
         if instruction.is_jump_target:
             current = None
         operation = self.operations.get(instruction.opcode)
-        if operation is None:
-            return None
-        return operation.advance(self, current, instruction, emission)
+        return None if operation is None else operation.advance(self, current, instruction, emission)
 
 
 _DIS_ALL_OPNAME: Sequence[str] = getattr(dis, "_all_opname", dis.opname)
@@ -5229,63 +5132,22 @@ class EagerAnnotationOrderBackend(
         try:
             code = compilation.compile()
         except SyntaxError:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
-        function = LexicalScopeBindingAuthority.single_synchronous_function(
-            ast.parse(compilation.source).body
-        )
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.COMPILATION_REJECTED)
+        function = LexicalScopeBindingAuthority.single_synchronous_function(ast.parse(compilation.source).body)
         if function is None:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.COMPILATION_REJECTED)
         parameters = FunctionArgumentSource.from_arguments(function.args)
         roots = FunctionArgumentSource.annotation_roots(parameters, function)
         if len(roots) != len(parameters) + 1:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            (
-                instruction
-                for instruction in cls().instructions(code)
-                if None not in instruction.positions
-            ),
-            lambda instruction: SourceByteSpan(
-                instruction.positions.lineno - 1,
-                instruction.positions.end_lineno - 1,
-                instruction.positions.col_offset,
-                instruction.positions.end_col_offset,
-            ),
-        )
-        spans = tuple(SourceByteSpan.require_node(root) for root in roots)
-        if any(span not in offsets for span in spans):
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        order = tuple(
-            sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset)
-        )
-        groups = tuple(
-            dict.fromkeys(
-                parameters[index].kind for index in order if index < len(parameters)
-            )
-        )
-        expected = tuple(
-            index
-            for kind in groups
-            for index, parameter in enumerate(parameters)
-            if parameter.kind is kind
-        ) + (len(parameters),)
-        if order != expected or set(groups) != set(CompactParameterKind):
-            return OpenNativeAnnotationOrder(
-                compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS
-            )
-        return ExactNativeAnnotationOrder(compilation.identity, groups)
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION)
+        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle((instruction for instruction in cls().instructions(code) if None not in instruction.positions), lambda instruction: SourceByteSpan(instruction.positions.lineno - 1, instruction.positions.end_lineno - 1, instruction.positions.col_offset, instruction.positions.end_col_offset))
+        spans = tuple((SourceByteSpan.require_node(root) for root in roots))
+        if any((span not in offsets for span in spans)):
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION)
+        order = tuple(sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset))
+        groups = tuple(dict.fromkeys((parameters[index].kind for index in order if index < len(parameters))))
+        expected = tuple((index for kind in groups for index, parameter in enumerate(parameters) if parameter.kind is kind)) + (len(parameters),)
+        return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS) if order != expected or set(groups) != set(CompactParameterKind) else ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
 CPython311CreationBackend = declare_member('CPython311CreationBackend', (EagerAnnotationOrderBackend,), compiler_identity=CompilerIdentity('cpython', PythonVersion(3, 11)), application_prelude=(PrepareNativeDefinitionApplication,))

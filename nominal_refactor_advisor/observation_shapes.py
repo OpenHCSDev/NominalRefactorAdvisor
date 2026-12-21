@@ -367,7 +367,6 @@ class ForeignSubject(_NonRestatingSubject):
     """Annotations whose one type argument is the type of each element a `for` reads."""
 
     def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
-        del alias_name
         return self
 
     @staticmethod
@@ -408,9 +407,7 @@ class ForeignUnionSubject(ForeignSubject):
     members: tuple[str, ...]
 
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        if scope.union_has_foreign_member(self.members):
-            return ()
-        return names
+        return () if scope.union_has_foreign_member(self.members) else names
 
 
 ForeignObjectProducerSubject = declare_record('ForeignObjectProducerSubject', _bases=(ForeignUnionSubject,))
@@ -428,9 +425,7 @@ class ImportedTypeAliasSubject(ForeignSubject):
 
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
         expanded = scope.expanded_union_members(self.alias_name)
-        if expanded is not None and scope.union_has_foreign_member(expanded):
-            return ()
-        return names
+        return () if expanded is not None and scope.union_has_foreign_member(expanded) else names
 
 
 DecodedOwnedClassSubject = declare_record('DecodedOwnedClassSubject', [('decoded', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: tuple((name for name in names if name not in self.decoded))})
@@ -568,30 +563,15 @@ class DeclaredClassScope:
 
     def declares_class(self, name: str) -> bool:
         """Whether `name` names a class declared in the scan (excluding non-class
-        module constants such as stdlib AST tuple aliases and attribute chains on
-        non-class module bindings)."""
-
-        owner, _, short = name.rpartition(".")
+            module constants such as stdlib AST tuple aliases and attribute chains on
+            non-class module bindings)."""
+        owner, _, short = name.rpartition('.')
         if owner in self._module_name_set:
-            if not self.declared_class_symbols:
-                return True
-            if name in self.declared_class_symbols:
+            if not self.declared_class_symbols or name in self.declared_class_symbols:
                 return True
             expanded = self.expanded_union_members(name)
-            if expanded is not None:
-                return any(self.declares_class(member) for member in expanded)
-            return short in self._declared_class_simple_names
-        if owner in self._module_prefixes:
-            return (
-                not self.declared_class_symbols
-                or short in self._declared_class_simple_names
-            )
-        if self._inside_scanned_module(owner):
-            return (
-                not self.declared_class_symbols
-                or name in self.declared_class_symbols
-            )
-        return False
+            return any((self.declares_class(member) for member in expanded)) if expanded is not None else short in self._declared_class_simple_names
+        return not self.declared_class_symbols or short in self._declared_class_simple_names if owner in self._module_prefixes else not self.declared_class_symbols or name in self.declared_class_symbols if self._inside_scanned_module(owner) else False
 
 
 TypeTestModule = declare_record('TypeTestModule', [('module_name', 'str'), ('sites', 'tuple[TypeTestShape, ...]')])

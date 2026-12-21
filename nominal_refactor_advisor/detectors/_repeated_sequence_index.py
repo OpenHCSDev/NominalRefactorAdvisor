@@ -130,20 +130,11 @@ def _named_attr_receiver(expr: ast.expr, attr: str) -> ast.expr | None:
 def _extract_index_hit(node: ast.Call, active_loop_vars: frozenset[str]) -> _IndexHit | None:
     if not active_loop_vars or not node.args:
         return None
-    receiver = _named_attr_receiver(node.func, "index")
-    if receiver is None or _is_trivial_literal_receiver(receiver):
-        return None
-    if _loaded_names(receiver) & active_loop_vars:
+    receiver = _named_attr_receiver(node.func, 'index')
+    if receiver is None or _is_trivial_literal_receiver(receiver) or _loaded_names(receiver) & active_loop_vars:
         return None
     matched = sorted(_loaded_names(node.args[0]) & active_loop_vars)
-    if not matched:
-        return None
-    return _IndexHit(
-        line=node.lineno,
-        receiver_expr=ast.unparse(receiver),
-        arg_expr=ast.unparse(node.args[0]),
-        loop_vars=tuple(matched),
-    )
+    return None if not matched else _IndexHit(line=node.lineno, receiver_expr=ast.unparse(receiver), arg_expr=ast.unparse(node.args[0]), loop_vars=tuple(matched))
 
 
 def _walk_generators(
@@ -246,19 +237,14 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
             (SourceLocation(file_path=file_path, line=hit.line, symbol=qualname),),
         )
 
-    def _findings_for_module(
-        self,
-        module: ParsedModule,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source
-        if any(token not in source for token in ("def ", "for ", ".index(")):
+        if any((token not in source for token in ('def ', 'for ', '.index('))):
             return []
         findings: list[RefactorFinding] = []
         scopes: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         with module.transient_ast() as tree:
-            _collect_function_scopes(tree, "", scopes)
+            _collect_function_scopes(tree, '', scopes)
             for qualname, func_node in scopes:
                 hits: list[_IndexHit] = []
                 for stmt in func_node.body:
@@ -267,7 +253,5 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
                     continue
                 nearby_maps = _nearby_map_owners(func_node)
                 for hit in hits:
-                    findings.append(
-                        self._build_hit_finding(str(module.path), qualname, hit, nearby_maps)
-                    )
+                    findings.append(self._build_hit_finding(str(module.path), qualname, hit, nearby_maps))
         return findings

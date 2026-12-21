@@ -203,7 +203,6 @@ class MeasureCount(JsonMappingKey, ABC):
         return result
 
     def project_json_value(self, projection: JsonReportValueProjection) -> str:
-        del projection
         return self.text
 
     def project_json_key(self) -> str:

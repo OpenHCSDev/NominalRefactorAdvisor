@@ -67,7 +67,6 @@ class _StarredExprProbe(ShallowAstNodeProbe):
         self.found = False
 
     def visit_Starred(self, node: ast.Starred) -> None:
-        del node
         self.found = True
 
     @classmethod
@@ -201,17 +200,10 @@ class _DefaultedParameter(_ExtractedParameter):
         return f" = {self.default_source}"
 
     def advance_default_order(self, seen_default: bool) -> tuple[bool, bool]:
-        del seen_default
-        return True, False
+        return (True, False)
 
-    def require_bound(
-        self,
-        bound: Mapping[str, str],
-        file_path: str,
-        line: int,
-        qualname: str,
-    ) -> None:
-        del bound, file_path, line, qualname
+    def require_bound(self, bound: Mapping[str, str], file_path: str, line: int, qualname: str) -> None:
+        pass
 
 
 class _CallWrapStrategy(ABC):

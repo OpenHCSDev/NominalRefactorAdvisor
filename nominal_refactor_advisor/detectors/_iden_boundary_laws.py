@@ -163,41 +163,24 @@ IdenBoundaryModuleProjection = declare_record('IdenBoundaryModuleProjection', [(
 
 def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
     for dec in decorators:
-        if isinstance(dec, ast.Name) and dec.id == "dataclass":
-            return True
-        if isinstance(dec, ast.Attribute) and dec.attr == "dataclass":
-            return True
-        if isinstance(dec, ast.Call) and _base_simple_name(dec.func) == "dataclass":
+        if isinstance(dec, ast.Name) and dec.id == 'dataclass' or (isinstance(dec, ast.Attribute) and dec.attr == 'dataclass') or (isinstance(dec, ast.Call) and _base_simple_name(dec.func) == 'dataclass'):
             return True
     return False
 
 
 def _is_classvar_bool_annotation(annotation: ast.expr) -> bool:
-    if not isinstance(annotation, ast.Subscript):
-        return False
-    if _base_simple_name(annotation.value) != "ClassVar":
-        return False
-    return _base_simple_name(annotation.slice) == "bool"
+    return False if not isinstance(annotation, ast.Subscript) or _base_simple_name(annotation.value) != 'ClassVar' else _base_simple_name(annotation.slice) == 'bool'
 
 
 def _is_untyped_str_mapping_annotation(annotation: ast.expr | None) -> bool:
-    if not isinstance(annotation, ast.Subscript):
-        return False
-    if _base_simple_name(annotation.value) not in _MAPPING_TYPE_NAMES:
+    if not isinstance(annotation, ast.Subscript) or _base_simple_name(annotation.value) not in _MAPPING_TYPE_NAMES:
         return False
     slc = annotation.slice
-    if not isinstance(slc, ast.Tuple) or len(slc.elts) != 2:
-        return False
-    return (
-        _base_simple_name(slc.elts[0]) == "str"
-        and _base_simple_name(slc.elts[1]) in _UNTYPED_VALUE_NAMES
-    )
+    return False if not isinstance(slc, ast.Tuple) or len(slc.elts) != 2 else _base_simple_name(slc.elts[0]) == 'str' and _base_simple_name(slc.elts[1]) in _UNTYPED_VALUE_NAMES
 
 
 def _bool_constant_value(expr: ast.expr | None) -> bool | None:
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, bool):
-        return expr.value
-    return None
+    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, bool) else None
 
 
 def _is_none_constant(expr: ast.expr | None) -> bool:
@@ -212,32 +195,18 @@ def _string_constant_value(expr: ast.expr) -> str | None:
 
 
 def _receiver_key(expr: ast.expr) -> str:
-    if isinstance(expr, ast.Name):
-        return expr.id
-    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
-        return f"{expr.value.id}.{expr.attr}"
-    return ""
+    return expr.id if isinstance(expr, ast.Name) else f'{expr.value.id}.{expr.attr}' if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) else ''
 
 
 def _single_numeric_cast_arg(expr: ast.expr) -> ast.expr | None:
-    if not isinstance(expr, ast.Call):
-        return None
-    if not isinstance(expr.func, ast.Name):
-        return None
-    if expr.func.id not in _NUMERIC_WRAPPER_CALLS or len(expr.args) != 1:
-        return None
-    return expr.args[0]
+    return None if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name) else None if expr.func.id not in _NUMERIC_WRAPPER_CALLS or len(expr.args) != 1 else expr.args[0]
 
 
 def _unwrap_numeric_operand(expr: ast.expr) -> str:
     current: ast.expr = expr
     while (inner := _single_numeric_cast_arg(current)) is not None:
         current = inner
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
-    return ""
+    return current.id if isinstance(current, ast.Name) else current.attr if isinstance(current, ast.Attribute) else ''
 
 
 def _split_identifier_tokens(name: str) -> tuple[str, ...]:
@@ -263,58 +232,30 @@ def _unit_family_for_tokens(tokens: tuple[str, ...]) -> tuple[str, str] | None:
 
 
 def _classify_unit_scope_pair(left_name: str, right_name: str) -> tuple[str, str] | None:
-    if not left_name or not right_name:
-        return None
-    if left_name == right_name:
+    if not left_name or not right_name or left_name == right_name:
         return None
     left_tokens = _split_identifier_tokens(left_name)
     right_tokens = _split_identifier_tokens(right_name)
     if len(left_tokens) < 2 or len(right_tokens) < 2:
         return None
-
     left_unit = _unit_family_for_tokens(left_tokens)
     right_unit = _unit_family_for_tokens(right_tokens)
     if left_unit is not None and right_unit is not None:
         if left_unit[0] == right_unit[0] and left_unit[1] != right_unit[1]:
-            return (
-                "unit_mismatch",
-                f"{left_unit[0]} units `_{left_unit[1]}` vs `_{right_unit[1]}`",
-            )
-
-    left_prefix, left_stem = left_tokens[0], left_tokens[1:]
-    right_prefix, right_stem = right_tokens[0], right_tokens[1:]
+            return ('unit_mismatch', f'{left_unit[0]} units `_{left_unit[1]}` vs `_{right_unit[1]}`')
+    left_prefix, left_stem = (left_tokens[0], left_tokens[1:])
+    right_prefix, right_stem = (right_tokens[0], right_tokens[1:])
     if left_stem != right_stem or not left_stem:
         return None
     for group_name, side_a, side_b in _OPPOSING_SCOPE_GROUPS:
-        if (left_prefix in side_a and right_prefix in side_b) or (
-            left_prefix in side_b and right_prefix in side_a
-        ):
-            stem = "_".join(left_stem)
-            return (
-                "scope_conflation",
-                f"{group_name} scopes `{left_prefix}_*` vs `{right_prefix}_*` on `{stem}`",
-            )
+        if left_prefix in side_a and right_prefix in side_b or (left_prefix in side_b and right_prefix in side_a):
+            stem = '_'.join(left_stem)
+            return ('scope_conflation', f'{group_name} scopes `{left_prefix}_*` vs `{right_prefix}_*` on `{stem}`')
     return None
 
 
 def _op_label(op: ast.AST) -> str:
-    if isinstance(op, ast.Sub):
-        return "-"
-    if isinstance(op, ast.Div):
-        return "/"
-    if isinstance(op, ast.Lt):
-        return "<"
-    if isinstance(op, ast.LtE):
-        return "<="
-    if isinstance(op, ast.Gt):
-        return ">"
-    if isinstance(op, ast.GtE):
-        return ">="
-    if isinstance(op, ast.Eq):
-        return "=="
-    if isinstance(op, ast.NotEq):
-        return "!="
-    return ""
+    return '-' if isinstance(op, ast.Sub) else '/' if isinstance(op, ast.Div) else '<' if isinstance(op, ast.Lt) else '<=' if isinstance(op, ast.LtE) else '>' if isinstance(op, ast.Gt) else '>=' if isinstance(op, ast.GtE) else '==' if isinstance(op, ast.Eq) else '!=' if isinstance(op, ast.NotEq) else ''
 
 
 def _collect_unit_scope_sites(
@@ -454,12 +395,10 @@ class _NameIdsByContext(ast.NodeVisitor):
             self._active_names.pop()
 
     def visit_Load(self, node: ast.Load) -> None:
-        del node
         if self._active_names:
             self.loaded.add(self._active_names[-1])
 
     def visit_Store(self, node: ast.Store) -> None:
-        del node
         if self._active_names:
             self.stored.add(self._active_names[-1])
 
@@ -670,26 +609,16 @@ def _single_annotation_type(annotation: ast.expr) -> str:
 
 def _call_result_type_name(expr: ast.expr) -> str:
     called = ExpressionReference.decoded(expr).called_name
-    if called in ("parse_args", "parse_known_args"):
-        return "Namespace"
-    return called if _is_nominal_type_name(called) else ""
+    return 'Namespace' if called in ('parse_args', 'parse_known_args') else called if _is_nominal_type_name(called) else ''
 
 
-def _resolve_expr_type(
-    expr: ast.expr,
-    local_types: dict[str, str],
-    class_attr_types: dict[str, str],
-) -> str:
+def _resolve_expr_type(expr: ast.expr, local_types: dict[str, str], class_attr_types: dict[str, str]) -> str:
     ref = ExpressionReference.decoded(expr)
     ident = ref.identifier
     if ident:
-        if ident in local_types:
-            return local_types[ident]
-        return ident if _is_nominal_type_name(ident) else ""
+        return local_types[ident] if ident in local_types else ident if _is_nominal_type_name(ident) else ''
     chain = ref.attribute_chain or ()
-    if len(chain) == 2 and chain[0] == "self":
-        return class_attr_types.get(chain[1], "")
-    return _call_result_type_name(expr)
+    return class_attr_types.get(chain[1], '') if len(chain) == 2 and chain[0] == 'self' else _call_result_type_name(expr)
 
 
 class _BranchedAttrLoadVisitor(AstNodeVisitor):
@@ -1480,12 +1409,7 @@ class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
 
     detector_id = "bare_primitive_unit_scope_conflation"
 
-    def _focused_target_modules(
-        self,
-        modules: ParsedModuleSet,
-        in_scope_modules: tuple[ParsedModule, ...],
-    ) -> tuple[ParsedModule, ...]:
-        del modules
+    def _focused_target_modules(self, modules: ParsedModuleSet, in_scope_modules: tuple[ParsedModule, ...]) -> tuple[ParsedModule, ...]:
         return in_scope_modules
 
     finding_spec = finding_spec_template(
@@ -1501,23 +1425,13 @@ class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[IdenBoundaryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[IdenBoundaryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if _path_outside_scope((proj.file_path,), in_scope_paths):
                 continue
             for site in proj.unit_scope_sites:
-                summary = (
-                    f"Bare-primitive `{site.left_name} {site.operator_label} {site.right_name}` "
-                    f"mixes {site.mismatch_detail}: introduce distinct nominal unit/scope types "
-                    "with explicit conversion instead of comparing bare numbers."
-                )
+                summary = f'Bare-primitive `{site.left_name} {site.operator_label} {site.right_name}` mixes {site.mismatch_detail}: introduce distinct nominal unit/scope types with explicit conversion instead of comparing bare numbers.'
                 matches.append((summary, (site.location,)))
         return matches
 

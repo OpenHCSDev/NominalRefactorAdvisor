@@ -292,11 +292,8 @@ class _Carve:
 
     def member(self, name: str) -> str:
         """The owner member standing for `name`: a closure's method drops the leading
-        underscore that kept it local, since the enclosing function now calls it from outside."""
-
-        if name in self.closure_names:
-            return name.lstrip("_") or name
-        return self.enclosure.attribute(name)
+            underscore that kept it local, since the enclosing function now calls it from outside."""
+        return name.lstrip('_') or name if name in self.closure_names else self.enclosure.attribute(name)
 
     @property
     def rebound(self) -> frozenset[str]:
@@ -461,11 +458,8 @@ class _Carve:
 
     def _evaluable(self, annotation: str) -> str:
         """The annotation as the owner can state it: the owner is declared above the names it
-        reads, so without postponed evaluation the annotation is quoted."""
-
-        if self.postponed_annotations or annotation.startswith(("'", '"')):
-            return annotation
-        return repr(annotation) if '"' in annotation else f'"{annotation}"'
+            reads, so without postponed evaluation the annotation is quoted."""
+        return annotation if self.postponed_annotations or annotation.startswith(("'", '"')) else repr(annotation) if '"' in annotation else f'"{annotation}"'
 
     def _method(self, geometry: SourceTextGeometry, closure: _Closure) -> str:
         node = closure.node

@@ -77,13 +77,7 @@ class ClassVarAnnotationAuthority:
         return self.annotation_source_root_name(annotation_source) == self.root_name
 
     def annotation_root_name(self, annotation: ast.AST) -> str | None:
-        if isinstance(annotation, ast.Name):
-            return annotation.id
-        if isinstance(annotation, ast.Attribute):
-            return annotation.attr
-        if isinstance(annotation, ast.Subscript):
-            return self.annotation_root_name(annotation.value)
-        return None
+        return annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None
 
     @staticmethod
     def annotation_source_root_name(annotation_source: str) -> str:
@@ -102,11 +96,7 @@ class NominalAnnotationSourceAuthority:
 
     def source_or_none(self, annotation: ast.AST) -> str | None:
         reference = self.reference_or_none(annotation)
-        if reference is None:
-            return None
-        if self.terminal_name(reference) in self.erased_type_names:
-            return None
-        return ast.unparse(reference)
+        return None if reference is None or self.terminal_name(reference) in self.erased_type_names else ast.unparse(reference)
 
     def deferred_source_or_none(self, annotation: ast.AST) -> str | None:
         """Return an evaluation-safe forward-reference source projection."""
@@ -141,14 +131,9 @@ class NominalAnnotationSourceAuthority:
         expression = cls.expression_or_none(annotation)
         return expression if isinstance(expression, ast.Subscript) else None
 
-    def reference_parts_or_none(
-        self,
-        annotation: ast.AST,
-    ) -> tuple[str, ...] | None:
+    def reference_parts_or_none(self, annotation: ast.AST) -> tuple[str, ...] | None:
         reference = self.reference_or_none(annotation)
-        if reference is None or self.terminal_name(reference) in self.erased_type_names:
-            return None
-        return self.reference_parts(reference)
+        return None if reference is None or self.terminal_name(reference) in self.erased_type_names else self.reference_parts(reference)
 
     def reference_parts_from_source(
         self,
@@ -210,9 +195,7 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
             return node.attr == 'Callable'
         case ast.Constant():
             parsed = NominalAnnotationSourceAuthority.expression_or_none(node)
-            if parsed is None or parsed is node:
-                return False
-            return _ast_annotation_allows_callable(parsed)
+            return False if parsed is None or parsed is node else _ast_annotation_allows_callable(parsed)
         case ast.BinOp():
             return _ast_annotation_allows_callable(node.left) or _ast_annotation_allows_callable(node.right)
         case ast.Subscript():
@@ -220,13 +203,8 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
                 return True
             root_name = CLASSVAR_ANNOTATION_AUTHORITY.annotation_root_name(node.value)
             parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
-            if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS:
-                return bool(parameters) and _ast_annotation_allows_callable(parameters[0])
-            if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS:
-                return any((_ast_annotation_allows_callable(part) for part in parameters))
-            return False
+            return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
         case _:
-            del node
             return False
 
 
@@ -263,9 +241,7 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
 
     def reference_count(self, name: str) -> int:
         expression = self.expression
-        if expression is None:
-            return 0
-        return count(expression, name)
+        return 0 if expression is None else count(expression, name)
 
     def renamed_source(
         self,
@@ -333,9 +309,7 @@ class _StringizedAnnotationLiteralCollector:
 
     @staticmethod
     def _subscript_parameters(expression: ast.expr) -> tuple[ast.expr, ...]:
-        if isinstance(expression, ast.Tuple):
-            return tuple(expression.elts)
-        return (expression,)
+        return tuple(expression.elts) if isinstance(expression, ast.Tuple) else (expression,)
 
 
 def count(expression: ast.expr, name: str) -> int:

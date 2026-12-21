@@ -85,10 +85,7 @@ class _DuplicateClassPairFinder(ast.NodeVisitor):
     def generic_visit(self, node: ast.AST) -> None:
         return
 
-    def find_in_body(
-        self,
-        body: Sequence[ast.stmt],
-    ) -> tuple[Sequence[ast.stmt], int, ast.ClassDef, int, ast.ClassDef] | None:
+    def find_in_body(self, body: Sequence[ast.stmt]) -> tuple[Sequence[ast.stmt], int, ast.ClassDef, int, ast.ClassDef] | None:
         first_idx: int | None = None
         second_idx: int | None = None
         first_node: ast.ClassDef | None = None
@@ -108,13 +105,7 @@ class _DuplicateClassPairFinder(ast.NodeVisitor):
             nested = self.find_in_body(cls_node.body)
             if nested is not None:
                 return nested
-        if first_node is None or second_node is None:
-            return None
-        if first_idx is None or second_idx is None:
-            return None
-        if first_idx >= second_idx or first_node.name != second_node.name:
-            return None
-        return (body, first_idx, first_node, second_idx, second_node)
+        return None if first_node is None or second_node is None or first_idx is None or (second_idx is None) else None if first_idx >= second_idx or first_node.name != second_node.name else (body, first_idx, first_node, second_idx, second_node)
 
 
 def _statement_deletion_edit(
@@ -539,7 +530,6 @@ def _import_error_handler_probe(node: ast.AST):
         case ast.Tuple():
             return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
         case _:
-            del node
             return False
 
 
@@ -547,9 +537,7 @@ def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
     if len(handlers) != 1:
         return False
     exc_type = handlers[0].type
-    if exc_type is None:
-        return False
-    return _import_error_handler_probe(exc_type)
+    return False if exc_type is None else _import_error_handler_probe(exc_type)
 
 
 class _FirstPartyImportBodyProbe(ast.NodeVisitor):

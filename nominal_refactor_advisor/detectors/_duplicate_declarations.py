@@ -90,11 +90,6 @@ class DuplicateClassDeclarationDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
         first_line, sameness = site.detail
-        return (
-            f"`{site.symbol}` at line {site.lineno} rebinds the class declared at line "
-            f"{first_line} of the same body ({sameness} body); the earlier class is "
-            "unreachable by its name, so edits to it are dead. Delete one copy."
-        )
+        return f'`{site.symbol}` at line {site.lineno} rebinds the class declared at line {first_line} of the same body ({sameness} body); the earlier class is unreachable by its name, so edits to it are dead. Delete one copy.'

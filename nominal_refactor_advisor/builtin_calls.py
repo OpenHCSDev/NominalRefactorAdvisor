@@ -288,10 +288,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     def getattr_without_default_arguments(self) -> tuple[ast.expr, ast.expr] | None:
         return None
 
-    def namespace_subscript_shape(
-        self, slice_node: ast.AST
-    ) -> tuple[str, str, ast.AST] | None:
-        del slice_node
+    def namespace_subscript_shape(self, slice_node: ast.AST) -> tuple[str, str, ast.AST] | None:
         return None
 
     def type_setattr_injection_mutators(self) -> tuple[BuiltinCallName, ...]:
@@ -315,10 +312,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
 
         return ()
 
-    def setattr_receiver_for_constant_name(
-        self, expected_name: str
-    ) -> ast.expr | None:
-        del expected_name
+    def setattr_receiver_for_constant_name(self, expected_name: str) -> ast.expr | None:
         return None
 
 

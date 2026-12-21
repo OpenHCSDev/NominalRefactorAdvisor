@@ -70,32 +70,24 @@ class RuffInvocation:
         project = DeclaredRoot.nearest_pyproject(self.root / relative_path)
         if project is not None:
             match tomllib.loads(project.read_text()):
-                case {"project": {"requires-python": str(value)}}:
+                case {'project': {'requires-python': str(value)}}:
                     requirement = value
-                case {"project": {"requires-python": _}}:
-                    raise ValueError(f"{project}: requires-python must be a string")
+                case {'project': {'requires-python': _}}:
+                    raise ValueError(f'{project}: requires-python must be a string')
         cache_home = advisor_cache_layout.persistent_cache_home()
         cache_home.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="nra-python-target-", dir=cache_home) as scratch:
+        with tempfile.TemporaryDirectory(prefix='nra-python-target-', dir=cache_home) as scratch:
             policy_root = Path(scratch)
-            policy = "[tool.ruff]\n"
+            policy = '[tool.ruff]\n'
             if requirement is not None:
-                policy += "\n[project]\nrequires-python = " + json.dumps(requirement) + "\n"
-            (policy_root / "pyproject.toml").write_text(policy)
-            settings = RuffInvocation(policy_root).run(
-                "check", "--show-settings", "pyproject.toml"
-            )
-        prefix = "linter.unresolved_target_version = "
-        versions = tuple(
-            line.removeprefix(prefix).strip()
-            for line in settings.stdout.splitlines()
-            if line.startswith(prefix)
-        )
+                policy += '\n[project]\nrequires-python = ' + json.dumps(requirement) + '\n'
+            (policy_root / 'pyproject.toml').write_text(policy)
+            settings = RuffInvocation(policy_root).run('check', '--show-settings', 'pyproject.toml')
+        prefix = 'linter.unresolved_target_version = '
+        versions = tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix)))
         if len(versions) != 1:
-            raise ValueError(f"{self.root}: Ruff did not report one project Python target")
-        if versions[0] == 'none':
-            return RuffTargetVersion()
-        return ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
+            raise ValueError(f'{self.root}: Ruff did not report one project Python target')
+        return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
 
 
 def ruff_unresolved_names(

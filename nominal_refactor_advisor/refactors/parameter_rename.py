@@ -300,8 +300,7 @@ def _parameter_body_name_visitor(_roots: Iterable[ast.AST], parameter_name: str)
 
 
 def parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name]:
-    visitor = _parameter_body_name_visitor(fn.body, parameter_name)
-    return visitor
+    return _parameter_body_name_visitor(fn.body, parameter_name)
 
 
 def require_free_parameter_name(
@@ -344,8 +343,7 @@ def _function_def_probe(_node: ast.AST):
 
 
 def as_function_node(node: ast.AST) -> FunctionNode | None:
-    probe = _function_def_probe(node)
-    return probe
+    return _function_def_probe(node)
 
 
 def _method_in_class_body(

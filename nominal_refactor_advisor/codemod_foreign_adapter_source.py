@@ -76,13 +76,7 @@ class SubjectAsNode(ast.NodeTransformer):
     receiver: str
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
-        if node.id != self.subject:
-            return node
-        return ast.Attribute(
-            value=ast.Name(id=self.receiver, ctx=ast.Load()),
-            attr="node",
-            ctx=ast.Load(),
-        )
+        return node if node.id != self.subject else ast.Attribute(value=ast.Name(id=self.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load())
 
 
 @dataclass(frozen=True)
@@ -195,15 +189,8 @@ class BindArm:
         return subject, type_argument, tuple(bindings), residuals
 
     @classmethod
-    def parsed(
-        cls,
-        test: ast.expr,
-        body: list[ast.stmt],
-        resolver: TypeArgumentResolver,
-        ancestors: tuple[FunctionNode, ...] | None = None,
-    ) -> tuple[str, Self] | None:
+    def parsed(cls, test: ast.expr, body: list[ast.stmt], resolver: TypeArgumentResolver, ancestors: tuple[FunctionNode, ...] | None=None) -> tuple[str, Self] | None:
         """(subject, arm) when the arm tests one subject and only binds names."""
-
         parts = cls._structural_parts(test, body, allow_residuals=True)
         if parts is None:
             return None
@@ -213,19 +200,13 @@ class BindArm:
             assert isinstance(call, ast.Call)
             classes = resolver.qualified_names_of_test(call)
         else:
-            classes = resolver.qualified_names(
-                type_argument, resolver.scope_at(ancestors)
-            )
-        if classes is None:
-            return None
-        return subject, cls(classes, bindings, residuals)
+            classes = resolver.qualified_names(type_argument, resolver.scope_at(ancestors))
+        return None if classes is None else (subject, cls(classes, bindings, residuals))
 
     @staticmethod
     def binding(statement: ast.stmt) -> tuple[str, ast.expr] | None:
         assignment = AssignmentStatement.decoded(statement)
-        if assignment is None:
-            return None
-        return assignment.bind_target_name()
+        return None if assignment is None else assignment.bind_target_name()
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -457,37 +438,28 @@ class AdapterBindChainAuthority(FunctionRewriteAuthority):
         )
 
 
-def _structural_conjunct_free_chain(
-    head: ast.If,
-) -> tuple[
-    str,
-    tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...],
-    ast.stmt | None,
-] | None:
+def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None] | None:
     """Extract structural parts of a conjunct-free multi-arm bind chain without resolving types."""
-
     arms: list[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]]] = []
-    subject = ""
+    subject = ''
     first_names: tuple[str, ...] = ()
     first_name_set: frozenset[str] = frozenset()
     node = head
     while True:
-        parts = BindArm._structural_parts(
-            node.test, node.body, allow_residuals=False
-        )
+        parts = BindArm._structural_parts(node.test, node.body, allow_residuals=False)
         if parts is None:
             return None
         arm_subject, type_argument, bindings, _ = parts
         if not subject:
             subject = arm_subject
-            first_names = tuple(name for name, _ in bindings)
+            first_names = tuple((name for name, _ in bindings))
             first_name_set = frozenset(first_names)
             if len(first_name_set) != len(first_names) or subject in first_name_set:
                 return None
-        elif arm_subject != subject:
-            return None
         else:
-            arm_names = tuple(name for name, _ in bindings)
+            if arm_subject != subject:
+                return None
+            arm_names = tuple((name for name, _ in bindings))
             if len(arm_names) != len(first_names) or frozenset(arm_names) != first_name_set:
                 return None
         arms.append((type_argument, bindings))
@@ -502,9 +474,7 @@ def _structural_conjunct_free_chain(
             case _:
                 return None
         break
-    if len(arms) < 2:
-        return None
-    return subject, tuple(arms), guard
+    return None if len(arms) < 2 else (subject, tuple(arms), guard)
 
 
 class ForeignAdapterBindChainModuleFamily(

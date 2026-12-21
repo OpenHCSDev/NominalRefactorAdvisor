@@ -59,28 +59,14 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 def _annotation_simple_name(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    if isinstance(node, ast.Subscript):
-        return _annotation_simple_name(node.value)
-    return None
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else _annotation_simple_name(node.value) if isinstance(node, ast.Subscript) else None
 
 
 def _self_attr_init_assign(stmt: ast.stmt) -> tuple[str, str] | None:
-    if not isinstance(stmt, ast.Assign):
-        return None
-    if len(stmt.targets) != 1:
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
         return None
     target = stmt.targets[0]
-    if not isinstance(target, ast.Attribute):
-        return None
-    if not isinstance(target.value, ast.Name) or target.value.id != "self":
-        return None
-    if not isinstance(stmt.value, ast.Name):
-        return None
-    return (target.attr, stmt.value.id)
+    return None if not isinstance(target, ast.Attribute) or not isinstance(target.value, ast.Name) or target.value.id != 'self' else None if not isinstance(stmt.value, ast.Name) else (target.attr, stmt.value.id)
 
 
 def _node_line_bounds(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
@@ -482,21 +468,13 @@ def _find_arg_separator_comma(
 def _skip_inline_spaces_after_comma(full_bytes: bytes, pos: int, limit: int) -> int:
     """Trim spaces/tabs right after `,` when the next token is on the same line."""
     cursor = pos
-    while cursor < limit and full_bytes[cursor] in (ord(" "), ord("\t")):
+    while cursor < limit and full_bytes[cursor] in (ord(' '), ord('\t')):
         cursor += 1
-    if cursor < limit and full_bytes[cursor] in (ord("\n"), ord("\r"), ord("#")):
-        return pos
-    return cursor
+    return pos if cursor < limit and full_bytes[cursor] in (ord('\n'), ord('\r'), ord('#')) else cursor
 
 
-def _first_positional_arg(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> ast.arg | None:
-    if fn.args.posonlyargs:
-        return fn.args.posonlyargs[0]
-    if fn.args.args:
-        return fn.args.args[0]
-    return None
+def _first_positional_arg(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.arg | None:
+    return fn.args.posonlyargs[0] if fn.args.posonlyargs else fn.args.args[0] if fn.args.args else None
 
 
 def _first_arg_has_default(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -546,15 +524,12 @@ class _ExprShapeProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
         return self._ann_name
 
     def visit_Starred(self, node: ast.Starred) -> None:
-        del node
         self._is_starred = True
 
     def visit_Pass(self, node: ast.Pass) -> None:
-        del node
         self._is_pass = True
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
         self._is_func_def = True
 
     def visit_Name(self, node: ast.Name) -> None:
@@ -589,9 +564,7 @@ class _DottedChainProbe(ast.NodeVisitor):
         self._parts = []
         self._valid = True
         self.visit(expr)
-        if not self._valid:
-            return ()
-        return tuple(self._parts)
+        return () if not self._valid else tuple(self._parts)
 
     def visit_Name(self, node: ast.Name) -> None:
         self._parts.append(node.id)
@@ -602,7 +575,6 @@ class _DottedChainProbe(ast.NodeVisitor):
             self._parts.append(node.attr)
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self._valid = False
 
 
@@ -765,15 +737,13 @@ class _FreeFunctionModuleInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
                 return
 
     def _resolve_import_from(self, node: ast.ImportFrom) -> str:
-        base = node.module or ""
+        base = node.module or ''
         if node.level == 0:
             return base
-        parts = self._module_name.split(".")
+        parts = self._module_name.split('.')
         strip = node.level - 1 if self._is_package_init else node.level
-        parent_parts = parts[: max(len(parts) - strip, 0)]
-        if base:
-            return ".".join((*parent_parts, base))
-        return ".".join(parent_parts)
+        parent_parts = parts[:max(len(parts) - strip, 0)]
+        return '.'.join((*parent_parts, base)) if base else '.'.join(parent_parts)
 
     def _visit_nested_block(self, node: ast.AST) -> None:
         self._depth += 1
@@ -943,37 +913,23 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     def _matching_module_alias(self, expr: ast.expr) -> str:
         chain = self._chains.chain_of(expr)
         if not chain:
-            return ""
+            return ''
         root = chain[0]
-        if self._is_shadowed(root):
-            return ""
-        if len(chain) == 1 and root in self._module_aliases:
-            return root
-        if chain in self._dotted_chains:
-            return ".".join(chain)
-        return ""
+        return '' if self._is_shadowed(root) else root if len(chain) == 1 and root in self._module_aliases else '.'.join(chain) if chain in self._dotted_chains else ''
 
     def _resolve_moved_call_method(self, func_expr: ast.expr) -> tuple[str, str]:
         """Return `(canonical_method_name, module_alias_used)` if `func_expr` calls a moved function."""
         direct_name = _CollapseAstProbe().name_id(func_expr)
         if direct_name is not None:
-            if direct_name in self._direct_aliases and not self._is_shadowed(direct_name):
-                return self._direct_aliases[direct_name], ""
-            return "", ""
+            return (self._direct_aliases[direct_name], '') if direct_name in self._direct_aliases and (not self._is_shadowed(direct_name)) else ('', '')
         chain = self._chains.chain_of(func_expr)
         if len(chain) < 2:
-            return "", ""
+            return ('', '')
         attr_name = chain[-1]
         if attr_name not in self._first_params_by_method:
-            return "", ""
+            return ('', '')
         prefix = chain[:-1]
-        if self._is_shadowed(prefix[0]):
-            return "", ""
-        if len(prefix) == 1 and prefix[0] in self._module_aliases:
-            return attr_name, prefix[0]
-        if prefix in self._dotted_chains:
-            return attr_name, ".".join(prefix)
-        return "", ""
+        return ('', '') if self._is_shadowed(prefix[0]) else (attr_name, prefix[0]) if len(prefix) == 1 and prefix[0] in self._module_aliases else (attr_name, '.'.join(prefix)) if prefix in self._dotted_chains else ('', '')
 
     def visit_Constant(self, node: ast.Constant) -> None:
         if self.refusal:
@@ -1045,20 +1001,14 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def _try_rewrite_first_class_name(self, node: ast.Name) -> bool:
         """Rewrite a same-module first-class `Load` ref `fn` -> `Owner.fn` when `Owner` is bound."""
-        if not self._owner_qualname or self._is_shadowed(self._owner_root):
-            return False
-        if not _CollapseAstProbe().is_load_ctx(node.ctx):
-            return False
-        if self._deferred_depth <= 0 and node.lineno <= self._owner_end_lineno:
+        if not self._owner_qualname or self._is_shadowed(self._owner_root) or (not _CollapseAstProbe().is_load_ctx(node.ctx)) or (self._deferred_depth <= 0 and node.lineno <= self._owner_end_lineno):
             return False
         end_ln = node.end_lineno
         end_col = node.end_col_offset
         if end_ln is None or end_col is None:
             return False
         method_name = self._direct_aliases[node.id]
-        self._active_range_stack[-1].append(
-            (node.lineno, node.col_offset, end_ln, end_col, f"{self._owner_qualname}.{method_name}")
-        )
+        self._active_range_stack[-1].append((node.lineno, node.col_offset, end_ln, end_col, f'{self._owner_qualname}.{method_name}'))
         return True
 
     def visit_Attribute(self, node: ast.Attribute) -> None:

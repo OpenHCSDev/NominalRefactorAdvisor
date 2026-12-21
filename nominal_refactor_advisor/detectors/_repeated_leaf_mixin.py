@@ -63,72 +63,22 @@ class RepeatedLeafMixinDetector(
         metrics=lambda candidate: candidate.metrics(),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules or all("class " not in m.source for m in target_modules):
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
+        if not target_modules or all(('class ' not in m.source for m in target_modules)):
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
+        target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         is_discriminated = identity_discriminated_predicate(modules)
-
-        candidates = tuple(
-            candidate
-            for candidate in repeated_leaf_mixin_candidates(
-                class_index,
-                target_paths=target_paths,
-                is_discriminated=is_discriminated,
-            )
-            if ForgottenCapabilityCandidate.for_pair(
-                class_index,
-                candidate.mixin.symbol,
-                candidate.base.symbol,
-                is_discriminated=is_discriminated,
-            )
-            is None
-        )
+        candidates = tuple((candidate for candidate in repeated_leaf_mixin_candidates(class_index, target_paths=target_paths, is_discriminated=is_discriminated) if ForgottenCapabilityCandidate.for_pair(class_index, candidate.mixin.symbol, candidate.base.symbol, is_discriminated=is_discriminated) is None))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[RepeatedLeafMixinCandidate, ...]:
-        del config
-        # Leaves repeating family base `B` beside capability `C` read here as "hoist `B`
-        # onto `C`"; when members of `B` forgot `C`, the fix is `B` inheriting `C`
-        # (Pattern 134), and making `C` inherit `B` would hide the members that forgot it.
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RepeatedLeafMixinCandidate, ...]:
         discriminated_names = _identity_discriminated_names(context.projections)
-        return tuple(
-            candidate
-            for candidate in repeated_leaf_mixin_candidates(
-                context.class_index, context.projections
-            )
-            if ForgottenCapabilityCandidate.for_pair(
-                context.class_index,
-                candidate.mixin.symbol,
-                candidate.base.symbol,
-                is_discriminated=discriminated_names.__contains__,
-            )
-            is None
-        )
+        return tuple((candidate for candidate in repeated_leaf_mixin_candidates(context.class_index, context.projections) if ForgottenCapabilityCandidate.for_pair(context.class_index, candidate.mixin.symbol, candidate.base.symbol, is_discriminated=discriminated_names.__contains__) is None))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "hoisting a repeated leaf mixin requires source context",
-                (NeededInput.PROOF,),
-            )
-        return self._evaluate_hoist(finding, finding.evidence, context)
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation('hoisting a repeated leaf mixin requires source context', (NeededInput.PROOF,)) if context is None else self._evaluate_hoist(finding, finding.evidence, context)
 
     def _evaluate_hoist(
         self,

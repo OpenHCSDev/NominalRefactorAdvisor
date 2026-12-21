@@ -210,30 +210,8 @@ class _ReturnSwitchMode(_SwitchMode):
     def default_return_annotation(self, fn_return_ann: str) -> str:
         return fn_return_ann
 
-    def fold_consecutive_returns(
-        self,
-        *,
-        has_orelse_default: bool,
-        body: list[ast.stmt],
-        start_idx: int,
-        end_idx: int,
-        subject: str,
-        enum_local_name: str,
-        valid_members: frozenset[str],
-        arms: list[_EnumSwitchArm],
-        default_expr: ast.expr | None,
-        default_raise: ast.Raise | None,
-    ) -> tuple[int, ast.expr | None, ast.Raise | None]:
-        if has_orelse_default:
-            return (end_idx, default_expr, default_raise)
-        return _fold_consecutive_early_returns(
-            body=body,
-            start_idx=start_idx,
-            subject=subject,
-            enum_local_name=enum_local_name,
-            valid_members=valid_members,
-            arms=arms,
-        )
+    def fold_consecutive_returns(self, *, has_orelse_default: bool, body: list[ast.stmt], start_idx: int, end_idx: int, subject: str, enum_local_name: str, valid_members: frozenset[str], arms: list[_EnumSwitchArm], default_expr: ast.expr | None, default_raise: ast.Raise | None) -> tuple[int, ast.expr | None, ast.Raise | None]:
+        return (end_idx, default_expr, default_raise) if has_orelse_default else _fold_consecutive_early_returns(body=body, start_idx=start_idx, subject=subject, enum_local_name=enum_local_name, valid_members=valid_members, arms=arms)
 
     def render_consumer_statement(
         self,
@@ -256,9 +234,7 @@ class _AssignSwitchMode(_SwitchMode):
         return not expected_target or candidate_target == expected_target
 
     def raw_method_stem(self, spec: _EnumSwitchSpec) -> str:
-        if spec.assign_target:
-            return spec.assign_target.lstrip("_").lower()
-        return spec.enclosing_fn_name.lstrip("_")
+        return spec.assign_target.lstrip('_').lower() if spec.assign_target else spec.enclosing_fn_name.lstrip('_')
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,9 +244,7 @@ class _DictTableSwitchMode(_SwitchMode):
     label: ClassVar[str] = "dict_table"
 
     def raw_method_stem(self, spec: _EnumSwitchSpec) -> str:
-        if spec.dict_name:
-            return spec.dict_name.lstrip("_").lower()
-        return spec.enclosing_fn_name.lstrip("_")
+        return spec.dict_name.lstrip('_').lower() if spec.dict_name else spec.enclosing_fn_name.lstrip('_')
 
     def estimated_net_loc(self, span: int) -> int:
         return -max(span, 2)
@@ -410,9 +384,7 @@ def _parse_enum_test_clause(
     return None
 
 
-def _extract_match_pattern(
-    pattern: ast.pattern, enum_local_name: str, valid_members: frozenset[str]
-) -> tuple[tuple[str, ...], bool] | None:
+def _extract_match_pattern(pattern: ast.pattern, enum_local_name: str, valid_members: frozenset[str]) -> tuple[tuple[str, ...], bool] | None:
     members: list[str] = []
     is_wildcard = False
     supported = True
@@ -436,13 +408,8 @@ def _extract_match_pattern(
                 is_wildcard = True
             case _:
                 supported = False
-
     _visit(pattern)
-    if not supported:
-        return None
-    if is_wildcard:
-        return ((), True)
-    return (tuple(members), False) if members else None
+    return None if not supported else ((), True) if is_wildcard else (tuple(members), False) if members else None
 
 
 def _extract_dict_literal(node: ast.AST) -> ast.Dict | None:
@@ -497,11 +464,7 @@ class _StmtInfo:
     dict_value_ann: str = ""
 
     def inline_value_mode(self) -> tuple[_SwitchMode, ast.expr] | None:
-        if self.return_value is not None:
-            return (_RETURN_SWITCH_MODE, self.return_value)
-        if self.assign_value is not None:
-            return (_ASSIGN_SWITCH_MODE, self.assign_value)
-        return None
+        return (_RETURN_SWITCH_MODE, self.return_value) if self.return_value is not None else (_ASSIGN_SWITCH_MODE, self.assign_value) if self.assign_value is not None else None
 
     def extract_return_value(self) -> ast.expr | None:
         return self.return_value
@@ -557,14 +520,10 @@ class _ExprShapeInfo:
     bool_clause: tuple[str, tuple[str, ...], bool] | None = None
 
     def inline_dict_lookup(self) -> tuple[ast.Dict, ast.expr, ast.expr | None] | None:
-        if self.inline_dict is not None and self.inline_dict_subj is not None:
-            return (self.inline_dict, self.inline_dict_subj, self.inline_dict_default)
-        return None
+        return (self.inline_dict, self.inline_dict_subj, self.inline_dict_default) if self.inline_dict is not None and self.inline_dict_subj is not None else None
 
     def matches_inline_switch_expr(self) -> bool:
-        if self.if_exp is not None:
-            return _parse_enum_test_clause(self.if_exp.test, self.enum_local_name, self.valid_members) is not None
-        return self.inline_dict_lookup() is not None or self.bool_clause is not None
+        return _parse_enum_test_clause(self.if_exp.test, self.enum_local_name, self.valid_members) is not None if self.if_exp is not None else self.inline_dict_lookup() is not None or self.bool_clause is not None
 
 
 def _inspect_expr_shape(
@@ -856,11 +815,7 @@ class _EnumSwitchSpec:
             return None
         arm_bool = _extract_bool_constant(arm_val)
         def_bool = _extract_bool_constant(def_val)
-        if arm_bool is True and def_bool is False:
-            return _render_enum_condition(enum_name, self.arms[0].members, self.arms[0].negated)
-        if arm_bool is False and def_bool is True:
-            return _render_enum_condition(enum_name, self.arms[0].members, not self.arms[0].negated)
-        return None
+        return _render_enum_condition(enum_name, self.arms[0].members, self.arms[0].negated) if arm_bool is True and def_bool is False else _render_enum_condition(enum_name, self.arms[0].members, not self.arms[0].negated) if arm_bool is False and def_bool is True else None
 
 
 def _build_switch_spec(
@@ -982,25 +937,12 @@ def _is_enum_class(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClass) -> bo
     return False
 
 
-def _enum_local_name_in_module(
-    enum_cls: OverlapClass,
-    consumer_parsed: ParsedModule,
-    consumer_bindings: _TopLevelBindingsCollector,
-) -> str | None:
+def _enum_local_name_in_module(enum_cls: OverlapClass, consumer_parsed: ParsedModule, consumer_bindings: _TopLevelBindingsCollector) -> str | None:
     """Find the local name bound to `enum_cls` in `consumer_parsed`."""
     if consumer_parsed.file_path == enum_cls.file_path:
         return enum_cls.facts.simple_name
-    active = _active_targets_in_module(
-        parsed=consumer_parsed,
-        bindings=consumer_bindings,
-        specs_by_name={enum_cls.facts.simple_name: enum_cls.facts.simple_name},
-        dropped_by_module={
-            enum_cls.facts.module_name: frozenset({enum_cls.facts.simple_name})
-        },
-    )
-    if active:
-        return next(iter(active))
-    return None
+    active = _active_targets_in_module(parsed=consumer_parsed, bindings=consumer_bindings, specs_by_name={enum_cls.facts.simple_name: enum_cls.facts.simple_name}, dropped_by_module={enum_cls.facts.module_name: frozenset({enum_cls.facts.simple_name})})
+    return next(iter(active)) if active else None
 
 
 def _line_indent(source_lines: Sequence[str], lineno: int) -> str:
@@ -1008,11 +950,7 @@ def _line_indent(source_lines: Sequence[str], lineno: int) -> str:
     return line[: len(line) - len(line.lstrip(" "))]
 
 
-def _extract_dict_arms(
-    dict_node: ast.Dict,
-    enum_local_name: str,
-    valid_members: frozenset[str],
-) -> tuple[_EnumSwitchArm, ...] | None:
+def _extract_dict_arms(dict_node: ast.Dict, enum_local_name: str, valid_members: frozenset[str]) -> tuple[_EnumSwitchArm, ...] | None:
     """Validate and extract arms from an enum-keyed dict literal `{E.A: v1, E.B: v2}`."""
     if len(dict_node.keys) < 2:
         return None
@@ -1025,20 +963,14 @@ def _extract_dict_arms(
         if pair is None:
             return None
         owner, member = pair
-        if owner != enum_local_name or member not in valid_members:
-            return None
-        if member in seen_members:
+        if owner != enum_local_name or member not in valid_members or member in seen_members:
             return None
         seen_members.add(member)
         arms.append(_EnumSwitchArm(members=(member,), negated=False, value_expr=val))
     return tuple(arms)
 
 
-def _extract_single_arm_outcome(
-    body: Sequence[ast.stmt],
-    expected_mode: _SwitchMode,
-    expected_assign_target: str,
-) -> tuple[_SwitchMode, str, ast.expr | None, ast.Raise | None] | None:
+def _extract_single_arm_outcome(body: Sequence[ast.stmt], expected_mode: _SwitchMode, expected_assign_target: str) -> tuple[_SwitchMode, str, ast.expr | None, ast.Raise | None] | None:
     """Check that a branch body is a single `return <expr>`, `target = <expr>`, or `raise ...`."""
     if len(body) != 1:
         return None
@@ -1046,15 +978,9 @@ def _extract_single_arm_outcome(
     val_pair = cls.inline_value_mode()
     if val_pair is not None:
         mode, val_expr = val_pair
-        if not expected_mode.matches(mode):
-            return None
-        if not mode.accepts_assign_target(expected_assign_target, cls.assign_target):
-            return None
-        return (mode, cls.assign_target, val_expr, None)
+        return None if not expected_mode.matches(mode) or not mode.accepts_assign_target(expected_assign_target, cls.assign_target) else (mode, cls.assign_target, val_expr, None)
     raise_node = cls.extract_raise()
-    if raise_node is not None:
-        return (expected_mode, expected_assign_target, None, raise_node)
-    return None
+    return (expected_mode, expected_assign_target, None, raise_node) if raise_node is not None else None
 
 
 def _extract_inline_expr_switch(
@@ -1664,9 +1590,7 @@ class _IdentifierRenamer(ast.NodeTransformer):
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
         replacement = self._rename_map.get(node.id)
-        if replacement is not None:
-            return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node)
-        return node
+        return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node) if replacement is not None else node
 
 
 def _rename_expr_identifiers(

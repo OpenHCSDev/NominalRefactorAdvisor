@@ -51,62 +51,35 @@ OwnedSingleDispatchCandidate = declare_record('OwnedSingleDispatchCandidate', [(
 
 
 def _decorator_simple_name(decorator: ast.expr) -> str | None:
-    if isinstance(decorator, ast.Name):
-        return decorator.id
-    if isinstance(decorator, ast.Attribute):
-        return decorator.attr
-    return None
+    return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 
 
 def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ...]:
     """Unwrap `T`, `A | B`, `typing.Union[A, B]`, or `(A, B)` type targets to attribute chains."""
-
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
-        return (
-            *_extract_registered_type_chains(expr.left),
-            *_extract_registered_type_chains(expr.right),
-        )
+        return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right))
     if isinstance(expr, ast.Tuple):
         out: list[tuple[str, ...]] = []
         for elt in expr.elts:
             out.extend(_extract_registered_type_chains(elt))
         return tuple(out)
-    if (
-        isinstance(expr, ast.Subscript)
-        and _decorator_simple_name(expr.value) == "Union"
-    ):
+    if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union':
         return _extract_registered_type_chains(expr.slice)
     chain = ExpressionReference.decoded(expr).attribute_chain
-    if chain:
-        return (chain,)
-    return ()
+    return (chain,) if chain else ()
 
 
-def _first_dispatched_parameter_annotation(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    is_method: bool,
-) -> ast.expr | None:
+def _first_dispatched_parameter_annotation(node: ast.FunctionDef | ast.AsyncFunctionDef, *, is_method: bool) -> ast.expr | None:
     positional = (*node.args.posonlyargs, *node.args.args)
     index = 1 if is_method else 0
-    if len(positional) <= index:
-        return None
-    return positional[index].annotation
+    return None if len(positional) <= index else positional[index].annotation
 
 
-def _register_call_target_and_arg(
-    dec: ast.expr,
-) -> tuple[str, ast.expr] | None:
+def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None:
     if not isinstance(dec, ast.Call) or not dec.args:
         return None
     func = dec.func
-    if (
-        isinstance(func, ast.Attribute)
-        and func.attr == "register"
-        and isinstance(func.value, ast.Name)
-    ):
-        return (func.value.id, dec.args[0])
-    return None
+    return (func.value.id, dec.args[0]) if isinstance(func, ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name) else None
 
 
 def _collect_module_singledispatch_sites(
@@ -272,19 +245,9 @@ class OwnedSingleDispatchDetector(
         )
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> Sequence[OwnedSingleDispatchCandidate]:
-        del config
-        site_modules = OwnedSingleDispatchProjectionFamily.modules_in(
-            projections_by_family
-        )
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[OwnedSingleDispatchCandidate]:
+        site_modules = OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family)
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         index = CompactClassFamilyIndex.require(context)
         resolver = CompactClassReferenceResolver.from_index(class_projections, index)
         return self._candidates_from_sites(site_modules, index, resolver)

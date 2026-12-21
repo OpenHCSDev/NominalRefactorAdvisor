@@ -942,20 +942,8 @@ class ReplaceTargetOperation(SourceReprovedOperation):
             ),
         )
 
-    def originated_edits(
-        self,
-        context: CodemodSelectorContext,
-        *,
-        recipe_id: str,
-        plan_item_index: int,
-    ) -> tuple[NominalSourceEdit, ...]:
-        if self.contributors:
-            return self.source_edits(context)
-        return super().originated_edits(
-            context,
-            recipe_id=recipe_id,
-            plan_item_index=plan_item_index,
-        )
+    def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]:
+        return self.source_edits(context) if self.contributors else super().originated_edits(context, recipe_id=recipe_id, plan_item_index=plan_item_index)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -996,13 +984,7 @@ class NominalConstructorCall:
     keyword_arguments: tuple[ast.keyword, ...]
 
     @classmethod
-    def from_context(
-        cls,
-        context: CodemodSelectorContext,
-        source_path: str,
-        scope: ast.FunctionDef | ast.AsyncFunctionDef | None,
-        call_node: ast.Call,
-    ) -> NominalConstructorCall | None:
+    def from_context(cls, context: CodemodSelectorContext, source_path: str, scope: ast.FunctionDef | ast.AsyncFunctionDef | None, call_node: ast.Call) -> NominalConstructorCall | None:
         keywords = CallKeywords.of(call_node.keywords)
         if call_node.args or keywords.splats:
             return None
@@ -1012,23 +994,10 @@ class NominalConstructorCall:
             return None
         if scope is not None:
             bindings = FunctionBindingProjection.from_function(scope)
-            if not ROOT_NAME_PROJECTION.root_names(call_node.func).isdisjoint(
-                bindings.local_names
-            ):
+            if not ROOT_NAME_PROJECTION.root_names(call_node.func).isdisjoint(bindings.local_names):
                 return None
-        constructor_symbol = ModuleNominalBindingAuthority(
-            context.parsed_module_for_source_path(source_path)
-        ).qualified_name_at(
-            call_node.func,
-            line=call_node.lineno,
-        )
-        if constructor_symbol is None:
-            return None
-        return cls(
-            call_node=call_node,
-            constructor_symbol=constructor_symbol,
-            keyword_arguments=keyword_arguments,
-        )
+        constructor_symbol = ModuleNominalBindingAuthority(context.parsed_module_for_source_path(source_path)).qualified_name_at(call_node.func, line=call_node.lineno)
+        return None if constructor_symbol is None else cls(call_node=call_node, constructor_symbol=constructor_symbol, keyword_arguments=keyword_arguments)
 
     @property
     def keyword_names(self) -> tuple[str, ...]:

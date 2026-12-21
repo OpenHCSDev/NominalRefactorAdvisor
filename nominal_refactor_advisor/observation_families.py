@@ -243,17 +243,8 @@ class HelperBackedFunctionObservationSpec(
     FunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
 ):
-    def build_from_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        if not self.accepts_function(function, observation):
-            return None
-        return type(self).wrap_helper_result(
-            type(self).shape_helper(parsed_module, function)
-        )
+    def build_from_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
+        return None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function))
 
 
 class HelperBackedScopedFunctionObservationSpec(
@@ -262,17 +253,8 @@ class HelperBackedScopedFunctionObservationSpec(
     ScopeFilteredFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
 ):
-    def build_scoped_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        if not self.accepts_function(function, observation):
-            return None
-        return type(self).wrap_helper_result(
-            type(self).shape_helper(parsed_module, function)
-        )
+    def build_scoped_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
+        return None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function))
 
 
 class ClassNamedFunctionHelperObservationSpec(
@@ -280,18 +262,9 @@ class ClassNamedFunctionHelperObservationSpec(
     ClassOnlyFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
 ):
-    def build_scoped_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
+    def build_scoped_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
         class_name = observation.class_name
-        if class_name is None:
-            return None
-        return type(self).wrap_helper_result(
-            type(self).shape_helper(parsed_module, class_name, function)
-        )
+        return None if class_name is None else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, class_name, function))
 
 
 class HelperBackedScopedAssignObservationSpec(
@@ -299,13 +272,7 @@ class HelperBackedScopedAssignObservationSpec(
     ScopeFilteredAssignObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
 ):
-    def build_scoped_assign(
-        self,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        del observation
+    def build_scoped_assign(self, parsed_module: ParsedModule, node: ast.Assign, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
         return type(self).shape_helper(parsed_module, node)
 
 
@@ -357,23 +324,9 @@ class TypedLiteralObservationSpec(
         )
 
     @classmethod
-    def registered_specs_for_literal_type(
-        cls, literal_type: type[str] | type[int] | None = None
-    ) -> tuple[TypedLiteralObservationSpec, ...]:
-        specs = tuple(
-            (
-                spec
-                for spec in cls.registered_specs()
-                if isinstance(spec, TypedLiteralObservationSpec)
-            )
-        )
-        if literal_type is None:
-            return specs
-        return tuple(
-            spec
-            for spec in specs
-            if type(spec).literal_kind.literal_type is literal_type
-        )
+    def registered_specs_for_literal_type(cls, literal_type: type[str] | type[int] | None=None) -> tuple[TypedLiteralObservationSpec, ...]:
+        specs = tuple((spec for spec in cls.registered_specs() if isinstance(spec, TypedLiteralObservationSpec)))
+        return specs if literal_type is None else tuple((spec for spec in specs if type(spec).literal_kind.literal_type is literal_type))
 
 
 LiteralDispatchObservationSpec = declare_member('LiteralDispatchObservationSpec', (TypedLiteralObservationSpec,), _registry_root=True, _kind_collector=staticmethod(_literal_dispatch_observations_for_kind))
@@ -1096,16 +1049,13 @@ class TypeArgumentResolver:
             self.parsed_module.syntax_index.parent_by_node, expression
         ))))
 
-    def local_assignment_at(
-        self, read: ast.Name, ancestors: Sequence[ast.AST]
-    ) -> AssignmentStatement | None:
+    def local_assignment_at(self, read: ast.Name, ancestors: Sequence[ast.AST]) -> AssignmentStatement | None:
         """The sole simple local assignment reaching this read, when proved unique.
 
-        `bound_once` owns loop-carried bindings, deferred reads and nonlocal
-        mutation. Its unique reaching binding must also precede this read; a
-        later annotation is not evidence for the earlier value.
-        """
-
+            `bound_once` owns loop-carried bindings, deferred reads and nonlocal
+            mutation. Its unique reaching binding must also precede this read; a
+            later annotation is not evidence for the earlier value.
+            """
         if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors):
             return None
         functions = tuple(FunctionDefinition.within(ancestors))
@@ -1115,24 +1065,14 @@ class TypeArgumentResolver:
         if read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function):
             return None
         bindings = self.subject_bindings(function).binding_nodes.get(read.id, ())
-        preceding = tuple(
-            node for node in bindings
-            if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ())
-        )
-        if len(preceding) != 1:
-            return None
-        return self.simple_assignment_for(preceding[0])
+        preceding = tuple((node for node in bindings if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ())))
+        return None if len(preceding) != 1 else self.simple_assignment_for(preceding[0])
 
-    def simple_assignment_for(
-        self, binding: ast.AST
-    ) -> AssignmentStatement | None:
+    def simple_assignment_for(self, binding: ast.AST) -> AssignmentStatement | None:
         """Decode a simple name binding; destructuring and other bindings stay open."""
-
         parent = self.parsed_module.syntax_index.parent_by_node.get(binding)
         assignment = AssignmentStatement.decoded(parent)
-        if assignment is not None and assignment.targets == (binding,):
-            return assignment
-        return None
+        return assignment if assignment is not None and assignment.targets == (binding,) else None
 
     @cached_property
     def module_bindings(self) -> ScopeBindingCollector:
@@ -1228,15 +1168,7 @@ class TypeArgumentResolver:
 
     def qualified_name(self, member: ast.expr, scope: EnclosingScope) -> str | None:
         parts = ExpressionReference.decoded(member).attribute_chain
-        if not parts or parts[0] in scope.shadowed:
-            return None
-        if parts[0] in scope.imported:
-            return ".".join((scope.imported[parts[0]], *parts[1:]))
-        # The str | None resolver protocol: unbound joins its ast-shaped absences.
-        return next(
-            iter(NominalReferences.of((self.snapshot.reference_for(parts),)).bound_names),
-            None,
-        )
+        return None if not parts or parts[0] in scope.shadowed else '.'.join((scope.imported[parts[0]], *parts[1:])) if parts[0] in scope.imported else next(iter(NominalReferences.of((self.snapshot.reference_for(parts),)).bound_names), None)
 
     def qualified_class_at(
         self, member: ast.expr, ancestors: Sequence[ast.AST]
@@ -1261,14 +1193,10 @@ class TypeArgumentResolver:
         self._scope_cache[key] = scope
         return scope
 
-    def qualified_names(
-        self, type_argument: ast.expr, scope: EnclosingScope
-    ) -> tuple[str, ...] | None:
+    def qualified_names(self, type_argument: ast.expr, scope: EnclosingScope) -> tuple[str, ...] | None:
         members = self.members(type_argument, scope)
-        names = tuple(self.qualified_name(member, scope) for member in members)
-        if not names or None in names:
-            return None
-        return tuple(sorted(set(names)))
+        names = tuple((self.qualified_name(member, scope) for member in members))
+        return None if not names or None in names else tuple(sorted(set(names)))
 
     def qualified_names_of_test(self, call: ast.Call) -> tuple[str, ...] | None:
         """Qualified classes one `isinstance` call of this module tests, if resolved."""
@@ -1434,42 +1362,29 @@ def _strip_subscript_base(member: ast.expr) -> ast.expr:
     return member.value if isinstance(member, ast.Subscript) else member
 
 
-def _annotation_member_names(
-    annotation: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]
-) -> tuple[str, ...] | None:
+def _annotation_member_names(annotation: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> tuple[str, ...] | None:
     """Resolved non-None class or alias names in `annotation`, or None when any member is unresolved."""
-
     scope = resolver.scope_at(ancestors)
     expanding: set[str] = set()
 
     def expand_local(name: str) -> ast.expr | None:
-        if name in resolver.aliases and not scope.hides(name) and name not in expanding:
+        if name in resolver.aliases and (not scope.hides(name)) and (name not in expanding):
             expanding.add(name)
             return resolver.aliases[name]
         return None
-
-    members = _unwrap_union_alternatives(
-        annotation,
-        lambda form: resolver.qualified_name(form, scope) in ForeignSubject.UNION_FORMS,
-        expand_local,
-    )
+    members = _unwrap_union_alternatives(annotation, lambda form: resolver.qualified_name(form, scope) in ForeignSubject.UNION_FORMS, expand_local)
     if not members:
         return None
-    names = tuple(resolver.qualified_name(_strip_subscript_base(member), scope) for member in members)
-    if None in names:
-        return None
-    return tuple(sorted(set(name for name in names if name is not None)))
+    names = tuple((resolver.qualified_name(_strip_subscript_base(member), scope) for member in members))
+    return None if None in names else tuple(sorted(set((name for name in names if name is not None))))
 
 
 def _imported_alias_name(names: tuple[str, ...]) -> str | None:
     """A single resolved non-builtin qualified name from `_annotation_member_names`."""
-
     if len(names) != 1:
         return None
     candidate = names[0]
-    if "." not in candidate or candidate.startswith("builtins."):
-        return None
-    return candidate
+    return None if '.' not in candidate or candidate.startswith('builtins.') else candidate
 
 
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(dir(builtins))
@@ -1531,11 +1446,7 @@ def resolve_declared_union_type_aliases_from_modules(
     )
 
 
-def _resolve_declared_union_type_aliases_from_tables(
-    alias_sources: dict[str, tuple[str, str]],
-    imports_by_module: dict[str, dict[str, str]],
-    local_symbols_by_module: dict[str, frozenset[str]],
-) -> tuple[tuple[str, tuple[str, ...]], ...]:
+def _resolve_declared_union_type_aliases_from_tables(alias_sources: dict[str, tuple[str, str]], imports_by_module: dict[str, dict[str, str]], local_symbols_by_module: dict[str, frozenset[str]]) -> tuple[tuple[str, tuple[str, ...]], ...]:
     if not alias_sources:
         return ()
 
@@ -1544,7 +1455,7 @@ def _resolve_declared_union_type_aliases_from_tables(
         for _ in range(8):
             if current in alias_sources:
                 return current
-            owner, _dot, name = current.rpartition(".")
+            owner, _dot, name = current.rpartition('.')
             if not owner:
                 return current
             following = imports_by_module.get(owner, {}).get(name, current)
@@ -1559,14 +1470,7 @@ def _resolve_declared_union_type_aliases_from_tables(
             return None
         head, *tail = parts
         imported = imports_by_module.get(module_name, {}).get(head)
-        if imported is not None:
-            return ".".join((imported, *tail))
-        if head in local_symbols_by_module.get(module_name, ()):
-            return ".".join((module_name, *parts))
-        if not tail and head in _BUILTIN_TYPE_NAMES:
-            return f"builtins.{head}"
-        return None
-
+        return '.'.join((imported, *tail)) if imported is not None else '.'.join((module_name, *parts)) if head in local_symbols_by_module.get(module_name, ()) else f'builtins.{head}' if not tail and head in _BUILTIN_TYPE_NAMES else None
     resolved_cache: dict[str, tuple[str, ...] | None] = {}
 
     def expand_symbol(symbol: str, seen: frozenset[str]) -> tuple[str, ...] | None:
@@ -1576,15 +1480,11 @@ def _resolve_declared_union_type_aliases_from_tables(
             return None
         module_name, expr_source = alias_sources[symbol]
         try:
-            parsed_expr = ast.parse(expr_source, mode="eval").body
+            parsed_expr = ast.parse(expr_source, mode='eval').body
         except SyntaxError:
             resolved_cache[symbol] = None
             return None
-        raw_nodes = _unwrap_union_alternatives(
-            parsed_expr,
-            lambda form: resolve_expr_in_module(module_name, form) in ForeignSubject.UNION_FORMS,
-            lambda _name: None,
-        )
+        raw_nodes = _unwrap_union_alternatives(parsed_expr, lambda form: resolve_expr_in_module(module_name, form) in ForeignSubject.UNION_FORMS, lambda _name: None)
         if not raw_nodes:
             resolved_cache[symbol] = None
             return None
@@ -1605,7 +1505,6 @@ def _resolve_declared_union_type_aliases_from_tables(
         result = unique if len(unique) >= 2 else None
         resolved_cache[symbol] = result
         return result
-
     resolved_items: list[tuple[str, tuple[str, ...]]] = []
     for symbol in sorted(alias_sources):
         members = expand_symbol(symbol, frozenset())
@@ -1793,23 +1692,15 @@ def _callee_returns_object(
     return _installed_function_returns_object(qualified)
 
 
-def _rebound_or_local_object_reading(
-    subject: ast.Name,
-    ancestors: Sequence[ast.AST],
-    resolver: TypeArgumentResolver,
-) -> SubjectReading | None:
+def _rebound_or_local_object_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading | None:
     """Read the raw-object binding reaching this test, not later unrelated bindings.
 
     The lexical authority accounts for bindings carried around enclosing loops;
     an annotation alone does not turn a known constructor result into raw input.
     Object parameters rebound by object-returning calls keep their existing rule.
     """
-
     binding = resolver.local_assignment_at(subject, ancestors)
-    if binding is not None and any(
-        _is_object_annotation(annotation, resolver, ancestors)
-        for annotation in binding.annotations
-    ):
+    if binding is not None and any((_is_object_annotation(annotation, resolver, ancestors) for annotation in binding.annotations)):
         for value in binding.values:
             for call in ExpressionReference.decoded(value).calls:
                 if _callee_returns_object(call, resolver, ancestors):
@@ -1821,25 +1712,14 @@ def _rebound_or_local_object_reading(
     if not functions:
         return None
     enclosing = functions[-1]
-    param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
-        enclosing, subject.id
-    )
-    outside = ancestors[: next(i for i, node in enumerate(ancestors) if node is enclosing)]
-    if param_annotation is None or not _is_object_annotation(
-        param_annotation, resolver, outside
-    ):
+    param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(enclosing, subject.id)
+    outside = ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]
+    if param_annotation is None or not _is_object_annotation(param_annotation, resolver, outside):
         return None
     visitor = _LocalObjectBindingsVisitor(subject.id)
     for stmt in enclosing.body:
         visitor.visit(stmt)
-    if visitor.other_binding_count > 0:
-        return None
-    if visitor.call_assign_values and all(
-        _callee_returns_object(call, resolver, ancestors)
-        for call in visitor.call_assign_values
-    ):
-        return ForeignSubject()
-    return None
+    return None if visitor.other_binding_count > 0 else ForeignSubject() if visitor.call_assign_values and all((_callee_returns_object(call, resolver, ancestors) for call in visitor.call_assign_values)) else None
 
 
 def _object_producer_names(
@@ -1895,9 +1775,7 @@ def _is_get_args_iterable(
     return qualified in _GET_ARGS_FUNCTIONS
 
 
-def _subject_reading(
-    subject: ast.expr, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver
-) -> SubjectReading:
+def _subject_reading(subject: ast.expr, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
     """`NoBranchSubject` when no branch hangs on the test (an `assert`, a raising
     guard, a comprehension filter);
     `ForeignSubject` when the tested value is a parameter nothing rebinds
@@ -1909,7 +1787,6 @@ def _subject_reading(
     `ancestors` run from the module down to the test expression holding the
     subject (the comparison or call); no scope lies between it and the subject.
     """
-
     if NoBranchSubject.holds(ancestors):
         return NoBranchSubject()
     if ForeignSubject.proved_a_class(subject, ancestors):
@@ -1919,31 +1796,19 @@ def _subject_reading(
     function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(subject, ancestors)
     if function is None:
         local_reading = _rebound_or_local_object_reading(subject, ancestors, resolver)
-        if local_reading is not None:
-            return local_reading
-        return _element_reading(subject, ancestors, resolver)
+        return local_reading if local_reading is not None else _element_reading(subject, ancestors, resolver)
     annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)
-    outside = ancestors[: next(i for i, node in enumerate(ancestors) if node is function)]
+    outside = ancestors[:next((i for i, node in enumerate(ancestors) if node is function))]
     if annotation is not None and _is_object_annotation(annotation, resolver, outside):
         return ForeignSubject()
     match function:
-        case ast.FunctionDef(name=name, args=arguments) if (
-            name in ForeignSubject.COMPARISON_METHODS
-            and [argument.arg for argument in (*arguments.posonlyargs, *arguments.args)][1:2]
-            == [subject.id]
-        ):
+        case ast.FunctionDef(name=name, args=arguments) if name in ForeignSubject.COMPARISON_METHODS and [argument.arg for argument in (*arguments.posonlyargs, *arguments.args)][1:2] == [subject.id]:
             return ForeignSubject()
-    names = (
-        None
-        if annotation is None
-        else _annotation_member_names(annotation, resolver, outside)
-    )
+    names = None if annotation is None else _annotation_member_names(annotation, resolver, outside)
     if names is not None and len(names) >= 2:
         return ForeignUnionSubject(names)
     alias_name = None if names is None else _imported_alias_name(names)
-    return _own_class_boundary_coercer_reading(
-        function, subject, outside, ancestors[-1], resolver
-    ).or_imported_alias(alias_name)
+    return _own_class_boundary_coercer_reading(function, subject, outside, ancestors[-1], resolver).or_imported_alias(alias_name)
 
 
 def _element_reading(
@@ -2051,64 +1916,26 @@ class _CoercerBoundaryProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.owner_class = node
 
-    def boundary_coercer_reading(
-        self,
-        function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-        subject: ast.Name,
-        outside: Sequence[ast.AST],
-        resolver: TypeArgumentResolver,
-    ) -> SubjectReading:
-        if (
-            not self.is_isinstance_call
-            or self.function_node is None
-            or self.owner_class is None
-        ):
+    def boundary_coercer_reading(self, function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, subject: ast.Name, outside: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
+        if not self.is_isinstance_call or self.function_node is None or self.owner_class is None:
             return _binary_operand_reading(function, subject, outside, resolver)
         scope = resolver.scope_at(outside)
-        value_start = next(
-            (
-                _COERCER_DECORATOR_VALUE_STARTS[qualified]
-                for decorator in self.function_node.decorator_list
-                if (qualified := resolver.qualified_name(decorator, scope))
-                in _COERCER_DECORATOR_VALUE_STARTS
-            ),
-            None,
-        )
+        value_start = next((_COERCER_DECORATOR_VALUE_STARTS[qualified] for decorator in self.function_node.decorator_list if (qualified := resolver.qualified_name(decorator, scope)) in _COERCER_DECORATOR_VALUE_STARTS), None)
         if value_start is None:
             return _binary_operand_reading(function, subject, outside, resolver)
-        positional = [
-            argument.arg
-            for argument in (
-                *self.function_node.args.posonlyargs,
-                *self.function_node.args.args,
-            )
-        ]
-        value_parameters = {
-            *positional[value_start:],
-            *(argument.arg for argument in self.function_node.args.kwonlyargs),
-        }
+        positional = [argument.arg for argument in (*self.function_node.args.posonlyargs, *self.function_node.args.args)]
+        value_parameters = {*positional[value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}
         if subject.id not in value_parameters:
             return _binary_operand_reading(function, subject, outside, resolver)
-        annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
-            self.function_node, subject.id
-        )
+        annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(self.function_node, subject.id)
         if annotation is not None:
-            parsed_annotation = NominalAnnotationSourceAuthority.expression_or_none(
-                annotation
-            )
+            parsed_annotation = NominalAnnotationSourceAuthority.expression_or_none(annotation)
             if parsed_annotation is None:
                 return _binary_operand_reading(function, subject, outside, resolver)
-            if (
-                resolver.qualified_name(parsed_annotation, scope)
-                not in _BOUNDARY_ANY_ANNOTATIONS
-            ):
+            if resolver.qualified_name(parsed_annotation, scope) not in _BOUNDARY_ANY_ANNOTATIONS:
                 return _binary_operand_reading(function, subject, outside, resolver)
-        own = resolver.qualified_name(
-            ast.Name(id=self.owner_class.name), resolver.scope_at(outside[:-1])
-        )
-        if own is None:
-            return _binary_operand_reading(function, subject, outside, resolver)
-        return OwnClassBoundaryCoercerSubject((own,))
+        own = resolver.qualified_name(ast.Name(id=self.owner_class.name), resolver.scope_at(outside[:-1]))
+        return _binary_operand_reading(function, subject, outside, resolver) if own is None else OwnClassBoundaryCoercerSubject((own,))
 
 
 def _own_class_boundary_coercer_reading(
@@ -2132,16 +1959,10 @@ def _own_class_boundary_coercer_reading(
     return probe.boundary_coercer_reading(function, subject, outside, resolver)
 
 
-def _binary_operand_reading(
-    function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-    subject: ast.Name,
-    outside: Sequence[ast.AST],
-    resolver: TypeArgumentResolver,
-) -> SubjectReading:
+def _binary_operand_reading(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, subject: ast.Name, outside: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
     """`BinaryOperandSubject` when the tested name is a method's later positional
     parameter annotated as the method's own module-level class or one of its listed
     bases; otherwise the value is held as itself."""
-
     if isinstance(function, ast.Lambda) or len(outside) != 2:
         return SubjectReading()
     owner = outside[-1]
@@ -2152,15 +1973,13 @@ def _binary_operand_reading(
     annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try:
-            annotation = ast.parse(annotation.value, mode="eval").body
+            annotation = ast.parse(annotation.value, mode='eval').body
         except SyntaxError:
             return SubjectReading()
     declared = None if annotation is None else resolver.qualified_name(annotation, scope)
     own = resolver.qualified_name(ast.Name(id=owner.name), resolver.scope_at(outside[:1]))
-    bases = tuple(resolver.qualified_name(base, scope) for base in owner.bases)
-    if declared is None or own is None or declared not in (own, *bases):
-        return SubjectReading()
-    return BinaryOperandSubject(tuple(sorted({own, declared})))
+    bases = tuple((resolver.qualified_name(base, scope) for base in owner.bases))
+    return SubjectReading() if declared is None or own is None or declared not in (own, *bases) else BinaryOperandSubject(tuple(sorted({own, declared})))
 
 
 def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
@@ -2283,8 +2102,6 @@ class RegistrationShapeFamily(
     @staticmethod
     def report_presence_predicate(items: tuple[object, ...], config: object) -> bool:
         """Only registration shapes themselves establish report presence."""
-
-        del config
         return bool(items)
 
 

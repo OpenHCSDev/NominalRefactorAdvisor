@@ -353,9 +353,7 @@ class NativeDeclaration(QualifiedDeclaration):
         return id(self.declaration)
 
     def __eq__(self, other: object) -> bool:
-        if type(self) is not type(other):
-            return NotImplemented
-        return self.declaration is cast(NativeDeclaration, other).declaration
+        return NotImplemented if type(self) is not type(other) else self.declaration is cast(NativeDeclaration, other).declaration
 
     @property
     def qualified_name(self) -> str:

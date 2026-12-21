@@ -296,9 +296,7 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
 
     def observed_callable(self, expression: ast.expr) -> RecordCallable:
         path = self.path_of(expression)
-        if path.reference_visible_from(self.module_name, self.uncertain_globals):
-            return ImportedRecordCallable(path)
-        return RecordCallable(path)
+        return ImportedRecordCallable(path) if path.reference_visible_from(self.module_name, self.uncertain_globals) else RecordCallable(path)
 
 
 class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObservation]):

@@ -330,41 +330,20 @@ def _record_step_failure(
     dropped.append(BoundaryStepFailure(step=step, reason=str(exc)))
 
 
-def execute_boundary_plan_steps(
-    steps: Sequence[Sequence[str]],
-    *,
-    root: Path,
-    apply: bool,
-    drop_failing: bool,
-) -> BoundaryPlanExecutionResult:
+def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, apply: bool, drop_failing: bool) -> BoundaryPlanExecutionResult:
     """Execute planned boundary move/extract steps over a single parsed snapshot."""
     if not steps:
         return BoundaryPlanExecutionResult(applied=apply)
-
-    snapshot = snapshot_from_paths(
-        (str(root.resolve()),),
-        include_tests=True,
-        auto_context=True,
-    )
-    verbs_by_name = {
-        verb.verb_name: verb
-        for verb in CodemodCliVerb.concrete_members()
-    }
-
+    snapshot = snapshot_from_paths((str(root.resolve()),), include_tests=True, auto_context=True)
+    verbs_by_name = {verb.verb_name: verb for verb in CodemodCliVerb.concrete_members()}
     parsed_steps: list[tuple[tuple[str, ...], tuple[RefactorRecipeOperation, ...]]] = []
     dropped: list[BoundaryStepFailure] = []
-
     for idx, raw_step in enumerate(steps, start=1):
         step_tuple = tuple(raw_step)
         verb_name, *verb_args = step_tuple
         step_verb = verbs_by_name.get(verb_name)
         if step_verb is None:
-            _record_step_failure(
-                dropped,
-                step_tuple,
-                ValueError(f"boundary step {idx} references unknown codemod verb `{verb_name}`"),
-                drop_failing=drop_failing,
-            )
+            _record_step_failure(dropped, step_tuple, ValueError(f'boundary step {idx} references unknown codemod verb `{verb_name}`'), drop_failing=drop_failing)
             continue
         try:
             step_args = _parse_chain_step_args(step_verb, verb_args, idx)
@@ -373,11 +352,10 @@ def execute_boundary_plan_steps(
             _record_step_failure(dropped, step_tuple, exc, drop_failing=drop_failing)
             continue
         parsed_steps.append((step_tuple, ops))
-
     selected_steps = parsed_steps
     result: CodemodExecutionResult | None = None
     if selected_steps:
-        combined_ops = tuple(op for _, ops in selected_steps for op in ops)
+        combined_ops = tuple((op for _, ops in selected_steps for op in ops))
         try:
             result = run_codemod(combined_ops, apply=apply, snapshot=snapshot)
         except _BOUNDARY_PREFLIGHT_ERRORS:
@@ -393,22 +371,10 @@ def execute_boundary_plan_steps(
                 valid_steps.append((step_tuple, ops))
             selected_steps = valid_steps
             if selected_steps:
-                surviving_ops = tuple(op for _, ops in selected_steps for op in ops)
+                surviving_ops = tuple((op for _, ops in selected_steps for op in ops))
                 result = run_codemod(surviving_ops, apply=apply, snapshot=snapshot)
-
-    executed = tuple(step for step, _ in selected_steps)
-    if result is None:
-        return BoundaryPlanExecutionResult(
-            applied=apply,
-            executed_steps=executed,
-            dropped_steps=tuple(dropped),
-        )
-    return BoundaryPlanExecutionResult.from_codemod(
-        result,
-        applied=apply,
-        executed_steps=executed,
-        dropped_steps=dropped,
-    )
+    executed = tuple((step for step, _ in selected_steps))
+    return BoundaryPlanExecutionResult(applied=apply, executed_steps=executed, dropped_steps=tuple(dropped)) if result is None else BoundaryPlanExecutionResult.from_codemod(result, applied=apply, executed_steps=executed, dropped_steps=dropped)
 
 class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
     """Global symbol-level boundary planner & stratum DAG evaluator."""

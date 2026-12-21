@@ -57,9 +57,7 @@ class _AnnotationMapCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.slots: dict[tuple[str, str], tuple[str, int]] = {}
 
     def _prefix(self) -> str:
-        if not self._class_stack:
-            return self._module_name
-        return f"{self._module_name}.{'.'.join(self._class_stack)}"
+        return self._module_name if not self._class_stack else f"{self._module_name}.{'.'.join(self._class_stack)}"
 
     def _record_arg_annotation(self, sym: str, prefix: str, arg: ast.arg) -> None:
         ann = arg.annotation

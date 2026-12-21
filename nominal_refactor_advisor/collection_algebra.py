@@ -139,9 +139,7 @@ class SequenceViews(Generic[ItemT]):
     @staticmethod
     def of(sequence: Sequence[ItemT]) -> SequenceViews[ItemT]:
         """The boundary decoder: a deferred sequence's own views, else a fresh holder."""
-        if isinstance(sequence, DeferredBatchSequence):
-            return sequence.views
-        return SequenceViews(sequence)
+        return sequence.views if isinstance(sequence, DeferredBatchSequence) else SequenceViews(sequence)
 
 
 @dataclass(frozen=True)

@@ -31,12 +31,7 @@ class AliasProperty(Generic[ValueT]):
         self, instance: object, owner: type[object] | None = None
     ) -> ValueT: ...
 
-    def __get__(
-        self,
-        instance: object | None,
-        owner: type[object] | None = None,
-    ) -> ValueT | AliasProperty[ValueT]:
-        del owner
+    def __get__(self, instance: object | None, owner: type[object] | None=None) -> ValueT | AliasProperty[ValueT]:
         if instance is None:
             return self
         project: Callable[[object], ValueT] = attrgetter(self.source_name)
@@ -73,15 +68,8 @@ class ConstantProperty(Generic[ValueT]):
         self, instance: object, owner: type[object] | None = None
     ) -> ValueT: ...
 
-    def __get__(
-        self,
-        instance: object | None,
-        owner: type[object] | None = None,
-    ) -> ValueT | ConstantProperty[ValueT]:
-        del owner
-        if instance is None:
-            return self
-        return self.value
+    def __get__(self, instance: object | None, owner: type[object] | None=None) -> ValueT | ConstantProperty[ValueT]:
+        return self if instance is None else self.value
 
 
 @dataclass(frozen=True)
@@ -101,18 +89,9 @@ class CollectionAttributeProjection(Generic[MemberValueT]):
         self, instance: object, owner: type[object] | None = None
     ) -> tuple[MemberValueT, ...]: ...
 
-    def __get__(
-        self,
-        instance: object | None,
-        owner: type[object] | None = None,
-    ) -> tuple[MemberValueT, ...] | CollectionAttributeProjection[MemberValueT]:
-        del owner
+    def __get__(self, instance: object | None, owner: type[object] | None=None) -> tuple[MemberValueT, ...] | CollectionAttributeProjection[MemberValueT]:
         if instance is None:
             return self
         collection = attrgetter(self.collection_name)
-        member_attribute: Callable[[object], MemberValueT] = attrgetter(
-            self.member_attribute_name
-        )
-        return tuple(
-            member_attribute(member) for member in collection(instance)
-        )
+        member_attribute: Callable[[object], MemberValueT] = attrgetter(self.member_attribute_name)
+        return tuple((member_attribute(member) for member in collection(instance)))

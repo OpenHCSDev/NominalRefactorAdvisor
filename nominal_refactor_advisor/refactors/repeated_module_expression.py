@@ -165,12 +165,8 @@ def _module_already_imports_symbol(
     return False
 
 
-def _resolve_expression_key_from_finding(
-    finding: RefactorFinding,
-    snapshot: CodemodSourceSnapshot,
-) -> tuple[str, str] | None:
+def _resolve_expression_key_from_finding(finding: RefactorFinding, snapshot: CodemodSourceSnapshot) -> tuple[str, str] | None:
     """Return `(expression_key, expression_text)` from the finding's first evidence site."""
-
     if not finding.evidence:
         return None
     first = finding.evidence[0]
@@ -187,7 +183,7 @@ def _resolve_expression_key_from_finding(
             continue
         if node.lineno != first.line:
             continue
-        if sum(isinstance(item, ast.Attribute) for item in ast.walk(node)) < 1:
+        if sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1:
             continue
         if not _reads_only_modules(node, module_names):
             continue
@@ -201,12 +197,10 @@ def _resolve_expression_key_from_finding(
             continue
         expr_text = ast.unparse(node)
         expr_key = ast.dump(node, include_attributes=False)
-        if f"`{expr_text}`" in finding.summary:
+        if f'`{expr_text}`' in finding.summary:
             candidates.append((expr_key, expr_text))
     unique = tuple(dict.fromkeys(candidates))
-    if len(unique) != 1:
-        return None
-    return unique[0]
+    return None if len(unique) != 1 else unique[0]
 
 
 @dataclass(frozen=True)

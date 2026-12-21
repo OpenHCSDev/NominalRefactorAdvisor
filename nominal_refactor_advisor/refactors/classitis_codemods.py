@@ -102,11 +102,7 @@ def _single_line_end_col(node: PositionedAstNode) -> int | None:
     """Return `end_col_offset` when `node` sits on a single line, else `None`."""
     end_lines = end_line_numbers(node)
     end_cols = end_column_offsets(node)
-    if not end_lines or not end_cols:
-        return None
-    if end_lines[0] != node.lineno:
-        return None
-    return end_cols[0]
+    return None if not end_lines or not end_cols or end_lines[0] != node.lineno else end_cols[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,22 +448,18 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
 
 def _is_classvar_annotation_text(ann_src: str) -> bool:
     """Return True when `ann_src` denotes a `ClassVar` tag annotation."""
-    if not ann_src:
-        return False
-    return ann_src == "ClassVar" or ann_src.startswith("ClassVar[") or ".ClassVar[" in ann_src
+    return False if not ann_src else ann_src == 'ClassVar' or ann_src.startswith('ClassVar[') or '.ClassVar[' in ann_src
 
 
 def _constant_return_value_probe(node: ast.AST):
     match node:
         case ast.Constant():
-            del node
             return True
         case ast.Name():
             return node.id not in ('self', 'cls')
         case ast.Attribute():
             return _constant_return_value_probe(node.value) and _simple_subject_expr(node)
         case _:
-            del node
             return False
 
 
@@ -493,27 +485,21 @@ def _trivial_return_stmt_probe(node: ast.AST):
                 _r_return_values.append(ret_val)
             return (_r_is_docstring, _r_is_constant_return, _r_return_values)
         case _:
-            del node
             return (False, False, [])
 
 
-def _extract_trivial_tag_method_decl(
-    node: ast.FunctionDef,
-    source: str,
-) -> _TrivialTagMethodDecl | None:
+def _extract_trivial_tag_method_decl(node: ast.FunctionDef, source: str) -> _TrivialTagMethodDecl | None:
     """Extract a 1-line constant-returning method or `@property`, or `None` if non-trivial."""
     args = node.args
-    if len(args.args) != 1:
-        return None
-    if any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)):
+    if len(args.args) != 1 or any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)):
         return None
     is_property = False
     if node.decorator_list:
         if len(node.decorator_list) != 1:
             return None
         probe = _CollapseAstProbe()
-        decorator_leaf = (probe.name_id(node.decorator_list[0]) or "").rsplit(".", 1)[-1]
-        if decorator_leaf != "property":
+        decorator_leaf = (probe.name_id(node.decorator_list[0]) or '').rsplit('.', 1)[-1]
+        if decorator_leaf != 'property':
             return None
         is_property = True
     body = list(node.body)
@@ -529,20 +515,14 @@ def _extract_trivial_tag_method_decl(
     ret_expr_src = _source_segment_single_line(source, _ret_probe_return_values[0])
     if not ret_expr_src:
         return None
-    ret_ann_src = ""
-    norm_ret = ""
+    ret_ann_src = ''
+    norm_ret = ''
     ret_anns = declared_annotations(node)
     if ret_anns:
         ret_ann_src = _source_segment_single_line(source, ret_anns[0])
         if ret_ann_src:
             norm_ret = _normalize_type_expr(ret_anns[0])
-    return _TrivialTagMethodDecl(
-        name=node.name,
-        is_property=is_property,
-        return_type_src=ret_ann_src,
-        normalized_return_type=norm_ret,
-        return_expr_src=ret_expr_src,
-    )
+    return _TrivialTagMethodDecl(name=node.name, is_property=is_property, return_type_src=ret_ann_src, normalized_return_type=norm_ret, return_expr_src=ret_expr_src)
 
 
 def _extract_dataclass_body_parts(
@@ -603,8 +583,7 @@ def _simple_subject_expr(expr: ast.expr) -> bool:
 
 def _flatten_union_expr_nodes(expr: ast.expr) -> tuple[bool, list[ast.expr]] | None:
     """Return `(is_pipe_union, arms)` for a `|` or `Union[...]` type expression, else `None`."""
-    _visitor_result = _union_expr_visitor_fn(expr)
-    return _visitor_result
+    return _union_expr_visitor_fn(expr)
 
 
 def _expr_is_pure_type_union_with_leaf(expr: ast.expr, leaf_names: frozenset[str]) -> bool:
@@ -625,10 +604,8 @@ def _find_open_paren_after_name(source_lines: Sequence[str], lineno: int, end_co
     if lineno < 1 or lineno > len(source_lines):
         return None
     tail = source_lines[lineno - 1][end_col:]
-    stripped = tail.lstrip(" \t")
-    if stripped.startswith("("):
-        return end_col + (len(tail) - len(stripped)) + 1
-    return None
+    stripped = tail.lstrip(' \t')
+    return end_col + (len(tail) - len(stripped)) + 1 if stripped.startswith('(') else None
 
 
 def _deduce_kind_names(
@@ -2084,35 +2061,16 @@ def is_stateful_thin_leaf_enum_candidate_ast(
 SchemaSupersetDtoPair = declare_record('SchemaSupersetDtoPair', [('keep_rec', 'QueryClassRecord'), ('drop_recs', 'tuple[QueryClassRecord, ...]'), ('jaccard', 'float')], slots=True)
 
 
-def is_schema_superset_dto_merge_compatible(
-    *,
-    keep_fields: Mapping[str, tuple[bool, str]],
-    dup_fields: Mapping[str, tuple[bool, str]],
-    keep_members: frozenset[str],
-    dup_methods: frozenset[str],
-    min_shared: int = 3,
-    max_extra_optional_on_dup: int = _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS,
-) -> bool:
+def is_schema_superset_dto_merge_compatible(*, keep_fields: Mapping[str, tuple[bool, str]], dup_fields: Mapping[str, tuple[bool, str]], keep_members: frozenset[str], dup_methods: frozenset[str], min_shared: int=3, max_extra_optional_on_dup: int=_MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS) -> bool:
     """Return True when `dup` can merge into `keep` as a clean superset or <=2 optional-field diff."""
     if not keep_fields or not dup_fields:
         return False
     shared_names = set(keep_fields) & set(dup_fields)
-    if len(shared_names) < min_shared:
+    if len(shared_names) < min_shared or any((not has_def and (fname not in dup_fields or dup_fields[fname][0]) for fname, (has_def, _keep_type) in keep_fields.items())):
         return False
-    # Every required (non-defaulted) field on `keep` must also be required on `dup`,
-    # so callers of `dup(...)` omitting defaulted fields never fail on `keep(...)`.
-    if any(
-        not has_def and (fname not in dup_fields or dup_fields[fname][0])
-        for fname, (has_def, _keep_type) in keep_fields.items()
-    ):
-        return False
-    # Any extra fields on `dup` (beyond `keep`) must be <= 2 and all have defaults so `keep` can absorb them.
     extra_on_dup = set(dup_fields) - set(keep_fields)
-    if len(extra_on_dup) > max_extra_optional_on_dup:
+    if len(extra_on_dup) > max_extra_optional_on_dup or any((not dup_fields[fname][0] for fname in extra_on_dup)):
         return False
-    if any(not dup_fields[fname][0] for fname in extra_on_dup):
-        return False
-    # Shared fields must have compatible type annotations.
     for fname in shared_names:
         _dup_def, dup_type = dup_fields[fname]
         _keep_def, keep_type = keep_fields[fname]

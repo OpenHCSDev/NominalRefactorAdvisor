@@ -245,12 +245,8 @@ class FindingSpecSemanticKeyword:
             ),
         )
 
-    def apply_override(
-        self, defaults: FindingSpecSemanticDefaults
-    ) -> FindingSpecSemanticDefaults:
-        if self.semantic_value is None:
-            return defaults
-        return replace(defaults, **{self.field.value: self.semantic_value})
+    def apply_override(self, defaults: FindingSpecSemanticDefaults) -> FindingSpecSemanticDefaults:
+        return defaults if self.semantic_value is None else replace(defaults, **{self.field.value: self.semantic_value})
 
     def is_redundant_against(self, defaults: FindingSpecSemanticDefaults) -> bool:
         return (
@@ -512,44 +508,20 @@ class CompactRemainingSystemicModuleProjectionFamily(
     cache_payload_max_bytes = 1_000_000
 
     @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[CompactRemainingSystemicModuleProjection]:
-        del cls
-        return [
-            CompactRemainingSystemicModuleProjection(
-                file_path=parsed_module.file_path,
-                module_name=parsed_module.module_name,
-                concrete_type_functions=_compact_concrete_type_case_function_facts(
-                    parsed_module
-                ),
-                implicit_self_mixins=_compact_implicit_self_mixin_facts(parsed_module),
-            )
-        ]
+    def collect(cls, parsed_module: ParsedModule) -> list[CompactRemainingSystemicModuleProjection]:
+        return [CompactRemainingSystemicModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, concrete_type_functions=_compact_concrete_type_case_function_facts(parsed_module), implicit_self_mixins=_compact_implicit_self_mixin_facts(parsed_module))]
 
 
-def _compact_class_for_detector_name(
-    class_index: CompactClassFamilyIndex,
-    *,
-    module_name: str,
-    class_name: str,
-) -> CompactIndexedClass | None:
-    local_class = class_index.class_for(f"{module_name}.{class_name}")
+def _compact_class_for_detector_name(class_index: CompactClassFamilyIndex, *, module_name: str, class_name: str) -> CompactIndexedClass | None:
+    local_class = class_index.class_for(f'{module_name}.{class_name}')
     if local_class is not None:
         return local_class
     symbols = class_index.symbols_by_simple_name.get(class_name, ())
-    if len(symbols) != 1:
-        return None
-    return class_index.class_for(symbols[0])
+    return None if len(symbols) != 1 else class_index.class_for(symbols[0])
 
 
-def _compact_class_display_name(
-    indexed_class: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> str:
-    if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1:
-        return indexed_class.simple_name
-    return indexed_class.symbol
+def _compact_class_display_name(indexed_class: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> str:
+    return indexed_class.simple_name if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1 else indexed_class.symbol
 
 
 def _compact_concrete_type_function_candidates(
@@ -798,10 +770,7 @@ class _DataclassNamespaceCliModuleProjectionFamily(
     )
 
     @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[_DataclassNamespaceCliModuleProjection]:
-        del cls
+    def collect(cls, parsed_module: ParsedModule) -> list[_DataclassNamespaceCliModuleProjection]:
         file_path = parsed_module.file_path
         dataclasses: list[_DataclassNamespaceProjection] = []
         for node in parsed_module.module.body:
@@ -814,41 +783,13 @@ class _DataclassNamespaceCliModuleProjectionFamily(
             if namespace_assignment is None:
                 continue
             from_namespace_line, namespace_field_names = namespace_assignment
-            dataclasses.append(
-                _DataclassNamespaceProjection(
-                    file_path=file_path,
-                    line=node.lineno,
-                    class_name=node.name,
-                    field_names=field_names,
-                    namespace_field_names=namespace_field_names,
-                    from_namespace_line=from_namespace_line,
-                )
-            )
-        cli_specs = tuple(
-            _CliArgumentSpecProjection(
-                file_path=file_path,
-                name=name,
-                line=line,
-                field_names=field_names,
-            )
-            for name, line, field_names in _cli_argument_spec_fields(parsed_module)
-        )
-        if not dataclasses and not cli_specs:
-            return []
-        return [
-            _DataclassNamespaceCliModuleProjection(
-                dataclasses=tuple(dataclasses),
-                cli_specs=cli_specs,
-            )
-        ]
+            dataclasses.append(_DataclassNamespaceProjection(file_path=file_path, line=node.lineno, class_name=node.name, field_names=field_names, namespace_field_names=namespace_field_names, from_namespace_line=from_namespace_line))
+        cli_specs = tuple((_CliArgumentSpecProjection(file_path=file_path, name=name, line=line, field_names=field_names) for name, line, field_names in _cli_argument_spec_fields(parsed_module)))
+        return [] if not dataclasses and (not cli_specs) else [_DataclassNamespaceCliModuleProjection(dataclasses=tuple(dataclasses), cli_specs=cli_specs)]
 
 
-def _native_dataclass_namespace_cli_projections(
-    source_module: SourceModule,
-    syntax_index: NativePythonSyntaxIndex,
-) -> list[_DataclassNamespaceCliModuleProjection] | None:
+def _native_dataclass_namespace_cli_projections(source_module: SourceModule, syntax_index: NativePythonSyntaxIndex) -> list[_DataclassNamespaceCliModuleProjection] | None:
     """Project sparse dataclass/CLI mirrors from selected declarations."""
-
     if not syntax_index.is_complete:
         return None
     file_path = source_module.file_path
@@ -857,9 +798,7 @@ def _native_dataclass_namespace_cli_projections(
         for class_node in syntax_index.top_level_classes():
             class_source = syntax_index.source_for(class_node)
             decorated_source = syntax_index.decorated_source_for(class_node)
-            if b"dataclass" not in decorated_source or b"from_namespace" not in (
-                class_source
-            ):
+            if b'dataclass' not in decorated_source or b'from_namespace' not in class_source:
                 continue
             parsed_class = syntax_index.class_for(class_node)
             field_names = _dataclass_config_field_names(parsed_class)
@@ -869,41 +808,11 @@ def _native_dataclass_namespace_cli_projections(
             if namespace_assignment is None:
                 continue
             from_namespace_line, namespace_field_names = namespace_assignment
-            dataclasses.append(
-                _DataclassNamespaceProjection(
-                    file_path=file_path,
-                    line=parsed_class.lineno,
-                    class_name=parsed_class.name,
-                    field_names=field_names,
-                    namespace_field_names=namespace_field_names,
-                    from_namespace_line=from_namespace_line,
-                )
-            )
-        cli_statements = tuple(
-            syntax_index.statement_for(node)
-            for node in syntax_index.top_level_assignment_statements()
-            if b"ArgumentSpec" in syntax_index.source_for(node)
-        )
-        cli_module = source_module.parsed_module(
-            ast.Module(body=list(cli_statements), type_ignores=[]),
-        )
-        cli_specs = tuple(
-            _CliArgumentSpecProjection(
-                file_path=file_path,
-                name=name,
-                line=line,
-                field_names=field_names,
-            )
-            for name, line, field_names in _cli_argument_spec_fields(cli_module)
-        )
-        if not dataclasses and not cli_specs:
-            return []
-        return [
-            _DataclassNamespaceCliModuleProjection(
-                dataclasses=tuple(dataclasses),
-                cli_specs=cli_specs,
-            )
-        ]
+            dataclasses.append(_DataclassNamespaceProjection(file_path=file_path, line=parsed_class.lineno, class_name=parsed_class.name, field_names=field_names, namespace_field_names=namespace_field_names, from_namespace_line=from_namespace_line))
+        cli_statements = tuple((syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements() if b'ArgumentSpec' in syntax_index.source_for(node)))
+        cli_module = source_module.parsed_module(ast.Module(body=list(cli_statements), type_ignores=[]))
+        cli_specs = tuple((_CliArgumentSpecProjection(file_path=file_path, name=name, line=line, field_names=field_names) for name, line, field_names in _cli_argument_spec_fields(cli_module)))
+        return [] if not dataclasses and (not cli_specs) else [_DataclassNamespaceCliModuleProjection(dataclasses=tuple(dataclasses), cli_specs=cli_specs)]
     except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
         return None
 
@@ -966,33 +875,14 @@ ProjectionPropertyFamilyCandidate = declare_record('ProjectionPropertyFamilyCand
 @dataclass(frozen=True)
 class SelfAttributeAuthority:
     def attr_name(self, node: ast.AST) -> str | None:
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and (node.value.id == "self")
-        ):
-            return node.attr
-        return None
+        return node.attr if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == 'self') else None
 
 
 SELF_ATTRIBUTE_AUTHORITY = SelfAttributeAuthority()
 
 
 def _is_path_projection_part(node: ast.AST) -> bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return True
-    if isinstance(node, ast.JoinedStr):
-        return all(
-            (
-                isinstance(value, ast.Constant)
-                or (
-                    isinstance(value, ast.FormattedValue)
-                    and SELF_ATTRIBUTE_AUTHORITY.attr_name(value.value) is not None
-                )
-                for value in node.values
-            )
-        )
-    return False
+    return True if isinstance(node, ast.Constant) and isinstance(node.value, str) else all((isinstance(value, ast.Constant) or (isinstance(value, ast.FormattedValue) and SELF_ATTRIBUTE_AUTHORITY.attr_name(value.value) is not None) for value in node.values)) if isinstance(node, ast.JoinedStr) else False
 
 
 def _path_projection_base(returned: ast.AST) -> str | None:
@@ -1003,9 +893,7 @@ def _path_projection_base(returned: ast.AST) -> str | None:
             return None
         saw_path_part = True
         node = node.left
-    if not saw_path_part:
-        return None
-    return SELF_ATTRIBUTE_AUTHORITY.attr_name(node)
+    return None if not saw_path_part else SELF_ATTRIBUTE_AUTHORITY.attr_name(node)
 
 
 def _projection_property_family_candidates(
@@ -1326,64 +1214,21 @@ def _compact_keyed_family_axis_specs_from_context(
     )
 
 
-def _target_has_keyed_family_axis_root(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_keyed_family_axis_root(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """A keyed-family report names one of the roots that owns the axis."""
-
-    del config
-    return any(
-        indexed_class.declares_keyed_base
-        and "registry_key_attr" in indexed_class.direct_declared_member_names
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-        for indexed_class in projection.classes
-    )
+    return any((indexed_class.declares_keyed_base and 'registry_key_attr' in indexed_class.direct_declared_member_names for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection) for indexed_class in projection.classes))
 
 
-def _target_has_manual_selector_axis(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
-    del config
-    return any(
-        projection.manual_selector_axes
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+def _target_has_manual_selector_axis(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
+    return any((projection.manual_selector_axes for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
-def _target_has_closed_axis_branch(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
-    del config
-    return any(
-        projection.closed_axis_branch_functions
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+def _target_has_closed_axis_branch(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
+    return any((projection.closed_axis_branch_functions for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
-def _target_has_keyed_table_axis(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
-    del config
-    return any(
-        projection.keyed_table_axes
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+def _target_has_keyed_table_axis(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
+    return any((projection.keyed_table_axes for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
 def _target_has_axis_shadow_evidence(
@@ -1439,16 +1284,8 @@ class CompactCrossModuleAxisShadowFamilyCandidateBase(
         _target_has_axis_shadow_evidence
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[CrossModuleAxisShadowFamilyCandidate, ...]:
-        del config
-        return _cross_module_axis_shadow_family_candidates_from_specs(
-            _compact_keyed_family_axis_specs_from_context(context),
-            _compact_manual_selector_axis_specs(context.projections),
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[CrossModuleAxisShadowFamilyCandidate, ...]:
+        return _cross_module_axis_shadow_family_candidates_from_specs(_compact_keyed_family_axis_specs_from_context(context), _compact_manual_selector_axis_specs(context.projections))
 
     def detect_focused_report_scope(
         self,
@@ -1531,16 +1368,8 @@ class ResidualClosedAxisBranchingDetector(
         ),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ResidualClosedAxisBranchingCandidate, ...]:
-        del config
-        return _residual_closed_axis_branching_candidates_from_compact_specs(
-            context.projections,
-            _compact_keyed_family_axis_specs_from_context(context),
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ResidualClosedAxisBranchingCandidate, ...]:
+        return _residual_closed_axis_branching_candidates_from_compact_specs(context.projections, _compact_keyed_family_axis_specs_from_context(context))
 
     def detect_focused_report_scope(
         self,
@@ -1647,34 +1476,14 @@ def declared_cases(enum_class: CompactIndexedClass) -> set[str]:
     }
 
 
-def _receiver_field_enum(
-    class_index: CompactClassFamilyIndex,
-    enum_classes: dict[str, CompactIndexedClass],
-    function: CompactClosedAxisBranchFunction,
-    field_name: str,
-) -> CompactIndexedClass | None:
+def _receiver_field_enum(class_index: CompactClassFamilyIndex, enum_classes: dict[str, CompactIndexedClass], function: CompactClosedAxisBranchFunction, field_name: str) -> CompactIndexedClass | None:
     """The enum the method's own class (or an ancestor) annotates ``field_name`` with."""
-
-    owner_qualname, _dot, _method = function.qualname.rpartition(".")
-    owner = class_index.symbol_for(
-        file_path=function.file_path, qualname=owner_qualname
-    )
+    owner_qualname, _dot, _method = function.qualname.rpartition('.')
+    owner = class_index.symbol_for(file_path=function.file_path, qualname=owner_qualname)
     if owner is None:
         return None
-    annotated = {
-        declaration.annotation_expression
-        for symbol in (owner, *class_index.ancestors_by_symbol.get(owner, ()))
-        if (indexed_class := class_index.class_for(symbol)) is not None
-        if (
-            declaration := indexed_class.direct_annotation_writes_by_name.get(
-                field_name
-            )
-        )
-        is not None
-    }
-    if len(annotated) != 1:
-        return None
-    return enum_classes.get(next(iter(annotated)))
+    annotated = {declaration.annotation_expression for symbol in (owner, *class_index.ancestors_by_symbol.get(owner, ())) if (indexed_class := class_index.class_for(symbol)) is not None if (declaration := indexed_class.direct_annotation_writes_by_name.get(field_name)) is not None}
+    return None if len(annotated) != 1 else enum_classes.get(next(iter(annotated)))
 
 
 def recovered_enum_sites(
@@ -1762,22 +1571,9 @@ def _external_enum_case_recovery_candidates(
     )
 
 
-def _target_has_external_enum_case_recovery(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
-    del config
+def _target_has_external_enum_case_recovery(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     projections = projections_by_family.get(CompactModuleClassProjectionFamily, ())
-    return any(
-        projection.closed_axis_branch_functions
-        for projection in projections
-        if isinstance(projection, CompactModuleClassProjection)
-    ) and any(
-        indexed_class.direct_enum_member_names
-        for projection in projections
-        if isinstance(projection, CompactModuleClassProjection)
-        for indexed_class in projection.classes
-    )
+    return any((projection.closed_axis_branch_functions for projection in projections if isinstance(projection, CompactModuleClassProjection))) and any((indexed_class.direct_enum_member_names for projection in projections if isinstance(projection, CompactModuleClassProjection) for indexed_class in projection.classes))
 
 
 class ExternalEnumCaseRecoveryDetector(
@@ -1988,15 +1784,8 @@ class ParallelKeyedAxisFamilyDetector(
         ),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ParallelKeyedAxisFamilyCandidate, ...]:
-        del config
-        return _parallel_keyed_axis_family_candidates_from_specs(
-            _compact_keyed_family_axis_specs_from_context(context)
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ParallelKeyedAxisFamilyCandidate, ...]:
+        return _parallel_keyed_axis_family_candidates_from_specs(_compact_keyed_family_axis_specs_from_context(context))
 
     def detect_focused_report_scope(
         self,
@@ -2063,16 +1852,8 @@ class ParallelKeyedTableAndFamilyDetector(
         ),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ParallelKeyedTableAndFamilyCandidate, ...]:
-        del config
-        return _parallel_keyed_table_and_family_candidates_from_specs(
-            _compact_keyed_family_axis_specs_from_context(context),
-            _compact_keyed_table_axis_specs(context.projections),
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ParallelKeyedTableAndFamilyCandidate, ...]:
+        return _parallel_keyed_table_and_family_candidates_from_specs(_compact_keyed_family_axis_specs_from_context(context), _compact_keyed_table_axis_specs(context.projections))
 
     def detect_focused_report_scope(
         self,
@@ -2149,37 +1930,18 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
         ),
     )
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
         class_index = build_compact_class_family_index(projections)
         return self._findings_from_class_index(class_index)
 
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del projections, config
-        return self._findings_from_class_index(
-            CompactClassRepositoryContext.require(context).class_index
-        )
+    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(CompactClassRepositoryContext.require(context).class_index)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules or all("class " not in m.source for m in target_modules):
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
+        if not target_modules or all(('class ' not in m.source for m in target_modules)):
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
+        target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         return self._findings_from_class_index(class_index, target_paths=target_paths)
 
@@ -2283,28 +2045,11 @@ class _CompactClassIndexDetectorBase(
         CompactClassRepositoryContext.from_projections
     )
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return self._findings_from_class_index(
-            projections,
-            build_compact_class_family_index(projections),
-        )
+    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(projections, build_compact_class_family_index(projections))
 
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return self._findings_from_class_index(
-            projections,
-            CompactClassRepositoryContext.require(context).class_index,
-        )
+    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_class_index(projections, CompactClassRepositoryContext.require(context).class_index)
 
     def _findings_from_class_index(
         self,
@@ -2354,83 +2099,33 @@ class AutoRegisterExplicitPriorityOrderingDetector(
         ),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules or all("class " not in m.source for m in target_modules):
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
+        if not target_modules or all(('class ' not in m.source for m in target_modules)):
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
+        target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        candidate_roots: list[
-            tuple[CompactIndexedClass, dict[str, tuple[SourceLocation, ...]], tuple[str, ...]]
-        ] = []
-        for indexed_class in sorted(
-            class_index.classes_by_symbol.values(), key=lambda item: item.symbol
-        ):
+        candidate_roots: list[tuple[CompactIndexedClass, dict[str, tuple[SourceLocation, ...]], tuple[str, ...]]] = []
+        for indexed_class in sorted(class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
             if not indexed_class.declares_autoregister_meta:
                 continue
             order_axis_sites = self._order_axis_sites(class_index, indexed_class)
-            order_axis_names = tuple(
-                axis_name for axis_name, locs in order_axis_sites.items() if locs
-            )
+            order_axis_names = tuple((axis_name for axis_name, locs in order_axis_sites.items() if locs))
             if not order_axis_names:
                 continue
-            in_scope = indexed_class.file_path in target_paths or any(
-                loc.file_path in target_paths
-                for locs in order_axis_sites.values()
-                for loc in locs
-            )
+            in_scope = indexed_class.file_path in target_paths or any((loc.file_path in target_paths for locs in order_axis_sites.values() for loc in locs))
             if in_scope:
-                candidate_roots.append(
-                    (indexed_class, order_axis_sites, order_axis_names)
-                )
+                candidate_roots.append((indexed_class, order_axis_sites, order_axis_names))
         if not candidate_roots:
             return []
-        sorted_projs = tuple(
-            proj
-            for mod in modules
-            if "sorted(" in mod.source
-            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
-        )
+        sorted_projs = tuple((proj for mod in modules if 'sorted(' in mod.source for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
         findings: list[RefactorFinding] = []
         for indexed_class, order_axis_sites, order_axis_names in candidate_roots:
-            if not self._sorts_registry_by_order_axis(
-                indexed_class.simple_name, sorted_projs, order_axis_names
-            ):
+            if not self._sorts_registry_by_order_axis(indexed_class.simple_name, sorted_projs, order_axis_names):
                 continue
-            evidence_sites = tuple(
-                location
-                for locations in order_axis_sites.values()
-                for location in locations
-            )
+            evidence_sites = tuple((location for locations in order_axis_sites.values() for location in locations))
             axis_label = _class_order_axis_label(order_axis_names)
-            findings.append(
-                self.build_finding(
-                    (
-                        f"`{indexed_class.simple_name}` orders registered implementations "
-                        f"through explicit class-level {axis_label} values."
-                    ),
-                    (
-                        SourceLocation(
-                            indexed_class.file_path,
-                            indexed_class.line,
-                            indexed_class.simple_name,
-                        ),
-                        *evidence_sites,
-                    ),
-                    metrics=MappingMetrics(
-                        mapping_site_count=len(evidence_sites),
-                        field_count=len(evidence_sites),
-                        mapping_name=indexed_class.simple_name,
-                        field_names=order_axis_names,
-                    ),
-                )
-            )
+            findings.append(self.build_finding(f'`{indexed_class.simple_name}` orders registered implementations through explicit class-level {axis_label} values.', (SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.simple_name), *evidence_sites), metrics=MappingMetrics(mapping_site_count=len(evidence_sites), field_count=len(evidence_sites), mapping_name=indexed_class.simple_name, field_names=order_axis_names)))
         return findings
 
     def _finding_entries_from_class_index(
@@ -2532,17 +2227,8 @@ class AutoRegisterExplicitPriorityOrderingDetector(
             for call in projection.sorted_key_calls
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires a source selector context",
-                (NeededInput.PROOF,),
-            )
-        return self.recipe_for_finding(finding, context)
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation('MRO ordering extraction requires a source selector context', (NeededInput.PROOF,)) if context is None else self.recipe_for_finding(finding, context)
 
     def recipe_for_finding(
         self,
@@ -2609,9 +2295,7 @@ class AutoRegisterExplicitPriorityOrderingDetector(
 
 
 def _class_order_axis_label(axis_names: tuple[str, ...]) -> str:
-    if len(axis_names) == 1:
-        return f"`{axis_names[0]}`"
-    return " / ".join(f"`{axis_name}`" for axis_name in axis_names)
+    return f'`{axis_names[0]}`' if len(axis_names) == 1 else ' / '.join((f'`{axis_name}`' for axis_name in axis_names))
 
 
 class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
@@ -2633,64 +2317,33 @@ class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
         ),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
         if not target_modules:
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
+        target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         indexed_classes = tuple(class_index.classes_by_symbol.values())
         needed_sorted_paths: set[str] = set()
         for family_root in indexed_classes:
             if not family_root.is_abstract or family_root.declares_autoregister_meta:
                 continue
-            root_axes = tuple(
-                axis_name
-                for axis_name in family_root.declared_member_lines_by_name
-                if axis_name in _EXPLICIT_CLASS_ORDER_AXIS_NAMES
-            )
+            root_axes = tuple((axis_name for axis_name in family_root.declared_member_lines_by_name if axis_name in _EXPLICIT_CLASS_ORDER_AXIS_NAMES))
             if not root_axes:
                 continue
-            descendant_names = frozenset(
-                desc.simple_name
-                for sym in class_index.descendant_symbols(family_root.symbol)
-                if (desc := class_index.class_for(sym)) is not None
-            )
+            descendant_names = frozenset((desc.simple_name for sym in class_index.descendant_symbols(family_root.symbol) if (desc := class_index.class_for(sym)) is not None))
             if len(descendant_names) < 2:
                 continue
             for axis_name in root_axes:
-                decl_files = {
-                    owner.file_path
-                    for owner in indexed_classes
-                    for construction in owner.direct_value_constructions
-                    if construction.constructor_name in descendant_names
-                    and axis_name in construction.keyword_names
-                }
+                decl_files = {owner.file_path for owner in indexed_classes for construction in owner.direct_value_constructions if construction.constructor_name in descendant_names and axis_name in construction.keyword_names}
                 if len(decl_files) == 0:
                     continue
-                if family_root.file_path in target_paths or (decl_files & target_paths):
+                if family_root.file_path in target_paths or decl_files & target_paths:
                     needed_sorted_paths.update(decl_files)
         if not needed_sorted_paths:
             return []
-        sorted_projs = tuple(
-            proj
-            for mod in modules
-            if mod.file_path in needed_sorted_paths and "sorted(" in mod.source
-            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
-        )
-        if not sorted_projs:
-            return []
-        return [
-            finding
-            for finding in self._findings_from_class_index(sorted_projs, class_index)
-            if any(loc.file_path in target_paths for loc in finding.evidence)
-        ]
+        sorted_projs = tuple((proj for mod in modules if mod.file_path in needed_sorted_paths and 'sorted(' in mod.source for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
+        return [] if not sorted_projs else [finding for finding in self._findings_from_class_index(sorted_projs, class_index) if any((loc.file_path in target_paths for loc in finding.evidence))]
 
     def _finding_entries_from_class_index(
         self,
@@ -2774,61 +2427,18 @@ class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
         return entries
 
     @staticmethod
-    def _axis_evidence(
-        axis_name: str,
-        descendant_names: frozenset[str],
-        indexed_classes: tuple[CompactIndexedClass, ...],
-        sorted_key_calls: tuple[CompactSortedKeyCall, ...],
-    ) -> tuple[SourceLocation, ...] | None:
-        constructions = tuple(
-            (owner, construction)
-            for owner in indexed_classes
-            for construction in owner.direct_value_constructions
-            if construction.constructor_name in descendant_names
-            and axis_name in construction.keyword_names
-        )
+    def _axis_evidence(axis_name: str, descendant_names: frozenset[str], indexed_classes: tuple[CompactIndexedClass, ...], sorted_key_calls: tuple[CompactSortedKeyCall, ...]) -> tuple[SourceLocation, ...] | None:
+        constructions = tuple(((owner, construction) for owner in indexed_classes for construction in owner.direct_value_constructions if construction.constructor_name in descendant_names and axis_name in construction.keyword_names))
         if len(constructions) < 2:
             return None
-        declaration_files = frozenset(owner.file_path for owner, _ in constructions)
-        matching_calls = tuple(
-            call
-            for call in sorted_key_calls
-            if axis_name in call.key_attribute_names
-            and call.file_path in declaration_files
-        )
-        if not matching_calls:
-            return None
-        return (
-            *(
-                SourceLocation(
-                    owner.file_path,
-                    construction.line,
-                    f"{owner.simple_name}.{construction.assigned_name}",
-                )
-                for owner, construction in constructions[:4]
-            ),
-            SourceLocation(
-                matching_calls[0].file_path,
-                matching_calls[0].line,
-                f"sorted(..., key=...{axis_name})",
-            ),
-        )
+        declaration_files = frozenset((owner.file_path for owner, _ in constructions))
+        matching_calls = tuple((call for call in sorted_key_calls if axis_name in call.key_attribute_names and call.file_path in declaration_files))
+        return None if not matching_calls else (*(SourceLocation(owner.file_path, construction.line, f'{owner.simple_name}.{construction.assigned_name}') for owner, construction in constructions[:4]), SourceLocation(matching_calls[0].file_path, matching_calls[0].line, f'sorted(..., key=...{axis_name})'))
 
 
-def _target_has_repeated_keyed_family_root(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_repeated_keyed_family_root(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """Repeated-keyed-family evidence consists exclusively of its roots."""
-
-    del config
-    return any(
-        projection.repeated_keyed_family_roots
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+    return any((projection.repeated_keyed_family_roots for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
 class RepeatedKeyedFamilyDetector(
@@ -2859,42 +2469,16 @@ class RepeatedKeyedFamilyDetector(
         ),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
+        if not target_modules or not any(('registry_key_attr' in m.source and '_registry' in m.source for m in target_modules)):
             return []
-        if not any(
-            "registry_key_attr" in m.source and "_registry" in m.source
-            for m in target_modules
-        ):
-            return []
-        target_paths = frozenset(m.file_path for m in target_modules)
-        roots = tuple(
-            root
-            for mod in modules
-            if "registry_key_attr" in mod.source and "_registry" in mod.source
-            for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
-            for root in proj.repeated_keyed_family_roots
-        )
+        target_paths = frozenset((m.file_path for m in target_modules))
+        roots = tuple((root for mod in modules if 'registry_key_attr' in mod.source and '_registry' in mod.source for proj in collect_family_items(mod, CompactModuleClassProjectionFamily) for root in proj.repeated_keyed_family_roots))
         if not roots:
             return []
-        candidates = RepeatedKeyedFamilyCandidate.from_roots(
-            roots,
-            scanned_roots=frozenset(
-                mod.module_name.partition(".")[0] for mod in modules
-            ),
-            minimum_root_count=config.min_keyed_family_roots,
-        )
-        focused = tuple(
-            cand
-            for cand in candidates
-            if any(root.file_path in target_paths for root in cand.roots[:8])
-        )
+        candidates = RepeatedKeyedFamilyCandidate.from_roots(roots, scanned_roots=frozenset((mod.module_name.partition('.')[0] for mod in modules)), minimum_root_count=config.min_keyed_family_roots)
+        focused = tuple((cand for cand in candidates if any((root.file_path in target_paths for root in cand.roots[:8]))))
         return self._findings_for_candidates(focused, config)
 
     @staticmethod
@@ -2944,13 +2528,8 @@ class RepeatedKeyedFamilyDetector(
         )
 
 
-def _compact_registry_class_display_name(
-    indexed_class: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> str:
-    if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1:
-        return indexed_class.simple_name
-    return indexed_class.symbol
+def _compact_registry_class_display_name(indexed_class: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> str:
+    return indexed_class.simple_name if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1 else indexed_class.symbol
 
 
 def _compact_registry_reference_edges(
@@ -3162,98 +2741,34 @@ def _compact_registry_projection_import_aliases(
     }
 
 
-def _compact_registry_projection_reference_name(
-    reference: tuple[str, str | None],
-    import_aliases: dict[str, str],
-) -> str:
+def _compact_registry_projection_reference_name(reference: tuple[str, str | None], import_aliases: dict[str, str]) -> str:
     value, alias_head = reference
     if alias_head is None or alias_head not in import_aliases:
         return value
     canonical_head = import_aliases[alias_head]
-    if value == alias_head:
-        return canonical_head
-    return f"{canonical_head}{value[len(alias_head) :]}"
+    return canonical_head if value == alias_head else f'{canonical_head}{value[len(alias_head):]}'
 
 
-def _compact_registry_projection_surface_candidate(
-    surface: CompactNamedProjectionSurface,
-    *,
-    fact: KeyedRegistryAxisFact,
-    import_aliases: dict[str, str],
-) -> RegistryProjectionSurfaceCandidate | None:
+def _compact_registry_projection_surface_candidate(surface: CompactNamedProjectionSurface, *, fact: KeyedRegistryAxisFact, import_aliases: dict[str, str]) -> RegistryProjectionSurfaceCandidate | None:
     proof = fact.require_proof()
     if surface.sequence_references:
-        reference_names = tuple(
-            _compact_registry_projection_reference_name(reference, import_aliases)
-            for reference in surface.sequence_references
-        )
-        shared_key_names = sorted_tuple(
-            frozenset(reference_names) & frozenset(proof.key_names)
-        )
-        shared_type_names = sorted_tuple(
-            frozenset(reference_names) & frozenset(proof.registered_type_names)
-        )
-        evidence = RegistryProjectionSurfaceEvidence(
-            surface_name=surface.surface_name,
-            shared_key_names=shared_key_names,
-            shared_type_names=shared_type_names,
-            has_key_to_type_pairs=False,
-            has_type_to_key_pairs=False,
-        )
+        reference_names = tuple((_compact_registry_projection_reference_name(reference, import_aliases) for reference in surface.sequence_references))
+        shared_key_names = sorted_tuple(frozenset(reference_names) & frozenset(proof.key_names))
+        shared_type_names = sorted_tuple(frozenset(reference_names) & frozenset(proof.registered_type_names))
+        evidence = RegistryProjectionSurfaceEvidence(surface_name=surface.surface_name, shared_key_names=shared_key_names, shared_type_names=shared_type_names, has_key_to_type_pairs=False, has_type_to_key_pairs=False)
         surface_kind = RegistryProjectionSurfaceKind.for_evidence(evidence)
-        if surface_kind is None or len(shared_key_names) + len(shared_type_names) < 2:
-            return None
-        return _REGISTRY_PROJECTION_SURFACE_ANALYZER.candidate(
-            file_path=surface.file_path,
-            fact=fact,
-            evidence=evidence,
-            line=surface.line,
-            surface_kind=surface_kind,
-            projected_names=reference_names,
-        )
-
-    key_names = tuple(
-        _compact_registry_projection_reference_name(reference, import_aliases)
-        for reference in surface.dict_key_references
-    )
-    value_names = tuple(
-        _compact_registry_projection_reference_name(reference, import_aliases)
-        for reference in surface.dict_value_references
-    )
+        return None if surface_kind is None or len(shared_key_names) + len(shared_type_names) < 2 else _REGISTRY_PROJECTION_SURFACE_ANALYZER.candidate(file_path=surface.file_path, fact=fact, evidence=evidence, line=surface.line, surface_kind=surface_kind, projected_names=reference_names)
+    key_names = tuple((_compact_registry_projection_reference_name(reference, import_aliases) for reference in surface.dict_key_references))
+    value_names = tuple((_compact_registry_projection_reference_name(reference, import_aliases) for reference in surface.dict_value_references))
     proof_key_names = frozenset(proof.key_names)
     proof_type_names = frozenset(proof.registered_type_names)
-    shared_key_names = sorted_tuple(
-        (frozenset(key_names) | frozenset(value_names)) & proof_key_names
-    )
-    shared_type_names = sorted_tuple(
-        (frozenset(key_names) | frozenset(value_names)) & proof_type_names
-    )
-    has_key_to_type_pairs = bool(
-        len(frozenset(key_names) & proof_key_names) >= 2
-        and len(frozenset(value_names) & proof_type_names) >= 2
-    )
-    has_type_to_key_pairs = bool(
-        len(frozenset(key_names) & proof_type_names) >= 2
-        and len(frozenset(value_names) & proof_key_names) >= 2
-    )
-    evidence = RegistryProjectionSurfaceEvidence(
-        surface_name=surface.surface_name,
-        shared_key_names=shared_key_names,
-        shared_type_names=shared_type_names,
-        has_key_to_type_pairs=has_key_to_type_pairs,
-        has_type_to_key_pairs=has_type_to_key_pairs,
-    )
+    shared_key_names = sorted_tuple((frozenset(key_names) | frozenset(value_names)) & proof_key_names)
+    shared_type_names = sorted_tuple((frozenset(key_names) | frozenset(value_names)) & proof_type_names)
+    has_key_to_type_pairs = bool(len(frozenset(key_names) & proof_key_names) >= 2 and len(frozenset(value_names) & proof_type_names) >= 2)
+    has_type_to_key_pairs = bool(len(frozenset(key_names) & proof_type_names) >= 2 and len(frozenset(value_names) & proof_key_names) >= 2)
+    evidence = RegistryProjectionSurfaceEvidence(surface_name=surface.surface_name, shared_key_names=shared_key_names, shared_type_names=shared_type_names, has_key_to_type_pairs=has_key_to_type_pairs, has_type_to_key_pairs=has_type_to_key_pairs)
     surface_kind = RegistryProjectionSurfaceKind.for_evidence(evidence)
-    if surface_kind is None or len(shared_key_names) + len(shared_type_names) < 3:
-        return None
-    return _REGISTRY_PROJECTION_SURFACE_ANALYZER.candidate(
-        file_path=surface.file_path,
-        fact=fact,
-        evidence=evidence,
-        line=surface.line,
-        surface_kind=surface_kind,
-        projected_names=(*key_names, *value_names),
-    )
+    return None if surface_kind is None or len(shared_key_names) + len(shared_type_names) < 3 else _REGISTRY_PROJECTION_SURFACE_ANALYZER.candidate(file_path=surface.file_path, fact=fact, evidence=evidence, line=surface.line, surface_kind=surface_kind, projected_names=(*key_names, *value_names))
 
 
 def _compact_registry_projection_surface_candidates_from_facts(
@@ -3338,38 +2853,14 @@ def _compact_registry_projection_policy_authority_candidates(
     )
 
 
-def _target_has_keyed_registry_axis_root(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_keyed_registry_axis_root(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """Registry-axis findings are anchored at the class that owns the axis."""
-
-    del config
-    return any(
-        indexed_class.declares_keyed_base
-        and indexed_class.constant_string_assignment("registry_key_attr") is not None
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-        for indexed_class in projection.classes
-    )
+    return any((indexed_class.declares_keyed_base and indexed_class.constant_string_assignment('registry_key_attr') is not None for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection) for indexed_class in projection.classes))
 
 
-def _target_has_named_registry_projection_surface(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_named_registry_projection_surface(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """Projection findings report their manual surface, not the joined registry."""
-
-    del config
-    return any(
-        projection.named_projection_surfaces
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+    return any((projection.named_projection_surfaces for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
 CompactKeyedRegistryCandidateT = TypeVar("CompactKeyedRegistryCandidateT")
@@ -3480,12 +2971,7 @@ class _CompactNonInjectiveTypeRegistryDetectorBase(
         _target_has_keyed_registry_axis_root
     )
 
-    def _candidates_from_focused_registry_state(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        facts: tuple[KeyedRegistryAxisFact, ...],
-    ) -> Sequence[NonInjectiveTypeRegistryCandidate]:
-        del projections
+    def _candidates_from_focused_registry_state(self, projections: Sequence[CompactModuleClassProjection], facts: tuple[KeyedRegistryAxisFact, ...]) -> Sequence[NonInjectiveTypeRegistryCandidate]:
         return NonInjectiveTypeRegistryCandidate.from_facts(facts)
 
     def _candidates_from_compact_projections(
@@ -3497,17 +2983,9 @@ class _CompactNonInjectiveTypeRegistryDetectorBase(
             _compact_keyed_registry_axis_facts(projections, config)
         )
 
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del projections
+    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         facts = _compact_keyed_registry_axis_facts_from_context(context)
-        return self._findings_for_candidates(
-            NonInjectiveTypeRegistryCandidate.from_facts(facts), config
-        )
+        return self._findings_for_candidates(NonInjectiveTypeRegistryCandidate.from_facts(facts), config)
 
 
 class _CompactInjectiveTypeRegistryDetectorBase(
@@ -3517,12 +2995,7 @@ class _CompactInjectiveTypeRegistryDetectorBase(
         _target_has_keyed_registry_axis_root
     )
 
-    def _candidates_from_focused_registry_state(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        facts: tuple[KeyedRegistryAxisFact, ...],
-    ) -> Sequence[InjectiveTypeRegistryCandidate]:
-        del projections
+    def _candidates_from_focused_registry_state(self, projections: Sequence[CompactModuleClassProjection], facts: tuple[KeyedRegistryAxisFact, ...]) -> Sequence[InjectiveTypeRegistryCandidate]:
         return InjectiveTypeRegistryCandidate.from_facts(facts)
 
     def _candidates_from_compact_projections(
@@ -3534,17 +3007,9 @@ class _CompactInjectiveTypeRegistryDetectorBase(
             _compact_keyed_registry_axis_facts(projections, config)
         )
 
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del projections
+    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         facts = _compact_keyed_registry_axis_facts_from_context(context)
-        return self._findings_for_candidates(
-            InjectiveTypeRegistryCandidate.from_facts(facts), config
-        )
+        return self._findings_for_candidates(InjectiveTypeRegistryCandidate.from_facts(facts), config)
 
 
 class _CompactRegistryProjectionSurfaceDetectorBase(
@@ -4495,25 +3960,12 @@ class CompactDataclassNamespaceCliMirrorCandidateBase(
     module_projection_family = _DataclassNamespaceCliModuleProjectionFamily
     supports_focused_report_scope = True
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        dc_modules = [
-            m
-            for m in modules
-            if "dataclass" in m.source and "from_namespace" in m.source
-        ]
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        dc_modules = [m for m in modules if 'dataclass' in m.source and 'from_namespace' in m.source]
         if not dc_modules:
             return []
-        cli_modules = [m for m in modules if "ArgumentSpec" in m.source]
-        if not cli_modules:
-            return []
-        if not any(includes_path(m.path) for m in dc_modules) and not any(
-            includes_path(m.path) for m in cli_modules
-        ):
+        cli_modules = [m for m in modules if 'ArgumentSpec' in m.source]
+        if not cli_modules or (not any((includes_path(m.path) for m in dc_modules)) and (not any((includes_path(m.path) for m in cli_modules)))):
             return []
         seen_paths: set[str] = set()
         relevant_modules = []
@@ -4521,32 +3973,12 @@ class CompactDataclassNamespaceCliMirrorCandidateBase(
             if m.file_path not in seen_paths:
                 seen_paths.add(m.file_path)
                 relevant_modules.append(m)
-        projections = tuple(
-            item
-            for m in relevant_modules
-            for item in collect_family_items(
-                m, _DataclassNamespaceCliModuleProjectionFamily
-            )
-        )
-        candidates = _dataclass_namespace_cli_mirror_candidates_from_projections(
-            projections
-        )
+        projections = tuple((item for m in relevant_modules for item in collect_family_items(m, _DataclassNamespaceCliModuleProjectionFamily)))
+        candidates = _dataclass_namespace_cli_mirror_candidates_from_projections(projections)
         findings = self._findings_for_candidates(candidates, config)
-        return self._normalize_findings(
-            [
-                f
-                for f in findings
-                if any(includes_path(Path(loc.file_path)) for loc in f.evidence)
-            ],
-            config,
-        )
+        return self._normalize_findings([f for f in findings if any((includes_path(Path(loc.file_path)) for loc in f.evidence))], config)
 
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[_DataclassNamespaceCliModuleProjection],
-        config: DetectorConfig,
-    ) -> Sequence[DataclassNamespaceCliMirrorCandidate]:
-        del config
+    def _candidates_from_compact_projections(self, projections: Sequence[_DataclassNamespaceCliModuleProjection], config: DetectorConfig) -> Sequence[DataclassNamespaceCliMirrorCandidate]:
         return _dataclass_namespace_cli_mirror_candidates_from_projections(projections)
 
 

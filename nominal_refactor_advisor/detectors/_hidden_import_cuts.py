@@ -94,66 +94,16 @@ class HiddenImportCycleDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = frozenset(
-            module.module_name for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = frozenset((module.module_name for module in modules if includes_path(module.path)))
         if not target_modules:
             return []
         context = _focused_hidden_import_plan(modules)
-        candidates = tuple(
-            HiddenImportCycleCandidate(
-                hub,
-                context.paths_by_module[hub],
-                readers,
-                tuple(
-                    SourceLocation(
-                        context.paths_by_module[reader],
-                        context.hub_reader_lines.get((hub, reader), 1),
-                        reader,
-                    )
-                    for reader in readers
-                    if reader in context.paths_by_module
-                ),
-                context.hub_cut_edges.get(hub, ()),
-            )
-            for hub, readers in sorted(context.hub_readers.items())
-            if hub in context.paths_by_module
-            and (hub in target_modules or not target_modules.isdisjoint(readers))
-        )
+        candidates = tuple((HiddenImportCycleCandidate(hub, context.paths_by_module[hub], readers, tuple((SourceLocation(context.paths_by_module[reader], context.hub_reader_lines.get((hub, reader), 1), reader) for reader in readers if reader in context.paths_by_module)), context.hub_cut_edges.get(hub, ())) for hub, readers in sorted(context.hub_readers.items()) if hub in context.paths_by_module and (hub in target_modules or not target_modules.isdisjoint(readers))))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactHiddenImportPlan,
-        config: DetectorConfig,
-    ) -> tuple[HiddenImportCycleCandidate, ...]:
-        del config
-        return tuple(
-            HiddenImportCycleCandidate(
-                hub,
-                context.paths_by_module[hub],
-                readers,
-                tuple(
-                    SourceLocation(
-                        context.paths_by_module[reader],
-                        context.hub_reader_lines.get((hub, reader), 1),
-                        reader,
-                    )
-                    for reader in readers
-                    if reader in context.paths_by_module
-                ),
-                context.hub_cut_edges.get(hub, ()),
-            )
-            for hub, readers in sorted(context.hub_readers.items())
-            if hub in context.paths_by_module
-        )
+    def _candidates_from_compact_context(self, context: CompactHiddenImportPlan, config: DetectorConfig) -> tuple[HiddenImportCycleCandidate, ...]:
+        return tuple((HiddenImportCycleCandidate(hub, context.paths_by_module[hub], readers, tuple((SourceLocation(context.paths_by_module[reader], context.hub_reader_lines.get((hub, reader), 1), reader) for reader in readers if reader in context.paths_by_module)), context.hub_cut_edges.get(hub, ())) for hub, readers in sorted(context.hub_readers.items()) if hub in context.paths_by_module))
 
     def _finding_for_candidate(self, candidate: HiddenImportCycleCandidate) -> RefactorFinding:
         cut_prescription = (

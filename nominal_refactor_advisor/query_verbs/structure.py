@@ -503,12 +503,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
     @staticmethod
     def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]:
         signatures = owner.member_signatures(name)
-        if len(signatures) < 2:
-            return []
-        return [
-            f"  declared signatures ({len(signatures)}):",
-            *(f"    {signature}" for signature in signatures),
-        ]
+        return [] if len(signatures) < 2 else [f'  declared signatures ({len(signatures)}):', *(f'    {signature}' for signature in signatures)]
 
     @staticmethod
     def _member_signature_payload(owner: QueryClassRecord, name: str) -> dict[str, object]:
@@ -1130,30 +1125,16 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         return QueryResult.from_lines(lines, {"ambiguous": ambiguous_items}, exit_code=2)
 
     @classmethod
-    def _execute_method_fallback(
-        cls,
-        index: RepositoryQueryIndex,
-        target_name: str,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def _execute_method_fallback(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
-        if "." in target_name:
-            cls_query, method_name = target_name.rsplit(".", 1)
+        if '.' in target_name:
+            cls_query, method_name = target_name.rsplit('.', 1)
             cls_matches = index.find_classes(cls_query)
             if subtrees and len(cls_matches) > 1:
-                scoped_cls = tuple(
-                    item
-                    for item in cls_matches
-                    if matches_subtrees(
-                        index.relpath(index.module_source_path(item.owner_module)),
-                        subtrees,
-                    )
-                )
+                scoped_cls = tuple((item for item in cls_matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))
                 if scoped_cls:
                     cls_matches = scoped_cls
-            resolved: list[
-                tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool, QuerySourceSnapshot]
-            ] = []
+            resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool, QuerySourceSnapshot]] = []
             seen_owners: set[tuple[str, str]] = set()
             for requested_cls in cls_matches:
                 hit = cls._resolve_mro_member(index, requested_cls, method_name)
@@ -1162,10 +1143,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     key = (owner_cls.fqn, member_row[0])
                     if key not in seen_owners:
                         seen_owners.add(key)
-                        resolved.append(
-                            (requested_cls, owner_cls, member_row, "", False,
-                             index.module_source_snapshot(owner_cls.owner_module))
-                        )
+                        resolved.append((requested_cls, owner_cls, member_row, '', False, index.module_source_snapshot(owner_cls.owner_module)))
                     continue
                 ext_hit = index.resolve_external_mro_member(requested_cls, method_name)
                 if ext_hit is not None:
@@ -1173,36 +1151,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     key = (ext_owner.fqn, member_row[0])
                     if key not in seen_owners:
                         seen_owners.add(key)
-                        resolved.append(
-                            (requested_cls, ext_owner, member_row, ext_src, True,
-                             index.external_module_source_snapshot(ext_owner.owner_module))
-                        )
+                        resolved.append((requested_cls, ext_owner, member_row, ext_src, True, index.external_module_source_snapshot(ext_owner.owner_module)))
             if len(resolved) == 1:
                 requested_cls, owner_cls, member_row, ext_src, is_ext, source = resolved[0]
-                return cls._render_member_result(
-                    index,
-                    args,
-                    requested_cls,
-                    owner_cls,
-                    member_row,
-                    source=source,
-                    owner_source_path=ext_src,
-                    is_external_owner=is_ext,
-                )
+                return cls._render_member_result(index, args, requested_cls, owner_cls, member_row, source=source, owner_source_path=ext_src, is_external_owner=is_ext)
             if len(resolved) > 1:
-                return cls._ambiguous_members_result(
-                    index,
-                    target_name,
-                    [
-                        (owner_cls, member_row, ext_src)
-                        for _req, owner_cls, member_row, ext_src, _is_ext, _source in resolved
-                    ],
-                )
-
+                return cls._ambiguous_members_result(index, target_name, [(owner_cls, member_row, ext_src) for _req, owner_cls, member_row, ext_src, _is_ext, _source in resolved])
             ext_cls_matches = index.find_external_classes(cls_query)
-            ext_resolved: list[
-                tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str]
-            ] = []
+            ext_resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str]] = []
             seen_ext: set[tuple[str, str]] = set()
             for req_ext, _req_src in ext_cls_matches:
                 for anc_ext, anc_src in index.external_mro(req_ext.fqn):
@@ -1211,109 +1167,43 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                         key = (anc_ext.fqn, ext_member_row[0])
                         if key not in seen_ext:
                             seen_ext.add(key)
-                            ext_resolved.append(
-                                (req_ext, anc_ext, ext_member_row, anc_src)
-                            )
+                            ext_resolved.append((req_ext, anc_ext, ext_member_row, anc_src))
                     if ext_resolved and ext_resolved[-1][0].fqn == req_ext.fqn:
                         break
             if len(ext_resolved) == 1:
                 req_ext, owner_ext, member_row, ext_src = ext_resolved[0]
-                return cls._render_external_member_result(
-                    index, args, req_ext, owner_ext, member_row, ext_src
-                )
-            if len(ext_resolved) > 1:
-                return cls._ambiguous_members_result(
-                    index,
-                    target_name,
-                    [
-                        (owner_ext, member_row, ext_src)
-                        for _req, owner_ext, member_row, ext_src in ext_resolved
-                    ],
-                )
-
-            return QueryResult.not_found(
-                "symbol",
-                target_name,
-                index.root,
-                suggestions=index.suggest_symbols(target_name),
-            )
-
+                return cls._render_external_member_result(index, args, req_ext, owner_ext, member_row, ext_src)
+            return cls._ambiguous_members_result(index, target_name, [(owner_ext, member_row, ext_src) for _req, owner_ext, member_row, ext_src in ext_resolved]) if len(ext_resolved) > 1 else QueryResult.not_found('symbol', target_name, index.root, suggestions=index.suggest_symbols(target_name))
         member_name = target_name
         direct_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
-        for owner_cls in sorted(
-            index.classes_by_fqn.values(), key=lambda c: c.fqn
-        ):
+        for owner_cls in sorted(index.classes_by_fqn.values(), key=lambda c: c.fqn):
             entry = owner_cls.member_named(member_name)
             if entry is not None:
-                direct_matches.append((owner_cls, entry, ""))
+                direct_matches.append((owner_cls, entry, ''))
         if subtrees and len(direct_matches) > 1:
-            scoped_direct = [
-                item
-                for item in direct_matches
-                if matches_subtrees(
-                    index.relpath(index.module_source_path(item[0].owner_module)),
-                    subtrees,
-                )
-            ]
+            scoped_direct = [item for item in direct_matches if matches_subtrees(index.relpath(index.module_source_path(item[0].owner_module)), subtrees)]
             if scoped_direct:
                 direct_matches = scoped_direct
-
         ext_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         seen_ext_fqns: set[str] = set()
-        for ext_cls, ext_src in sorted(
-            index.external_base_classes.values(), key=lambda item: item[0].fqn
-        ):
+        for ext_cls, ext_src in sorted(index.external_base_classes.values(), key=lambda item: item[0].fqn):
             if ext_cls.fqn in seen_ext_fqns:
                 continue
             seen_ext_fqns.add(ext_cls.fqn)
             entry = ext_cls.member_named(member_name)
             if entry is not None:
                 ext_matches.append((ext_cls, entry, ext_src))
-
-        if direct_matches and not ext_matches:
+        if direct_matches and (not ext_matches):
             family_groups = cls._group_member_matches_by_family(index, direct_matches)
             if len(family_groups) == 1:
                 root_cls, root_row, overrides = family_groups[0]
-                return cls._render_member_result(
-                    index,
-                    args,
-                    root_cls,
-                    root_cls,
-                    root_row,
-                    source=index.module_source_snapshot(root_cls.owner_module),
-                    family_overrides=overrides,
-                )
+                return cls._render_member_result(index, args, root_cls, root_cls, root_row, source=index.module_source_snapshot(root_cls.owner_module), family_overrides=overrides)
         if len(ext_matches) == 1:
             ext_cls, member_row, ext_src = ext_matches[0]
             if not direct_matches:
-                return cls._render_external_member_result(
-                    index, args, ext_cls, ext_cls, member_row, ext_src
-                )
-            repo_sub_fqns = {
-                sub.fqn for sub in index.repo_subclasses_of_external_base(ext_cls)
-            }
-            if all(
-                owner_cls.fqn in repo_sub_fqns
-                for owner_cls, _row, _src in direct_matches
-            ):
-                return cls._render_external_member_result(
-                    index,
-                    args,
-                    ext_cls,
-                    ext_cls,
-                    member_row,
-                    ext_src,
-                    family_overrides=[
-                        (owner_cls, row) for owner_cls, row, _src in direct_matches
-                    ],
-                )
+                return cls._render_external_member_result(index, args, ext_cls, ext_cls, member_row, ext_src)
+            repo_sub_fqns = {sub.fqn for sub in index.repo_subclasses_of_external_base(ext_cls)}
+            if all((owner_cls.fqn in repo_sub_fqns for owner_cls, _row, _src in direct_matches)):
+                return cls._render_external_member_result(index, args, ext_cls, ext_cls, member_row, ext_src, family_overrides=[(owner_cls, row) for owner_cls, row, _src in direct_matches])
         combined = [*direct_matches, *ext_matches]
-        if combined:
-            return cls._ambiguous_members_result(index, target_name, combined)
-
-        return QueryResult.not_found(
-            "symbol",
-            target_name,
-            index.root,
-            suggestions=index.suggest_symbols(target_name),
-        )
+        return cls._ambiguous_members_result(index, target_name, combined) if combined else QueryResult.not_found('symbol', target_name, index.root, suggestions=index.suggest_symbols(target_name))

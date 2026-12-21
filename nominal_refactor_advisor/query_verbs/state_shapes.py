@@ -776,9 +776,7 @@ class ConverterChainRow(QueryReportRow):
     executable: bool = False
 
     def chain_step(self) -> tuple[str, ...] | None:
-        if not all((self.executable, self.file_path, self.local_qualname)):
-            return None
-        return ("collapse-converter-chain", self.file_path, self.local_qualname)
+        return None if not all((self.executable, self.file_path, self.local_qualname)) else ('collapse-converter-chain', self.file_path, self.local_qualname)
 
     def lines(self) -> list[str]:
         tag = "proved" if self.executable else "speculative lead"
@@ -1460,16 +1458,8 @@ def _all_dataclass_fields_on_mro(index: RepositoryQueryIndex, cls_fqn: str) -> f
     return frozenset(name for name, _owner in _ordered_dataclass_field_owners_on_mro(index, cls_fqn))
 
 
-def _is_imported_non_class_root(
-    index: RepositoryQueryIndex,
-    mod_bindings: Mapping[str, str],
-    root_name: str,
-    *,
-    has_local_type: bool,
-) -> bool:
-    if has_local_type or root_name not in mod_bindings:
-        return False
-    return mod_bindings[root_name] not in index.classes_by_fqn
+def _is_imported_non_class_root(index: RepositoryQueryIndex, mod_bindings: Mapping[str, str], root_name: str, *, has_local_type: bool) -> bool:
+    return False if has_local_type or root_name not in mod_bindings else mod_bindings[root_name] not in index.classes_by_fqn
 
 
 def _prove_converter_call_executable(
@@ -1768,13 +1758,7 @@ def index_has_project_dataclass(index: RepositoryQueryIndex) -> bool:
     return False
 
 
-def converter_chain_step(
-    index: RepositoryQueryIndex,
-    row: ConverterChainRow,
-    *,
-    has_project_dataclass: bool,
-) -> tuple[str, ...] | None:
-    del index, has_project_dataclass
+def converter_chain_step(index: RepositoryQueryIndex, row: ConverterChainRow, *, has_project_dataclass: bool) -> tuple[str, ...] | None:
     return row.chain_step()
 
 
@@ -1838,35 +1822,22 @@ def _canonical_dto_field_signatures(
     return result
 
 
-def _select_provable_dto_hoist_group(
-    index: RepositoryQueryIndex,
-    bucket_classes: Sequence[str],
-    candidate_names: Sequence[str],
-    *,
-    min_shared: int,
-) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+def _select_provable_dto_hoist_group(index: RepositoryQueryIndex, bucket_classes: Sequence[str], candidate_names: Sequence[str], *, min_shared: int) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     sigs_by_cls = {c: _canonical_dto_field_signatures(index, c) for c in bucket_classes}
     eligible = [c for c in sorted(bucket_classes) if len(sigs_by_cls[c]) >= min_shared]
     if len(eligible) < 2:
         return None
 
-    def _valid_for_group(
-        group_cls: tuple[str, ...], fields_tuple: tuple[str, ...]
-    ) -> bool:
+    def _valid_for_group(group_cls: tuple[str, ...], fields_tuple: tuple[str, ...]) -> bool:
         if len(fields_tuple) < min_shared:
             return False
         field_set = frozenset(fields_tuple)
         for cls_fqn in group_cls:
             rec = index.classes_by_fqn[cls_fqn]
             if not rec.kw_only_default:
-                hoisted_has_pos_default = any(
-                    sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple
-                )
+                hoisted_has_pos_default = any((sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple))
                 if hoisted_has_pos_default:
-                    retains_required_pos = any(
-                        df[0] not in field_set and not df[2]
-                        for df in rec.dataclass_fields
-                    )
+                    retains_required_pos = any((df[0] not in field_set and (not df[2]) for df in rec.dataclass_fields))
                     if retains_required_pos:
                         return False
         return True
@@ -1878,49 +1849,35 @@ def _select_provable_dto_hoist_group(
             sig0 = first.get(fname)
             if sig0 is None:
                 continue
-            if all(sigs_by_cls[other].get(fname) == sig0 for other in group_cls[1:]):
+            if all((sigs_by_cls[other].get(fname) == sig0 for other in group_cls[1:])):
                 common.append(fname)
         return tuple(common)
 
-    def _resolve_valid_fields(
-        group_cls: tuple[str, ...],
-        fields: tuple[str, ...],
-    ) -> tuple[str, ...]:
+    def _resolve_valid_fields(group_cls: tuple[str, ...], fields: tuple[str, ...]) -> tuple[str, ...]:
         if _valid_for_group(group_cls, fields):
             return fields
         if len(fields) < min_shared:
             return ()
-        non_default = tuple(fn for fn in fields if not sigs_by_cls[group_cls[0]][fn][3])
-        if _valid_for_group(group_cls, non_default):
-            return non_default
-        return ()
-
+        non_default = tuple((fn for fn in fields if not sigs_by_cls[group_cls[0]][fn][3]))
+        return non_default if _valid_for_group(group_cls, non_default) else ()
     all_tuple = tuple(eligible)
     all_fields = _resolve_valid_fields(all_tuple, _common_identical_fields(all_tuple))
     if all_fields:
         return (all_tuple, all_fields)
-
     best_pair_or_group: tuple[tuple[int, int], tuple[str, ...], tuple[str, ...]] | None = None
     for cls_a, cls_b in combinations(eligible, 2):
         shared_ab = _common_identical_fields((cls_a, cls_b))
         if len(shared_ab) < min_shared:
             continue
         sig_a = sigs_by_cls[cls_a]
-        expanded = tuple(
-            c
-            for c in eligible
-            if all(sigs_by_cls[c].get(fn) == sig_a[fn] for fn in shared_ab)
-        )
+        expanded = tuple((c for c in eligible if all((sigs_by_cls[c].get(fn) == sig_a[fn] for fn in shared_ab))))
         valid_fields = _resolve_valid_fields(expanded, shared_ab)
         if not valid_fields:
             continue
         score = (len(valid_fields) * (len(expanded) - 1), len(expanded))
         if best_pair_or_group is None or score > best_pair_or_group[0]:
             best_pair_or_group = (score, expanded, valid_fields)
-
-    if best_pair_or_group is None:
-        return None
-    return (best_pair_or_group[1], best_pair_or_group[2])
+    return None if best_pair_or_group is None else (best_pair_or_group[1], best_pair_or_group[2])
 
 
 def _find_pure_dto_owner(

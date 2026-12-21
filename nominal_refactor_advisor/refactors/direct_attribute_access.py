@@ -80,10 +80,7 @@ def _class_def_for_symbol(
     return None
 
 
-def _class_body_guarantees_attribute(
-    class_node: ast.ClassDef,
-    attr_name: str,
-) -> bool:
+def _class_body_guarantees_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:
     is_dc = DataclassPayloadAuthorityTarget.node_is_dataclass(class_node)
     for stmt in class_node.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -96,13 +93,7 @@ def _class_body_guarantees_attribute(
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             if stmt.target.id != attr_name:
                 continue
-            if stmt.value is not None:
-                return True
-            if is_dc and "InitVar" not in {
-                child.id
-                for child in ast.walk(stmt.annotation)
-                if isinstance(child, ast.Name)
-            }:
+            if stmt.value is not None or (is_dc and 'InitVar' not in {child.id for child in ast.walk(stmt.annotation) if isinstance(child, ast.Name)}):
                 return True
     return False
 
@@ -159,14 +150,8 @@ def _class_guarantees_attribute(
     return False
 
 
-def _class_provably_lacks_attribute(
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-    symbol: str,
-    attr_name: str,
-) -> bool:
+def _class_provably_lacks_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
     """Whether a closed MRO proves `symbol` neither binds nor stores `attr_name`."""
-
     mro = class_index.mro_authority.resolve(symbol).mro_type
     if mro is None:
         return False
@@ -178,9 +163,7 @@ def _class_provably_lacks_attribute(
         if indexed is None:
             return False
         class_node = _class_def_for_symbol(snapshot, indexed)
-        if class_node is None:
-            return False
-        if _class_stores_attr_on_self(class_node, attr_name):
+        if class_node is None or _class_stores_attr_on_self(class_node, attr_name):
             return False
     return True
 
@@ -188,13 +171,9 @@ def _class_provably_lacks_attribute(
 def _class_has_slots_without_dict(class_node: ast.ClassDef) -> bool:
     for stmt in class_node.body:
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=target_id)], value=value) if (
-                target_id == _SLOTS_ATTR
-            ):
+            case ast.Assign(targets=[ast.Name(id=target_id)], value=value) if target_id == _SLOTS_ATTR:
                 slot_names = _extract_literal_strings(value)
-                if slot_names is None:
-                    return True
-                return _DICT_SLOT not in slot_names
+                return True if slot_names is None else _DICT_SLOT not in slot_names
     return False
 
 
@@ -358,11 +337,8 @@ def verify_guaranteed_receiver_attribute(
     )
 
 
-def name_is_shadowed_in_scope(
-    module_node: ast.Module,
-    enclosing_func: ast.FunctionDef | ast.AsyncFunctionDef | None,
-    name: str,
-) -> bool:
+def name_is_shadowed_in_scope(module_node: ast.Module, enclosing_func: ast.FunctionDef | ast.AsyncFunctionDef | None, name: str) -> bool:
+
     def _stmts_bind_name(stmts: Sequence[ast.stmt]) -> bool:
         for stmt in stmts:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -370,7 +346,7 @@ def name_is_shadowed_in_scope(
                     return True
             elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 for alias in stmt.names:
-                    bound = alias.asname or alias.name.split(".")[0]
+                    bound = alias.asname or alias.name.split('.')[0]
                     if bound == name:
                         return True
             elif isinstance(stmt, ast.Assign):
@@ -378,25 +354,13 @@ def name_is_shadowed_in_scope(
                     for sub in ast.walk(target):
                         if isinstance(sub, ast.Name) and sub.id == name:
                             return True
-            elif (
-                isinstance(stmt, ast.AnnAssign)
-                and isinstance(stmt.target, ast.Name)
-                and stmt.target.id == name
-            ):
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == name):
                 return True
         return False
-
     if _stmts_bind_name(module_node.body):
         return True
     if enclosing_func is not None:
-        param_names = {
-            arg.arg
-            for arg in (
-                *enclosing_func.args.posonlyargs,
-                *enclosing_func.args.args,
-                *enclosing_func.args.kwonlyargs,
-            )
-        }
+        param_names = {arg.arg for arg in (*enclosing_func.args.posonlyargs, *enclosing_func.args.args, *enclosing_func.args.kwonlyargs)}
         if enclosing_func.args.vararg is not None:
             param_names.add(enclosing_func.args.vararg.arg)
         if enclosing_func.args.kwarg is not None:
@@ -404,20 +368,11 @@ def name_is_shadowed_in_scope(
         if name in param_names:
             return True
         for node in walk_function_body_nodes(enclosing_func.body):
-            if (
-                isinstance(node, ast.Name)
-                and isinstance(node.ctx, (ast.Store, ast.Del))
-                and node.id == name
-            ):
-                return True
-            if (
-                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and node.name == name
-            ):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and (node.id == name) or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name):
                 return True
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for alias in node.names:
-                    if (alias.asname or alias.name.split(".")[0]) == name:
+                    if (alias.asname or alias.name.split('.')[0]) == name:
                         return True
             if isinstance(node, ast.ExceptHandler) and node.name == name:
                 return True
@@ -425,9 +380,7 @@ def name_is_shadowed_in_scope(
 
 
 def _format_direct_attribute(receiver_node: ast.expr, receiver_source: str, attr_name: str) -> str:
-    if isinstance(receiver_node, ATOM_EXPRESSION_NODES):
-        return f"{receiver_source}.{attr_name}"
-    return f"({receiver_source}).{attr_name}"
+    return f'{receiver_source}.{attr_name}' if isinstance(receiver_node, ATOM_EXPRESSION_NODES) else f'({receiver_source}).{attr_name}'
 
 
 @dataclass(frozen=True)
@@ -488,9 +441,7 @@ class _GetattrAttributeCall(_BuiltinAttributeCall):
             )
 
     def default_arg(self) -> ast.expr | None:
-        if len(self.call_node.args) == 3:
-            return self.call_node.args[2]
-        return None
+        return self.call_node.args[2] if len(self.call_node.args) == 3 else None
 
 
 @dataclass(frozen=True)
@@ -513,9 +464,7 @@ class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
             )
 
     def default_arg(self) -> ast.expr | None:
-        if len(self.call_node.args) == 2:
-            return self.call_node.args[1]
-        return ast.Constant(value=None)
+        return self.call_node.args[1] if len(self.call_node.args) == 2 else ast.Constant(value=None)
 
 
 def _match_attribute_call(

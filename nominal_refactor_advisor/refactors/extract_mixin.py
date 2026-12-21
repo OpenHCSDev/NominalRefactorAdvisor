@@ -112,17 +112,6 @@ class ExtractMixinOperation(CreateMixinOperation):
             tuple(each.symbol for each in classes),
         )
 
-    def moved_with(
-        self, snapshot: CodemodSourceSnapshot, mixin: SourceRewriteTarget
-    ) -> tuple[str, ...]:
+    def moved_with(self, snapshot: CodemodSourceSnapshot, mixin: SourceRewriteTarget) -> tuple[str, ...]:
         """The mixin and every declaration of the first class's module it reads."""
-
-        del mixin
-        return snapshot.retained_operation_derivation(
-            (self, ExtractMixinOperation.moved_with),
-            lambda: MovedClosure.of_roots(
-                self.relocation_state(snapshot),
-                OverlapClass.require(snapshot, self.target).file_path,
-                (self.mixin_name,),
-            ).qualnames,
-        )
+        return snapshot.retained_operation_derivation((self, ExtractMixinOperation.moved_with), lambda: MovedClosure.of_roots(self.relocation_state(snapshot), OverlapClass.require(snapshot, self.target).file_path, (self.mixin_name,)).qualnames)

@@ -54,9 +54,7 @@ def _sum_impacts(impacts: Iterable[ImpactDelta]) -> ImpactDelta:
 
 def _finding_has_payoff_proof(finding: RefactorFinding) -> bool:
     certificate = finding.compression_certificate
-    if certificate is not None and certificate.pays_rent:
-        return True
-    return IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta)
+    return True if certificate is not None and certificate.pays_rent else IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta)
 
 
 def _is_test_file_path(file_path: str) -> bool:
@@ -87,14 +85,8 @@ def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedP
 
 
 def _git_root(start_path: Path) -> Path:
-    result = _run_git_command(
-        start_path,
-        "rev-parse",
-        "--show-toplevel",
-    )
-    if result.returncode != 0:
-        return start_path.resolve()
-    return Path(result.stdout.strip()).resolve()
+    result = _run_git_command(start_path, 'rev-parse', '--show-toplevel')
+    return start_path.resolve() if result.returncode != 0 else Path(result.stdout.strip()).resolve()
 
 
 @dataclass(frozen=True)
@@ -352,24 +344,7 @@ class RepositoryChangeBudget(DataclassJsonReport):
             reasons.append("change_budget_unavailable")
 
     def markdown_line(self) -> str:
-        if self.unavailable_reason is not None:
-            return (
-                "   - Working-tree change budget unavailable: "
-                f"{self.unavailable_reason}"
-            )
-        return (
-            "   - Working-tree change budget: "
-            + "; ".join(
-                (
-                    self.advisor_backend.formatted("advisor backend"),
-                    self.detectors.formatted("detectors"),
-                    self.tests.formatted("tests"),
-                    self.docs.formatted("docs"),
-                    self.generated.formatted("generated"),
-                    self.other.formatted("other"),
-                )
-            )
-        )
+        return f'   - Working-tree change budget unavailable: {self.unavailable_reason}' if self.unavailable_reason is not None else '   - Working-tree change budget: ' + '; '.join((self.advisor_backend.formatted('advisor backend'), self.detectors.formatted('detectors'), self.tests.formatted('tests'), self.docs.formatted('docs'), self.generated.formatted('generated'), self.other.formatted('other')))
 
     @classmethod
     def unavailable(
@@ -408,56 +383,18 @@ class RepositoryChangeBudget(DataclassJsonReport):
         return cls(compare_ref=compare_ref, **budgets)
 
     @classmethod
-    def from_git_diff(
-        cls,
-        start_path: Path,
-        *,
-        compare_ref: str = "HEAD",
-    ) -> RepositoryChangeBudget:
-        repo_result = _run_git_command(
-            start_path,
-            "rev-parse",
-            "--show-toplevel",
-        )
+    def from_git_diff(cls, start_path: Path, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
+        repo_result = _run_git_command(start_path, 'rev-parse', '--show-toplevel')
         if repo_result.returncode != 0:
-            return cls.unavailable(
-                repo_result.stderr.strip() or "not a git repository",
-                compare_ref=compare_ref,
-            )
+            return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
         repo_root = repo_result.stdout.strip()
-        diff_result = _run_git_command(
-            Path(repo_root),
-            "diff",
-            "--numstat",
-            compare_ref,
-        )
-        if diff_result.returncode != 0:
-            return cls.unavailable(
-                diff_result.stderr.strip() or "git diff failed",
-                compare_ref=compare_ref,
-            )
-        return cls.from_numstat_rows(
-            diff_result.stdout.splitlines(), compare_ref=compare_ref
-        )
+        diff_result = _run_git_command(Path(repo_root), 'diff', '--numstat', compare_ref)
+        return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if diff_result.returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
 
     @staticmethod
     def category_for_path(path: str) -> str:
-        normalized = path.replace("\\", "/")
-        if normalized.startswith("tests/") or "/tests/" in normalized:
-            return "tests"
-        if normalized.startswith("nominal_refactor_advisor/detectors/"):
-            return "detectors"
-        if normalized.startswith("nominal_refactor_advisor/"):
-            return "advisor_backend"
-        if normalized.startswith("docs/"):
-            return "docs"
-        if (
-            normalized.startswith("build/")
-            or normalized.startswith("dist/")
-            or ".egg-info/" in normalized
-        ):
-            return "generated"
-        return "other"
+        normalized = path.replace('\\', '/')
+        return 'tests' if normalized.startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
 
 def _scan_modules_for_proof(
     label: str,

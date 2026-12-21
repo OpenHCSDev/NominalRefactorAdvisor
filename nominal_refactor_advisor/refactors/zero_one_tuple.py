@@ -130,18 +130,12 @@ class _HeldTupleReturn(_ZeroOneReturnRewrite):
 
     item_expr: ast.expr
 
-    def replacement_text(
-        self,
-        source_geometry: SourceTextGeometry,
-        absent_name: str,
-        held_name: str,
-    ) -> str:
-        del absent_name
+    def replacement_text(self, source_geometry: SourceTextGeometry, absent_name: str, held_name: str) -> str:
         item_start, item_end = source_geometry.required_node_offsets(self.item_expr)
         item_src = source_geometry.source[item_start:item_end]
         if isinstance(self.item_expr, ast.NamedExpr):
-            item_src = f"({item_src})"
-        return f"{held_name}({item_src})"
+            item_src = f'({item_src})'
+        return f'{held_name}({item_src})'
 
     def arity(self) -> int:
         return 1
@@ -574,25 +568,10 @@ def _enclosing_function_of(
 
 def _loop_body_escapes_or_suspends(stmts: Sequence[ast.stmt]) -> bool:
     """True when `stmts` contains `return`/`break`/`continue`/`yield`/`await`/`global`/`nonlocal` or `super()`."""
-
     stack: list[ast.AST] = list(stmts)
     while stack:
         node = stack.pop()
-        if isinstance(
-            node,
-            (
-                ast.Return,
-                ast.Break,
-                ast.Continue,
-                ast.Yield,
-                ast.YieldFrom,
-                ast.Await,
-                ast.Global,
-                ast.Nonlocal,
-            ),
-        ):
-            return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(node, (ast.Return, ast.Break, ast.Continue, ast.Yield, ast.YieldFrom, ast.Await, ast.Global, ast.Nonlocal)) or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return True
         for child in ast.iter_child_nodes(node):
             stack.append(child)
@@ -744,41 +723,19 @@ def _try_build_pushed_for_loop(
     )
 
 
-def _is_iterable_protocol_context(
-    caller_node_index: ModuleNodeIndex,
-    parent: ast.AST | None,
-    consumer_expr: ast.expr,
-) -> bool:
+def _is_iterable_protocol_context(caller_node_index: ModuleNodeIndex, parent: ast.AST | None, consumer_expr: ast.expr) -> bool:
     """Whether `parent` consumes `consumer_expr` purely via Python's iteration protocol."""
-
-    if isinstance(parent, ast.Starred) and parent.value is consumer_expr:
+    if isinstance(parent, ast.Starred) and parent.value is consumer_expr or (isinstance(parent, ast.comprehension) and parent.iter is consumer_expr) or (isinstance(parent, ast.YieldFrom) and parent.value is consumer_expr):
         return True
-    if isinstance(parent, ast.comprehension) and parent.iter is consumer_expr:
-        return True
-    if isinstance(parent, ast.YieldFrom) and parent.value is consumer_expr:
-        return True
-    if isinstance(parent, ast.IfExp) and (
-        parent.body is consumer_expr or parent.orelse is consumer_expr
-    ):
+    if isinstance(parent, ast.IfExp) and (parent.body is consumer_expr or parent.orelse is consumer_expr):
         grandparent = caller_node_index.parents.get(parent)
-        return (
-            (isinstance(grandparent, ast.Starred) and grandparent.value is parent)
-            or (isinstance(grandparent, ast.For) and grandparent.iter is parent)
-            or (isinstance(grandparent, ast.comprehension) and grandparent.iter is parent)
-            or (isinstance(grandparent, ast.YieldFrom) and grandparent.value is parent)
-        )
+        return isinstance(grandparent, ast.Starred) and grandparent.value is parent or (isinstance(grandparent, ast.For) and grandparent.iter is parent) or (isinstance(grandparent, ast.comprehension) and grandparent.iter is parent) or (isinstance(grandparent, ast.YieldFrom) and grandparent.value is parent)
     if isinstance(parent, ast.Call):
         kw = CallKeywords.of(parent.keywords)
         if kw.named or kw.splats:
             return False
         if parent.args == [consumer_expr]:
-            return (
-                isinstance(parent.func, ast.Name)
-                and parent.func.id in _PURE_ITER_BUILTINS
-            ) or (
-                isinstance(parent.func, ast.Attribute)
-                and parent.func.attr == "extend"
-            )
+            return isinstance(parent.func, ast.Name) and parent.func.id in _PURE_ITER_BUILTINS or (isinstance(parent.func, ast.Attribute) and parent.func.attr == 'extend')
     return False
 
 

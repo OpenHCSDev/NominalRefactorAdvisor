@@ -544,11 +544,7 @@ class DeclaredCarrierExpansionBuilder(
             forwarding_edges=tuple(forwarding_edges.values()),
         )
 
-    def _forwarded_edge(
-        self,
-        call: CompactResolvedFunctionCall,
-        caller_mapping: tuple[tuple[str, str], ...],
-    ) -> ForwardedCarrierExpansion | None:
+    def _forwarded_edge(self, call: CompactResolvedFunctionCall, caller_mapping: tuple[tuple[str, str], ...]) -> ForwardedCarrierExpansion | None:
         call_binding = call.binding
         if not call_binding.is_exact:
             return None
@@ -563,26 +559,8 @@ class DeclaredCarrierExpansionBuilder(
                 parameters_by_origin[origin].add(parameter_name)
         field_bindings = []
         for field_name, caller_parameter_name in caller_mapping:
-            parameter_names = parameters_by_origin.get(
-                LexicalValueReference(caller_parameter_name),
-                set(),
-            )
+            parameter_names = parameters_by_origin.get(LexicalValueReference(caller_parameter_name), set())
             if len(parameter_names) != 1:
                 return None
-            field_bindings.append(
-                CarrierCollapseFieldBinding(
-                    field_name=field_name,
-                    parameter_name=next(iter(parameter_names)),
-                    value_reference=LexicalValueReference(
-                        caller_parameter_name
-                    ),
-                )
-            )
-        if len({binding.parameter_name for binding in field_bindings}) != len(
-            field_bindings
-        ):
-            return None
-        return ForwardedCarrierExpansion(
-            resolved_call=call,
-            field_bindings=tuple(field_bindings),
-        )
+            field_bindings.append(CarrierCollapseFieldBinding(field_name=field_name, parameter_name=next(iter(parameter_names)), value_reference=LexicalValueReference(caller_parameter_name)))
+        return None if len({binding.parameter_name for binding in field_bindings}) != len(field_bindings) else ForwardedCarrierExpansion(resolved_call=call, field_bindings=tuple(field_bindings))

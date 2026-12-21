@@ -80,20 +80,11 @@ class SourceRewriteTarget(
     @classmethod
     def from_evidence(cls, source_index: SourceIndex, evidence: SourceLocation) -> Self:
         """Use an enclosing indexed target, or the evidence's declared symbol."""
-        enclosing = source_index.targets_by_file.smallest_enclosing_target(
-            evidence.file_path, evidence.line, evidence.line
-        )
-        if enclosing is not None:
-            return cls(target_id=enclosing.target_id)
-        return cls.for_symbol(evidence.file_path, evidence.symbol)
+        enclosing = source_index.targets_by_file.smallest_enclosing_target(evidence.file_path, evidence.line, evidence.line)
+        return cls(target_id=enclosing.target_id) if enclosing is not None else cls.for_symbol(evidence.file_path, evidence.symbol)
 
     def optional_file_path(self, source_index: SourceIndex) -> str | None:
-        if self.file_path is None:
-            return None
-        return SourcePathResolutionAuthority.from_source_index(
-            self.file_path,
-            source_index,
-        ).required_path()
+        return None if self.file_path is None else SourcePathResolutionAuthority.from_source_index(self.file_path, source_index).required_path()
 
     def required_file_path(self, source_index: SourceIndex) -> str:
         file_path = self.optional_file_path(source_index)
@@ -101,71 +92,24 @@ class SourceRewriteTarget(
             raise ValueError("Source rewrite target requires file_path")
         return file_path
 
-    def optional_target_id(
-        self,
-        source_index: SourceIndex,
-        *,
-        eligible_target_ids: Iterable[str] | None = None,
-    ) -> str | None:
-        eligible_ids = (
-            set(eligible_target_ids) if eligible_target_ids is not None else None
-        )
+    def optional_target_id(self, source_index: SourceIndex, *, eligible_target_ids: Iterable[str] | None=None) -> str | None:
+        eligible_ids = set(eligible_target_ids) if eligible_target_ids is not None else None
         if self.target_id is not None:
-            if self.target_id in source_index.target_by_id and (
-                eligible_ids is None or self.target_id in eligible_ids
-            ):
-                return self.target_id
-            return None
+            return self.target_id if self.target_id in source_index.target_by_id and (eligible_ids is None or self.target_id in eligible_ids) else None
         file_path = self.optional_file_path(source_index)
         if self.qualname is None:
-            return self._optional_module_target_id(
-                source_index,
-                eligible_ids,
-                file_path,
-            )
-        matching_target_ids = [
-            target.target_id
-            for target in self.candidate_targets(source_index, file_path)
-            if eligible_ids is None or target.target_id in eligible_ids
-        ]
-        if len(matching_target_ids) != 1:
-            return None
-        return matching_target_ids[0]
+            return self._optional_module_target_id(source_index, eligible_ids, file_path)
+        matching_target_ids = [target.target_id for target in self.candidate_targets(source_index, file_path) if eligible_ids is None or target.target_id in eligible_ids]
+        return None if len(matching_target_ids) != 1 else matching_target_ids[0]
 
-    def _optional_module_target_id(
-        self,
-        source_index: SourceIndex,
-        eligible_target_ids: set[str] | None,
-        file_path: str | None,
-    ) -> str | None:
+    def _optional_module_target_id(self, source_index: SourceIndex, eligible_target_ids: set[str] | None, file_path: str | None) -> str | None:
         if file_path is None:
             return None
-        matching_target_ids = [
-            target.target_id
-            for target in source_index.targets_by_file[file_path]
-            if target.node_kind.is_module
-            and (eligible_target_ids is None or target.target_id in eligible_target_ids)
-        ]
-        if len(matching_target_ids) != 1:
-            return None
-        return matching_target_ids[0]
+        matching_target_ids = [target.target_id for target in source_index.targets_by_file[file_path] if target.node_kind.is_module and (eligible_target_ids is None or target.target_id in eligible_target_ids)]
+        return None if len(matching_target_ids) != 1 else matching_target_ids[0]
 
-    def candidate_targets(
-        self,
-        source_index: SourceIndex,
-        file_path: str | None,
-    ) -> tuple[AstTargetDigest, ...]:
-        if self.qualname is None:
-            return ()
-        if file_path is not None:
-            if file_path not in source_index.targets_by_file:
-                return ()
-            return tuple(
-                target
-                for target in source_index.targets_by_file[file_path]
-                if target.qualname == self.qualname
-            )
-        return source_index.targets_by_qualname.tuple_for_key(self.qualname)
+    def candidate_targets(self, source_index: SourceIndex, file_path: str | None) -> tuple[AstTargetDigest, ...]:
+        return () if self.qualname is None else (() if file_path not in source_index.targets_by_file else tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.qualname))) if file_path is not None else source_index.targets_by_qualname.tuple_for_key(self.qualname)
 
     def required_target_id(
         self,
@@ -209,9 +153,7 @@ class SourceRewritePlanItem(SourceRewriteTargetReference):
     rationale: str = ""
 
     def rationale_text(self, default: str) -> str:
-        if self.rationale:
-            return self.rationale
-        return default
+        return self.rationale if self.rationale else default
 
     @classmethod
     @abstractmethod
@@ -305,24 +247,14 @@ class NodeKindArrayPayloadValueCodec(OptionalStringArrayPayloadValueCodec):
 class SelectionCountPayloadValueCodec(PayloadValueCodec[SelectionCountExpectation]):
     """Optional selected-target cardinality contract semantics."""
 
-    def read(
-        self,
-        payload: Mapping[str, JsonValue],
-        field_name: str,
-    ) -> SelectionCountExpectation:
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> SelectionCountExpectation:
         value = payload.get(field_name)
-        if value is None:
-            return SelectionCountExpectation()
-        return SelectionCountExpectation.from_json_value(value)
+        return SelectionCountExpectation() if value is None else SelectionCountExpectation.from_json_value(value)
 
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, SelectionCountExpectation):
-            raise TypeError(
-                "selection-count payload codec requires SelectionCountExpectation"
-            )
-        if value.is_empty:
-            return None
-        return json_report_object(value)
+            raise TypeError('selection-count payload codec requires SelectionCountExpectation')
+        return None if value.is_empty else json_report_object(value)
 
 
 DeclaredCallSelection = declare_record('DeclaredCallSelection', [('callee', 'SourceRewriteTarget', codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))), ('selection_count', 'SelectionCountExpectation', codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation))], kw_only=True)
@@ -342,9 +274,7 @@ class RegexPatternSet:
             raise ValueError(f"Invalid selector regex pattern: {error}") from error
 
     def matches(self, value: str) -> bool:
-        if not self.patterns:
-            return True
-        return any(pattern.search(value) is not None for pattern in self.patterns)
+        return True if not self.patterns else any((pattern.search(value) is not None for pattern in self.patterns))
 
 
 CallSiteDigest = declare_record('CallSiteDigest', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('enclosing_target_id', 'str | None', None)], namespace={'source_location': property(lambda self: SourceLocation(self.file_path, self.line, self.symbol))})

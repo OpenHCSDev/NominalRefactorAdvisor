@@ -149,32 +149,17 @@ class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
         return self.start_line_index + 1
 
     @classmethod
-    def from_node(
-        cls,
-        node: ast.AST,
-    ) -> SourceByteSpan | None:
+    def from_node(cls, node: ast.AST) -> SourceByteSpan | None:
         """Decode parser coordinates once; unpositioned AST nodes have no span."""
         if isinstance(node, (ast.expr, ast.stmt)):
             end_line = node.end_lineno
             end_column = node.end_col_offset
-            if end_line is not None and end_column is not None:
-                return cls(
-                    start_line_index=node.lineno - 1,
-                    end_line_index=end_line - 1,
-                    start_byte=node.col_offset,
-                    end_byte=end_column,
-                )
-            return None
+            return cls(start_line_index=node.lineno - 1, end_line_index=end_line - 1, start_byte=node.col_offset, end_byte=end_column) if end_line is not None and end_column is not None else None
         if not isinstance(node, PositionedAstNode):
             return None
         for end_line in end_line_numbers(node):
             for end_column in end_column_offsets(node):
-                return cls(
-                    start_line_index=node.lineno - 1,
-                    end_line_index=end_line - 1,
-                    start_byte=node.col_offset,
-                    end_byte=end_column,
-                )
+                return cls(start_line_index=node.lineno - 1, end_line_index=end_line - 1, start_byte=node.col_offset, end_byte=end_column)
         return None
 
     @classmethod
@@ -198,27 +183,7 @@ class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
         return self.start_line_index == self.end_line_index
 
     def segment(self, lines: tuple[str, ...]) -> str:
-        if self.single_line:
-            return self.line_segment(
-                lines[self.start_line_index],
-                start_byte=self.start_byte,
-                end_byte=self.end_byte,
-            )
-        return "".join(
-            (
-                self.line_segment(
-                    lines[self.start_line_index],
-                    start_byte=self.start_byte,
-                    end_byte=None,
-                ),
-                *lines[self.start_line_index + 1 : self.end_line_index],
-                self.line_segment(
-                    lines[self.end_line_index],
-                    start_byte=0,
-                    end_byte=self.end_byte,
-                ),
-            )
-        )
+        return self.line_segment(lines[self.start_line_index], start_byte=self.start_byte, end_byte=self.end_byte) if self.single_line else ''.join((self.line_segment(lines[self.start_line_index], start_byte=self.start_byte, end_byte=None), *lines[self.start_line_index + 1:self.end_line_index], self.line_segment(lines[self.end_line_index], start_byte=0, end_byte=self.end_byte)))
 
     def character_offsets(
         self,
@@ -368,9 +333,7 @@ class SourceLineSegmentAuthority:
 
     def segment_for_node(self, node: ast.AST) -> str | None:
         span = SourceByteSpan.from_node(node)
-        if span is None or not span.fits_lines(self.lines):
-            return None
-        return span.segment(self.lines)
+        return None if span is None or not span.fits_lines(self.lines) else span.segment(self.lines)
 
 
 @dataclass(frozen=True)

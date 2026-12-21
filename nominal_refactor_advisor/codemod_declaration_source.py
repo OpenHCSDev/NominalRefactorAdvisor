@@ -124,18 +124,9 @@ class PythonExpressionSourceFormatter:
         return None
 
     @staticmethod
-    def prefixed_continuation_source(
-        source: str,
-        *,
-        line_prefix: str,
-    ) -> str:
+    def prefixed_continuation_source(source: str, *, line_prefix: str) -> str:
         lines = source.splitlines()
-        if len(lines) <= 1 or not line_prefix:
-            return source
-        return "\n".join(
-            line if index == 0 else f"{line_prefix}{line}"
-            for index, line in enumerate(lines)
-        )
+        return source if len(lines) <= 1 or not line_prefix else '\n'.join((line if index == 0 else f'{line_prefix}{line}' for index, line in enumerate(lines)))
 
 
 @dataclass(frozen=True)
@@ -254,22 +245,9 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
             .rstrip("\r\n"),
         )
 
-    def source_edits(
-        self,
-        lines: tuple[str, ...],
-        *,
-        file_path: str,
-        rationale: str,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits(self, lines: tuple[str, ...], *, file_path: str, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         """Apply header rendering through the shared exact-boundary contract."""
-
-        if lines == self.current_header_lines:
-            return ()
-        return self.geometry.physical_edits(
-            file_path=file_path,
-            replacements=(self.header_replacement(lines),),
-            rationale=rationale,
-        )
+        return () if lines == self.current_header_lines else self.geometry.physical_edits(file_path=file_path, replacements=(self.header_replacement(lines),), rationale=rationale)
 
     @cached_property
     def source_span(self) -> ClassHeaderSourceSpan:
@@ -329,21 +307,13 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
         return True
 
     def with_added_base(self, base_name: str) -> tuple[str, ...]:
-        if base_name in self.base_items:
-            return self.current_header_lines
-        return self.with_base_items((*self.base_items, base_name))
+        return self.current_header_lines if base_name in self.base_items else self.with_base_items((*self.base_items, base_name))
 
     def with_prepended_base(self, base_name: str) -> tuple[str, ...]:
-        if base_name in self.base_items:
-            return self.current_header_lines
-        return self.with_base_items((base_name, *self.base_items))
+        return self.current_header_lines if base_name in self.base_items else self.with_base_items((base_name, *self.base_items))
 
     def without_base(self, base_name: str) -> tuple[str, ...]:
-        if base_name not in self.base_items:
-            return self.current_header_lines
-        return self.with_base_items(
-            tuple(base for base in self.base_items if base != base_name)
-        )
+        return self.current_header_lines if base_name not in self.base_items else self.with_base_items(tuple((base for base in self.base_items if base != base_name)))
 
     def with_replaced_base(
         self,
@@ -390,28 +360,14 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
             keyword_items=keyword_items,
         )
 
-    def header_lines(
-        self,
-        base_items: tuple[str, ...],
-        indentation: str,
-        *,
-        keyword_items: tuple[str, ...] | None = None,
-    ) -> tuple[str, ...]:
-        resolved_keyword_items = (
-            self.keyword_items if keyword_items is None else keyword_items
-        )
+    def header_lines(self, base_items: tuple[str, ...], indentation: str, *, keyword_items: tuple[str, ...] | None=None) -> tuple[str, ...]:
+        resolved_keyword_items = self.keyword_items if keyword_items is None else keyword_items
         items = (*base_items, *resolved_keyword_items)
         if items:
             header = f"{self.declaration_prefix}({', '.join(items)}):"
         else:
-            header = f"{self.declaration_prefix}:"
-        if len(f"{indentation}{header}") <= self.single_line_header_limit:
-            return (f"{indentation}{header}\n",)
-        return (
-            f"{indentation}{self.declaration_prefix}(\n",
-            *(f"{indentation}    {item},\n" for item in items),
-            f"{indentation}):\n",
-        )
+            header = f'{self.declaration_prefix}:'
+        return (f'{indentation}{header}\n',) if len(f'{indentation}{header}') <= self.single_line_header_limit else (f'{indentation}{self.declaration_prefix}(\n', *(f'{indentation}    {item},\n' for item in items), f'{indentation}):\n')
 
 
 @dataclass(frozen=True)
@@ -452,9 +408,7 @@ class ClassBodySourceAuthority(ClassSourceAuthority):
 
     @property
     def declaration_insert_line(self) -> int:
-        if self.node.body and is_docstring_statement(self.node.body[0]):
-            return self.node.body[0].end_lineno or self.node.body[0].lineno
-        return self.header_span.end_line
+        return self.node.body[0].end_lineno or self.node.body[0].lineno if self.node.body and is_docstring_statement(self.node.body[0]) else self.header_span.end_line
 
     @property
     def before_first_method_offset(self) -> int:
@@ -622,20 +576,12 @@ class ClassMemberInsertion(NominalSourceEdit):
     ) -> tuple[SourceEditWindowABC, ...]:
         return self.source_mutation(context).resolved_windows(context)
 
-    def coalesced_with_peers(
-        self,
-        peers: tuple[NominalSourceEdit, ...],
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del context
+    def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         insertions_by_target: dict[str, list[ClassMemberInsertion]] = defaultdict(list)
         for peer in peers:
             insertion = cast(ClassMemberInsertion, peer)
             insertions_by_target[insertion.target_id].append(insertion)
-        return tuple(
-            self._coalesced_same_target(tuple(insertions_by_target[target_id]))
-            for target_id in sorted(insertions_by_target)
-        )
+        return tuple((self._coalesced_same_target(tuple(insertions_by_target[target_id])) for target_id in sorted(insertions_by_target)))
 
     @classmethod
     def _coalesced_same_target(

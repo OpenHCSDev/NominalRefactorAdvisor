@@ -252,16 +252,12 @@ class _PureBuiltinCallProbe(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _resolve_relative_import(
-    module_name: str, imported_module: str | None, level: int
-) -> str:
+def _resolve_relative_import(module_name: str, imported_module: str | None, level: int) -> str:
     if level <= 0:
-        return imported_module or ""
-    parts = module_name.split(".")
+        return imported_module or ''
+    parts = module_name.split('.')
     prefix = parts[:-level] if level < len(parts) else []
-    if imported_module:
-        return ".".join((*prefix, imported_module))
-    return ".".join(prefix)
+    return '.'.join((*prefix, imported_module)) if imported_module else '.'.join(prefix)
 
 
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
@@ -289,30 +285,14 @@ def _module_calls_by_line(tree: ast.AST) -> dict[int, tuple[ast.Call, ...]]:
     return {line: tuple(calls) for line, calls in visitor.calls_by_line.items()}
 
 
-def _is_admitted_pure_builtin_name(
-    name: str,
-    bound_names: frozenset[str],
-    changed_leaf_names: frozenset[str],
-) -> bool:
-    if name not in _PURE_BUILTIN_CALLS:
-        return False
-    if not hasattr(builtins, name):
-        return False
-    return name not in bound_names and name not in changed_leaf_names
+def _is_admitted_pure_builtin_name(name: str, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
+    return False if name not in _PURE_BUILTIN_CALLS or not hasattr(builtins, name) else name not in bound_names and name not in changed_leaf_names
 
 
-def _is_unshadowed_pure_builtin_call(
-    node: ast.Call,
-    bound_names: frozenset[str],
-    changed_leaf_names: frozenset[str],
-) -> bool:
+def _is_unshadowed_pure_builtin_call(node: ast.Call, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
     probe = _PureBuiltinCallProbe(changed_leaf_names)
     name = probe.probe_callee(node.func)
-    if name is None:
-        return False
-    if not _is_admitted_pure_builtin_name(name, bound_names, changed_leaf_names):
-        return False
-    return not probe.probe_args(node)
+    return False if name is None or not _is_admitted_pure_builtin_name(name, bound_names, changed_leaf_names) else not probe.probe_args(node)
 
 
 
@@ -548,12 +528,7 @@ class _CallableHeaderEntry:
         )
 
     def matches(self, other: _CallableHeaderEntry) -> bool:
-        if (
-            self.owner_class_qualname == other.owner_class_qualname
-            and self.raw_header == other.raw_header
-        ):
-            return True
-        return self.structural_key() == other.structural_key()
+        return True if self.owner_class_qualname == other.owner_class_qualname and self.raw_header == other.raw_header else self.structural_key() == other.structural_key()
 
 
 def _raw_callable_header(
@@ -687,18 +662,8 @@ class _ModuleCallableHeaders(ParsedModuleFact):
         )
 
 
-def _header_entries_equal(
-    before_entries: list[_CallableHeaderEntry] | None,
-    after_entries: list[_CallableHeaderEntry] | None,
-) -> bool:
-    if before_entries is None or after_entries is None:
-        return False
-    if len(before_entries) != len(after_entries):
-        return False
-    return all(
-        before.matches(after)
-        for before, after in zip(before_entries, after_entries, strict=True)
-    )
+def _header_entries_equal(before_entries: list[_CallableHeaderEntry] | None, after_entries: list[_CallableHeaderEntry] | None) -> bool:
+    return False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) for before, after in zip(before_entries, after_entries, strict=True)))
 
 
 @dataclass(frozen=True)
@@ -971,29 +936,8 @@ class ChangedCallBindingProof:
         return summaries
 
     @staticmethod
-    def _is_unreachable_nested_call(
-        module: ParsedModule,
-        owner_symbol: str,
-        line: int,
-        summary: _NestedEscapeSummary,
-        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
-    ) -> bool:
-        if summary.unbounded_escape:
-            return False
-        if any(
-            owner_symbol == enc or owner_symbol.startswith(f"{enc}.")
-            for enc in summary.enclosing_symbols
-        ):
-            if not summary.escaped_attr_names:
-                return False
-            return _is_unrelated_super_call_on_line(
-                module, owner_symbol, line, summary, call_nodes_cache
-            )
-        if not summary.escaped_attr_names:
-            return True
-        return _is_unrelated_super_call_on_line(
-            module, owner_symbol, line, summary, call_nodes_cache
-        )
+    def _is_unreachable_nested_call(module: ParsedModule, owner_symbol: str, line: int, summary: _NestedEscapeSummary, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
+        return False if summary.unbounded_escape else (False if not summary.escaped_attr_names else _is_unrelated_super_call_on_line(module, owner_symbol, line, summary, call_nodes_cache)) if any((owner_symbol == enc or owner_symbol.startswith(f'{enc}.') for enc in summary.enclosing_symbols)) else True if not summary.escaped_attr_names else _is_unrelated_super_call_on_line(module, owner_symbol, line, summary, call_nodes_cache)
 
     def _same_module_earliest_changed_line(self) -> dict[str, int]:
         """When all changed declarations live in one module, return its earliest def line."""
@@ -1014,16 +958,9 @@ class ChangedCallBindingProof:
         return {only_module: min(lines)} if lines else {}
 
     @staticmethod
-    def _is_pre_declaration_module_call(
-        module_name: str,
-        owner_symbol: str,
-        call_line: int,
-        same_module_earliest_line: Mapping[str, int],
-    ) -> bool:
+    def _is_pre_declaration_module_call(module_name: str, owner_symbol: str, call_line: int, same_module_earliest_line: Mapping[str, int]) -> bool:
         earliest_line = same_module_earliest_line.get(module_name)
-        if earliest_line is None:
-            return False
-        return owner_symbol == module_name and call_line < earliest_line
+        return False if earliest_line is None else owner_symbol == module_name and call_line < earliest_line
 
     def _require_non_escaping_method_fallback(
         self,

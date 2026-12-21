@@ -120,16 +120,7 @@ class CompactClassMemberDeclaration(NamedTuple):
     @property
     def is_proved_non_callable_binding(self) -> bool:
         """Whether this class-body binding is proved to hold a non-callable value."""
-
-        if self.expression is not None and _is_lambda_source(self.expression):
-            return False
-        if self.annotation_expression is not None:
-            return not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(
-                self.annotation_expression
-            )
-        if self.constructor_name is not None or self.expression is None:
-            return False
-        return _is_non_callable_literal_source(self.expression)
+        return False if self.expression is not None and _is_lambda_source(self.expression) else not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(self.annotation_expression) if self.annotation_expression is not None else False if self.constructor_name is not None or self.expression is None else _is_non_callable_literal_source(self.expression)
 
     def for_member_public_boolean_class_member(self, node, module, caller) -> bool | None:
         """Handle member presence for SourceProductFlowRepository.public_boolean_class_member."""
@@ -140,11 +131,7 @@ class CompactClassMemberDeclaration(NamedTuple):
             return False
         class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         wrapper = caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)
-        if wrapper is None:
-            return None
-        if wrapper.qualified_name != 'typing.ClassVar':
-            return False
-        return caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
+        return None if wrapper is None else False if wrapper.qualified_name != 'typing.ClassVar' else caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
 
 
 def _is_lambda_ast(node: ast.AST) -> bool:
@@ -162,12 +149,10 @@ def _is_lambda_source(expression_source: str) -> bool:
 def _is_non_callable_literal_ast(node: ast.AST) -> bool:
     match node:
         case ast.Tuple() | ast.List() | ast.Dict() | ast.Set() | ast.Constant() | ast.JoinedStr():
-            del node
             return True
         case ast.UnaryOp():
             return _is_non_callable_literal_ast(node.operand)
         case _:
-            del node
             return False
 
 
@@ -288,14 +273,7 @@ def _class_reference_root_names(class_node: ast.ClassDef) -> frozenset[str]:
 
 
 def _trim_leading_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        return body[1:]
-    return body
+    return body[1:] if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str) else body
 
 
 def _compact_named_projection_surfaces(
@@ -352,18 +330,14 @@ def _compact_named_projection_surfaces(
     return tuple(surfaces)
 
 
-def _compact_projection_reference(
-    node: ast.AST,
-) -> tuple[str, str | None] | None:
+def _compact_projection_reference(node: ast.AST) -> tuple[str, str | None] | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value, None
+        return (node.value, None)
     if isinstance(node, ast.Name):
-        return node.id, node.id
+        return (node.id, node.id)
     if isinstance(node, ast.Attribute):
         parts = ExpressionReference.decoded(node).attribute_chain
-        if parts is None:
-            return ast.unparse(node), None
-        return ".".join(parts), parts[0]
+        return (ast.unparse(node), None) if parts is None else ('.'.join(parts), parts[0])
     return None
 
 
@@ -371,25 +345,19 @@ def annotation_type_names(node: ast.AST) -> tuple[str, ...]:
     if CompactValueExpression.project(cast(ast.expr, node)).value_is_none_literal:
         return ()
     if isinstance(node, ast.Name):
-        return () if node.id == "None" else (node.id,)
+        return () if node.id == 'None' else (node.id,)
     if isinstance(node, ast.Attribute):
         return (node.attr,)
     if isinstance(node, ast.Tuple):
-        return sorted_tuple(
-            {name for element in node.elts for name in annotation_type_names(element)}
-        )
+        return sorted_tuple({name for element in node.elts for name in annotation_type_names(element)})
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return sorted_tuple(
-            {*annotation_type_names(node.left), *annotation_type_names(node.right)}
-        )
+        return sorted_tuple({*annotation_type_names(node.left), *annotation_type_names(node.right)})
     if isinstance(node, ast.Subscript):
         base_name = _terminal_reference_name(node.value)
         if TypeWrapper.wraps(base_name):
             return annotation_type_names(node.slice)
-        if base_name == "Annotated":
-            if isinstance(node.slice, ast.Tuple) and node.slice.elts:
-                return annotation_type_names(node.slice.elts[0])
-            return annotation_type_names(node.slice)
+        if base_name == 'Annotated':
+            return annotation_type_names(node.slice.elts[0]) if isinstance(node.slice, ast.Tuple) and node.slice.elts else annotation_type_names(node.slice)
     return ()
 
 
@@ -660,12 +628,8 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
             self.site_counts[function_id][key] += 1
             self.names[function_id][key].update(names)
 
-    def reference(
-        self, parts: tuple[str, ...], receiver: str | None
-    ) -> tuple[str, str] | None:
-        if len(parts) < 2:
-            return None
-        return parts[-2], f"{parts[-2]}.{parts[-1]}"
+    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None:
+        return None if len(parts) < 2 else (parts[-2], f'{parts[-2]}.{parts[-1]}')
 
 
 class _ReceiverFieldBranchTally(_BranchReferenceTally):
@@ -712,12 +676,8 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
             self.site_counts[function_id][key] += 1
             self.names[function_id][key].update(names)
 
-    def reference(
-        self, parts: tuple[str, ...], receiver: str | None
-    ) -> tuple[str, str] | None:
-        if len(parts) != 3 or parts[0] != receiver:
-            return None
-        return parts[1], parts[2]
+    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None:
+        return None if len(parts) != 3 or parts[0] != receiver else (parts[1], parts[2])
 
 
 def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:

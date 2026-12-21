@@ -448,26 +448,13 @@ class ProductFactorizationPlan:
         )
 
 
-def _recommended_axis_home(
-    imports: ModuleImportGraph,
-    anchor_module: str,
-    composer_modules: tuple[str, ...],
-) -> str | None:
+def _recommended_axis_home(imports: ModuleImportGraph, anchor_module: str, composer_modules: tuple[str, ...]) -> str | None:
     """Choose a shared lower home when placing the axis beside `anchor_module` blocks."""
-
-    needs_lower = any(
-        imports.reaches(anchor_module, mod)
-        or imports.introduced_external_roots(mod, anchor_module)
-        or imports.introduced_package_edge(mod, anchor_module) is not None
-        for mod in composer_modules
-        if mod != anchor_module
-    )
+    needs_lower = any((imports.reaches(anchor_module, mod) or imports.introduced_external_roots(mod, anchor_module) or imports.introduced_package_edge(mod, anchor_module) is not None for mod in composer_modules if mod != anchor_module))
     if not needs_lower:
         return None
     lower = imports.shared_lower_module(composer_modules)
-    if lower is None:
-        return None
-    return lower.module
+    return None if lower is None else lower.module
 
 
 def plan_from_bundles(

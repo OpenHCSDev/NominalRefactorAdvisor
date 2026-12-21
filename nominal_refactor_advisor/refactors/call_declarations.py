@@ -35,12 +35,7 @@ class ModuleCallDeclaration:
 
     @classmethod
     def from_statement(cls, statement: ast.stmt) -> ModuleCallDeclaration | None:
-        if not isinstance(statement, ast.Expr) or not isinstance(
-            statement.value,
-            ast.Call,
-        ):
-            return None
-        return cls(statement=statement)
+        return None if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call) else cls(statement=statement)
 
     @property
     def call(self) -> ast.Call:

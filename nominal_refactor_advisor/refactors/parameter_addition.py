@@ -215,13 +215,10 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
 
     def declared_entry(self) -> str:
         """The parameter as each declaration spells it."""
-
         name = self.parameter_name
         annotation = self.validated_annotation()
-        default = None if self.default_source is None else _expression(self.default_source, "--default")[0]
-        if annotation is None:
-            return name if default is None else f"{name}={default}"
-        return f"{name}: {annotation}" if default is None else f"{name}: {annotation} = {default}"
+        default = None if self.default_source is None else _expression(self.default_source, '--default')[0]
+        return (name if default is None else f'{name}={default}') if annotation is None else f'{name}: {annotation}' if default is None else f'{name}: {annotation} = {default}'
 
     def source_edits_from_snapshot(
         self,

@@ -571,14 +571,8 @@ class ImportBoundNameProjection:
 
     @cached_property
     def declaration(self) -> ImportDeclarationABC:
-        aliases = tuple(
-            ImportAlias.from_alias(alias) for alias in self.statement.names
-        )
-        if isinstance(self.statement, ast.Import):
-            return ModuleImportDeclaration(aliases)
-        return FromImportDeclaration(
-            aliases, ImportFromModuleName.from_node(self.statement)
-        )
+        aliases = tuple((ImportAlias.from_alias(alias) for alias in self.statement.names))
+        return ModuleImportDeclaration(aliases) if isinstance(self.statement, ast.Import) else FromImportDeclaration(aliases, ImportFromModuleName.from_node(self.statement))
 
     def names(self) -> tuple[str, ...]:
         return self.declaration.names()
@@ -1092,12 +1086,9 @@ class LexicalScopeBindingAuthority:
     @staticmethod
     def reaches(binding: ast.AST, read: ast.Name, loops: Sequence[ast.AST]) -> bool:
         """Whether a binding in a function's own scope can run before a read in it:
-        it starts first, or one of the `loops` holding the read also holds it (the
-        next pass reads what this one bound)."""
-
-        if (binding.lineno, binding.col_offset) < (read.lineno, read.col_offset):
-            return True
-        return any(node is binding for loop in loops for node in ast.walk(loop))
+            it starts first, or one of the `loops` holding the read also holds it (the
+            next pass reads what this one bound)."""
+        return True if (binding.lineno, binding.col_offset) < (read.lineno, read.col_offset) else any((node is binding for loop in loops for node in ast.walk(loop)))
 
     @classmethod
     def bound_once(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> bool:

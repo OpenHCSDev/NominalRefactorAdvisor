@@ -171,26 +171,21 @@ class TypeOnlyRead:
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, refusal: ClosesCycle) -> tuple[TypeOnlyRead, ...] | None:
         """Every name the refused guarded import binds, each with its base below
-        the module; None when the import is not guarded or some name is read
-        other than as a type. Raises `NoLowerBase` when a name has no base below."""
-
+            the module; None when the import is not guarded or some name is read
+            other than as a type. Raises `NoLowerBase` when a name has no base below."""
         hidden = refusal.hidden
         statement = hidden.statement
-        if not isinstance(hidden, GuardedImport) or not isinstance(statement, ast.ImportFrom):
-            return None
-        if any(alias.asname for alias in statement.names):
+        if not isinstance(hidden, GuardedImport) or not isinstance(statement, ast.ImportFrom) or any((alias.asname for alias in statement.names)):
             return None
         module = snapshot.module_nodes_by_file_path[hidden.module.file_path]
-        hub = hidden.module.module_path_identity.resolve_import_from_module(
-            imported_module=statement.module, level=statement.level
-        )
+        hub = hidden.module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
         if hub is None:
             return None
         reader = hidden.module.module_name
-        names = tuple(alias.name for alias in statement.names)
-        if any(AnnotationReferences.of(module, name) is None for name in names):
+        names = tuple((alias.name for alias in statement.names))
+        if any((AnnotationReferences.of(module, name) is None for name in names)):
             return None
-        unread = tuple(name for name in names if AnnotationReferences.unread(module, name))
+        unread = tuple((name for name in names if AnnotationReferences.unread(module, name)))
         if unread:
             raise TypeCheckerReExport(reader, unread)
         reads = []
@@ -198,15 +193,7 @@ class TypeOnlyRead:
             owner = ImportedNameOwner.declaring_module(snapshot, hub, name) or hub
             if cls.alias(snapshot, owner, name):
                 raise AliasNotClass(reader, owner, name)
-            base = cls.lower_base(
-                snapshot,
-                imports,
-                owner,
-                name,
-                reader,
-                file_path=hidden.module.file_path,
-                hub_module=hub,
-            )
+            base = cls.lower_base(snapshot, imports, owner, name, reader, file_path=hidden.module.file_path, hub_module=hub)
             reads.append(cls(reader, hidden.module.file_path, hub, name, *base))
         return tuple(reads)
 
@@ -286,9 +273,7 @@ class TypeOnlyRead:
 PROTOCOL = f"{typing.Protocol.__module__}.{typing.Protocol.__qualname__}"
 
 def declares(declaration: CompactIndexedClass) -> bool:
-    if any(reference.qualified_name == PROTOCOL for reference in declaration.base_references):
-        return False
-    return bool(declaration.abstract_method_names) or declaration.is_registration_authority
+    return False if any((reference.qualified_name == PROTOCOL for reference in declaration.base_references)) else bool(declaration.abstract_method_names) or declaration.is_registration_authority
 
 
 @dataclass(frozen=True)
@@ -323,32 +308,10 @@ class AnnotationReferences:
     @staticmethod
     def unread(module: ast.Module, name: str) -> bool:
         """Whether the module reads `name` nowhere: no `Name` spells it and no
-        string does, save docstrings and `__all__`'s entries."""
-
-        skipped = {
-            id(node.value)
-            for node in ast.walk(module)
-            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
-        } | {
-            id(entry)
-            for node in module.body
-            if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign)
-            and any(
-                isinstance(target, ast.Name) and target.id == "__all__"
-                for target in (node.targets if isinstance(node, ast.Assign) else (node.target,))
-            )
-            and node.value is not None
-            for entry in ast.walk(node.value)
-        }
+            string does, save docstrings and `__all__`'s entries."""
+        skipped = {id(node.value) for node in ast.walk(module) if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)} | {id(entry) for node in module.body if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign) and any((isinstance(target, ast.Name) and target.id == '__all__' for target in (node.targets if isinstance(node, ast.Assign) else (node.target,)))) and (node.value is not None) for entry in ast.walk(node.value)}
         for node in ast.walk(module):
-            if isinstance(node, ast.Name) and node.id == name:
-                return False
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) not in skipped
-                and re.search(rf"\b{re.escape(name)}\b", node.value)
-            ):
+            if isinstance(node, ast.Name) and node.id == name or (isinstance(node, ast.Constant) and isinstance(node.value, str) and (id(node) not in skipped) and re.search(f'\\b{re.escape(name)}\\b', node.value)):
                 return False
         return True
 
@@ -831,9 +794,7 @@ def _require_abc_compatible_class(
 
 
 def _annotation_mentions_name(annotation: ast.expr | None, name: str) -> bool:
-    if annotation is None:
-        return False
-    return re.search(rf"\b{re.escape(name)}\b", ast.unparse(annotation)) is not None
+    return False if annotation is None else re.search(f'\\b{re.escape(name)}\\b', ast.unparse(annotation)) is not None
 
 
 def _accessed_members_in_module(module: ast.Module, class_name: str) -> set[str]:
@@ -898,15 +859,10 @@ def _accessed_members_across_readers(
 
 
 def _top_level_class_node(snapshot: CodemodSourceSnapshot, file_path: str, qualname: str) -> ast.ClassDef | None:
-    if "." in qualname:
+    if '.' in qualname:
         return None
     module = snapshot.module_nodes_by_file_path.get(file_path)
-    if module is None:
-        return None
-    return next(
-        (stmt for stmt in module.body if isinstance(stmt, ast.ClassDef) and stmt.name == qualname),
-        None,
-    )
+    return None if module is None else next((stmt for stmt in module.body if isinstance(stmt, ast.ClassDef) and stmt.name == qualname), None)
 
 
 def _iter_annotation_references(
@@ -1145,16 +1101,7 @@ def _extract_contract_members(
     return tuple(extracted)
 
 
-def _extract_one_contract_member(
-    snapshot: CodemodSourceSnapshot,
-    imports: ModuleImportGraph,
-    owner_symbol: str,
-    scanned_decls: list[CompactIndexedClass],
-    member_name: str,
-    *,
-    dest_module: str,
-    forbidden_modules: frozenset[str],
-) -> ContractMember:
+def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_symbol: str, scanned_decls: list[CompactIndexedClass], member_name: str, *, dest_module: str, forbidden_modules: frozenset[str]) -> ContractMember:
     bindings = snapshot.module_binding_proof
     for decl in scanned_decls:
         class_node = _top_level_class_node(snapshot, decl.file_path, decl.qualname)
@@ -1170,174 +1117,57 @@ def _extract_one_contract_member(
                 for dec in stmt.decorator_list:
                     dec_expr = dec.func if isinstance(dec, ast.Call) else dec
                     witness = bindings.reference_or_builtin_witness_at(parsed_decl, dec_expr, line=dec.lineno)
-                    qname = witness.qualified_name if witness is not None else ""
+                    qname = witness.qualified_name if witness is not None else ''
                     if qname in PROPERTY_DECORATORS:
                         is_property = True
-                    elif qname == "builtins.classmethod":
+                    elif qname == 'builtins.classmethod':
                         is_classmethod = True
-                    elif qname == "builtins.staticmethod":
+                    elif qname == 'builtins.staticmethod':
                         is_staticmethod = True
-                    elif qname in PLAIN_METHOD_DECORATORS:
-                        continue
                     else:
-                        raise NeedsInput(
-                            f"contract member `{owner_symbol}.{member_name}` uses decorator `@{ast.unparse(dec)}`",
-                            NeededInput.PROOF,
-                        )
-                fn_type_params = class_type_params | frozenset(
-                    TYPE_PARAMETERS.names(stmt)
-                )
+                        if qname in PLAIN_METHOD_DECORATORS:
+                            continue
+                        raise NeedsInput(f'contract member `{owner_symbol}.{member_name}` uses decorator `@{ast.unparse(dec)}`', NeededInput.PROOF)
+                fn_type_params = class_type_params | frozenset(TYPE_PARAMETERS.names(stmt))
                 exprs = _annotation_exprs_from_function(stmt)
-                req_imports, read_mods = _resolve_annotation_imports(
-                    snapshot,
-                    imports,
-                    decl.module_name,
-                    decl.file_path,
-                    member_name,
-                    exprs,
-                    stmt.lineno,
-                    fn_type_params,
-                    dest_module,
-                    forbidden_modules,
-                )
+                req_imports, read_mods = _resolve_annotation_imports(snapshot, imports, decl.module_name, decl.file_path, member_name, exprs, stmt.lineno, fn_type_params, dest_module, forbidden_modules)
                 stub_decorators: list[ast.expr] = []
                 if is_property:
-                    stub_decorators.append(ast.Name(id="property", ctx=ast.Load()))
+                    stub_decorators.append(ast.Name(id='property', ctx=ast.Load()))
                 elif is_classmethod:
-                    stub_decorators.append(ast.Name(id="classmethod", ctx=ast.Load()))
+                    stub_decorators.append(ast.Name(id='classmethod', ctx=ast.Load()))
                 elif is_staticmethod:
-                    stub_decorators.append(ast.Name(id="staticmethod", ctx=ast.Load()))
-                stub_decorators.append(ast.Name(id="abstractmethod", ctx=ast.Load()))
+                    stub_decorators.append(ast.Name(id='staticmethod', ctx=ast.Load()))
+                stub_decorators.append(ast.Name(id='abstractmethod', ctx=ast.Load()))
                 stub_cls = ast.AsyncFunctionDef if isinstance(stmt, ast.AsyncFunctionDef) else ast.FunctionDef
-                stub_node = stub_cls(
-                    name=stmt.name,
-                    args=_stub_arguments(stmt.args),
-                    body=[ast.Expr(value=ast.Constant(value=...))],
-                    decorator_list=stub_decorators,
-                    returns=copy.deepcopy(stmt.returns),
-                    type_params=copy.deepcopy(stmt.type_params),
-                )
+                stub_node = stub_cls(name=stmt.name, args=_stub_arguments(stmt.args), body=[ast.Expr(value=ast.Constant(value=...))], decorator_list=stub_decorators, returns=copy.deepcopy(stmt.returns), type_params=copy.deepcopy(stmt.type_params))
                 ast.fix_missing_locations(stub_node)
-                return ContractMember(
-                    name=member_name,
-                    source=ast.unparse(stub_node),
-                    is_abstract=True,
-                    required_imports=req_imports,
-                    read_modules=read_mods,
-                )
-            if (
-                isinstance(stmt, ast.AnnAssign)
-                and isinstance(stmt.target, ast.Name)
-                and stmt.target.id == member_name
-            ):
-                req_imports, read_mods = _resolve_annotation_imports(
-                    snapshot,
-                    imports,
-                    decl.module_name,
-                    decl.file_path,
-                    member_name,
-                    (stmt.annotation,),
-                    stmt.lineno,
-                    class_type_params,
-                    dest_module,
-                    forbidden_modules,
-                )
-                return ContractMember(
-                    name=member_name,
-                    source=f"{member_name}: {ast.unparse(stmt.annotation)}",
-                    is_abstract=False,
-                    required_imports=req_imports,
-                    read_modules=read_mods,
-                )
+                return ContractMember(name=member_name, source=ast.unparse(stub_node), is_abstract=True, required_imports=req_imports, read_modules=read_mods)
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == member_name):
+                req_imports, read_mods = _resolve_annotation_imports(snapshot, imports, decl.module_name, decl.file_path, member_name, (stmt.annotation,), stmt.lineno, class_type_params, dest_module, forbidden_modules)
+                return ContractMember(name=member_name, source=f'{member_name}: {ast.unparse(stmt.annotation)}', is_abstract=False, required_imports=req_imports, read_modules=read_mods)
         for stmt in class_node.body:
-            if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__":
-                init_param_annotations: dict[str, ast.expr] = {
-                    arg.arg: arg.annotation
-                    for arg in (
-                        *stmt.args.posonlyargs,
-                        *stmt.args.args,
-                        *stmt.args.kwonlyargs,
-                    )
-                    if arg.annotation is not None
-                }
+            if isinstance(stmt, ast.FunctionDef) and stmt.name == '__init__':
+                init_param_annotations: dict[str, ast.expr] = {arg.arg: arg.annotation for arg in (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs) if arg.annotation is not None}
                 for sub in ast.walk(stmt):
-                    if (
-                        isinstance(sub, ast.AnnAssign)
-                        and isinstance(sub.target, ast.Attribute)
-                        and isinstance(sub.target.value, ast.Name)
-                        and sub.target.value.id == "self"
-                        and sub.target.attr == member_name
-                    ):
-                        req_imports, read_mods = _resolve_annotation_imports(
-                            snapshot,
-                            imports,
-                            decl.module_name,
-                            decl.file_path,
-                            member_name,
-                            (sub.annotation,),
-                            sub.lineno,
-                            class_type_params,
-                            dest_module,
-                            forbidden_modules,
-                        )
-                        return ContractMember(
-                            name=member_name,
-                            source=f"{member_name}: {ast.unparse(sub.annotation)}",
-                            is_abstract=False,
-                            required_imports=req_imports,
-                            read_modules=read_mods,
-                        )
-                    if isinstance(sub, ast.Assign) and any(
-                        isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == "self"
-                        and target.attr == member_name
-                        for target in sub.targets
-                    ):
+                    if isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Attribute) and isinstance(sub.target.value, ast.Name) and (sub.target.value.id == 'self') and (sub.target.attr == member_name):
+                        req_imports, read_mods = _resolve_annotation_imports(snapshot, imports, decl.module_name, decl.file_path, member_name, (sub.annotation,), sub.lineno, class_type_params, dest_module, forbidden_modules)
+                        return ContractMember(name=member_name, source=f'{member_name}: {ast.unparse(sub.annotation)}', is_abstract=False, required_imports=req_imports, read_modules=read_mods)
+                    if isinstance(sub, ast.Assign) and any((isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and (target.attr == member_name) for target in sub.targets)):
                         inferred_expr: ast.expr | None = None
                         if isinstance(sub.value, ast.Name) and sub.value.id in init_param_annotations:
                             inferred_expr = init_param_annotations[sub.value.id]
-                        elif isinstance(sub.value, ast.Call) and isinstance(
-                            sub.value.func, (ast.Name, ast.Attribute)
-                        ):
-                            callee_witness = bindings.reference_or_builtin_witness_at(
-                                parsed_decl, sub.value.func, line=sub.lineno
-                            )
+                        elif isinstance(sub.value, ast.Call) and isinstance(sub.value.func, (ast.Name, ast.Attribute)):
+                            callee_witness = bindings.reference_or_builtin_witness_at(parsed_decl, sub.value.func, line=sub.lineno)
                             if callee_witness is not None:
                                 qn = callee_witness.qualified_name
-                                is_class_callee = (
-                                    snapshot.compact_class_index.class_for(qn) is not None
-                                    or installed_class_declarations_declaration(
-                                        qn, CompactRepositoryPublicExposureIndex(())
-                                    )
-                                    is not None
-                                )
+                                is_class_callee = snapshot.compact_class_index.class_for(qn) is not None or installed_class_declarations_declaration(qn, CompactRepositoryPublicExposureIndex(())) is not None
                                 if is_class_callee:
                                     inferred_expr = sub.value.func
                         if inferred_expr is not None:
-                            req_imports, read_mods = _resolve_annotation_imports(
-                                snapshot,
-                                imports,
-                                decl.module_name,
-                                decl.file_path,
-                                member_name,
-                                (inferred_expr,),
-                                sub.lineno,
-                                class_type_params,
-                                dest_module,
-                                forbidden_modules,
-                            )
-                            return ContractMember(
-                                name=member_name,
-                                source=f"{member_name}: {ast.unparse(inferred_expr)}",
-                                is_abstract=False,
-                                required_imports=req_imports,
-                                read_modules=read_mods,
-                            )
-    raise NeedsInput(
-        f"cannot derive typed contract declaration for `{owner_symbol}.{member_name}`",
-        NeededInput.SOURCE_CHANGE,
-    )
+                            req_imports, read_mods = _resolve_annotation_imports(snapshot, imports, decl.module_name, decl.file_path, member_name, (inferred_expr,), sub.lineno, class_type_params, dest_module, forbidden_modules)
+                            return ContractMember(name=member_name, source=f'{member_name}: {ast.unparse(inferred_expr)}', is_abstract=False, required_imports=req_imports, read_modules=read_mods)
+    raise NeedsInput(f'cannot derive typed contract declaration for `{owner_symbol}.{member_name}`', NeededInput.SOURCE_CHANGE)
 
 
 def _name_bound_in_module(snapshot: CodemodSourceSnapshot, module_name: str, symbol: str) -> bool:
@@ -1373,35 +1203,12 @@ def _package_chain_reaches_any(
     return False
 
 
-def _probe_destination_module(
-    snapshot: CodemodSourceSnapshot,
-    imports: ModuleImportGraph,
-    owner_module: str,
-    reader_modules: tuple[str, ...],
-    *,
-    contract_name: str | None = None,
-) -> str | None:
-    if (
-        len(reader_modules) == 1
-        and reader_modules[0] != owner_module
-        and imports.reaches(owner_module, reader_modules[0])
-        and not imports.reaches(reader_modules[0], owner_module)
-        and (contract_name is None or not _name_bound_in_module(snapshot, reader_modules[0], contract_name))
-    ):
+def _probe_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_module: str, reader_modules: tuple[str, ...], *, contract_name: str | None=None) -> str | None:
+    if len(reader_modules) == 1 and reader_modules[0] != owner_module and imports.reaches(owner_module, reader_modules[0]) and (not imports.reaches(reader_modules[0], owner_module)) and (contract_name is None or not _name_bound_in_module(snapshot, reader_modules[0], contract_name)):
         return reader_modules[0]
     importers = (owner_module, *reader_modules)
-    lower = imports.shared_lower_module(
-        importers,
-        frozenset(),
-        above=importers,
-        modes=annotation_modes(snapshot),
-        source=owner_module,
-    )
-    if lower is not None and lower.module != owner_module and (
-        contract_name is None or not _name_bound_in_module(snapshot, lower.module, contract_name)
-    ):
-        return lower.module
-    return None
+    lower = imports.shared_lower_module(importers, frozenset(), above=importers, modes=annotation_modes(snapshot), source=owner_module)
+    return lower.module if lower is not None and lower.module != owner_module and (contract_name is None or not _name_bound_in_module(snapshot, lower.module, contract_name)) else None
 
 
 def _choose_destination_module(
@@ -1585,21 +1392,10 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
             )
         return (Path(pkg_file.file_path).parent / f"{stem}.py").as_posix(), True
 
-    def source_file_creations(
-        self, context: CodemodSelectorContext
-    ) -> tuple[SourceFileCreation, ...]:
+    def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         snapshot = context.execution_snapshot()
         dest_path, is_new = self._destination_file_path(snapshot)
-        if not is_new:
-            return ()
-        return (
-            SourceFileCreation.from_operation(
-                self,
-                requested_path=dest_path,
-                source_index=context.source_index,
-                source="",
-            ),
-        )
+        return () if not is_new else (SourceFileCreation.from_operation(self, requested_path=dest_path, source_index=context.source_index, source=''),)
 
     @property
     def described(self) -> str:

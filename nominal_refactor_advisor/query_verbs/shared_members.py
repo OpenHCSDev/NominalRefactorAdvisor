@@ -197,13 +197,8 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         return candidates[0][2]
 
     @classmethod
-    def preferred_destination_modules(
-        cls,
-        index: RepositoryQueryIndex,
-        declarations: tuple[Declaration, ...],
-    ) -> tuple[str, ...]:
+    def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]:
         """Existing owner modules checked before consumer modules for acyclic placement."""
-        del index, declarations
         return ()
 
     @classmethod
@@ -212,14 +207,8 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         return cls.header_overhead_loc - removed_loc
 
     @classmethod
-    def skips_covered_non_methods(
-        cls,
-        declarations: tuple[Declaration, ...],
-        covered_names: frozenset[str],
-    ) -> bool:
-        if any(declaration.is_method for declaration in declarations):
-            return False
-        return covered_names >= {declaration.name for declaration in declarations}
+    def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool:
+        return False if any((declaration.is_method for declaration in declarations)) else covered_names >= {declaration.name for declaration in declarations}
 
     @classmethod
     def non_negative_tier(cls, estimated_net_loc: int) -> int:
@@ -227,7 +216,6 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
 
     @classmethod
     def admits_chain_block(cls, block: SharedBlock) -> bool:
-        del block
         return True
 
     @classmethod
@@ -283,11 +271,8 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         return step
 
     @classmethod
-    def layout_bucket(
-        cls, index: RepositoryQueryIndex, record: QueryClassRecord
-    ) -> type[_ClassLayout] | None:
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
         """Compatibility bucket for `record`, or `None` if `record` cannot inherit a mixin for this kind."""
-        del index, record
         return _AnyLayout
 
     @classmethod
@@ -330,36 +315,17 @@ class _MemberDeclarations(SharedKind):
         return locs
 
     @classmethod
-    def declarations(
-        cls, index: RepositoryQueryIndex, record: QueryClassRecord
-    ) -> Iterator[Declaration]:
-        del index
+    def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
         bodies = dict(record.method_digests)
         locs = cls._member_loc_by_line(record)
         for name, _kind, line, signature, abstract, is_function in record.members:
             if cls.compares(name, is_function, abstract):
-                digest = bodies.get(name, "")
-                yield Declaration(
-                    name,
-                    cls.text(signature, digest),
-                    digest,
-                    is_method=is_function,
-                    loc=locs.get((name, line), 1),
-                )
+                digest = bodies.get(name, '')
+                yield Declaration(name, cls.text(signature, digest), digest, is_method=is_function, loc=locs.get((name, line), 1))
 
 
-def _field_layout_bucket(
-    index: RepositoryQueryIndex, record: QueryClassRecord
-) -> type[_ClassLayout] | None:
-    if _is_named_tuple_class(index, record):
-        return None
-    if _is_typed_dict_class(index, record):
-        return _TypedDictLayout
-    if _is_enum_class(index, record):
-        return _EnumLayout
-    if record.is_dataclass_class:
-        return _FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout
-    return _PlainClassLayout
+def _field_layout_bucket(index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
+    return None if _is_named_tuple_class(index, record) else _TypedDictLayout if _is_typed_dict_class(index, record) else _EnumLayout if _is_enum_class(index, record) else (_FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout) if record.is_dataclass_class else _PlainClassLayout
 
 
 class FieldKind(_MemberDeclarations):
@@ -411,12 +377,8 @@ class MethodKind(_MemberDeclarations):
     label = "method"
 
     @classmethod
-    def layout_bucket(
-        cls, index: RepositoryQueryIndex, record: QueryClassRecord
-    ) -> type[_ClassLayout] | None:
-        if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record):
-            return None
-        return _AnyLayout
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
+        return None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout
 
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
@@ -449,26 +411,19 @@ class MemberKind(SharedKind):
 _INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
 
 
-def _resolve_target_parts_fqn(
-    index: RepositoryQueryIndex,
-    module_name: str,
-    parts: tuple[str, ...],
-    import_bindings: Mapping[str, str],
-) -> str | None:
+def _resolve_target_parts_fqn(index: RepositoryQueryIndex, module_name: str, parts: tuple[str, ...], import_bindings: Mapping[str, str]) -> str | None:
     if len(parts) == 1:
         ident = parts[0]
-        local_fqn = f"{module_name}.{ident}"
+        local_fqn = f'{module_name}.{ident}'
         if local_fqn in index.classes_by_fqn:
             return local_fqn
         imported = import_bindings.get(ident)
-        if imported is not None:
-            return index._resolve_class_fqn(imported) or imported
-        return index._resolve_class_fqn(ident)
+        return index._resolve_class_fqn(imported) or imported if imported is not None else index._resolve_class_fqn(ident)
     imported_root = import_bindings.get(parts[0])
     if imported_root is not None:
-        candidate = ".".join((imported_root, *parts[1:]))
+        candidate = '.'.join((imported_root, *parts[1:]))
         return index._resolve_class_fqn(candidate) or candidate
-    dotted = ".".join(parts)
+    dotted = '.'.join(parts)
     return index._resolve_class_fqn(dotted)
 
 
@@ -522,13 +477,7 @@ class BaseKind(SharedKind):
     )
 
     @classmethod
-    def existing_pure_owner(
-        cls,
-        index: RepositoryQueryIndex,
-        block: SharedBlock,
-        import_cache: dict[str, frozenset[str]],
-    ) -> str | None:
-        del index, block, import_cache
+    def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None:
         return None
 
     @classmethod
@@ -547,17 +496,11 @@ class BaseKind(SharedKind):
         return tuple(mods)
 
     @classmethod
-    def skips_covered_non_methods(
-        cls,
-        declarations: tuple[Declaration, ...],
-        covered_names: frozenset[str],
-    ) -> bool:
-        del declarations, covered_names
+    def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool:
         return False
 
     @classmethod
     def non_negative_tier(cls, estimated_net_loc: int) -> int:
-        del estimated_net_loc
         return 1
 
     @classmethod

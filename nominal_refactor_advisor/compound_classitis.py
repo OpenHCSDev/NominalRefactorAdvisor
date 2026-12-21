@@ -91,33 +91,16 @@ class CompoundNameIndex:
     def tokens_for(self, symbol: str) -> tuple[str, ...]:
         return self._tokens_by_symbol.get(symbol, ())
 
-    def resolve_provider(
-        self,
-        token_span: tuple[str, ...],
-        *,
-        preferred_module: str,
-        excluded_symbols: frozenset[str],
-    ) -> CompactIndexedClass | None:
+    def resolve_provider(self, token_span: tuple[str, ...], *, preferred_module: str, excluded_symbols: frozenset[str]) -> CompactIndexedClass | None:
         """Resolve a constituent token span to a scanned provider class, preferring local scope."""
         norm = _norm_tokens(token_span)
-        candidates = [
-            sym
-            for sym in self._symbols_by_token_tuple.get(norm, ())
-            if sym not in excluded_symbols
-        ]
+        candidates = [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]
         if not candidates:
             return None
         if len(candidates) == 1:
             return self._class_index.class_for(candidates[0])
-        same_module = [
-            sym
-            for sym in candidates
-            if (rec := self._class_index.class_for(sym)) is not None
-            and rec.module_name == preferred_module
-        ]
-        if len(same_module) == 1:
-            return self._class_index.class_for(same_module[0])
-        return None
+        same_module = [sym for sym in candidates if (rec := self._class_index.class_for(sym)) is not None and rec.module_name == preferred_module]
+        return self._class_index.class_for(same_module[0]) if len(same_module) == 1 else None
 
     def decompose(self, symbol: str) -> CompoundNameDecomposition | None:
         """Decompose a class name into maximal contiguous known-class spans + latent tokens."""
@@ -178,10 +161,7 @@ class CompoundNameIndex:
         }
 
 
-def _monotonic_added_span(
-    parent_tokens: tuple[str, ...],
-    child_tokens: tuple[str, ...],
-) -> tuple[str, ...] | None:
+def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[str, ...]) -> tuple[str, ...] | None:
     """Return the token span prepended or appended by child onto parent, or None."""
     p_len = len(parent_tokens)
     c_len = len(child_tokens)
@@ -189,11 +169,7 @@ def _monotonic_added_span(
         return None
     p_norm = _norm_tokens(parent_tokens)
     c_norm = _norm_tokens(child_tokens)
-    if c_norm[-p_len:] == p_norm:
-        return child_tokens[: c_len - p_len]
-    if c_norm[:p_len] == p_norm:
-        return child_tokens[p_len:]
-    return None
+    return child_tokens[:c_len - p_len] if c_norm[-p_len:] == p_norm else child_tokens[p_len:] if c_norm[:p_len] == p_norm else None
 
 
 def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]:
@@ -275,9 +251,7 @@ def _providers_are_orthogonal(providers: Sequence[CompactIndexedClass]) -> bool:
 
 def _estimated_class_loc(record: CompactIndexedClass) -> int:
     end_line = record.end_line or 0
-    if end_line >= record.line:
-        return end_line - record.line + 1
-    return max(len(record.method_names) * 3 + 2, 3)
+    return end_line - record.line + 1 if end_line >= record.line else max(len(record.method_names) * 3 + 2, 3)
 
 
 def find_wrapper_tower_candidates(

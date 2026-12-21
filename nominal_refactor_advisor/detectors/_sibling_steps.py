@@ -90,16 +90,8 @@ class SiblingOverrideStepDetector(
 
     supports_focused_report_scope = True
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[SiblingOverrideStepCandidate, ...]:
-        del config
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[SiblingOverrideStepCandidate, ...]:
+        verdicts = context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
         return sibling_override_step_candidates(verdicts, context.projections)
 
     def detect_focused_report_scope(

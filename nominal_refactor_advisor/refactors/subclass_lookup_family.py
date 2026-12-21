@@ -113,15 +113,9 @@ def _class_header_offsets(
     return start, colon_pos + 1
 
 
-def _format_class_header(
-    class_node: ast.ClassDef,
-    bases: Sequence[str],
-    keywords: Sequence[str],
-) -> str:
+def _format_class_header(class_node: ast.ClassDef, bases: Sequence[str], keywords: Sequence[str]) -> str:
     args = [*bases, *keywords]
-    if args:
-        return f"class {class_node.name}({', '.join(args)}):"
-    return f"class {class_node.name}:"
+    return f"class {class_node.name}({', '.join(args)}):" if args else f'class {class_node.name}:'
 
 
 def _module_imports_declared_family(module_node: ast.Module) -> bool:
@@ -134,12 +128,9 @@ def _module_imports_declared_family(module_node: ast.Module) -> bool:
     return False
 
 
-def _resolve_declared_family_module(
-    snapshot: CodemodSourceSnapshot,
-    target_module: ast.Module,
-) -> str | None:
+def _resolve_declared_family_module(snapshot: CodemodSourceSnapshot, target_module: ast.Module) -> str | None:
     if _module_imports_declared_family(target_module):
-        return ""
+        return ''
     for indexed in snapshot.compact_class_index.classes_by_symbol.values():
         if indexed.simple_name == _DECLARED_FAMILY_NAME:
             return indexed.module_name
@@ -149,13 +140,9 @@ def _resolve_declared_family_module(
                 case ast.ImportFrom(module=str() as mod_name, names=aliases):
                     for alias in aliases:
                         match alias:
-                            case ast.alias(name=alias_name, asname=None) if (
-                                alias_name == _DECLARED_FAMILY_NAME
-                            ):
+                            case ast.alias(name=alias_name, asname=None) if alias_name == _DECLARED_FAMILY_NAME:
                                 return mod_name
-    if importlib.util.find_spec(_DEFAULT_DECLARED_FAMILY_MODULE) is not None:
-        return _DEFAULT_DECLARED_FAMILY_MODULE
-    return None
+    return _DEFAULT_DECLARED_FAMILY_MODULE if importlib.util.find_spec(_DEFAULT_DECLARED_FAMILY_MODULE) is not None else None
 
 
 def _has_exact_two_positional_args(args: ast.arguments) -> bool:

@@ -152,18 +152,10 @@ class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         symbol = sites[0].symbol
-        reasons = _listed(detail for site in sites for detail in site.detail)
-        return (
-            f"`{symbol}` hashes volatile metadata ({reasons}) into a cache key or fingerprint — "
-            "comment edits or file restores will silently bust the cache."
-        )
+        reasons = _listed((detail for site in sites for detail in site.detail))
+        return f'`{symbol}` hashes volatile metadata ({reasons}) into a cache key or fingerprint — comment edits or file restores will silently bust the cache.'
 
 
 __all__ = [

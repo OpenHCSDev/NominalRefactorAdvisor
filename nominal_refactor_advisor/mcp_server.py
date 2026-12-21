@@ -771,22 +771,10 @@ class _InitializeMethodHandler(_McpMethodHandler):
     method_name = "initialize"
 
     @classmethod
-    def handle(
-        cls,
-        params: Mapping[str, object],
-        server: NraMcpServer,
-    ) -> dict[str, object]:
-        del server
-        client_version = _optional_str(params, "protocolVersion", "")
+    def handle(cls, params: Mapping[str, object], server: NraMcpServer) -> dict[str, object]:
+        client_version = _optional_str(params, 'protocolVersion', '')
         protocol_version = client_version or MCP_PROTOCOL_VERSION
-        return {
-            "protocolVersion": protocol_version,
-            "capabilities": {"tools": {}},
-            "serverInfo": {
-                "name": SERVER_NAME,
-                "version": SERVER_VERSION,
-            },
-        }
+        return {'protocolVersion': protocol_version, 'capabilities': {'tools': {}}, 'serverInfo': {'name': SERVER_NAME, 'version': SERVER_VERSION}}
 
 
 _InitializedNotificationHandler = declare_member('_InitializedNotificationHandler', (_McpMethodHandler,), method_name='notifications/initialized', handle=classmethod(lambda cls, params, server: None))
@@ -799,17 +787,9 @@ class _ToolsListMethodHandler(_McpMethodHandler):
     method_name = "tools/list"
 
     @classmethod
-    def handle(
-        cls,
-        params: Mapping[str, object],
-        server: NraMcpServer,
-    ) -> dict[str, object]:
-        del params, server
-        tools = [
-            handler_cls.descriptor()
-            for _name, handler_cls in sorted(_McpToolHandler.__registry__.items())
-        ]
-        return {"tools": tools}
+    def handle(cls, params: Mapping[str, object], server: NraMcpServer) -> dict[str, object]:
+        tools = [handler_cls.descriptor() for _name, handler_cls in sorted(_McpToolHandler.__registry__.items())]
+        return {'tools': tools}
 
 
 class _ToolsCallMethodHandler(_McpMethodHandler):
@@ -1166,56 +1146,21 @@ class NraMcpServer:
         try:
             request = _decode_rpc_request(raw_message)
         except ValueError as exc:
-            return {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": _JSONRPC_INVALID_REQUEST, "message": str(exc)},
-            }
-
+            return {'jsonrpc': '2.0', 'id': None, 'error': {'code': _JSONRPC_INVALID_REQUEST, 'message': str(exc)}}
         handler_cls = _McpMethodHandler.__registry__.get(request.method)
         if handler_cls is None:
-            if not request.has_id:
-                return None
-            return {
-                "jsonrpc": "2.0",
-                "id": request.id,
-                "error": {
-                    "code": _JSONRPC_METHOD_NOT_FOUND,
-                    "message": f"Unknown MCP method: {request.method!r}",
-                },
-            }
-
+            return None if not request.has_id else {'jsonrpc': '2.0', 'id': request.id, 'error': {'code': _JSONRPC_METHOD_NOT_FOUND, 'message': f'Unknown MCP method: {request.method!r}'}}
         try:
             result = handler_cls.handle(request.params, self)
         except ValueError as exc:
-            if not request.has_id:
-                return None
-            return {
-                "jsonrpc": "2.0",
-                "id": request.id,
-                "error": {"code": _JSONRPC_INVALID_PARAMS, "message": str(exc)},
-            }
+            return None if not request.has_id else {'jsonrpc': '2.0', 'id': request.id, 'error': {'code': _JSONRPC_INVALID_PARAMS, 'message': str(exc)}}
         except Exception as exc:
-            if not request.has_id:
-                return None
-            return {
-                "jsonrpc": "2.0",
-                "id": request.id,
-                "error": {
-                    "code": _JSONRPC_INTERNAL_ERROR,
-                    "message": f"{type(exc).__name__}: {exc}",
-                },
-            }
-
+            return None if not request.has_id else {'jsonrpc': '2.0', 'id': request.id, 'error': {'code': _JSONRPC_INTERNAL_ERROR, 'message': f'{type(exc).__name__}: {exc}'}}
         if not request.has_id or result is None:
             return None
         metadata = _JsonValueAdapter.decode(result.get('_meta', {})).as_mapping('MCP result metadata')
         result['_meta'] = {**metadata, 'nra_runtime': self.runtime_metadata}
-        return {
-            "jsonrpc": "2.0",
-            "id": request.id,
-            "result": result,
-        }
+        return {'jsonrpc': '2.0', 'id': request.id, 'result': result}
 
     def serve_stdio(
         self,

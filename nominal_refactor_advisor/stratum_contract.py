@@ -277,16 +277,7 @@ class StratumGraph:
 
     def caller_legal_strata(self, caller_strata: frozenset[str]) -> frozenset[str]:
         """Every declared stratum that all ``caller_strata`` may legally depend on."""
-
-        if not self.strata:
-            return frozenset()
-        if not caller_strata:
-            return frozenset(self.by_name)
-        return frozenset(
-            decl.name
-            for decl in self.strata
-            if all(self.allows(caller, decl.name) for caller in caller_strata)
-        )
+        return frozenset() if not self.strata else frozenset(self.by_name) if not caller_strata else frozenset((decl.name for decl in self.strata if all((self.allows(caller, decl.name) for caller in caller_strata))))
 
     def max_caller_strata(self, caller_strata: frozenset[str]) -> tuple[str, ...]:
         """Maximal elements of ``caller_legal_strata`` in topological order."""

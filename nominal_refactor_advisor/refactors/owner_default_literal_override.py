@@ -93,11 +93,7 @@ def _decode_scalar_literal(expr: ast.expr) -> tuple[ScalarLiteralValue, str] | N
 
 
 def _scalar_values_equal(left: ScalarLiteralValue, right: ScalarLiteralValue) -> bool:
-    if isinstance(left, bool) != isinstance(right, bool):
-        return False
-    if isinstance(left, str) != isinstance(right, str):
-        return False
-    return left == right
+    return False if isinstance(left, bool) != isinstance(right, bool) or isinstance(left, str) != isinstance(right, str) else left == right
 
 
 def _class_scalar_constants(
@@ -156,13 +152,8 @@ def _is_param_none_check(test: ast.expr, param_name: str) -> bool | None:
     return None
 
 
-def _init_body_constant_for_none_param(
-    init_node: ast.FunctionDef,
-    class_name: str,
-    param_name: str,
-    constants: dict[str, tuple[int, ScalarLiteralValue, str]],
-) -> str | None:
-    self_name = init_node.args.args[0].arg if init_node.args.args else "self"
+def _init_body_constant_for_none_param(init_node: ast.FunctionDef, class_name: str, param_name: str, constants: dict[str, tuple[int, ScalarLiteralValue, str]]) -> str | None:
+    self_name = init_node.args.args[0].arg if init_node.args.args else 'self'
     matched: set[str] = set()
     for node in ast.walk(init_node):
         match node:
@@ -178,18 +169,14 @@ def _init_body_constant_for_none_param(
                         matched.add(found)
             case ast.If(test=test, body=body_stmts, orelse=else_stmts):
                 check = _is_param_none_check(test, param_name)
-                target_branch = (
-                    body_stmts if check is True else else_stmts if check is False else ()
-                )
+                target_branch = body_stmts if check is True else else_stmts if check is False else ()
                 for branch_stmt in target_branch:
                     match branch_stmt:
                         case ast.Assign(value=val) | ast.AnnAssign(value=ast.expr() as val):
                             found = _constant_ref_name(val, class_name, self_name, constants)
                             if found is not None:
                                 matched.add(found)
-    if len(matched) == 1:
-        return next(iter(matched))
-    return None
+    return next(iter(matched)) if len(matched) == 1 else None
 
 
 def _extract_class_owner_defaults(

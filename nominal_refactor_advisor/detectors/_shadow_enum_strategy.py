@@ -133,15 +133,7 @@ def _enum_member_names(cls: CompactIndexedClass) -> frozenset[str] | None:
 
 def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
     path = val.attribute_path
-    if len(path) == 1:
-        return val.root_name, path[0]
-    if len(path) == 2:
-        if path[1] in _ENUM_VALUE_ATTR_NAMES:
-            return val.root_name, path[0]
-        return f"{val.root_name}.{path[0]}", path[1]
-    if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES:
-        return f"{val.root_name}.{path[0]}", path[1]
-    return None
+    return (val.root_name, path[0]) if len(path) == 1 else ((val.root_name, path[0]) if path[1] in _ENUM_VALUE_ATTR_NAMES else (f'{val.root_name}.{path[0]}', path[1])) if len(path) == 2 else (f'{val.root_name}.{path[0]}', path[1]) if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES else None
 
 
 def _has_stored_dataclass_fields(cls: CompactIndexedClass) -> bool:
@@ -157,9 +149,7 @@ def _is_registry_or_framework_root(cls: CompactIndexedClass) -> bool:
 
 
 def _covers_enum_members(leaf_count: int, total_enum_members: int) -> bool:
-    if leaf_count == total_enum_members:
-        return True
-    return total_enum_members >= 3 and leaf_count == total_enum_members - 1
+    return True if leaf_count == total_enum_members else total_enum_members >= 3 and leaf_count == total_enum_members - 1
 
 
 def find_shadow_enum_strategies(
@@ -368,12 +358,7 @@ class ShadowEnumStrategyDetector(
         metrics=lambda candidate: candidate.metrics(),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ShadowEnumStrategySite, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ShadowEnumStrategySite, ...]:
         return find_shadow_enum_strategies(context.class_index)
 
     def detect_focused_report_scope(

@@ -144,12 +144,10 @@ class _IdentityOpProbe(ShallowAstNodeProbe):
         self.is_identity = False
 
     def visit_Is(self, node: ast.Is) -> None:
-        del node
         self.is_op = True
         self.is_identity = True
 
     def visit_IsNot(self, node: ast.IsNot) -> None:
-        del node
         self.is_identity = True
 
     @classmethod
@@ -207,7 +205,6 @@ def _contains_none_identity_compare(expr: ast.Compare) -> bool:
 
 class _NotOpProbe(_AstMatchProbe):
     def visit_Not(self, node: ast.Not) -> None:
-        del node
         self.matched = True
 
 
@@ -215,11 +212,9 @@ class _TrivialGuardTermProbe(_AstMatchProbe):
     """True for bare names, attributes, `not <trivial>`, `x is None`, and `isinstance(...)`."""
 
     def visit_Name(self, node: ast.Name) -> None:
-        del node
         self.matched = True
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        del node
         self.matched = True
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> None:

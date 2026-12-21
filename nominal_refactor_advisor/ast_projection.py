@@ -228,7 +228,6 @@ class LoadContextProbe(ShallowAstNodeProbe):
         self.is_load = False
 
     def visit_Load(self, node: ast.Load) -> None:
-        del node
         self.is_load = True
 
     @classmethod
@@ -517,10 +516,7 @@ class CallKeyword(ABC):
     @staticmethod
     def decoded(keyword: ast.keyword) -> CallKeyword:
         """The ast boundary: `arg` absent means a `**` mapping splat."""
-
-        if keyword.arg is None:
-            return KeywordSplat(keyword)
-        return NamedKeyword(keyword, keyword.arg)
+        return KeywordSplat(keyword) if keyword.arg is None else NamedKeyword(keyword, keyword.arg)
 
     value = AliasProperty[ast.expr]('node.value')
 
@@ -658,10 +654,7 @@ class StatementValue(ABC):
     @staticmethod
     def of(statement: ValuedStatement) -> StatementValue:
         """The ast boundary: a bare annotation or bare `return` has no value."""
-
-        if statement.value is None:
-            return NoStatementValue(statement)
-        return SuppliedValue(statement, statement.value)
+        return NoStatementValue(statement) if statement.value is None else SuppliedValue(statement, statement.value)
 
     @abstractmethod
     def answer(self, question: StatementValueQuestion[AnswerT]) -> AnswerT:

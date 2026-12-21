@@ -29,32 +29,14 @@ ObjectEdgePairs: TypeAlias = tuple[tuple[ObjectT, ObjectT], ...]
 
 def structural_key(value: object) -> Hashable:
     """Normalize common containers into hashable structural values."""
-
-    if isinstance(value, Mapping):
-        return sorted_tuple(
-            (
-                (structural_key(key), structural_key(item))
-                for key, item in value.items()
-            ),
-            key=repr,
-        )
-    if isinstance(value, tuple | list):
-        return tuple((structural_key(item) for item in value))
-    if isinstance(value, frozenset | set):
-        return frozenset((structural_key(item) for item in value))
-    if isinstance(value, Hashable):
-        return value
-    return repr(value)
+    return sorted_tuple(((structural_key(key), structural_key(item)) for key, item in value.items()), key=repr) if isinstance(value, Mapping) else tuple((structural_key(item) for item in value)) if isinstance(value, tuple | list) else frozenset((structural_key(item) for item in value)) if isinstance(value, frozenset | set) else value if isinstance(value, Hashable) else repr(value)
 
 
 def ceil_log2_cardinality(cardinality: int) -> int:
     """Exact integer bit budget for naming one item from a finite set."""
-
     if cardinality < 0:
-        raise ValueError("cardinality must be non-negative")
-    if cardinality <= 1:
-        return 0
-    return (cardinality - 1).bit_length()
+        raise ValueError('cardinality must be non-negative')
+    return 0 if cardinality <= 1 else (cardinality - 1).bit_length()
 
 
 class FiniteProjectionModel(ABC, Generic[ObjectT, ValueT]):
@@ -258,12 +240,8 @@ class VertexIndexEdge:
         )
 
     @classmethod
-    def from_distinct_indices(
-        cls, first_index: int, second_index: int
-    ) -> VertexIndexEdge | None:
-        if first_index == second_index:
-            return None
-        return cls.from_indices(first_index, second_index)
+    def from_distinct_indices(cls, first_index: int, second_index: int) -> VertexIndexEdge | None:
+        return None if first_index == second_index else cls.from_indices(first_index, second_index)
 
     def as_pair(self) -> tuple[int, int]:
         return (self.left, self.right)
@@ -464,9 +442,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
 
     @property
     def axes(self) -> tuple[AxisT, ...]:
-        if not self.points:
-            return ()
-        return sorted_tuple(self.points[0].axes, key=repr)
+        return () if not self.points else sorted_tuple(self.points[0].axes, key=repr)
 
     @property
     def semantic_objects(self) -> tuple[ObjectT, ...]:

@@ -99,96 +99,36 @@ class DataclassKeyValueSequenceProjectionDerivation(
         )
 
     @classmethod
-    def candidate_from_return(
-        cls,
-        context: CodemodSelectorContext,
-        boundary: DataclassProjectionBoundary,
-        return_node: ast.Return,
-    ) -> DataclassKeyValueSequenceProjectionCandidate | None:
-        projection = from_return_node(
-            boundary.function,
-            return_node,
-            boundary.authority.field_names,
-        )
+    def candidate_from_return(cls, context: CodemodSelectorContext, boundary: DataclassProjectionBoundary, return_node: ast.Return) -> DataclassKeyValueSequenceProjectionCandidate | None:
+        projection = from_return_node(boundary.function, return_node, boundary.authority.field_names)
         if projection is None:
             return None
-        element_run = DataclassKeyValueElementRunProjection.from_targets(
-            boundary.authority,
-            projection,
-        )
-        dataclasses_reference = DataclassesModuleReference.from_projection(
-            context,
-            projection,
-        )
-        if (
-            element_run is None
-            or dataclasses_reference is None
-            or not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)
-        ):
+        element_run = DataclassKeyValueElementRunProjection.from_targets(boundary.authority, projection)
+        dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
+        if element_run is None or dataclasses_reference is None or (not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)):
             return None
-        source_replacement = cls._key_value_replacement(
-            context,
-            boundary.authority,
-            projection,
-            element_run,
-            dataclasses_reference,
-        )
-        if source_replacement is None:
-            return None
-        return DataclassKeyValueSequenceProjectionCandidate(
-            projection=projection,
-            element_run=element_run,
-            dataclasses_reference=dataclasses_reference,
-            source_replacement=source_replacement,
-        )
+        source_replacement = cls._key_value_replacement(context, boundary.authority, projection, element_run, dataclasses_reference)
+        return None if source_replacement is None else DataclassKeyValueSequenceProjectionCandidate(projection=projection, element_run=element_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
 
     @staticmethod
-    def _key_value_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnKeyValueSequenceProjectionTarget,
-        element_run: DataclassKeyValueElementRunProjection,
-        dataclasses_reference: DataclassesModuleReference,
-    ) -> SourceTextReplacement | None:
+    def _key_value_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ReturnKeyValueSequenceProjectionTarget, element_run: DataclassKeyValueElementRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         first_offsets = geometry.node_offsets(element_run.first_element_node)
         last_offsets = geometry.node_offsets(element_run.last_element_node)
         sequence_offsets = geometry.node_offsets(projection.sequence_node)
         owner_source = geometry.segment_for_node(element_run.instance.owner_node)
-        if first_offsets is None or last_offsets is None:
+        if first_offsets is None or last_offsets is None or sequence_offsets is None or (owner_source is None):
             return None
-        if sequence_offsets is None or owner_source is None:
-            return None
-        replacement_span = SourceTextSpan(
-            start_offset=first_offsets[0],
-            end_offset=last_offsets[1],
-        )
+        replacement_span = SourceTextSpan(start_offset=first_offsets[0], end_offset=last_offsets[1])
         if replacement_span.contains_comment(source):
             return None
-        has_trailing_comma = (
-            source[last_offsets[1] : sequence_offsets[1]].lstrip().startswith(",")
-        )
-        indentation = " " * element_run.first_element_node.col_offset
-        continuation_indentation = f"{indentation}    "
-        nested_indentation = f"{continuation_indentation}    "
-        value_indentation = f"{nested_indentation}    "
-        replacement_source = (
-            "*(\n"
-            f"{continuation_indentation}(\n"
-            f"{nested_indentation}field.name,\n"
-            f"{nested_indentation}getattr(\n"
-            f"{value_indentation}{owner_source},\n"
-            f"{value_indentation}field.name,\n"
-            f"{nested_indentation})\n"
-            f"{continuation_indentation})\n"
-            f"{continuation_indentation}for field in "
-            f"{dataclasses_reference.expression}.fields(\n"
-            f"{nested_indentation}{authority.name}\n"
-            f"{continuation_indentation})\n"
-            f"{indentation})"
-            f"{'' if has_trailing_comma else ','}"
-        )
+        has_trailing_comma = source[last_offsets[1]:sequence_offsets[1]].lstrip().startswith(',')
+        indentation = ' ' * element_run.first_element_node.col_offset
+        continuation_indentation = f'{indentation}    '
+        nested_indentation = f'{continuation_indentation}    '
+        value_indentation = f'{nested_indentation}    '
+        replacement_source = f"*(\n{continuation_indentation}(\n{nested_indentation}field.name,\n{nested_indentation}getattr(\n{value_indentation}{owner_source},\n{value_indentation}field.name,\n{nested_indentation})\n{continuation_indentation})\n{continuation_indentation}for field in {dataclasses_reference.expression}.fields(\n{nested_indentation}{authority.name}\n{continuation_indentation})\n{indentation}){('' if has_trailing_comma else ',')}"
         return replacement_span.replacement(source, replacement_source)
 
 

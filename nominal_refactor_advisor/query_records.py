@@ -312,19 +312,9 @@ def _is_receiver_param_name(name: str) -> bool:
     return name == "self" or name == "cls"
 
 
-def is_public_concrete_callable(
-    member_name: str,
-    *,
-    is_abs: bool,
-    is_callable: bool,
-) -> bool:
+def is_public_concrete_callable(member_name: str, *, is_abs: bool, is_callable: bool) -> bool:
     """Whether a class member row is a public, concrete callable."""
-
-    if not is_callable:
-        return False
-    if is_abs:
-        return False
-    return not member_name.startswith("_")
+    return False if not is_callable or is_abs else not member_name.startswith('_')
 
 
 def _declared_words(stem: str) -> str:
@@ -472,9 +462,7 @@ class QueryClassRecord(QueryDeclaration):
     def member_named(self, name: str) -> ClassMemberTuple | None:
         """Methods use their final function declaration; annotations cannot replace a body."""
         declarations = self.declarations_named(name)
-        if not declarations:
-            return None
-        return next((member for member in reversed(declarations) if member[5]), declarations[0])
+        return None if not declarations else next((member for member in reversed(declarations) if member[5]), declarations[0])
 
     def member_signatures(self, name: str) -> tuple[str, ...]:
         return tuple(member[3] for member in self.declarations_named(name) if member[5])
@@ -639,6 +627,4 @@ class QueryModuleRecord(FastSlottedState):
         )
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
-        if self.mtime_ns != mtime_ns:
-            return False
-        return self.byte_size == byte_size
+        return False if self.mtime_ns != mtime_ns else self.byte_size == byte_size

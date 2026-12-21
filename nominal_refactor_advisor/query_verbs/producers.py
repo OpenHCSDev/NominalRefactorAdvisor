@@ -30,15 +30,8 @@ OwnedFactoryRow = declare_record('OwnedFactoryRow', [('kind', 'str'), ('owner', 
 ExternalProducerRow = declare_record('ExternalProducerRow', [('signature', 'str'), ('called_factories', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
 
-def _is_owned_factory_member(
-    member_name: str,
-    kind: str,
-    is_abs: bool,
-    is_callable: bool,
-) -> bool:
-    if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable):
-        return False
-    return kind in {"classmethod", "staticmethod"}
+def _is_owned_factory_member(member_name: str, kind: str, is_abs: bool, is_callable: bool) -> bool:
+    return False if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable) else kind in {'classmethod', 'staticmethod'}
 
 
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:

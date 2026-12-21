@@ -205,29 +205,21 @@ def _is_standalone_marker_class(node: ast.ClassDef) -> bool:
         return False
     for base in node.bases:
         chain = ExpressionReference.decoded(base).attribute_chain
-        if not chain or chain[-1] not in _MARKER_BASE_NAMES:
-            return False
-        if len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS:
+        if not chain or chain[-1] not in _MARKER_BASE_NAMES or (len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS):
             return False
     has_doc = ast.get_docstring(node, clean=False) is not None
     remaining = node.body[1:] if has_doc else node.body
-    return all(_MARKER_BODY_STMT_PROBE.visit(stmt) for stmt in remaining)
+    return all((_MARKER_BODY_STMT_PROBE.visit(stmt) for stmt in remaining))
 
 
 def _is_explicit_type_alias_annotation(annotation: ast.expr) -> bool:
     chain = ExpressionReference.decoded(annotation).attribute_chain
-    if not chain:
-        return False
-    if chain == ("TypeAlias",):
-        return True
-    return chain[-1] == "TypeAlias" and chain[0] in _STDLIB_TYPE_MODULE_ROOTS
+    return False if not chain else True if chain == ('TypeAlias',) else chain[-1] == 'TypeAlias' and chain[0] in _STDLIB_TYPE_MODULE_ROOTS
 
 
 def _is_type_param_callee(callee: ast.expr) -> bool:
     chain = ExpressionReference.decoded(callee).attribute_chain
-    if not chain or chain[-1] not in _TYPE_PARAM_CONSTRUCTORS:
-        return False
-    return len(chain) == 1 or chain[0] in _STDLIB_TYPE_MODULE_ROOTS
+    return False if not chain or chain[-1] not in _TYPE_PARAM_CONSTRUCTORS else len(chain) == 1 or chain[0] in _STDLIB_TYPE_MODULE_ROOTS
 
 
 class _TypeAliasExprProbe(ShallowAstNodeProbe):
@@ -249,9 +241,7 @@ class _TypeAliasExprProbe(ShallowAstNodeProbe):
 
     def visit_Attribute(self, node: ast.Attribute) -> bool:
         chain = ExpressionReference.decoded(node).attribute_chain
-        if not chain or chain[0] not in _STDLIB_TYPE_MODULE_ROOTS:
-            return False
-        return chain[-1] in _STDLIB_TYPE_NAMES or chain[-1] in _BUILTIN_TYPE_NAMES
+        return False if not chain or chain[0] not in _STDLIB_TYPE_MODULE_ROOTS else chain[-1] in _STDLIB_TYPE_NAMES or chain[-1] in _BUILTIN_TYPE_NAMES
 
     def visit_BinOp(self, node: ast.BinOp) -> bool:
         if not _BIT_OR_OP_PROBE.visit(node.op):
@@ -266,9 +256,7 @@ class _TypeAliasExprProbe(ShallowAstNodeProbe):
         return bool(base_probe.visit(node.value))
 
     def visit_Call(self, node: ast.Call) -> bool:
-        if self._allow_none:
-            return False
-        return _is_type_param_callee(node.func)
+        return False if self._allow_none else _is_type_param_callee(node.func)
 
 
 def _module_lightweight_declaration_collector(_roots: Iterable[ast.AST]):

@@ -181,12 +181,8 @@ def _subject_allowed_for_site(site: DispatchSite) -> bool:
     if not _is_dispatchable_match_subject(subject):
         return False
     bodies = (*(arm.body for arm in site.arms), site.default_body)
-    statements = tuple(stmt for body in bodies for stmt in body)
-    if not _expr_occurs_in_nodes(ast.dump(subject), statements):
-        return True
-    return _is_pure_subscript(subject) and all(
-        len(body) == 1 and isinstance(body[0], ast.Return) for body in bodies
-    )
+    statements = tuple((stmt for body in bodies for stmt in body))
+    return True if not _expr_occurs_in_nodes(ast.dump(subject), statements) else _is_pure_subscript(subject) and all((len(body) == 1 and isinstance(body[0], ast.Return) for body in bodies))
 
 
 def _extract_answer_read(expr: ast.expr, member_name: str) -> ast.expr | None:
@@ -248,34 +244,16 @@ def _dummy_arm(body: tuple[ast.stmt, ...]) -> TypeTestArm:
     return TypeTestArm((), body, False)
 
 
-def _make_answer_test_parser(
-    member_name: str,
-    kind: DispatchKind,
-) -> Callable[[ast.expr], ParsedTypeTest | None]:
+def _make_answer_test_parser(member_name: str, kind: DispatchKind) -> Callable[[ast.expr], ParsedTypeTest | None]:
+
     def _parse(expr: ast.expr) -> ParsedTypeTest | None:
         parsed = _parse_answer_test(expr, member_name)
-        if parsed is None:
-            return None
-        return ParsedTypeTest(
-            subject=parsed.subject,
-            tested_exprs=(),
-            kind=kind,
-            negated=parsed.negated,
-            exact=False,
-            test_node=parsed.test_node,
-            arm_key=parsed.tested_value,
-        )
-
+        return None if parsed is None else ParsedTypeTest(subject=parsed.subject, tested_exprs=(), kind=kind, negated=parsed.negated, exact=False, test_node=parsed.test_node, arm_key=parsed.tested_value)
     return _parse
 
 
 def _wrap_answer_dispatch_site(site: DispatchSite | None) -> AnswerBranchSite | None:
-    if site is None:
-        return None
-    return AnswerBranchSite(
-        site,
-        tuple(cast(ConstantValue, arm.arm_key) for arm in site.arms),
-    )
+    return None if site is None else AnswerBranchSite(site, tuple((cast(ConstantValue, arm.arm_key) for arm in site.arms)))
 
 
 def _match_comp_and_filter(
@@ -713,36 +691,21 @@ class ConstantAnswerFamily:
     def existing_dispatch_summary(self, snapshot: CodemodSourceSnapshot) -> str:
         """Show existing override declarations before proposing another family method.
 
-        These are source-backed choices for the owner to inspect, not a proof that
-        any existing behavior replaces the selected consumer branch.
-        """
+            These are source-backed choices for the owner to inspect, not a proof that
+            any existing behavior replaces the selected consumer branch.
+            """
         classes = snapshot.class_overlap_verdicts.class_index.classes_by_symbol
         declarations: dict[str, list[str]] = {}
         for symbol in self.family_symbols:
             indexed = classes[symbol]
-            target = ResolvedClassTarget.from_rewrite_target(
-                snapshot, source_rewrite_target(indexed)
-            )
+            target = ResolvedClassTarget.from_rewrite_target(snapshot, source_rewrite_target(indexed))
             for statement in target.node.body:
                 match statement:
                     case ast.FunctionDef() | ast.AsyncFunctionDef():
                         if statement.name != self.member_name:
-                            declarations.setdefault(statement.name, []).append(
-                                f"  {symbol}.{statement.name}: {_function_signature(statement)} "
-                                f"({indexed.file_path}:{statement.lineno})"
-                            )
-        rows = tuple(
-            row
-            for name, owners in sorted(declarations.items())
-            if len(owners) > 1
-            for row in owners
-        )
-        if not rows:
-            return ""
-        return (
-            "\nExisting family override declarations "
-            "(source evidence, not equivalence proofs):\n" + "\n".join(rows)
-        )
+                            declarations.setdefault(statement.name, []).append(f'  {symbol}.{statement.name}: {_function_signature(statement)} ({indexed.file_path}:{statement.lineno})')
+        rows = tuple((row for name, owners in sorted(declarations.items()) if len(owners) > 1 for row in owners))
+        return '' if not rows else '\nExisting family override declarations (source evidence, not equivalence proofs):\n' + '\n'.join(rows)
 
 
 def _method_header_text(
@@ -793,15 +756,9 @@ def _contains_super_call(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 
-def _family_prefers_class_dispatch(
-    snapshot: CodemodSourceSnapshot,
-    resolved_family: ConstantAnswerFamily,
-    function: FunctionNode,
-    site: DispatchSite,
-) -> bool:
+def _family_prefers_class_dispatch(snapshot: CodemodSourceSnapshot, resolved_family: ConstantAnswerFamily, function: FunctionNode, site: DispatchSite) -> bool:
     """True when `resolved_family` is a class-token family whose pushed answer method
     must be `@classmethod` so calls on class objects (`status.answer_*()`) succeed."""
-
     if not resolved_family.is_class_level:
         return False
     subject_dump = ast.dump(site.subject)
@@ -809,75 +766,32 @@ def _family_prefers_class_dispatch(
     for body in all_bodies:
         for stmt in body:
             for node in ast.walk(stmt):
-                if (
-                    isinstance(node, ast.Attribute)
-                    and ast.dump(node.value) == subject_dump
-                    and node.attr != resolved_family.member_name
-                ):
+                if isinstance(node, ast.Attribute) and ast.dump(node.value) == subject_dump and (node.attr != resolved_family.member_name):
                     return False
     classes = snapshot.class_overlap_verdicts.class_index.classes_by_symbol
-    member_simple_names = frozenset(
-        classes[sym].qualname.rpartition(".")[2]
-        for sym in resolved_family.family_symbols
-        if sym in classes
-    )
+    member_simple_names = frozenset((classes[sym].qualname.rpartition('.')[2] for sym in resolved_family.family_symbols if sym in classes))
     for node in ast.walk(function):
-        if (
-            isinstance(node, ast.Compare)
-            and len(node.ops) == 1
-            and isinstance(node.ops[0], (ast.Is, ast.IsNot))
-        ):
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Is, ast.IsNot)):
             comp = node.comparators[0]
-            if (
-                ast.dump(node.left) == subject_dump
-                and isinstance(comp, ast.Name)
-                and comp.id in member_simple_names
-            ):
-                return True
-            if (
-                ast.dump(comp) == subject_dump
-                and isinstance(node.left, ast.Name)
-                and node.left.id in member_simple_names
-            ):
+            if ast.dump(node.left) == subject_dump and isinstance(comp, ast.Name) and (comp.id in member_simple_names) or (ast.dump(comp) == subject_dump and isinstance(node.left, ast.Name) and (node.left.id in member_simple_names)):
                 return True
     saw_class_method = False
     for sym in resolved_family.family_symbols:
         indexed = classes.get(sym)
         if indexed is None:
             continue
-        target_cls = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
-        )
+        target_cls = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname))
         cls_node = target_cls.node
-        if any(
-            (isinstance(dec, ast.Name) and dec.id == "dataclass")
-            or (isinstance(dec, ast.Attribute) and dec.attr == "dataclass")
-            or (
-                isinstance(dec, ast.Call)
-                and (
-                    (isinstance(dec.func, ast.Name) and dec.func.id == "dataclass")
-                    or (
-                        isinstance(dec.func, ast.Attribute)
-                        and dec.func.attr == "dataclass"
-                    )
-                )
-            )
-            for dec in cls_node.decorator_list
-        ):
+        if any((isinstance(dec, ast.Name) and dec.id == 'dataclass' or (isinstance(dec, ast.Attribute) and dec.attr == 'dataclass') or (isinstance(dec, ast.Call) and (isinstance(dec.func, ast.Name) and dec.func.id == 'dataclass' or (isinstance(dec.func, ast.Attribute) and dec.func.attr == 'dataclass'))) for dec in cls_node.decorator_list)):
             return False
         for stmt in cls_node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                is_cm_or_sm = any(
-                    isinstance(dec, ast.Name)
-                    and dec.id in {"classmethod", "staticmethod"}
-                    for dec in stmt.decorator_list
-                )
+                is_cm_or_sm = any((isinstance(dec, ast.Name) and dec.id in {'classmethod', 'staticmethod'} for dec in stmt.decorator_list))
                 if is_cm_or_sm:
                     saw_class_method = True
-                elif not (stmt.name.startswith("__") and stmt.name.endswith("__")):
+                elif not (stmt.name.startswith('__') and stmt.name.endswith('__')):
                     return False
-                elif stmt.name == "__init__":
+                elif stmt.name == '__init__':
                     return False
     return saw_class_method
 

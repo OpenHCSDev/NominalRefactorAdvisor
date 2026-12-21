@@ -90,7 +90,6 @@ def _class_body_member_name_probe(node: ast.AST) -> str | None:
                 _result = ExpressionReference.decoded(node.targets[0]).identifier
             return _result
         case _:
-            del node
             return None
 
 
@@ -255,58 +254,42 @@ def _effective_dataclass_field_contracts(
     return tuple(contracts.values())
 
 
-def dataclass_field_contract_violation(
-    snapshot: CodemodSourceSnapshot,
-    old_order: tuple[str, ...],
-    new_order: tuple[str, ...],
-    *,
-    dropped_by_symbol: Mapping[str, frozenset[str]] | None = None,
-) -> str | None:
+def dataclass_field_contract_violation(snapshot: CodemodSourceSnapshot, old_order: tuple[str, ...], new_order: tuple[str, ...], *, dropped_by_symbol: Mapping[str, frozenset[str]] | None=None) -> str | None:
     """Verify adopting/rebasing preserves dataclass field order, annotations, defaults, metadata, and kw-only."""
     before = _effective_dataclass_field_contracts(snapshot, old_order)
     if before is None:
         return None
-    after = _effective_dataclass_field_contracts(
-        snapshot, new_order, dropped_by_symbol=dropped_by_symbol
-    )
+    after = _effective_dataclass_field_contracts(snapshot, new_order, dropped_by_symbol=dropped_by_symbol)
     if after is None or before == after:
         return None
     leaf_symbol = old_order[0]
-    before_names = tuple(f.name for f in before)
-    after_names = tuple(f.name for f in after)
+    before_names = tuple((f.name for f in before))
+    after_names = tuple((f.name for f in after))
     if before_names != after_names:
         missing = [n for n in before_names if n not in after_names]
         added = [n for n in after_names if n not in before_names]
         if missing or added:
             parts = []
             if missing:
-                parts.append(f"drops fields {missing}")
+                parts.append(f'drops fields {missing}')
             if added:
-                parts.append(f"adds fields {added}")
+                parts.append(f'adds fields {added}')
             return f"dataclass `{leaf_symbol}` field set changes ({', '.join(parts)})"
-        return (
-            f"dataclass `{leaf_symbol}` field order changes from "
-            f"{list(before_names)} to {list(after_names)}"
-        )
+        return f'dataclass `{leaf_symbol}` field order changes from {list(before_names)} to {list(after_names)}'
     mismatches: list[str] = []
     for old_f, new_f in zip(before, after):
         diffs: list[str] = []
         if old_f.annotation != new_f.annotation:
-            diffs.append(f"annotation `{old_f.annotation}` -> `{new_f.annotation}`")
+            diffs.append(f'annotation `{old_f.annotation}` -> `{new_f.annotation}`')
         if old_f.binding != new_f.binding:
-            diffs.append(f"kw_only/binding `{old_f.binding}` -> `{new_f.binding}`")
+            diffs.append(f'kw_only/binding `{old_f.binding}` -> `{new_f.binding}`')
         if old_f.role != new_f.role:
-            diffs.append(f"role `{old_f.role}` -> `{new_f.role}`")
+            diffs.append(f'role `{old_f.role}` -> `{new_f.role}`')
         if old_f.value_expr != new_f.value_expr or old_f.has_default != new_f.has_default:
-            diffs.append(f"default/metadata `{old_f.value_expr}` -> `{new_f.value_expr}`")
+            diffs.append(f'default/metadata `{old_f.value_expr}` -> `{new_f.value_expr}`')
         if diffs:
             mismatches.append(f"`{old_f.name}` ({', '.join(diffs)})")
-    if mismatches:
-        return (
-            f"dataclass `{leaf_symbol}` field contract changes on "
-            + "; ".join(mismatches)
-        )
-    return None
+    return f'dataclass `{leaf_symbol}` field contract changes on ' + '; '.join(mismatches) if mismatches else None
 
 
 def dataclass_mro_inheritance_violation(
@@ -473,28 +456,12 @@ class MemberResolver:
                 return symbol
         return None
 
-    def preserves(
-        self,
-        member: str,
-        *,
-        old_order: tuple[str, ...],
-        new_order: tuple[str, ...],
-        own_before: frozenset[str],
-        own_after: frozenset[str],
-        dropped: bool,
-        mixin_lineage: frozenset[str],
-    ) -> bool:
+    def preserves(self, member: str, *, old_order: tuple[str, ...], new_order: tuple[str, ...], own_before: frozenset[str], own_after: frozenset[str], dropped: bool, mixin_lineage: frozenset[str]) -> bool:
         new_answer = self.answer(member, new_order, own_after)
         if dropped:
-            return (
-                new_answer is not None
-                and new_answer in mixin_lineage
-                and self._members(new_answer) is not None
-            )
+            return new_answer is not None and new_answer in mixin_lineage and (self._members(new_answer) is not None)
         old_answer = self.answer(member, old_order, own_before)
-        if old_answer is None:
-            return new_answer is None or new_answer in mixin_lineage
-        return old_answer == new_answer
+        return new_answer is None or new_answer in mixin_lineage if old_answer is None else old_answer == new_answer
 
 
 def _winner_reads_declarations(_snapshot: CodemodSourceSnapshot, _lineage: tuple[str, ...], member: str) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign]:
@@ -544,9 +511,7 @@ _NARROW_RECEIVER_SUFFIX = "; it needs a narrowed or family-typed receiver"
 
 
 def _clean_mro_read_reason(reason: str) -> str:
-    if reason.endswith(_NARROW_RECEIVER_SUFFIX):
-        return reason[: -len(_NARROW_RECEIVER_SUFFIX)]
-    return reason
+    return reason[:-len(_NARROW_RECEIVER_SUFFIX)] if reason.endswith(_NARROW_RECEIVER_SUFFIX) else reason
 
 
 def _owner_transition(before_owner: str | None, after_owner: str | None) -> str:

@@ -85,13 +85,10 @@ class ScoredByReceipts:
     @property
     def keyword_cure(self) -> tuple[str, ...]:
         """The classes to build by keyword first, when that clears every guard that
-        fired; empty when nothing fired or some guard has no such cure."""
-
+            fired; empty when nothing fired or some guard has no such cure."""
         refusals = self.refusals
         cured = [receipt for receipt in refusals if isinstance(receipt, KeywordCuredReceipt)]
-        if not refusals or len(cured) != len(refusals):
-            return ()
-        return tuple(dict.fromkeys(symbol for receipt in cured for symbol in receipt.constructed))
+        return () if not refusals or len(cured) != len(refusals) else tuple(dict.fromkeys((symbol for receipt in cured for symbol in receipt.constructed)))
 
     @property
     def reordered(self) -> tuple[str, ...]:

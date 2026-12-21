@@ -74,15 +74,8 @@ class LayeringViolationDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> dict[type[CollectedFamily], frozenset[str] | None] | None:
-        if not scope_context.roots or not DeclaredRoot.composition_roots_for(
-            scope_context.roots[0]
-        ):
-            return {}
-        return None
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None] | None:
+        return {} if not scope_context.roots or not DeclaredRoot.composition_roots_for(scope_context.roots[0]) else None
     finding_spec = finding_spec_template(
         PatternId.LAYERING_VIOLATION,
         "A declaration sits above the composition-root layer that reads it",
@@ -106,35 +99,21 @@ class LayeringViolationDetector(
             config,
         )
 
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[CompositionLayeringModuleFacts],
-        config: DetectorConfig,
-    ) -> tuple[LayeringViolationCandidate, ...]:
-        del config
+    def _candidates_from_compact_projections(self, projections: Sequence[CompositionLayeringModuleFacts], config: DetectorConfig) -> tuple[LayeringViolationCandidate, ...]:
         layering = CompositionRootLayering.from_module_facts(projections)
         if not layering.reads:
             return ()
         paths = {projection.module_name: projection.file_path for projection in projections}
         named = {(read.location, read.declaration[0]) for read in layering.reads if read.declaration[1] is not None}
         candidates: list[LayeringViolationCandidate] = []
-        for (module, name), reads in sorted(layering.by_declaration.items(), key=lambda item: (item[0][0], item[0][1] or "")):
-            if name is None and all((read.location, module) in named for read in reads):
+        for (module, name), reads in sorted(layering.by_declaration.items(), key=lambda item: (item[0][0], item[0][1] or '')):
+            if name is None and all(((read.location, module) in named for read in reads)):
                 continue
             file_path = paths.get(module)
             if file_path is None:
                 continue
             home = layering.home((module, name))
-            candidates.append(
-                LayeringViolationCandidate(
-                    module,
-                    name or module,
-                    file_path,
-                    1 if name is None or (line := layering.bindings.lineno((module, name))) is None else line,
-                    reads,
-                    None if home is None else home[1],
-                )
-            )
+            candidates.append(LayeringViolationCandidate(module, name or module, file_path, 1 if name is None or (line := layering.bindings.lineno((module, name))) is None else line, reads, None if home is None else home[1]))
         return tuple(candidates)
 
     def _finding_for_candidate(self, candidate: LayeringViolationCandidate) -> RefactorFinding:

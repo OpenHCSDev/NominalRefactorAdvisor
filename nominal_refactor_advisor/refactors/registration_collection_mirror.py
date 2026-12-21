@@ -81,16 +81,8 @@ class _CollectionShape(ABC):
     def allows_unknown_order(self, *, order_independent: bool) -> bool:
         return order_independent
 
-    def matches_items(
-        self,
-        items: tuple[str, ...],
-        expected: tuple[str, ...],
-        *,
-        order_independent: bool = False,
-    ) -> bool:
-        if order_independent:
-            return len(items) == len(expected) and set(items) == set(expected)
-        return items == expected
+    def matches_items(self, items: tuple[str, ...], expected: tuple[str, ...], *, order_independent: bool=False) -> bool:
+        return len(items) == len(expected) and set(items) == set(expected) if order_independent else items == expected
 
     @abstractmethod
     def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
@@ -106,9 +98,7 @@ _UnorderedCollectionShape = declare_member('_UnorderedCollectionShape', (_Collec
 
 class _TupleShape(_CollectionShape):
     def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
-        if already_tuple:
-            return base_expr
-        return f"tuple({base_expr})"
+        return base_expr if already_tuple else f'tuple({base_expr})'
 
     def comprehension_expr(self, generator_clause: str) -> str:
         return f"tuple({generator_clause})"
@@ -164,27 +154,11 @@ class _ClosedFamilyModel(ABC):
     def derive_uniform_dict_expr(self, const_repr: str) -> str:
         return f"{{key: {const_repr} for key in {self.keys_expr()}}}"
 
-    def derive_canonical_dict_expr(
-        self,
-        dict_keys: tuple[str, ...],
-        const_repr: str,
-    ) -> str | None:
-        if dict_keys == self.ordered_keys():
-            return self.derive_uniform_dict_expr(const_repr)
-        return None
+    def derive_canonical_dict_expr(self, dict_keys: tuple[str, ...], const_repr: str) -> str | None:
+        return self.derive_uniform_dict_expr(const_repr) if dict_keys == self.ordered_keys() else None
 
-    def derive_canonical_keys_expr(
-        self,
-        shape: _CollectionShape,
-        items: tuple[str, ...],
-        *,
-        order_independent: bool = False,
-    ) -> str | None:
-        if shape.matches_items(
-            items, self.ordered_keys(), order_independent=order_independent
-        ):
-            return self.derive_keys_expr(shape)
-        return None
+    def derive_canonical_keys_expr(self, shape: _CollectionShape, items: tuple[str, ...], *, order_independent: bool=False) -> str | None:
+        return self.derive_keys_expr(shape) if shape.matches_items(items, self.ordered_keys(), order_independent=order_independent) else None
 
     def derive_uniform_class_dict_expr(self, const_repr: str) -> str:
         return f"{{member: {const_repr} for member in {self.classes_expr()}}}"
@@ -277,12 +251,7 @@ class _CapabilityMixinFamilyModel(_DeclaredFamilyBaseModel):
     root_file_path: str
 
     def required_imports(self) -> tuple[tuple[str, str], ...]:
-        if (self.root_file_path, self.root_name) == (self.authority_file_path, self.authority_name):
-            return ((self.authority_file_path, self.authority_name),)
-        return (
-            (self.root_file_path, self.root_name),
-            (self.authority_file_path, self.authority_name),
-        )
+        return ((self.authority_file_path, self.authority_name),) if (self.root_file_path, self.root_name) == (self.authority_file_path, self.authority_name) else ((self.root_file_path, self.root_name), (self.authority_file_path, self.authority_name))
 
     def keys_expr(self) -> str:
         return f"tuple(member.declared_name for member in {self.classes_expr()})"
@@ -405,12 +374,8 @@ def _has_enum_base(class_node: ast.ClassDef) -> bool:
     return False
 
 
-def _declared_family_root_for(
-    class_index: ClassFamilyIndex,
-    symbol: str,
-) -> IndexedClass | None:
+def _declared_family_root_for(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass | None:
     """Return the ancestor (or self) that directly inherits `DeclaredFamily`, if unique."""
-
     indexed = class_index.class_for(symbol)
     if indexed is not None and _has_declared_family_base(indexed.node):
         return indexed
@@ -419,20 +384,17 @@ def _declared_family_root_for(
         anc_indexed = class_index.class_for(anc_sym)
         if anc_indexed is not None and _has_declared_family_base(anc_indexed.node):
             roots.append(anc_indexed)
-    if len(roots) == 1:
-        return roots[0]
-    return None
+    return roots[0] if len(roots) == 1 else None
 
 
 def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...] | None:
     """Extract constant string/int enum members when every member assignment is a plain literal."""
-
     members: list[_FamilyMemberFact] = []
     seen_keys: set[str] = set()
     for stmt in class_node.body:
         match stmt:
             case ast.Assign(targets=[ast.Name(id=member_name)], value=val):
-                if member_name.startswith("_"):
+                if member_name.startswith('_'):
                     continue
                 match val:
                     case ast.Constant(value=str() as text):
@@ -442,16 +404,8 @@ def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...
                 if key_str in seen_keys:
                     return None
                 seen_keys.add(key_str)
-                members.append(
-                    _FamilyMemberFact(
-                        class_name=member_name,
-                        key_name=key_str,
-                        string_attrs=(),
-                    )
-                )
-    if len(members) < 2:
-        return None
-    return tuple(members)
+                members.append(_FamilyMemberFact(class_name=member_name, key_name=key_str, string_attrs=()))
+    return None if len(members) < 2 else tuple(members)
 
 
 def _declared_family_members(
@@ -526,89 +480,47 @@ def _resolve_registry_key_attr(
     )
 
 
-def _autoregister_root_for(
-    class_index: ClassFamilyIndex,
-    symbol: str,
-) -> IndexedClass | None:
+def _autoregister_root_for(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass | None:
     """Return the unique `AutoRegisterMeta` declaring ancestor of `symbol`, if any."""
-
     roots: list[IndexedClass] = []
     for anc_sym in class_index.ancestor_symbols(symbol):
         anc_indexed = class_index.class_for(anc_sym)
-        if (
-            anc_indexed is not None
-            and _has_autoregister_metaclass(anc_indexed.node)
-            and AutoRegisterClassAuthority(anc_indexed.node).declares_registry
-        ):
+        if anc_indexed is not None and _has_autoregister_metaclass(anc_indexed.node) and AutoRegisterClassAuthority(anc_indexed.node).declares_registry:
             roots.append(anc_indexed)
-    if len(roots) == 1:
-        return roots[0]
-    return None
+    return roots[0] if len(roots) == 1 else None
 
 
-def _extract_init_subclass_registry(
-    class_node: ast.ClassDef,
-) -> tuple[str, str, bool] | None:
+def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str, bool] | None:
     """Detect `reg: dict = {}` populated by `Owner.reg[cls.key] = cls` in `__init_subclass__`.
 
     Returns `(registry_attr, key_attr, is_guarded)` when matched.
     """
-
     empty_dict_attrs: set[str] = set()
     init_subclass_node: ast.FunctionDef | None = None
     for stmt in class_node.body:
         match stmt:
-            case ast.Assign(
-                targets=[ast.Name(id=attr_name)],
-                value=ast.Dict(keys=[]),
-            ):
+            case ast.Assign(targets=[ast.Name(id=attr_name)], value=ast.Dict(keys=[])):
                 empty_dict_attrs.add(attr_name)
-            case ast.AnnAssign(
-                target=ast.Name(id=attr_name),
-                value=ast.Dict(keys=[]),
-            ):
+            case ast.AnnAssign(target=ast.Name(id=attr_name), value=ast.Dict(keys=[])):
                 empty_dict_attrs.add(attr_name)
-            case ast.FunctionDef(name="__init_subclass__"):
+            case ast.FunctionDef(name='__init_subclass__'):
                 init_subclass_node = stmt
-    if not empty_dict_attrs or init_subclass_node is None or not init_subclass_node.args.args:
+    if not empty_dict_attrs or init_subclass_node is None or (not init_subclass_node.args.args):
         return None
     cls_param = init_subclass_node.args.args[0].arg
     owner_names = frozenset((class_node.name, cls_param))
-
     found: list[tuple[str, str, bool]] = []
 
     def _scan_stmts(stmts: Sequence[ast.stmt], guarded: bool) -> None:
         for stmt in stmts:
             match stmt:
-                case ast.Assign(
-                    targets=[
-                        ast.Subscript(
-                            value=ast.Attribute(
-                                value=ast.Name(id=owner_name),
-                                attr=reg_attr,
-                            ),
-                            slice=ast.Attribute(
-                                value=ast.Name(id=key_owner),
-                                attr=key_attr,
-                            ),
-                        )
-                    ],
-                    value=ast.Name(id=val_name),
-                ) if (
-                    owner_name in owner_names
-                    and reg_attr in empty_dict_attrs
-                    and key_owner == cls_param
-                    and val_name == cls_param
-                ):
+                case ast.Assign(targets=[ast.Subscript(value=ast.Attribute(value=ast.Name(id=owner_name), attr=reg_attr), slice=ast.Attribute(value=ast.Name(id=key_owner), attr=key_attr))], value=ast.Name(id=val_name)) if owner_name in owner_names and reg_attr in empty_dict_attrs and (key_owner == cls_param) and (val_name == cls_param):
                     found.append((reg_attr, key_attr, guarded))
                 case ast.If(body=body, orelse=orelse):
                     _scan_stmts(body, True)
                     _scan_stmts(orelse, True)
-
     _scan_stmts(init_subclass_node.body, False)
-    if len(found) != 1:
-        return None
-    return found[0]
+    return None if len(found) != 1 else found[0]
 
 
 def _last_end_line_by_file(
@@ -1096,11 +1008,8 @@ def _extract_name_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[st
     return shape, tuple(names)
 
 
-def _extract_class_attr_collection(
-    expr: ast.expr,
-) -> tuple[_CollectionShape, str, tuple[str, ...]] | None:
+def _extract_class_attr_collection(expr: ast.expr) -> tuple[_CollectionShape, str, tuple[str, ...]] | None:
     """Decode `(ClsA.attr, ClsB.attr, ...)` into `(shape, attr_name, (ClsA, ClsB, ...))`."""
-
     decoded = _decode_collection_container(expr)
     if decoded is None:
         return None
@@ -1114,9 +1023,7 @@ def _extract_class_attr_collection(
                 class_names.append(cls_name)
             case _:
                 return None
-    if len(attr_names) != 1:
-        return None
-    return shape, next(iter(attr_names)), tuple(class_names)
+    return None if len(attr_names) != 1 else (shape, next(iter(attr_names)), tuple(class_names))
 
 
 def _extract_enum_member_collection(
@@ -1141,7 +1048,6 @@ def _extract_enum_member_collection(
 
 def _extract_uniform_constant_dict(expr: ast.expr) -> tuple[tuple[str, ...], str] | None:
     """Return `(ordered_keys, constant_value_repr)` for a `{str: C, ...}` dict with uniform constant `C`."""
-
     if not isinstance(expr, ast.Dict) or not expr.keys:
         return None
     keys: list[str] = []
@@ -1156,14 +1062,11 @@ def _extract_uniform_constant_dict(expr: ast.expr) -> tuple[tuple[str, ...], str
                 const_reprs.add(val_repr)
             case _:
                 return None
-    if len(const_reprs) != 1:
-        return None
-    return tuple(keys), next(iter(const_reprs))
+    return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
 
 
 def _extract_uniform_class_key_dict(expr: ast.expr) -> tuple[tuple[str, ...], str] | None:
     """Return `(ordered_class_names, constant_value_repr)` for `{ClsA: C, ClsB: C}`."""
-
     if not isinstance(expr, ast.Dict) or not expr.keys:
         return None
     keys: list[str] = []
@@ -1178,9 +1081,7 @@ def _extract_uniform_class_key_dict(expr: ast.expr) -> tuple[tuple[str, ...], st
                 const_reprs.add(val_repr)
             case _:
                 return None
-    if len(const_reprs) != 1:
-        return None
-    return tuple(keys), next(iter(const_reprs))
+    return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
 
 
 def _common_string_attr_names(family: _ClosedFamilyModel) -> tuple[str, ...]:

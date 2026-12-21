@@ -75,23 +75,15 @@ def _decorator_leaf_name(decorator: ast.expr) -> str | None:
     return None
 
 
-def _rename_first_parameter(
-    statements: Sequence[ast.stmt],
-    param_name: str,
-) -> tuple[ast.stmt, ...]:
+def _rename_first_parameter(statements: Sequence[ast.stmt], param_name: str) -> tuple[ast.stmt, ...]:
     """Rename free references to `param_name` to `self` inside a moved arm body."""
-
-    if param_name == "self":
-        return tuple(copy.deepcopy(stmt) for stmt in statements)
+    if param_name == 'self':
+        return tuple((copy.deepcopy(stmt) for stmt in statements))
 
     class _ParamRenamer(ast.NodeTransformer):
+
         def visit_Name(self, node: ast.Name) -> ast.AST:
-            if node.id == param_name:
-                return ast.copy_location(
-                    ast.Name(id="self", ctx=node.ctx),
-                    node,
-                )
-            return node
+            return ast.copy_location(ast.Name(id='self', ctx=node.ctx), node) if node.id == param_name else node
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
             return node
@@ -101,11 +93,8 @@ def _rename_first_parameter(
 
         def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
             return node
-
     renamer = _ParamRenamer()
-    return tuple(
-        cast(ast.stmt, renamer.visit(copy.deepcopy(stmt))) for stmt in statements
-    )
+    return tuple((cast(ast.stmt, renamer.visit(copy.deepcopy(stmt))) for stmt in statements))
 
 
 def _method_lines_from_function(

@@ -63,13 +63,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
 
     def projected_components(self) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]:
         """Project local shapes while preserving star-import proof obligations."""
-
-        if not self.can_contain_facade(self.module):
-            return ()
-        return self._proven_components(
-            build_class_family_index((self.module,)),
-            NamedImportModuleBindingProjection(),
-        )
+        return () if not self.can_contain_facade(self.module) else self._proven_components(build_class_family_index((self.module,)), NamedImportModuleBindingProjection())
 
     @classmethod
     def collect_modules(
@@ -100,37 +94,15 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
     @staticmethod
     def can_contain_facade(module: ParsedModule) -> bool:
         """Return whether one AST can contain the complete facade relation."""
-
         source = module.source
-        if "dict[" not in source or ".items(" not in source:
-            return False
-        if "classmethod" not in source:
+        if 'dict[' not in source or '.items(' not in source or 'classmethod' not in source:
             return False
         index = module.syntax_index
-        possible_map_method_names = frozenset(
-            node.name
-            for _i, node in index.indexed_nodes_of_type(ast.FunctionDef)
-            if isinstance(node.returns, ast.Subscript)
-            and isinstance(node.returns.value, ast.Name)
-            and node.returns.value.id == "dict"
-        )
+        possible_map_method_names = frozenset((node.name for _i, node in index.indexed_nodes_of_type(ast.FunctionDef) if isinstance(node.returns, ast.Subscript) and isinstance(node.returns.value, ast.Name) and (node.returns.value.id == 'dict')))
         if not possible_map_method_names:
             return False
-        has_reverse_query = any(
-            node.attr == "items"
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Attribute)
-            and node.value.func.attr in possible_map_method_names
-            for _i, node in index.indexed_nodes_of_type(ast.Attribute)
-        )
-        if not has_reverse_query:
-            return False
-        return any(
-            isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Attribute)
-            and node.value.func.attr in possible_map_method_names
-            for _i, node in index.indexed_nodes_of_type(ast.Subscript)
-        )
+        has_reverse_query = any((node.attr == 'items' and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and (node.value.func.attr in possible_map_method_names) for _i, node in index.indexed_nodes_of_type(ast.Attribute)))
+        return False if not has_reverse_query else any((isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and (node.value.func.attr in possible_map_method_names) for _i, node in index.indexed_nodes_of_type(ast.Subscript)))
 
     def _proven_components(
         self,
@@ -328,74 +300,20 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         return tuple(queries)
 
     @staticmethod
-    def _reverse_query(
-        method: ast.FunctionDef,
-        map_method_name: str,
-        classmethod_witness: ModuleNominalBindingWitness,
-    ) -> _EnumKeyedReverseQuery | None:
+    def _reverse_query(method: ast.FunctionDef, map_method_name: str, classmethod_witness: ModuleNominalBindingWitness) -> _EnumKeyedReverseQuery | None:
         body = statements_without_docstring(method.body)
         positional_parameters = (*method.args.posonlyargs, *method.args.args)
-        if not (
-            positional_parameters
-            and positional_parameters[0].arg == "cls"
-            and not method.args.defaults
-            and not any(default is not None for default in method.args.kw_defaults)
-            and len(body) == 1
-            and isinstance(body[0], ast.Return)
-            and isinstance(body[0].value, ast.Call)
-            and len(body[0].value.args) == 1
-            and not body[0].value.keywords
-            and isinstance(body[0].value.args[0], ast.GeneratorExp)
-        ):
+        if not (positional_parameters and positional_parameters[0].arg == 'cls' and (not method.args.defaults) and (not any((default is not None for default in method.args.kw_defaults))) and (len(body) == 1) and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Call) and (len(body[0].value.args) == 1) and (not body[0].value.keywords) and isinstance(body[0].value.args[0], ast.GeneratorExp)):
             return None
         generator_expression = body[0].value.args[0]
         if len(generator_expression.generators) != 1:
             return None
         generator = generator_expression.generators[0]
-        if not (
-            isinstance(generator.target, ast.Tuple)
-            and len(generator.target.elts) == 2
-            and all(isinstance(item, ast.Name) for item in generator.target.elts)
-            and isinstance(generator_expression.elt, ast.Name)
-            and generator_expression.elt.id == generator.target.elts[0].id
-            and isinstance(generator.iter, ast.Call)
-            and not generator.iter.args
-            and not generator.iter.keywords
-            and isinstance(generator.iter.func, ast.Attribute)
-            and generator.iter.func.attr == "items"
-            and isinstance(generator.iter.func.value, ast.Call)
-            and not generator.iter.func.value.args
-            and not generator.iter.func.value.keywords
-            and isinstance(generator.iter.func.value.func, ast.Attribute)
-            and generator.iter.func.value.func.attr == map_method_name
-            and isinstance(generator.iter.func.value.func.value, ast.Name)
-            and generator.iter.func.value.func.value.id == "cls"
-            and len(generator.ifs) == 1
-        ):
+        if not (isinstance(generator.target, ast.Tuple) and len(generator.target.elts) == 2 and all((isinstance(item, ast.Name) for item in generator.target.elts)) and isinstance(generator_expression.elt, ast.Name) and (generator_expression.elt.id == generator.target.elts[0].id) and isinstance(generator.iter, ast.Call) and (not generator.iter.args) and (not generator.iter.keywords) and isinstance(generator.iter.func, ast.Attribute) and (generator.iter.func.attr == 'items') and isinstance(generator.iter.func.value, ast.Call) and (not generator.iter.func.value.args) and (not generator.iter.func.value.keywords) and isinstance(generator.iter.func.value.func, ast.Attribute) and (generator.iter.func.value.func.attr == map_method_name) and isinstance(generator.iter.func.value.func.value, ast.Name) and (generator.iter.func.value.func.value.id == 'cls') and (len(generator.ifs) == 1)):
             return None
         key_target, value_target = generator.target.elts
         map_receiver = generator.iter.func.value.func.value
-        if tuple(
-            node
-            for node in ast.walk(method)
-            if isinstance(node, ast.Name) and node.id == "cls"
-        ) != (map_receiver,) or any(
-            isinstance(node, ast.Name)
-            and node.id == "__class__"
-            or (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "super"
-            )
-            for node in ast.walk(method)
-        ):
-            return None
-        return _EnumKeyedReverseQuery(
-            method=method,
-            key_variable_name=key_target.id,
-            value_variable_name=value_target.id,
-            binding_witnesses=(classmethod_witness,),
-        )
+        return None if tuple((node for node in ast.walk(method) if isinstance(node, ast.Name) and node.id == 'cls')) != (map_receiver,) or any((isinstance(node, ast.Name) and node.id == '__class__' or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super')) for node in ast.walk(method))) else _EnumKeyedReverseQuery(method=method, key_variable_name=key_target.id, value_variable_name=value_target.id, binding_witnesses=(classmethod_witness,))
 
     def _direct_consumers(
         self,
@@ -465,77 +383,17 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
             and resolver.symbol_for_reference(node.func.value) == owner.symbol
         )
 
-    def _builtin_classmethod_witness(
-        self,
-        owner: IndexedClass,
-        method: ast.FunctionDef,
-        *,
-        binding_proof: ModuleNominalBindingView,
-    ) -> ModuleNominalBindingWitness | None:
-        if not (
-            len(method.decorator_list) == 1
-            and isinstance(method.decorator_list[0], ast.Name)
-            and method.decorator_list[0].id == "classmethod"
-        ):
-            return None
-        return binding_proof.unshadowed_builtin_witness(
-            self.module,
-            "classmethod",
-            line=method.lineno,
-            preceding_class_bound_names=(
-                self._class_bound_names_before(
-                    owner,
-                    method,
-                )
-            ),
-        )
+    def _builtin_classmethod_witness(self, owner: IndexedClass, method: ast.FunctionDef, *, binding_proof: ModuleNominalBindingView) -> ModuleNominalBindingWitness | None:
+        return None if not (len(method.decorator_list) == 1 and isinstance(method.decorator_list[0], ast.Name) and (method.decorator_list[0].id == 'classmethod')) else binding_proof.unshadowed_builtin_witness(self.module, 'classmethod', line=method.lineno, preceding_class_bound_names=self._class_bound_names_before(owner, method))
 
-    def _enum_query_member_witnesses(
-        self,
-        enum_class: IndexedClass,
-        *,
-        property_name: str,
-        reverse_method_name: str,
-        binding_proof: ModuleNominalBindingView,
-    ) -> tuple[ModuleNominalBindingWitness, ...] | None:
-        first_method = next(
-            (
-                statement
-                for statement in FunctionDefinition.within(enum_class.node.body)
-            ),
-            None,
-        )
-        preceding_class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            enum_class.node.body
-            if first_method is None
-            else (
-                statement
-                for statement in enum_class.node.body
-                if statement.lineno < first_method.lineno
-            )
-        )
-        insertion_line = (
-            enum_class.node.end_lineno or enum_class.line
-            if first_method is None
-            else first_method.lineno
-        )
-        if not (
-            PYTHON_ENUM_BASE_AUTHORITY.permits_new_member(property_name)
-            and PYTHON_ENUM_BASE_AUTHORITY.permits_new_member(reverse_method_name)
-        ):
+    def _enum_query_member_witnesses(self, enum_class: IndexedClass, *, property_name: str, reverse_method_name: str, binding_proof: ModuleNominalBindingView) -> tuple[ModuleNominalBindingWitness, ...] | None:
+        first_method = next((statement for statement in FunctionDefinition.within(enum_class.node.body)), None)
+        preceding_class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(enum_class.node.body if first_method is None else (statement for statement in enum_class.node.body if statement.lineno < first_method.lineno))
+        insertion_line = enum_class.node.end_lineno or enum_class.line if first_method is None else first_method.lineno
+        if not (PYTHON_ENUM_BASE_AUTHORITY.permits_new_member(property_name) and PYTHON_ENUM_BASE_AUTHORITY.permits_new_member(reverse_method_name)):
             return None
-        witnesses = tuple(
-            binding_proof.unshadowed_builtin_witness(
-                self.module,
-                decorator_name,
-                line=insertion_line,
-                preceding_class_bound_names=preceding_class_bound_names,
-            )
-            for decorator_name in ("property", "classmethod")
-        )
-        if any(witness is None for witness in witnesses):
-            return None
-        return tuple(witness for witness in witnesses if witness is not None)
+        witnesses = tuple((binding_proof.unshadowed_builtin_witness(self.module, decorator_name, line=insertion_line, preceding_class_bound_names=preceding_class_bound_names) for decorator_name in ('property', 'classmethod')))
+        return None if any((witness is None for witness in witnesses)) else tuple((witness for witness in witnesses if witness is not None))
 
     @staticmethod
     def _class_bound_names_before(
@@ -559,31 +417,8 @@ class EnumKeyedDerivedMapFacadeModuleProjectionFamily(
 
     @classmethod
     def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
-        del cls
-        return any(
-            bool(item.components)
-            for item in items
-            if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)
-        )
+        return any((bool(item.components) for item in items if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)))
 
     @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[EnumKeyedDerivedMapFacadeModuleProjection]:
-        del cls
-        return [
-            EnumKeyedDerivedMapFacadeModuleProjection(
-                module_name=parsed_module.module_name,
-                file_path=parsed_module.file_path,
-                components=(
-                    EnumKeyedDerivedMapFacadeComponentBuilder(
-                        parsed_module
-                    ).projected_components()
-                    if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(
-                        parsed_module
-                    )
-                    else ()
-                ),
-            )
-        ]
+    def collect(cls, parsed_module: ParsedModule) -> list[EnumKeyedDerivedMapFacadeModuleProjection]:
+        return [EnumKeyedDerivedMapFacadeModuleProjection(module_name=parsed_module.module_name, file_path=parsed_module.file_path, components=EnumKeyedDerivedMapFacadeComponentBuilder(parsed_module).projected_components() if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(parsed_module) else ())]

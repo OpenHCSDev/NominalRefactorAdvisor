@@ -104,14 +104,8 @@ def _is_super_init_subclass_call(stmt: ast.stmt) -> bool:
 
 
 def _body_without_docstring_and_super(func: ast.FunctionDef) -> list[ast.stmt] | None:
-    body = [
-        stmt
-        for idx, stmt in enumerate(func.body)
-        if not (idx == 0 and _is_docstring_stmt(stmt))
-    ]
-    if not body or not _is_super_init_subclass_call(body[0]):
-        return None
-    return body[1:]
+    body = [stmt for idx, stmt in enumerate(func.body) if not (idx == 0 and _is_docstring_stmt(stmt))]
+    return None if not body or not _is_super_init_subclass_call(body[0]) else body[1:]
 
 
 def _empty_container_declaration(

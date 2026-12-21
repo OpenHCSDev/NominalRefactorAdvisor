@@ -405,9 +405,7 @@ def _prune_all_exports_edits(
 
 def _source_segment_single_line(source: str, node: ast.AST) -> str:
     segment = ast.get_source_segment(source, node)
-    if segment is not None:
-        return segment
-    return ast.unparse(node)
+    return segment if segment is not None else ast.unparse(node)
 
 
 def _node_free_names(node: ast.AST) -> frozenset[str]:
@@ -626,21 +624,16 @@ class _HollowSubclassSpec(_CollapsedClassTarget):
         return frozenset(name for name, _rhs, _node in self.kwarg_pairs())
 
 
-def _extract_constant_getter(
-    stmt: ast.FunctionDef,
-    source: str,
-) -> _ConstantGetterSpec | None:
+def _extract_constant_getter(stmt: ast.FunctionDef, source: str) -> _ConstantGetterSpec | None:
     """Match a zero-arg `def m(self) -> T: return <const-free-of-self>` or `@property`."""
     args = stmt.args
-    if any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)):
-        return None
-    if len(args.args) != 1:
+    if any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)) or len(args.args) != 1:
         return None
     self_name = args.args[0].arg
     is_property = False
     for dec in stmt.decorator_list:
         match dec:
-            case ast.Name(id="property"):
+            case ast.Name(id='property'):
                 is_property = True
             case _:
                 return None
@@ -658,16 +651,10 @@ def _extract_constant_getter(
                     case ast.Name(id=ident) if ident == self_name:
                         return None
             ret_src = _source_segment_single_line(source, ret_expr)
-            if "\n" in ret_src:
+            if '\n' in ret_src:
                 return None
-            ret_ann = ast.unparse(stmt.returns) if stmt.returns is not None else ""
-            return _ConstantGetterSpec(
-                name=stmt.name,
-                is_property=is_property,
-                return_expr_source=ret_src,
-                return_expr_node=ret_expr,
-                return_annotation=ret_ann,
-            )
+            ret_ann = ast.unparse(stmt.returns) if stmt.returns is not None else ''
+            return _ConstantGetterSpec(name=stmt.name, is_property=is_property, return_expr_source=ret_src, return_expr_node=ret_expr, return_annotation=ret_ann)
     return None
 
 
@@ -1300,18 +1287,13 @@ def _find_declared_family_usage_hit(
     return None
 
 
-def _hollow_family_discovery_refusal_reason(
-    snapshot: CodemodSourceSnapshot,
-    base: OverlapClass,
-) -> str:
+def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, base: OverlapClass) -> str:
     """Refuse collapsing subclasses of a family that uses `__subclasses__()`, `__init_subclass__`, registry/metaclass registration, or class-only namespaces."""
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
     lineage: list[str] = [base.symbol]
     try:
-        lineage.extend(
-            sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol
-        )
+        lineage.extend((sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol))
     except (ValueError, NeedsInput):
         seen: set[str] = {base.symbol}
         queue: list[str] = list(base.facts.resolved_base_symbols)
@@ -1324,127 +1306,71 @@ def _hollow_family_discovery_refusal_reason(
             anc_cls = verdicts.ancestor(cur)
             if anc_cls is not None:
                 queue.extend(anc_cls.resolved_base_symbols)
-
     lineage_simple_names: set[str] = {base.facts.simple_name}
     uses_declared_family = False
     for sym in lineage:
-        if sym.rsplit(".", 1)[-1] == DeclaredFamily.__name__:
+        if sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__:
             uses_declared_family = True
         anc_facts = index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)
-        if anc_facts is not None and any(
-            raw_base.rsplit(".", 1)[-1] == DeclaredFamily.__name__
-            for raw_base in anc_facts.declared_base_names
-        ):
+        if anc_facts is not None and any((raw_base.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for raw_base in anc_facts.declared_base_names)):
             uses_declared_family = True
-
     for sym in lineage:
         if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS:
             continue
-        sym_leaf = sym.rsplit(".", 1)[-1]
+        sym_leaf = sym.rsplit('.', 1)[-1]
         if sym_leaf == DeclaredFamily.__name__:
             continue
         if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES:
-            return (
-                f"`{base.qualname}` inherits registering family `{sym_leaf}`; "
-                "collapsing subclasses would break automatic class registration."
-            )
+            return f'`{base.qualname}` inherits registering family `{sym_leaf}`; collapsing subclasses would break automatic class registration.'
         facts = index.classes_by_symbol.get(sym) or verdicts.ancestor(sym)
         if facts is not None:
             lineage_simple_names.add(facts.simple_name)
             if facts.declares_autoregister_meta:
-                return (
-                    f"`{facts.qualname}` is a registering family authority; collapsing "
-                    f"subclasses of `{base.qualname}` would break automatic registration."
-                )
-            if facts.is_registration_authority and not uses_declared_family:
-                return (
-                    f"`{facts.qualname}` is a registering family authority; collapsing "
-                    f"subclasses of `{base.qualname}` would break automatic registration."
-                )
+                return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
+            if facts.is_registration_authority and (not uses_declared_family):
+                return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
             for raw_base in facts.declared_base_names:
-                base_leaf = raw_base.rsplit(".", 1)[-1]
+                base_leaf = raw_base.rsplit('.', 1)[-1]
                 if base_leaf == DeclaredFamily.__name__:
                     continue
                 if base_leaf in _REGISTERING_FAMILY_BASE_NAMES:
-                    return (
-                        f"`{facts.qualname}` inherits registering family `{base_leaf}`; "
-                        f"collapsing subclasses of `{base.qualname}` would break registration."
-                    )
-            if "__init_subclass__" in facts.method_names:
-                return (
-                    f"`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of "
-                    f"`{base.qualname}` would break subclass registration."
-                )
+                    return f'`{facts.qualname}` inherits registering family `{base_leaf}`; collapsing subclasses of `{base.qualname}` would break registration.'
+            if '__init_subclass__' in facts.method_names:
+                return f'`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
         if sym in index.classes_by_symbol:
             anc_obj = OverlapClass.for_symbol(snapshot, sym)
             anc_members = _declared_member_names(anc_obj.node)
-            if "__init_subclass__" in anc_members:
-                return (
-                    f"`{anc_obj.qualname}` defines `__init_subclass__`; collapsing subclasses of "
-                    f"`{base.qualname}` would break subclass registration."
-                )
+            if '__init_subclass__' in anc_members:
+                return f'`{anc_obj.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
             reg_members = sorted(anc_members & _REGISTRATION_MEMBER_NAMES)
             if reg_members:
-                return (
-                    f"`{anc_obj.qualname}` declares `{reg_members[0]}`; collapsing subclasses of "
-                    f"`{base.qualname}` would break automatic registration."
-                )
+                return f'`{anc_obj.qualname}` declares `{reg_members[0]}`; collapsing subclasses of `{base.qualname}` would break automatic registration.'
             for kw in anc_obj.node.keywords:
                 kw_arg = kw.arg
-                active_registry_keywords = (
-                    _NON_DECLARED_FAMILY_REGISTRY_KEYWORDS
-                    if uses_declared_family
-                    else _REGISTRY_CLASS_KEYWORDS
-                )
+                active_registry_keywords = _NON_DECLARED_FAMILY_REGISTRY_KEYWORDS if uses_declared_family else _REGISTRY_CLASS_KEYWORDS
                 if kw_arg in active_registry_keywords:
-                    return (
-                        f"`{anc_obj.qualname}` passes class registration keyword `{kw_arg}=...`; "
-                        f"collapsing subclasses of `{base.qualname}` would break registration."
-                    )
-                if kw_arg == "metaclass":
-                    meta_name = _CollapseAstProbe().name_id(kw.value) or ""
+                    return f'`{anc_obj.qualname}` passes class registration keyword `{kw_arg}=...`; collapsing subclasses of `{base.qualname}` would break registration.'
+                if kw_arg == 'metaclass':
+                    meta_name = _CollapseAstProbe().name_id(kw.value) or ''
                     if meta_name not in _STANDARD_METACLASS_NAMES:
-                        return (
-                            f"`{anc_obj.qualname}` uses custom metaclass `{meta_name or ast.unparse(kw.value)}`; "
-                            f"collapsing subclasses of `{base.qualname}` would bypass metaclass registration."
-                        )
+                        return f'`{anc_obj.qualname}` uses custom metaclass `{meta_name or ast.unparse(kw.value)}`; collapsing subclasses of `{base.qualname}` would bypass metaclass registration.'
             if _node_accesses_subclasses_dunder(anc_obj.node):
-                return (
-                    f"`{anc_obj.qualname}` discovers subclasses dynamically via `.__subclasses__()`; "
-                    f"deleting hollow subclasses of `{base.qualname}` would drop discovered members."
-                )
-
+                return f'`{anc_obj.qualname}` discovers subclasses dynamically via `.__subclasses__()`; deleting hollow subclasses of `{base.qualname}` would drop discovered members.'
     frozen_names = frozenset(lineage_simple_names)
     for parsed in snapshot.parsed_modules:
-        if "__subclasses__" not in parsed.source:
+        if '__subclasses__' not in parsed.source:
             continue
-        if not any(name in parsed.source for name in frozen_names):
+        if not any((name in parsed.source for name in frozen_names)):
             continue
         hit_line = _module_calls_subclasses_on_names(parsed.module, frozen_names)
         if hit_line:
-            return (
-                f"`{parsed.file_path}:{hit_line}` enumerates `{base.qualname}` via "
-                "`.__subclasses__()`; deleting subclasses would break runtime discovery."
-            )
-
+            return f'`{parsed.file_path}:{hit_line}` enumerates `{base.qualname}` via `.__subclasses__()`; deleting subclasses would break runtime discovery.'
     if uses_declared_family:
         usage_hit = _find_declared_family_usage_hit(snapshot, frozen_names)
         if usage_hit is not None:
             hit_path, hit_line, hit_reason = usage_hit
-            return (
-                f"`{hit_path}:{hit_line}` {hit_reason}; collapsing subclasses of "
-                f"`{base.qualname}` would break `DeclaredFamily` registration."
-            )
-
-    if (
-        not base.facts.dataclass_declaration.generates_construction
-        and _is_classmethod_only_namespace(base.node)
-    ):
-        return (
-            f"`{base.qualname}` is a classmethod/staticmethod-only namespace (never instantiated); "
-            "its subclasses are class-level declarations, not instantiable hollow wrappers."
-        )
-    return ""
+            return f'`{hit_path}:{hit_line}` {hit_reason}; collapsing subclasses of `{base.qualname}` would break `DeclaredFamily` registration.'
+    return f'`{base.qualname}` is a classmethod/staticmethod-only namespace (never instantiated); its subclasses are class-level declarations, not instantiable hollow wrappers.' if not base.facts.dataclass_declaration.generates_construction and _is_classmethod_only_namespace(base.node) else ''
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1723,23 +1649,13 @@ class _ResolvedBoundaryReplacement:
     replacement_parsed: ParsedModule
     replacement_name: str
 
-    def replacement_import_for(
-        self,
-        *,
-        parsed_file_path: str,
-        tree_mod: ast.Module,
-        rewrote_any: bool,
-    ) -> str | None:
+    def replacement_import_for(self, *, parsed_file_path: str, tree_mod: ast.Module, rewrote_any: bool) -> str | None:
         """Return the replacement import line when `parsed_file_path` needs it after retargeting."""
-        if not rewrote_any:
-            return None
-        if parsed_file_path == self.replacement_parsed.file_path:
+        if not rewrote_any or parsed_file_path == self.replacement_parsed.file_path:
             return None
         repl_present = _TopLevelSymbolPresenceFinder(self.replacement_name)
         repl_present.visit(tree_mod)
-        if repl_present.found:
-            return None
-        return f"from {self.replacement_parsed.module_name} import {self.replacement_name}"
+        return None if repl_present.found else f'from {self.replacement_parsed.module_name} import {self.replacement_name}'
 
 
 class _TopLevelFunctionSpanFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -1865,34 +1781,19 @@ class _BoundaryRefRetargetVisitor(ast.NodeVisitor):
 _DuplicateClassSpec = declare_record('_DuplicateClassSpec', [('params', 'tuple[_ParamSpec, ...]'), ('needs_positional_to_kw', 'bool'), ('absorbed_fields', 'tuple[_AbsorbedOptionalField, ...]', ()), ('requires_boundary_containment', 'bool', False)], _bases=(_CollapsedClassTarget,), slots=True)
 
 
-def _extract_absorbable_optional_fields(
-    *,
-    keep: OverlapClass,
-    dup: OverlapClass,
-    dup_parsed: ParsedModule,
-    dup_params: Sequence[_ParamSpec],
-    extra_on_dup: Sequence[str],
-) -> tuple[_AbsorbedOptionalField, ...]:
+def _extract_absorbable_optional_fields(*, keep: OverlapClass, dup: OverlapClass, dup_parsed: ParsedModule, dup_params: Sequence[_ParamSpec], extra_on_dup: Sequence[str]) -> tuple[_AbsorbedOptionalField, ...]:
     """Extract 1..2 optional/defaulted dataclass fields from `dup` that `keep` can safely absorb."""
-    if len(extra_on_dup) > _MAX_ABSORBABLE_OPTIONAL_FIELDS:
-        return ()
-    if not _has_dataclass_decorator(keep.node) or not _has_dataclass_decorator(dup.node):
+    if len(extra_on_dup) > _MAX_ABSORBABLE_OPTIONAL_FIELDS or not _has_dataclass_decorator(keep.node) or (not _has_dataclass_decorator(dup.node)):
         return ()
     dup_by_name = {p.name: p for p in dup_params}
-    if any(not dup_by_name[name].has_default for name in extra_on_dup):
+    if any((not dup_by_name[name].has_default for name in extra_on_dup)):
         return ()
-    visitor = _AbsorbedOptionalFieldVisitor(
-        extra_set=frozenset(extra_on_dup),
-        src_lines=dup_parsed.source.splitlines(),
-        source_file_path=dup.file_path,
-    )
+    visitor = _AbsorbedOptionalFieldVisitor(extra_set=frozenset(extra_on_dup), src_lines=dup_parsed.source.splitlines(), source_file_path=dup.file_path)
     for stmt in dup.node.body:
         visitor.visit(stmt)
         if visitor.multiline_abort:
             return ()
-    if len(visitor.found) != len(extra_on_dup):
-        return ()
-    return tuple(visitor.found[name] for name in extra_on_dup)
+    return () if len(visitor.found) != len(extra_on_dup) else tuple((visitor.found[name] for name in extra_on_dup))
 
 
 class _AbsorbedOptionalFieldVisitor(ast.NodeVisitor):
@@ -2270,11 +2171,7 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
             self.visit(node.value)
 
     def _precedes_keep_at_import_time(self, lineno: int) -> bool:
-        if not self._in_keep_file or self._def_depth > 0:
-            return False
-        if self._annotation_depth > 0 and self._has_future_annotations:
-            return False
-        return lineno < self._keep_lineno
+        return False if not self._in_keep_file or self._def_depth > 0 or (self._annotation_depth > 0 and self._has_future_annotations) else lineno < self._keep_lineno
 
     def _in_retired_span(self, lineno: int) -> bool:
         return any(lo <= lineno <= hi for lo, hi in self._retired_line_spans)

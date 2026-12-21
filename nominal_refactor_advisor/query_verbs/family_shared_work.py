@@ -120,7 +120,6 @@ def is_pure_literal_expr(node: ast.AST) -> bool:
     """True when `node` is built exclusively from constant literals and literal containers."""
     match node:
         case ast.Constant():
-            del node
             return True
         case ast.Tuple() | ast.List() | ast.Set():
             return all((is_pure_literal_expr(elt) for elt in node.elts))
@@ -131,13 +130,11 @@ def is_pure_literal_expr(node: ast.AST) -> bool:
         case ast.BinOp():
             return _is_literal_bin_op(node.op) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
         case _:
-            del node
             return False
 
 
 @singledispatch
 def _is_docstring_stmt(stmt: ast.AST) -> bool:
-    del stmt
     return False
 
 
@@ -147,9 +144,7 @@ def _docstring_expr_stmt(stmt: ast.Expr) -> bool:
 
 
 def _strip_docstring(stmts: Sequence[ast.stmt]) -> Sequence[ast.stmt]:
-    if stmts and _is_docstring_stmt(stmts[0]):
-        return stmts[1:]
-    return stmts
+    return stmts[1:] if stmts and _is_docstring_stmt(stmts[0]) else stmts
 
 
 def _is_pure_literal_stmt(stmt: ast.AST) -> bool:
@@ -163,16 +158,13 @@ def _is_pure_literal_stmt(stmt: ast.AST) -> bool:
             vals = optional_values(stmt)
             return bool(vals) and is_pure_literal_expr(vals[0])
         case _:
-            del stmt
             return False
 
 
 def is_pure_literal_data_body(stmts: Sequence[ast.stmt]) -> bool:
     """True when `stmts` (after docstring) only constructs/returns literal constant tables."""
     core = _strip_docstring(stmts)
-    if not core:
-        return False
-    return all(_is_pure_literal_stmt(stmt) for stmt in core)
+    return False if not core else all((_is_pure_literal_stmt(stmt) for stmt in core))
 
 
 def is_pure_literal_data_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -202,8 +194,7 @@ class StatementRegionMatch:
         return self.matched_statements > 0 and self.shared_loc > 0
 
     def to_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = json.loads(json.dumps(asdict(self)))
-        return payload
+        return json.loads(json.dumps(asdict(self)))
 
 
 NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
@@ -227,8 +218,7 @@ def _record_call_op(node: ast.AST, out: list[str]) -> None:
 
 @singledispatch
 def _attr_tail(node: ast.AST) -> str:
-    del node
-    return ""
+    return ''
 
 
 @_attr_tail.register
@@ -241,7 +231,6 @@ def _node_start_line(node: ast.AST) -> int:
         case ast.stmt() | ast.expr():
             return node.lineno
         case _:
-            del node
             return 1
 
 
@@ -348,70 +337,42 @@ _RECEIVER_PARAM_NAMES = frozenset({"self", "cls"})
 
 
 def _is_unmatched_loop_pair(a: _StmtDigest, b: _StmtDigest) -> bool:
-    if a.kind not in _LOOP_KINDS:
-        return False
-    return not (a.all_ops & b.all_ops) and not (a.lhs_names & b.lhs_names)
+    return False if a.kind not in _LOOP_KINDS else not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names)
 
 
 def _has_divergent_loop_header(a: _StmtDigest, b: _StmtDigest) -> bool:
-    if a.kind not in _LOOP_KINDS:
-        return False
-    if not a.header_text or not b.header_text:
-        return False
-    return a.header_text != b.header_text
+    return False if a.kind not in _LOOP_KINDS or not a.header_text or (not b.header_text) else a.header_text != b.header_text
 
 
 def _class_ancestors(index: RepositoryQueryIndex, cls_fqn: str) -> tuple[str, ...]:
     return tuple(anc for anc in index.c3_mro(cls_fqn) if anc not in _IGNORED_ANCESTORS)
 
 
-def _score_stmt_match(
-    a: _StmtDigest,
-    b: _StmtDigest,
-    label_a: str,
-    label_b: str,
-) -> tuple[int, int, tuple[str, ...]]:
+def _score_stmt_match(a: _StmtDigest, b: _StmtDigest, label_a: str, label_b: str) -> tuple[int, int, tuple[str, ...]]:
     """Return `(matched_stmts, shared_loc, divergent_notes)` between `a` and `b`."""
     if a.kind in _COMPOUND_KINDS or b.kind in _COMPOUND_KINDS:
         if a.kind != b.kind:
             return (0, 0, ())
         if _is_unmatched_loop_pair(a, b):
             return (0, 0, ())
-        body_stmts, body_loc, body_div, _pairs = _align_digest_sequences(
-            a.body_children,
-            b.body_children,
-            label_a=label_a,
-            label_b=label_b,
-            record_unmatched=(a.kind in ("For", "While")),
-        )
-        else_stmts, else_loc, else_div, _epairs = _align_digest_sequences(
-            a.else_children,
-            b.else_children,
-            label_a=label_a,
-            label_b=label_b,
-            record_unmatched=False,
-        )
+        body_stmts, body_loc, body_div, _pairs = _align_digest_sequences(a.body_children, b.body_children, label_a=label_a, label_b=label_b, record_unmatched=a.kind in ('For', 'While'))
+        else_stmts, else_loc, else_div, _epairs = _align_digest_sequences(a.else_children, b.else_children, label_a=label_a, label_b=label_b, record_unmatched=False)
         total_inner_stmts = body_stmts + else_stmts
         if total_inner_stmts == 0:
-            if not (a.header_ops & b.header_ops) and a.header_text != b.header_text:
+            if not a.header_ops & b.header_ops and a.header_text != b.header_text:
                 return (0, 0, ())
         div_list: list[str] = []
         if _has_divergent_loop_header(a, b):
-            div_list.append(
-                f"loop header L{a.start_line} `{a.header_text[:44]}` vs L{b.start_line} `{b.header_text[:44]}`"
-            )
+            div_list.append(f'loop header L{a.start_line} `{a.header_text[:44]}` vs L{b.start_line} `{b.header_text[:44]}`')
         div_list.extend(body_div)
         div_list.extend(else_div)
         return (1 + total_inner_stmts, 1 + body_loc + else_loc, tuple(div_list[:6]))
-
     kinds_compatible = a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)
     if not kinds_compatible:
         return (0, 0, ())
     shared_ops = a.all_ops & b.all_ops
     shared_lhs = a.lhs_names & b.lhs_names
-    if not shared_ops and not shared_lhs:
-        return (0, 0, ())
-    return (1, min(a.span_loc, b.span_loc), ())
+    return (0, 0, ()) if not shared_ops and (not shared_lhs) else (1, min(a.span_loc, b.span_loc), ())
 
 
 def _align_digest_sequences(
@@ -537,7 +498,6 @@ def _record_mutated_receiver(node: ast.AST, out: set[str]) -> None:
 
 @singledispatch
 def _extract_subscript_base(node: ast.AST) -> tuple[str, ...]:
-    del node
     return ()
 
 
@@ -548,8 +508,7 @@ def _subscript_base_chain(node: ast.Subscript) -> tuple[str, ...]:
 
 @singledispatch
 def _extract_mutated_attr_receiver(func: ast.AST) -> str:
-    del func
-    return ""
+    return ''
 
 
 @_extract_mutated_attr_receiver.register
@@ -807,11 +766,7 @@ def _store_locator_cache_entry(
     locator_cache[src_path] = entry
 
 
-def _resolve_scope_ast(
-    index: RepositoryQueryIndex,
-    scope_fqn: str,
-    locator_cache: dict[str, tuple[str, _CallableLocator]],
-) -> tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
+def _resolve_scope_ast(index: RepositoryQueryIndex, scope_fqn: str, locator_cache: dict[str, tuple[str, _CallableLocator]]) -> tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
     mod_name, local_qn = _split_scope_module_and_qualname(index, scope_fqn)
     if not mod_name or not local_qn:
         return None
@@ -825,9 +780,7 @@ def _resolve_scope_ast(
         _store_locator_cache_entry(locator_cache, src_path, cached)
     rel_file, locator = cached
     fn_node = locator.by_qualname.get(local_qn)
-    if fn_node is None:
-        return None
-    return (rel_file, local_qn, fn_node)
+    return None if fn_node is None else (rel_file, local_qn, fn_node)
 
 
 def match_cluster_statement_region(
@@ -1061,43 +1014,12 @@ def _encode_cached_statement_region(
     )
 
 
-def _decode_cached_statement_region(
-    cache_key: str,
-    payload: bytes,
-) -> StatementRegionMatch | None:
+def _decode_cached_statement_region(cache_key: str, payload: bytes) -> StatementRegionMatch | None:
     try:
-        (
-            saved_key,
-            matched_statements,
-            shared_loc,
-            removable_loc,
-            member_spans,
-            common_owner,
-            live_ins,
-            live_outs,
-            divergent_branches,
-        ) = pickle.loads(payload)
-    except (
-        OSError,
-        EOFError,
-        pickle.UnpicklingError,
-        AttributeError,
-        TypeError,
-        ValueError,
-    ):
+        saved_key, matched_statements, shared_loc, removable_loc, member_spans, common_owner, live_ins, live_outs, divergent_branches = pickle.loads(payload)
+    except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
         return None
-    if saved_key != cache_key:
-        return None
-    return StatementRegionMatch(
-        matched_statements=int(matched_statements),
-        shared_loc=int(shared_loc),
-        removable_loc=int(removable_loc),
-        member_spans=tuple(member_spans),
-        common_owner=str(common_owner),
-        live_ins=tuple(live_ins),
-        live_outs=tuple(live_outs),
-        divergent_branches=tuple(divergent_branches),
-    )
+    return None if saved_key != cache_key else StatementRegionMatch(matched_statements=int(matched_statements), shared_loc=int(shared_loc), removable_loc=int(removable_loc), member_spans=tuple(member_spans), common_owner=str(common_owner), live_ins=tuple(live_ins), live_outs=tuple(live_outs), divergent_branches=tuple(divergent_branches))
 
 
 def match_cluster_statement_regions_cached(
@@ -1204,13 +1126,11 @@ def _extract_union_types(expr: object, out: list[str]) -> None:
 
 @singledispatch
 def _is_bitor_op(op: ast.AST) -> bool:
-    del op
     return False
 
 
 @_is_bitor_op.register
 def _bitor_true(op: ast.BitOr) -> bool:
-    del op
     return True
 
 
@@ -1224,9 +1144,7 @@ def _extract_register_decorator(dec: ast.AST) -> tuple[str, tuple[str, ...]]:
     match dec:
         case ast.Attribute():
             parts = extract_pure_attr_chain(dec)
-            if len(parts) >= 2 and parts[-1] == 'register':
-                return (parts[-2], ())
-            return ('', ())
+            return (parts[-2], ()) if len(parts) >= 2 and parts[-1] == 'register' else ('', ())
         case ast.Call():
             parts = extract_pure_attr_chain(dec.func)
             if len(parts) >= 2 and parts[-1] == 'register':
@@ -1236,7 +1154,6 @@ def _extract_register_decorator(dec: ast.AST) -> tuple[str, tuple[str, ...]]:
                 return (parts[-2], tuple(types))
             return ('', ())
         case _:
-            del dec
             return ('', ())
 
 
@@ -1249,7 +1166,6 @@ def _count_single_stmt(stmt: ast.AST) -> int:
         case ast.Try():
             return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse) + _count_ast_statements(stmt.finalbody) + sum((1 + _count_ast_statements(h.body) for h in stmt.handlers))
         case _:
-            del stmt
             return 1
 
 

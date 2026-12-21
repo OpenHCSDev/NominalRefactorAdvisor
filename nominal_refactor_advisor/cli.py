@@ -300,9 +300,7 @@ def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
 
 def finding_recipe_plan_summary_capped(lines: Iterable[str], count: int, limit: int, noun: str) -> tuple[str, ...]:
     shown = tuple(lines)
-    if count <= limit:
-        return shown
-    return (*shown, f"  ... and {count - limit} more {noun} (see the JSON)")
+    return shown if count <= limit else (*shown, f'  ... and {count - limit} more {noun} (see the JSON)')
 
 
 def finding_recipe_plan_summary_lines(plan: FindingRecipePlan, apply_command: str, applying: bool, record_limit: int) -> tuple[str, ...]:
@@ -557,17 +555,8 @@ class CodemodSourceContextCacheEntry:
     ) -> CodemodSourceContextCacheEntry:
         return cls(identity, codemod_source_context_cache_schema, context)
 
-    def context_for(
-        self,
-        identity: AnalysisCacheIdentity,
-    ) -> CodemodSourceContext | None:
-        if (
-            self.identity == identity
-            and self.schema == codemod_source_context_cache_schema
-            and self.context.covers_identity(identity)
-        ):
-            return self.context
-        return None
+    def context_for(self, identity: AnalysisCacheIdentity) -> CodemodSourceContext | None:
+        return self.context if self.identity == identity and self.schema == codemod_source_context_cache_schema and self.context.covers_identity(identity) else None
 
 
 CodemodSourceContextCacheLookup = declare_record('CodemodSourceContextCacheLookup', [('status', 'type[AnalysisCacheStatus]'), ('context', 'CodemodSourceContext | None', None)])
@@ -643,17 +632,11 @@ def prediction_branch_authority_branch(label: str, modules: tuple[ParsedModule, 
 
 
 def prediction_branch_authority_findings(modules: tuple[ParsedModule, ...], config: DetectorConfig) -> list[RefactorFinding]:
-    if not modules:
-        return []
-    return analyze_modules(ParsedModuleSet(tuple(modules)), config)
+    return [] if not modules else analyze_modules(ParsedModuleSet(tuple(modules)), config)
 
 
-def _project_repository_seconds(
-    elapsed_seconds: float, module_count: int, total_module_count: int
-) -> float:
-    if not module_count or not total_module_count:
-        return 0.0
-    return round(elapsed_seconds * (total_module_count / module_count), 3)
+def _project_repository_seconds(elapsed_seconds: float, module_count: int, total_module_count: int) -> float:
+    return 0.0 if not module_count or not total_module_count else round(elapsed_seconds * (total_module_count / module_count), 3)
 
 
 def build_scan_prediction_report(
@@ -1120,9 +1103,7 @@ class JsonFindingPayloadMode(StrEnum):
     semantic_boundary_evidence = "semantic_boundary_evidence"
 
     def json_finding_payload_projection_payload(self, findings: list[RefactorFinding]) -> list[JsonObject]:
-        if self is JsonFindingPayloadMode.full:
-            return [json_report_object(finding) for finding in findings]
-        return []
+        return [json_report_object(finding) for finding in findings] if self is JsonFindingPayloadMode.full else []
 
 
 def json_finding_payload_projection_payload(
@@ -1243,11 +1224,7 @@ class JsonPayloadStructuralOverlapPolicy:
 
     @property
     def include_structural_overlap(self) -> bool:
-        if self.explicit_request is not None:
-            return self.explicit_request
-        if self.json_enabled:
-            return self.payload_profile.sections.default_structural_overlap
-        return False
+        return self.explicit_request if self.explicit_request is not None else self.payload_profile.sections.default_structural_overlap if self.json_enabled else False
 
 
 class JsonPreparseCachePayloadMode(Enum):
@@ -1269,14 +1246,7 @@ class JsonPreparseCachePayloadMode(Enum):
         member._value_ = value
         return member
 
-    def __init__(
-        self,
-        value: str,
-        evidence_local_partial: bool,
-        focused_evidence_local_partial: bool,
-        requires_semantic_descent_cache: bool,
-    ) -> None:
-        del value
+    def __init__(self, value: str, evidence_local_partial: bool, focused_evidence_local_partial: bool, requires_semantic_descent_cache: bool) -> None:
         self._evidence_local_partial = evidence_local_partial
         self._focused_evidence_local_partial = focused_evidence_local_partial
         self._requires_semantic_descent_cache = requires_semantic_descent_cache
@@ -1290,12 +1260,8 @@ class JsonPreparseCachePayloadMode(Enum):
         return self._requires_semantic_descent_cache
 
     def reuse_policy(self, *, focused_report_filter: bool) -> FastCacheReusePolicy:
-        evidence_local_partial = self._evidence_local_partial or (
-            focused_report_filter and self._focused_evidence_local_partial
-        )
-        if evidence_local_partial:
-            return FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL
-        return FastCacheReusePolicy.EXACT_ONLY
+        evidence_local_partial = self._evidence_local_partial or (focused_report_filter and self._focused_evidence_local_partial)
+        return FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL if evidence_local_partial else FastCacheReusePolicy.EXACT_ONLY
 
 
 @dataclass(frozen=True)
@@ -1318,30 +1284,16 @@ class JsonSummaryPreparseCachePolicy:
         if not self.json_enabled:
             return JsonPreparseCachePayloadMode.EXACT_FINDINGS
         sections = self.payload_profile.sections
-        if sections.lightweight_status_payload:
-            return JsonPreparseCachePayloadMode.LOOP_SUMMARY
-        if sections.semantic_descent_graph:
-            return JsonPreparseCachePayloadMode.SEMANTIC_GRAPH_PAYLOAD
-        return JsonPreparseCachePayloadMode.DISABLED
+        return JsonPreparseCachePayloadMode.LOOP_SUMMARY if sections.lightweight_status_payload else JsonPreparseCachePayloadMode.SEMANTIC_GRAPH_PAYLOAD if sections.semantic_descent_graph else JsonPreparseCachePayloadMode.DISABLED
 
-    def graph_demand(
-        self,
-        cache_context: SemanticDescentGraphCacheContext,
-        latest: SemanticDescentGraphHolding,
-    ) -> SemanticDescentGraphDemand:
+    def graph_demand(self, cache_context: SemanticDescentGraphCacheContext, latest: SemanticDescentGraphHolding) -> SemanticDescentGraphDemand:
         """What a served result needs first: the cached graph, or nothing."""
-        if not self.mode.requires_semantic_descent_cache:
-            return NO_GRAPH_DEMAND
-        return CachedGraphDemand(cache_context, latest)
+        return NO_GRAPH_DEMAND if not self.mode.requires_semantic_descent_cache else CachedGraphDemand(cache_context, latest)
 
     @property
     def compact_analysis_compatible(self) -> bool:
         """Whether this report payload can be built without retained modules."""
-        if self.structural_overlap_enabled or self.parsed_modules_required:
-            return False
-        if not self.json_enabled:
-            return True
-        return self.payload_profile.sections.compact_analysis_compatible
+        return False if self.structural_overlap_enabled or self.parsed_modules_required else True if not self.json_enabled else self.payload_profile.sections.compact_analysis_compatible
 
     @property
     def uses_evidence_local_partial_reuse(self) -> bool:
@@ -1363,12 +1315,7 @@ def fast_preparse_semantic_descent_source_authority_context(preparse_cache_polic
 
 
 def fast_preparse_semantic_descent_source_authority_latest_graph(preparse_cache_policy: JsonSummaryPreparseCachePolicy, cache_context: SemanticDescentGraphCacheContext) -> SemanticDescentGraphHolding:
-    if (
-        not preparse_cache_policy.uses_evidence_local_partial_reuse
-        or not preparse_cache_policy.mode.requires_semantic_descent_cache
-    ):
-        return NO_HELD_GRAPH
-    return cache_context.latest_held_graph()
+    return NO_HELD_GRAPH if not preparse_cache_policy.uses_evidence_local_partial_reuse or not preparse_cache_policy.mode.requires_semantic_descent_cache else cache_context.latest_held_graph()
 
 
 SourceSnapshotCacheEligibility = declare_record('SourceSnapshotCacheEligibility', [('include_structural_overlap', 'bool'), ('codemod_plan_sequence', 'CodemodPlanSequence'), ('codemod_command_type', 'type[CliCommand] | None')], namespace={'needs_source_snapshot': property(lambda self: self.include_structural_overlap or self.codemod_plan_sequence.requires_source_snapshot or (self.codemod_command_type is not None and self.codemod_command_type.requires_source_snapshot())), 'requires_parsed_modules': property(lambda self: self.codemod_plan_sequence.requires_source_snapshot or (self.codemod_command_type is not None and self.codemod_command_type.requires_parsed_modules())), 'can_use_cached_source_context': property(lambda self: self.needs_source_snapshot and (not self.requires_parsed_modules))})
@@ -1467,12 +1414,7 @@ class ScanTarget:
 
     def covering(self, mode: JsonScanMode, identity: AnalysisCacheIdentity) -> JsonScanMode:
         """`mode` for a result that covered source; else what the target holds."""
-
-        if identity.source_files:
-            return mode
-        if python_source_paths_for_roots(self.roots, source_policy=self.source_policy):
-            return JsonScanMode.unparsed_target
-        return JsonScanMode.empty_target
+        return mode if identity.source_files else JsonScanMode.unparsed_target if python_source_paths_for_roots(self.roots, source_policy=self.source_policy) else JsonScanMode.empty_target
 
 
 @dataclass(frozen=True)
@@ -1578,11 +1520,7 @@ class SourceBackedSemanticRefactorGateQuestion(
         return SemanticRefactorGateReport.from_repository_graph(self.findings, graph)
 
     def absent(self) -> SemanticRefactorGateReport:
-        if self.source.modules:
-            return self.held(
-                self.source.graph_source.graph_for_modules(self.source.modules)
-            )
-        return SemanticRefactorGateReport.from_findings(self.findings)
+        return self.held(self.source.graph_source.graph_for_modules(self.source.modules)) if self.source.modules else SemanticRefactorGateReport.from_findings(self.findings)
 
 
 @dataclass(frozen=True)
@@ -1777,9 +1715,7 @@ class JsonDocumentSource:
         return self.path.as_posix() == STDIN_JSON_DOCUMENT_TOKEN
 
     def load(self) -> JsonValue:
-        if self.reads_stdin:
-            return cast(JsonValue, json.loads(sys.stdin.read()))
-        return cast(JsonValue, json.loads(self.path.read_text(encoding="utf-8")))
+        return cast(JsonValue, json.loads(sys.stdin.read())) if self.reads_stdin else cast(JsonValue, json.loads(self.path.read_text(encoding='utf-8')))
 
 
 JsonDocumentInput = declare_record('JsonDocumentInput', [('option_name', 'str'), ('path', 'Path')], namespace={'reads_stdin': property(lambda self: JsonDocumentSource(self.path).reads_stdin)})
@@ -2515,15 +2451,11 @@ MARKDOWN_RENDERER = StandardMarkdownReportRenderer()
 
 
 def proof_exit_code_authority_exit_code(report: EconomicsProofReport, fail_on_proof_regression: bool) -> int:
-    if fail_on_proof_regression and not report.proof_passes:
-        return 1
-    return 0
+    return 1 if fail_on_proof_regression and (not report.proof_passes) else 0
 
 
 def calibration_exit_code_authority_exit_code(report: CalibrationReport, fail_on_calibration_regression: bool) -> int:
-    if fail_on_calibration_regression and not report.passes:
-        return 1
-    return 0
+    return 1 if fail_on_calibration_regression and (not report.passes) else 0
 
 
 def single_root_mode_authority_require(parser: argparse.ArgumentParser, roots: tuple[Path, ...], option_name: str) -> None:
@@ -2706,14 +2638,7 @@ class CliArguments(ParsedAnalysisInvocation):
 
     @cached_property
     def requested_paths(self) -> tuple[Path, ...]:
-        if self.args.paths:
-            return tuple(ExecutionWorkingDirectory.resolve(path) for path in self.args.paths)
-        if (
-            self.args.diff_base is None
-            and ExecutionWorkingDirectory.resolve("nominal_refactor_advisor").is_dir()
-        ):
-            return (ExecutionWorkingDirectory.resolve("nominal_refactor_advisor"),)
-        return (ExecutionWorkingDirectory.current(),)
+        return tuple((ExecutionWorkingDirectory.resolve(path) for path in self.args.paths)) if self.args.paths else (ExecutionWorkingDirectory.resolve('nominal_refactor_advisor'),) if self.args.diff_base is None and ExecutionWorkingDirectory.resolve('nominal_refactor_advisor').is_dir() else (ExecutionWorkingDirectory.current(),)
 
     @cached_property
     def path_scope(self) -> AnalysisPathScope:
@@ -2868,13 +2793,7 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
         return False
 
     @classmethod
-    def resolve_scan_outcome(
-        cls,
-        args: argparse.Namespace,
-        cold_scan_analysis: ColdScanAnalysis,
-        default_outcome: Callable[[], ScanAnalysisOutcome],
-    ) -> ScanAnalysisOutcome:
-        del args, cold_scan_analysis
+    def resolve_scan_outcome(cls, args: argparse.Namespace, cold_scan_analysis: ColdScanAnalysis, default_outcome: Callable[[], ScanAnalysisOutcome]) -> ScanAnalysisOutcome:
         return default_outcome()
 
     @abstractmethod
@@ -2906,7 +2825,6 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     @classmethod
     def validate_invocation(cls, invocation: CliArguments) -> None:
         """Validate command-specific invocation invariants before daemon queue admission."""
-        del invocation
 
 
 CliEarlyExitCommand = declare_record('CliEarlyExitCommand', _bases=(CliCommand,), namespace={'scan_deadline_request': classmethod(lambda cls, invocation: None), 'scan_plan_sequence': classmethod(lambda cls, args: CodemodPlanSequence.from_operations(())), 'request_invocation': classmethod(lambda cls, invocation: cls(parser=invocation.parser, args=invocation.args, argv=invocation.argv, options=invocation.execution_options)), 'run_before_scan': classmethod(lambda cls, invocation: cls.request_invocation(invocation).run())})
@@ -3021,28 +2939,7 @@ class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand, DiffRequestIn
     @property
     def exit_code(self) -> int:
         policy = self.effective_policy
-        if policy.fail_on_new and any(
-            (
-                self.report.new_findings,
-                self.report.omitted_changed_files,
-                () if policy.allow_partial_sweep else self.report.partial_class_survivors,
-                () if policy.allow_partial_sweep else self.report.blocking_partial_family_callouts,
-            )
-        ):
-            return 1
-        if (
-            policy.fail_on_partial_sweep
-            and not policy.allow_partial_sweep
-            and self.report.partial_family_callouts
-        ):
-            return 1
-        if self.report.class_complete is not None and self.report.class_complete.survivors:
-            return 1
-        if self.report.compression_gate is not None and not self.report.compression_gate.passed:
-            return 1
-        if self.report.yield_gate is not None and not self.report.yield_gate.passed:
-            return 1
-        return 0
+        return 1 if policy.fail_on_new and any((self.report.new_findings, self.report.omitted_changed_files, () if policy.allow_partial_sweep else self.report.partial_class_survivors, () if policy.allow_partial_sweep else self.report.blocking_partial_family_callouts)) or (policy.fail_on_partial_sweep and (not policy.allow_partial_sweep) and self.report.partial_family_callouts) or (self.report.class_complete is not None and self.report.class_complete.survivors) or (self.report.compression_gate is not None and (not self.report.compression_gate.passed)) else 1 if self.report.yield_gate is not None and (not self.report.yield_gate.passed) else 0
 
     def run(self) -> int:
         code = super().run()
@@ -3094,9 +2991,7 @@ class ClassZeroCliCommand(CliReportCommand):
 
     @property
     def exit_code(self) -> int:
-        if self.args.expect_zero and self.report.survivors:
-            return 1
-        return 0
+        return 1 if self.args.expect_zero and self.report.survivors else 0
 
 
 class SingleRootReportCliCommand(CliReportCommand):
@@ -3403,11 +3298,7 @@ class ParseCacheDirAuthority(ParseCachePolicy):
     requested_parse_cache_dir: Path | None
 
     def parse_cache_dir(self) -> Path | None:
-        if not self.use_parse_cache:
-            return None
-        if self.requested_parse_cache_dir is not None:
-            return self.requested_parse_cache_dir
-        return default_parse_cache_dir()
+        return None if not self.use_parse_cache else self.requested_parse_cache_dir if self.requested_parse_cache_dir is not None else default_parse_cache_dir()
 
 
 def architecture_guard_source_evaluator_report_for_sources(modules: ParsedModuleSet, rules: tuple[ArchitectureGuardRule, ...], source_by_path: dict[str, str]) -> ArchitectureGuardReport | None:
@@ -3423,13 +3314,7 @@ def architecture_guard_source_evaluator_report_for_sources(modules: ParsedModule
 
 
 def architecture_guard_source_evaluator_report_for_snapshot(rules: tuple[ArchitectureGuardRule, ...], snapshot: CodemodSourceSnapshot) -> ArchitectureGuardReport | None:
-    if not rules:
-        return None
-    return evaluate_architecture_guards(
-        snapshot.source_index,
-        snapshot.sources_by_file_path,
-        rules,
-    )
+    return None if not rules else evaluate_architecture_guards(snapshot.source_index, snapshot.sources_by_file_path, rules)
 
 
 def architecture_guard_source_evaluator_modules_with_sources(modules: ParsedModuleSet, source_by_path: dict[str, str]) -> tuple[ParsedModule, ...]:
@@ -3513,15 +3398,8 @@ class CodemodExecutionStrategy(ABC):
     allows_projected_findings: ClassVar[bool] = False
 
     @classmethod
-    def scan_deadline_request(
-        cls, invocation: CliArguments
-    ) -> CliScanDeadlineRequest | None:
-        if invocation.execution_mode.exact_recipe_execution(
-            invocation.codemod_plan_sequence,
-            projects_findings=invocation.args.codemod_project_findings,
-        ):
-            return None
-        return CliScanDeadlineRequest.from_namespace(invocation.args)
+    def scan_deadline_request(cls, invocation: CliArguments) -> CliScanDeadlineRequest | None:
+        return None if invocation.execution_mode.exact_recipe_execution(invocation.codemod_plan_sequence, projects_findings=invocation.args.codemod_project_findings) else CliScanDeadlineRequest.from_namespace(invocation.args)
 
     @classmethod
     def accepted_by(cls, command_type: type[CliCommand]) -> bool:
@@ -3559,15 +3437,7 @@ class PreflightCodemodExecutionStrategy(CodemodExecutionStrategy):
     requires_json_report = True
 
     @classmethod
-    def execute(
-        cls,
-        sequence: CodemodPlanSequence,
-        snapshot: CodemodSourceSnapshot,
-        presenter: CodemodPlanExecutionPresenter,
-        *,
-        drop_failing: bool = False,
-    ) -> int:
-        del drop_failing
+    def execute(cls, sequence: CodemodPlanSequence, snapshot: CodemodSourceSnapshot, presenter: CodemodPlanExecutionPresenter, *, drop_failing: bool=False) -> int:
         report = sequence.preflight_snapshot(snapshot)
         presenter.present_preflight(report)
         return 0 if report.is_clean else 1
@@ -3800,14 +3670,8 @@ class CodemodCliExecution(
             for line in plan_sequence_simulation.transactional_detail_lines():
                 print(line)
 
-    def optional_unified_diff(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        simulation: CodemodSimulationReport,
-    ) -> str | None:
-        if not self.execution_request.mode.unified_diff_requested:
-            return None
-        return self.unified_diff(snapshot, simulation)
+    def optional_unified_diff(self, snapshot: CodemodSourceSnapshot, simulation: CodemodSimulationReport) -> str | None:
+        return None if not self.execution_request.mode.unified_diff_requested else self.unified_diff(snapshot, simulation)
 
     @staticmethod
     def unified_diff(
@@ -3952,22 +3816,8 @@ class CodemodPlanExecutionRequest:
             or self.finding_projection is not None
         )
 
-    def projected_finding_report(
-        self,
-        workflow_scan: CodemodWorkflowScan,
-        simulation: CodemodSimulationReport,
-        *,
-        source_sequence: CodemodPlanSequence | None = None,
-        expected_removed_finding_ids: tuple[str, ...] = (),
-    ) -> CodemodProjectedFindingReport | None:
-        if self.finding_projection is None:
-            return None
-        return self.finding_projection.project(
-            workflow_scan,
-            simulation,
-            source_sequence=source_sequence,
-            expected_removed_finding_ids=expected_removed_finding_ids,
-        )
+    def projected_finding_report(self, workflow_scan: CodemodWorkflowScan, simulation: CodemodSimulationReport, *, source_sequence: CodemodPlanSequence | None=None, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodProjectedFindingReport | None:
+        return None if self.finding_projection is None else self.finding_projection.project(workflow_scan, simulation, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids)
 
     @property
     def exact_recipe_execution(self) -> bool:
@@ -3997,12 +3847,7 @@ class CodemodRecipePlanSourceFile(SourcePathCandidateAuthority):
 
     def source_mapping_entry(self) -> tuple[str, str] | None:
         file_path = self.unique_existing_file_path()
-        if file_path is None:
-            return None
-        return (
-            self.requested_path,
-            PythonModuleInputs.current().read_text(Path(file_path)),
-        )
+        return None if file_path is None else (self.requested_path, PythonModuleInputs.current().read_text(Path(file_path)))
 
     def unique_existing_file_path(self) -> str | None:
         inputs = PythonModuleInputs.current()
@@ -4011,48 +3856,25 @@ class CodemodRecipePlanSourceFile(SourcePathCandidateAuthority):
             path = Path(file_path)
             expanded_path = path.expanduser()
             if inputs.is_file(expanded_path):
-                paths_by_resolved_path.setdefault(
-                    inputs.normalized_path(expanded_path),
-                    expanded_path.as_posix(),
-                )
-        if len(paths_by_resolved_path) != 1:
-            return None
-        return tuple(paths_by_resolved_path.values())[0]
+                paths_by_resolved_path.setdefault(inputs.normalized_path(expanded_path), expanded_path.as_posix())
+        return None if len(paths_by_resolved_path) != 1 else tuple(paths_by_resolved_path.values())[0]
 
     @staticmethod
-    def candidate_paths_for(
-        requested_path: str,
-        roots: tuple[Path, ...],
-        cwd: Path,
-    ) -> tuple[str, ...]:
+    def candidate_paths_for(requested_path: str, roots: tuple[Path, ...], cwd: Path) -> tuple[str, ...]:
         requested = Path(requested_path)
-        if requested.is_absolute():
-            return (requested.as_posix(),)
-        return tuple(
-            path.as_posix()
-            for path in dict.fromkeys(
-                (cwd / requested, *(root / requested for root in roots), requested)
-            )
-        )
+        return (requested.as_posix(),) if requested.is_absolute() else tuple((path.as_posix() for path in dict.fromkeys((cwd / requested, *(root / requested for root in roots), requested))))
 
 
 def codemod_recipe_plan_fast_source_snapshot_optional_snapshot(sequence: CodemodPlanSequence, roots: tuple[Path, ...], cwd: Path) -> CodemodSourceSnapshot | None:
     if sequence.requires_complete_source_snapshot:
         return None
     source_by_path = codemod_recipe_plan_fast_source_snapshot_source_mapping(sequence, roots, cwd)
-    if source_by_path is None:
-        return None
-    return CodemodSourceSnapshot.from_source_mapping(
-        source_by_path,
-        analysis_roots=roots,
-    )
+    return None if source_by_path is None else CodemodSourceSnapshot.from_source_mapping(source_by_path, analysis_roots=roots)
 
 
 def codemod_recipe_plan_fast_source_snapshot_source_mapping(sequence: CodemodPlanSequence, roots: tuple[Path, ...], cwd: Path) -> dict[str, str] | None:
     entries = tuple(codemod_recipe_plan_fast_source_snapshot_source_mapping_entries(sequence, roots, cwd))
-    if len(entries) != len(sequence.explicit_source_paths()):
-        return None
-    return dict(entries)
+    return None if len(entries) != len(sequence.explicit_source_paths()) else dict(entries)
 
 
 def codemod_recipe_plan_fast_source_snapshot_source_mapping_entries(sequence: CodemodPlanSequence, roots: tuple[Path, ...], cwd: Path) -> tuple[tuple[str, str], ...]:
@@ -4081,30 +3903,13 @@ class CodemodSynthesisExecutionCliCommand(
     """Shared execution surface for finding-backed synthesis commands."""
 
     @classmethod
-    def scan_detector_config(
-        cls,
-        args: argparse.Namespace,
-        config: DetectorConfig,
-    ) -> DetectorConfig:
-        if args.codemod_goal_detectors:
-            return replace(
-                config,
-                included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors))),
-            )
-        if args.codemod_fast:
-            return replace(
-                config,
-                included_detector_ids=tuple(sorted(fast_local_codemod_detector_ids())),
-            )
-        return config
+    def scan_detector_config(cls, args: argparse.Namespace, config: DetectorConfig) -> DetectorConfig:
+        return replace(config, included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors)))) if args.codemod_goal_detectors else replace(config, included_detector_ids=tuple(sorted(fast_local_codemod_detector_ids()))) if args.codemod_fast else config
 
     apply_flag: ClassVar[str] = "--codemod-apply"
     """The flag that turns this command's dry run into an apply."""
 
-    def explicit_owner_picks(
-        self, findings: tuple[RefactorFinding, ...]
-    ) -> OwnerPicks | None:
-        del findings
+    def explicit_owner_picks(self, findings: tuple[RefactorFinding, ...]) -> OwnerPicks | None:
         return self.execution_options.owner_picks
 
     def picked_findings(
@@ -4203,15 +4008,8 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
                     return local_outcome
         return default_outcome()
 
-    def snapshot_for_targets(
-        self,
-        targets: tuple[RefactorFinding, ...],
-    ) -> CodemodSourceSnapshot:
-        if self.source_snapshot is not None:
-            return self.source_snapshot
-        if self.snapshot_builder is not None:
-            return self.snapshot_builder.build_for_findings(targets)
-        return self.required_source_snapshot()
+    def snapshot_for_targets(self, targets: tuple[RefactorFinding, ...]) -> CodemodSourceSnapshot:
+        return self.source_snapshot if self.source_snapshot is not None else self.snapshot_builder.build_for_findings(targets) if self.snapshot_builder is not None else self.required_source_snapshot()
 
     def explicit_owner_picks(
         self, findings: tuple[RefactorFinding, ...]
@@ -4239,67 +4037,42 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
     def run(self) -> int:
         raw_target = self.args.codemod_fix_at
         if raw_target is None:
-            self.parser.error("--codemod-fix-at requires a FILE:LINE anchor or finding stable_id")
+            self.parser.error('--codemod-fix-at requires a FILE:LINE anchor or finding stable_id')
         parsed_anchor = _try_parse_fix_anchor(raw_target)
         if parsed_anchor is not None:
             anchor_label = str(parsed_anchor)
             at_anchor = parsed_anchor.findings_at(self.findings)
             if not at_anchor:
-                print(
-                    f"No finding at {parsed_anchor}. Findings in this file: "
-                    f"`nra {display_path(parsed_anchor.file_path)} --raw-findings`."
-                )
+                print(f'No finding at {parsed_anchor}. Findings in this file: `nra {display_path(parsed_anchor.file_path)} --raw-findings`.')
                 return 1
         else:
             anchor_label = raw_target
             at_anchor = findings_matching_stable_id(self.findings, raw_target)
             if not at_anchor:
-                print(
-                    f"No finding matching stable_id `{raw_target}`. List findings with "
-                    f"`nra {display_path(self.roots[0])} --raw-findings`."
-                )
+                print(f'No finding matching stable_id `{raw_target}`. List findings with `nra {display_path(self.roots[0])} --raw-findings`.')
                 return 1
-            if len(at_anchor) > 1 and all(f.stable_id != raw_target for f in at_anchor):
-                print(f"{len(at_anchor)} findings match prefix `{raw_target}`; pass a longer stable_id:")
+            if len(at_anchor) > 1 and all((f.stable_id != raw_target for f in at_anchor)):
+                print(f'{len(at_anchor)} findings match prefix `{raw_target}`; pass a longer stable_id:')
                 for finding in at_anchor:
-                    print(f"  {finding.stable_id}  {self.finding_line(finding).strip()}")
+                    print(f'  {finding.stable_id}  {self.finding_line(finding).strip()}')
                 return 2
         fixable = codemod_detector_ids()
-        detector_ids = tuple(
-            dict.fromkeys(
-                finding.detector_id
-                for finding in at_anchor
-                if finding.detector_id in fixable
-            )
-        )
+        detector_ids = tuple(dict.fromkeys((finding.detector_id for finding in at_anchor if finding.detector_id in fixable)))
         if not detector_ids:
-            print(f"No codemod fixes the finding(s) at {anchor_label}; fix at the owner:")
+            print(f'No codemod fixes the finding(s) at {anchor_label}; fix at the owner:')
             for finding in at_anchor:
                 print(self.finding_line(finding))
             return 1
         if len(detector_ids) > 1:
-            print(f"{len(at_anchor)} findings at {anchor_label}; pick one:")
+            print(f'{len(at_anchor)} findings at {anchor_label}; pick one:')
             for finding in at_anchor:
                 print(self.finding_line(finding))
-                print(
-                    "      fix: "
-                    + (
-                        (parsed_anchor.command(detector_id=finding.detector_id) if parsed_anchor is not None else f'nra fix --finding-id {finding.stable_id}')
-                        if finding.detector_id in fixable
-                        else "no codemod; fix at the owner"
-                    )
-                )
+                print('      fix: ' + ((parsed_anchor.command(detector_id=finding.detector_id) if parsed_anchor is not None else f'nra fix --finding-id {finding.stable_id}') if finding.detector_id in fixable else 'no codemod; fix at the owner'))
             return 2
-        targets = tuple(
-            finding for finding in at_anchor if finding.detector_id == detector_ids[0]
-        )
-        execution = self.synthesis_execution(
-            self.snapshot_for_targets(targets), self.picked_findings(targets)
-        )
+        targets = tuple((finding for finding in at_anchor if finding.detector_id == detector_ids[0]))
+        execution = self.synthesis_execution(self.snapshot_for_targets(targets), self.picked_findings(targets))
         exit_code = execution.run()
-        if exit_code == 0 and not execution.finding_plan.document.has_recipes:
-            return 1
-        return exit_code
+        return 1 if exit_code == 0 and (not execution.finding_plan.document.has_recipes) else exit_code
 
 
 CodemodSynthesizeClassPlanCliCommand = declare_member('CodemodSynthesizeClassPlanCliCommand', (CodemodSynthesisExecutionCliCommand,), command_id='codemod_synthesize_class_plan', requested=classmethod(lambda cls, args: args.codemod_synthesize_class_plan), build_synthesis_execution=lambda self, *, snapshot, findings, detector_ids, workflow_scan: FindingRecipeClassPlanSynthesisExecution(snapshot=snapshot, execution_request=self.execution_request, plan_out=self.args.codemod_plan_out, workflow_scan=workflow_scan, report=codemod_class_plan_from_findings(findings, root=self.roots[0], selector_context=snapshot, detector_ids=detector_ids), owner_picks_template_out=self.args.emit_owner_picks_template))
@@ -4736,18 +4509,8 @@ class ReportedScanStatusOutcome(ScanAnalysisOutcome):
     def reporting(self, builder: JsonPayloadBuilder) -> JsonPayloadBuilder:
         return replace(builder, scan_status=self.scan_status)
 
-    def source_snapshot_for_findings(
-        self,
-        findings: Sequence[RefactorFinding],
-        eligibility: SourceSnapshotCacheEligibility,
-        analysis_cache_dir: Path | None,
-        *,
-        collected_family_cache_dir: Path | None = None,
-    ) -> CodemodSourceSnapshot:
-        del findings, eligibility, analysis_cache_dir, collected_family_cache_dir
-        raise RuntimeError(
-            f"{type(self).__name__} retains no parsed modules for a source snapshot"
-        )
+    def source_snapshot_for_findings(self, findings: Sequence[RefactorFinding], eligibility: SourceSnapshotCacheEligibility, analysis_cache_dir: Path | None, *, collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot:
+        raise RuntimeError(f'{type(self).__name__} retains no parsed modules for a source snapshot')
 
 
 @dataclass(frozen=True)
@@ -4761,25 +4524,8 @@ class ServedScanWithSourceContext(ServedScan):
 
     source_context: CodemodSourceContext
 
-    def source_snapshot_for_findings(
-        self,
-        findings: Sequence[RefactorFinding],
-        eligibility: SourceSnapshotCacheEligibility,
-        analysis_cache_dir: Path | None,
-        *,
-        collected_family_cache_dir: Path | None = None,
-    ) -> CodemodSourceSnapshot:
-        if eligibility.can_use_cached_source_context:
-            return self.source_context.snapshot_for_findings(
-                findings,
-                collected_family_cache_dir=collected_family_cache_dir,
-            )
-        return super().source_snapshot_for_findings(
-            findings,
-            eligibility,
-            analysis_cache_dir,
-            collected_family_cache_dir=collected_family_cache_dir,
-        )
+    def source_snapshot_for_findings(self, findings: Sequence[RefactorFinding], eligibility: SourceSnapshotCacheEligibility, analysis_cache_dir: Path | None, *, collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot:
+        return self.source_context.snapshot_for_findings(findings, collected_family_cache_dir=collected_family_cache_dir) if eligibility.can_use_cached_source_context else super().source_snapshot_for_findings(findings, eligibility, analysis_cache_dir, collected_family_cache_dir=collected_family_cache_dir)
 
 
 @dataclass(frozen=True)
@@ -4788,22 +4534,9 @@ class LocalTargetFirstScanOutcome(CacheStatusOutcome):
 
     cold_scan: ColdScanAnalysis
 
-    def source_snapshot_for_findings(
-        self,
-        findings: Sequence[RefactorFinding],
-        eligibility: SourceSnapshotCacheEligibility,
-        analysis_cache_dir: Path | None,
-        *,
-        collected_family_cache_dir: Path | None = None,
-    ) -> CodemodSourceSnapshot:
-        del eligibility, analysis_cache_dir, collected_family_cache_dir
-        StructuralProgress(
-            f"Parsing repository modules for target fix ({len(findings)} finding(s))"
-        ).publish()
-        return CodemodSourceSnapshot.from_modules(
-            self.cold_scan.parsed().modules,
-            findings,
-        )
+    def source_snapshot_for_findings(self, findings: Sequence[RefactorFinding], eligibility: SourceSnapshotCacheEligibility, analysis_cache_dir: Path | None, *, collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot:
+        StructuralProgress(f'Parsing repository modules for target fix ({len(findings)} finding(s))').publish()
+        return CodemodSourceSnapshot.from_modules(self.cold_scan.parsed().modules, findings)
 
 
 @dataclass(frozen=True)
@@ -4819,10 +4552,7 @@ class DeferredSourceSnapshotBuilder:
     def build_for_all(self) -> CodemodSourceSnapshot:
         return self.build_for_findings(self.scan_outcome.findings)
 
-    def build_for_findings(
-        self,
-        findings: Sequence[RefactorFinding],
-    ) -> CodemodSourceSnapshot:
+    def build_for_findings(self, findings: Sequence[RefactorFinding]) -> CodemodSourceSnapshot:
         modules = self.scan_outcome.modules
         if len(modules.modules) >= 128:
             for module in modules.modules:
@@ -4830,19 +4560,9 @@ class DeferredSourceSnapshotBuilder:
                 module.release_family_batches(keep=(AstTargetDigestFamily,))
             gc.collect()
             release_process_heap_pages()
-        StructuralProgress(
-            f"Building source snapshot ({len(modules.modules)} modules, "
-            f"{len(findings)} target finding(s))"
-        ).publish()
-        snapshot = self.scan_outcome.source_snapshot_for_findings(
-            findings,
-            self.eligibility,
-            self.analysis_cache_dir,
-            collected_family_cache_dir=self.collected_family_cache_dir,
-        )
-        if self.writable_roots:
-            return snapshot.with_writable_roots(self.writable_roots)
-        return snapshot
+        StructuralProgress(f'Building source snapshot ({len(modules.modules)} modules, {len(findings)} target finding(s))').publish()
+        snapshot = self.scan_outcome.source_snapshot_for_findings(findings, self.eligibility, self.analysis_cache_dir, collected_family_cache_dir=self.collected_family_cache_dir)
+        return snapshot.with_writable_roots(self.writable_roots) if self.writable_roots else snapshot
 
 
 @dataclass(frozen=True)
@@ -4891,9 +4611,7 @@ class ColdScanAnalysis:
         return ScanTarget(self.roots, self.source_policy)
 
     def outcome(self) -> ScanAnalysisOutcome:
-        if self.focused_loop_cold_policy.enabled:
-            return self._focused_local()
-        return self.cold_outcome_method(self)
+        return self._focused_local() if self.focused_loop_cold_policy.enabled else self.cold_outcome_method(self)
 
     def compact_or_full(self) -> ScanAnalysisOutcome:
         """Compact global analysis when the payload and every detector allow it."""
@@ -4909,34 +4627,20 @@ class ColdScanAnalysis:
             return held.answer(CompactGlobalAnalysis(self))
         return self.full()
 
-    def local_fix_anchor_outcome(
-        self,
-        parsed_anchor: FixAnchor,
-    ) -> ScanAnalysisOutcome | None:
+    def local_fix_anchor_outcome(self, parsed_anchor: FixAnchor) -> ScanAnalysisOutcome | None:
         """Run PER_MODULE detectors on the single anchor file before any global scan."""
         if not parsed_anchor.file_path.is_file():
             return None
         detector_types = default_detector_types_for_analysis()
         detector_partition = DetectorTypePartition(detector_types)
-        local_detector_types = detector_partition.detector_types_for(
-            DetectorCacheGranularity.PER_MODULE
-        )
-        local_detector_ids = {
-            detector_type.detector_id for detector_type in local_detector_types
-        }
+        local_detector_types = detector_partition.detector_types_for(DetectorCacheGranularity.PER_MODULE)
+        local_detector_ids = {detector_type.detector_id for detector_type in local_detector_types}
         requested_ids = self.config.included_detector_ids
-        local_only_request = bool(requested_ids) and set(requested_ids).issubset(
-            local_detector_ids
-        )
-        if requested_ids and not (set(requested_ids) & local_detector_ids):
+        local_only_request = bool(requested_ids) and set(requested_ids).issubset(local_detector_ids)
+        if requested_ids and (not set(requested_ids) & local_detector_ids):
             return None
         parse_started = perf_counter()
-        local_modules = parse_python_module_roots(
-            (parsed_anchor.file_path,),
-            cache_dir=self.parse_cache_dir,
-            use_parse_cache=self.args.use_parse_cache,
-            source_policy=self.source_policy,
-        )
+        local_modules = parse_python_module_roots((parsed_anchor.file_path,), cache_dir=self.parse_cache_dir, use_parse_cache=self.args.use_parse_cache, source_policy=self.source_policy)
         parse_seconds = round(perf_counter() - parse_started, 3)
         if not local_modules.modules:
             return None
@@ -4944,32 +4648,14 @@ class ColdScanAnalysis:
         findings: list[RefactorFinding] = []
         module_cache_statuses: list[type[AnalysisCacheStatus]] = []
         for local_module in local_modules:
-            module_result = analyze_module_detector_types_with_cache(
-                local_module,
-                self.config,
-                detector_types=local_detector_types,
-                presentation_roots=self.roots,
-                analysis_cache_dir=self.analysis_cache_dir,
-            )
+            module_result = analyze_module_detector_types_with_cache(local_module, self.config, detector_types=local_detector_types, presentation_roots=self.roots, analysis_cache_dir=self.analysis_cache_dir)
             findings.extend(module_result.findings)
             module_cache_statuses.append(module_result.cache_status)
         analysis_seconds = round(perf_counter() - analysis_started, 3)
         at_anchor = parsed_anchor.findings_at(findings)
         fixable = codemod_detector_ids()
-        has_fixable_local = any(
-            finding.detector_id in fixable for finding in at_anchor
-        )
-        if not local_only_request and not has_fixable_local:
-            return None
-        return LocalTargetFirstScanOutcome(
-            modules=local_modules,
-            findings=findings,
-            parse_seconds=parse_seconds,
-            analysis_seconds=analysis_seconds,
-            semantic_descent_graph=NO_HELD_GRAPH,
-            analysis_cache_status=AnalysisCacheStatus.combine(module_cache_statuses),
-            cold_scan=self,
-        )
+        has_fixable_local = any((finding.detector_id in fixable for finding in at_anchor))
+        return None if not local_only_request and (not has_fixable_local) else LocalTargetFirstScanOutcome(modules=local_modules, findings=findings, parse_seconds=parse_seconds, analysis_seconds=analysis_seconds, semantic_descent_graph=NO_HELD_GRAPH, analysis_cache_status=AnalysisCacheStatus.combine(module_cache_statuses), cold_scan=self)
 
     def _focused_local(self) -> ScanAnalysisOutcome:
         detector_types = default_detector_types_for_analysis()
@@ -5741,11 +5427,8 @@ class CliScanDeadlineRequest:
     @classmethod
     def from_namespace(cls, args: argparse.Namespace) -> CliScanDeadlineRequest | None:
         """A deadline only when the caller asked for one: a scan stopped at a
-        budget nobody chose reads as "no findings"."""
-
-        if args.scan_budget_seconds is None or args.scan_budget_seconds <= 0.0:
-            return None
-        return cls(budget_seconds=args.scan_budget_seconds, json_enabled=args.json)
+            budget nobody chose reads as "no findings"."""
+        return None if args.scan_budget_seconds is None or args.scan_budget_seconds <= 0.0 else cls(budget_seconds=args.scan_budget_seconds, json_enabled=args.json)
 
     def timeout_payload(self, error: ScanDeadlineExceeded) -> JsonObject:
         return {
@@ -5995,16 +5678,11 @@ def codemod_source_context_cache_load(storage_root: Path | None, identity: Analy
     storage = codemod_source_context_cache_storage(storage_root)
     if storage is None:
         return CodemodSourceContextCacheLookup(Disabled)
-    entry = storage.load_typed_payload(
-        codemod_source_context_cache_context_path(storage, identity),
-        CodemodSourceContextCacheEntry,
-    )
+    entry = storage.load_typed_payload(codemod_source_context_cache_context_path(storage, identity), CodemodSourceContextCacheEntry)
     if entry is None:
         return CodemodSourceContextCacheLookup(Miss)
     context = entry.context_for(identity)
-    if context is None:
-        return CodemodSourceContextCacheLookup(Miss)
-    return CodemodSourceContextCacheLookup(Hit, context)
+    return CodemodSourceContextCacheLookup(Miss) if context is None else CodemodSourceContextCacheLookup(Hit, context)
 
 
 def codemod_source_context_cache_store(storage_root: Path | None, identity: AnalysisCacheIdentity | None, context: CodemodSourceContext) -> None:
@@ -6027,9 +5705,7 @@ def codemod_source_context_cache_store(storage_root: Path | None, identity: Anal
 
 
 def codemod_source_context_cache_storage(storage_root: Path | None) -> AnalysisCacheStorage | None:
-    if storage_root is None:
-        return None
-    return AnalysisCacheStorage(storage_root)
+    return None if storage_root is None else AnalysisCacheStorage(storage_root)
 
 
 def codemod_source_context_cache_context_path(storage: AnalysisCacheStorage, identity: AnalysisCacheIdentity) -> Path:

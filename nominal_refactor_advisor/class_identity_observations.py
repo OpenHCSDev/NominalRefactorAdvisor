@@ -162,7 +162,6 @@ def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict
                 bound_in_stmt.append((index, stmt_bound))
             return _result
         case _:
-            del node, index, uniform_map, uniform_names, top_from, bound_in_stmt
             return False
 
 
@@ -337,39 +336,34 @@ class NameBindings(ParsedModuleFact):
             for index, name, end_lineno, qualified in self.direct_local_from_imports
         }
 
-    def reference(self, holding: int | None, name: str, lineno: int = 0) -> tuple[str, str]:
+    def reference(self, holding: int | None, name: str, lineno: int=0) -> tuple[str, str]:
         """What `name` is where the top-level statement `holding` runs: its binding, and where an import could go.
 
-        The first is the qualified name a top-level class statement or import
-        binds it to, when that runs before the holding statement, so the name is
-        bound whenever the statement runs. The second, when the module binds and
-        reads the name nowhere and it is no builtin (or binds it solely via
-        identical `from module import name` statements outside this holding
-        statement), is the holding statement's index: a `from` statement before
-        it could import the name. Both are empty otherwise, and in a module with
-        a star import, whose bindings no source lists.
-        """
-
+            The first is the qualified name a top-level class statement or import
+            binds it to, when that runs before the holding statement, so the name is
+            bound whenever the statement runs. The second, when the module binds and
+            reads the name nowhere and it is no builtin (or binds it solely via
+            identical `from module import name` statements outside this holding
+            statement), is the holding statement's index: a `from` statement before
+            it could import the name. Both are empty otherwise, and in a module with
+            a star import, whose bindings no source lists.
+            """
         if holding is None or self.starred:
-            return "", ""
+            return ('', '')
         bound = self.by_name.get(name)
         if bound is not None:
-            return (bound[1] if bound[0] < holding else ""), ""
+            return (bound[1] if bound[0] < holding else '', '')
         uniform = self.uniform_from_by_name.get(name)
         if uniform is not None:
             if name not in self.bound_in_statement_by_index.get(holding, frozenset()):
                 top = self.top_from_by_name.get(name)
-                if top is not None:
-                    return (top[1] if top[0] < holding else ""), ""
-                return "", str(holding)
+                return (top[1] if top[0] < holding else '', '') if top is not None else ('', str(holding))
             if lineno > 0:
                 local = self.direct_local_from_by_key.get((holding, name))
                 if local is not None and local[0] < lineno:
-                    return local[1], ""
-            return "", ""
-        if name in self.named or hasattr(builtins, name):
-            return "", ""
-        return "", str(holding)
+                    return (local[1], '')
+            return ('', '')
+        return ('', '') if name in self.named or hasattr(builtins, name) else ('', str(holding))
 
 
 FromImport = declare_record('FromImport', [('index', 'int'), ('module', 'str'), ('names', 'tuple[str, ...]')], slots=True)
@@ -1762,91 +1756,43 @@ class ClassNameOwners:
             cache[qualified] = False
         return False
 
-    def answers_as_string(
-        self, qualified: str, visiting: frozenset[str] = frozenset()
-    ) -> bool:
+    def answers_as_string(self, qualified: str, visiting: frozenset[str]=frozenset()) -> bool:
         """Whether the enum's members answer `STRING_ANSWERS` as their values do.
 
-        Every class statement's `DeclaredClass.origins` on the way (its bases,
-        and a metaclass only when the statement names one with `metaclass=`)
-        is a `VALUE_ENUMS` class or a class read here that defines none of
-        `STRING_ANSWERS` and answers so in turn. One overriding class anywhere
-        in the bases, or one base nothing read here declares, decides the
-        answer for every member through the MRO, so reaching `StrEnum` along
-        one path is not enough. The metaclass a class inherits from its bases
-        is not walked.
-        """
-
+            Every class statement's `DeclaredClass.origins` on the way (its bases,
+            and a metaclass only when the statement names one with `metaclass=`)
+            is a `VALUE_ENUMS` class or a class read here that defines none of
+            `STRING_ANSWERS` and answers so in turn. One overriding class anywhere
+            in the bases, or one base nothing read here declares, decides the
+            answer for every member through the MRO, so reaching `StrEnum` along
+            one path is not enough. The metaclass a class inherits from its bases
+            is not walked.
+            """
         declared = self.classes.get(qualified)
-        if (
-            declared is None
-            or qualified in visiting
-            or not declared.origins
-            or not self.STRING_ANSWERS.isdisjoint(declared.defines)
-        ):
-            return False
-        return all(
-            origin in self.VALUE_ENUMS
-            or (
-                (found := self.canonical(origin)) is not None
-                and self.answers_as_string(found, visiting | {qualified})
-            )
-            for origin in declared.origins
-        )
+        return False if declared is None or qualified in visiting or (not declared.origins) or (not self.STRING_ANSWERS.isdisjoint(declared.defines)) else all((origin in self.VALUE_ENUMS or ((found := self.canonical(origin)) is not None and self.answers_as_string(found, visiting | {qualified})) for origin in declared.origins))
 
-    def reaches(
-        self,
-        qualified: str,
-        standard: frozenset[str],
-        visiting: frozenset[str] = frozenset(),
-    ) -> bool:
+    def reaches(self, qualified: str, standard: frozenset[str], visiting: frozenset[str]=frozenset()) -> bool:
         """Whether the class reaches one of the `standard` classes through its bases."""
-
         declared = self.classes.get(qualified)
-        if declared is None or qualified in visiting:
-            return False
-        return any(
-            origin in standard
-            or (
-                (found := self.canonical(origin)) is not None
-                and self.reaches(found, standard, visiting | {qualified})
-            )
-            for origin in declared.origins
-        )
+        return False if declared is None or qualified in visiting else any((origin in standard or ((found := self.canonical(origin)) is not None and self.reaches(found, standard, visiting | {qualified})) for origin in declared.origins))
 
-    def new_import(
-        self,
-        file_path: str,
-        holding: int,
-        literal: str,
-        *,
-        require_keeps_name: bool = True,
-    ) -> str | None:
+    def new_import(self, file_path: str, holding: int, literal: str, *, require_keeps_name: bool=True) -> str | None:
         """The scanned module a new `from module import Literal` after the file's imports can come from, or None.
 
-        The one scanned class of that name keeps its name (when `require_keeps_name`),
-        the new statement (placed after the file's last top-level import) runs before the
-        statement holding the literal, and importing the owner cannot reach
-        the file's module or a name of one of its half-run packages
-        (`imports_back`): the import binds the class, or fails only where
-        importing the owner fails anyway.
-        """
-
+            The one scanned class of that name keeps its name (when `require_keeps_name`),
+            the new statement (placed after the file's last top-level import) runs before the
+            statement holding the literal, and importing the owner cannot reach
+            the file's module or a name of one of its half-run packages
+            (`imports_back`): the import binds the class, or fails only where
+            importing the owner fails anyway.
+            """
         module = self.by_path.get(file_path)
         owners = self.scanned_classes.get(literal, ())
-        if module is None or len(owners) != 1:
+        if module is None or len(owners) != 1 or module.last_import < 0 or (holding <= module.last_import):
             return None
-        if module.last_import < 0 or holding <= module.last_import:
-            return None
-        (owner,) = owners
-        owner_module = owner.rpartition(".")[0]
-        if owner_module == module.module_name:
-            return None
-        if require_keeps_name and not self.keeps_name(owner):
-            return None
-        if self.imports_back(owner_module, module.module_name):
-            return None
-        return owner_module
+        owner, = owners
+        owner_module = owner.rpartition('.')[0]
+        return None if owner_module == module.module_name or (require_keeps_name and (not self.keeps_name(owner))) else None if self.imports_back(owner_module, module.module_name) else owner_module
 
     def imports_back(self, owner_module: str, module_name: str) -> bool:
         """Whether importing the owner, while `module_name` runs, can meet a module not yet finished.
@@ -1921,12 +1867,8 @@ class IdentitySpelling(ABC):
         return ReferenceRewrite.NONE
 
     @classmethod
-    def rewrite_kind_for(
-        cls, detail: Sequence[str], identities: DeclaredIdentities, file_path: str
-    ) -> type[IdentitySpelling]:
+    def rewrite_kind_for(cls, detail: Sequence[str], identities: DeclaredIdentities, file_path: str) -> type[IdentitySpelling]:
         """Which scan-wide rewrite kind carries this site."""
-
-        del detail, identities, file_path
         return cls.rewrite_kind
 
     @classmethod
@@ -1961,15 +1903,8 @@ class IdentitySpelling(ABC):
         return mapping
 
     @classmethod
-    def index_baseline_site(
-        cls,
-        site: RestatingSite,
-        module_name: str,
-        accumulator: IdentityBaselineAccumulator,
-    ) -> None:
+    def index_baseline_site(cls, site: RestatingSite, module_name: str, accumulator: IdentityBaselineAccumulator) -> None:
         """Record one collected site into its per-tag baseline invalidation buckets."""
-
-        del site, module_name, accumulator
 
     @classmethod
     @abstractmethod
@@ -2025,11 +1960,7 @@ class LazyAnnotationSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling
 
     @classmethod
     def resolve(cls, site, identities):
-        if not ReferenceRewrite.LAZY_INTERPRETER.rewritable(
-            DeclaredInterpreter.of(Path(site.file_path))
-        ):
-            return None
-        return super().resolve(site, identities)
+        return None if not ReferenceRewrite.LAZY_INTERPRETER.rewritable(DeclaredInterpreter.of(Path(site.file_path))) else super().resolve(site, identities)
 
 
 TypeSpelling.rewrite_kind = TypeSpelling
@@ -2066,9 +1997,7 @@ class ComparedWordSpelling(ClassLiteralSpelling):
 
     @classmethod
     def rewrite_kind_for(cls, detail, identities, file_path):
-        if ClassNameSpelling.rewrite(detail, identities, file_path) is not ReferenceRewrite.NONE:
-            return ClassNameSpelling
-        return MemberSpelling
+        return ClassNameSpelling if ClassNameSpelling.rewrite(detail, identities, file_path) is not ReferenceRewrite.NONE else MemberSpelling
 
     @classmethod
     def resolve(cls, site, identities):
@@ -2261,12 +2190,10 @@ class LookupSpelling(IdentitySpelling):
     @classmethod
     def rewrite(cls, detail, identities, file_path):
         _tag, receiver, _method, holding, reads, literal = detail
-        if not holding or identities.enumerates(receiver, frozenset(reads.split(","))):
+        if not holding or identities.enumerates(receiver, frozenset(reads.split(','))):
             return ReferenceRewrite.NONE
         member = identities.own_member(receiver, literal)
-        if member is None or identities.class_import(file_path, int(holding), member) is None:
-            return ReferenceRewrite.NONE
-        return ReferenceRewrite.ANY_INTERPRETER
+        return ReferenceRewrite.NONE if member is None or identities.class_import(file_path, int(holding), member) is None else ReferenceRewrite.ANY_INTERPRETER
 
     @classmethod
     def resolve(cls, site, identities):
@@ -2310,13 +2237,7 @@ class EnumValueSpelling(IdentitySpelling):
     def rewrite(cls, detail, identities, file_path):
         _tag, holding, name, literal = detail
         member = identities.typed_member(file_path, name, literal)
-        if not holding or member is None:
-            return ReferenceRewrite.NONE
-        if not identities.class_names.answers_as_string(member.enum):
-            return ReferenceRewrite.NONE
-        if not identities.binds(file_path, int(holding), name):
-            return ReferenceRewrite.NONE
-        return ReferenceRewrite.ANY_INTERPRETER
+        return ReferenceRewrite.NONE if not holding or member is None else ReferenceRewrite.NONE if not identities.class_names.answers_as_string(member.enum) else ReferenceRewrite.NONE if not identities.binds(file_path, int(holding), name) else ReferenceRewrite.ANY_INTERPRETER
 
     @classmethod
     def resolve(cls, site, identities):
@@ -2963,15 +2884,11 @@ class DeclaredIdentities:
 
     def class_named(self, name: str) -> ResolvedIdentity | None:
         declared = self.classes.get(name)
-        if declared is None:
-            return None
-        return ResolvedIdentity(f"class `{name}`", declared[:LISTED_DECLARATIONS])
+        return None if declared is None else ResolvedIdentity(f'class `{name}`', declared[:LISTED_DECLARATIONS])
 
     def module_named(self, name: str) -> ResolvedIdentity | None:
         declared = self.modules.get(name)
-        if declared is None:
-            return None
-        return ResolvedIdentity(f"module `{name}`", (declared,))
+        return None if declared is None else ResolvedIdentity(f'module `{name}`', (declared,))
 
     @cached_property
     def all_lookup_methods(self) -> frozenset[str]:
@@ -3029,34 +2946,22 @@ class DeclaredIdentities:
             for ancestor in self.ancestors(name)
         )
 
-    def member_attribute(
-        self, attribute: str, receiver: Receiver
-    ) -> MemberSpellings | None:
+    def member_attribute(self, attribute: str, receiver: Receiver) -> MemberSpellings | None:
         """The family spelling `receiver.attribute` reads, when the receiver's declared type says so.
 
-        A class named directly, or a parameter annotated `type[C]`, reads the
-        class's own spelling; a parameter annotated `C` reads it unless C declares
-        the attribute as per-object state; a receiver of no declared type reads
-        a family spelling only if no class anywhere declares that name as
-        per-object state.
-        """
-
+            A class named directly, or a parameter annotated `type[C]`, reads the
+            class's own spelling; a parameter annotated `C` reads it unless C declares
+            the attribute as per-object state; a receiver of no declared type reads
+            a family spelling only if no class anywhere declares that name as
+            per-object state.
+            """
         spellings = self.members.get(attribute)
         if spellings is None:
             return None
         for class_object in (receiver.name, receiver.class_object):
             if class_object in self.classes:
                 return spellings if self.in_family(class_object, spellings) else None
-        if receiver.instance in self.classes:
-            return (
-                spellings
-                if self.in_family(receiver.instance, spellings)
-                and not self.per_object(receiver.instance, attribute)
-                else None
-            )
-        if attribute in self.all_instance_attribute_names:
-            return None
-        return spellings if spellings.members else None
+        return (spellings if self.in_family(receiver.instance, spellings) and (not self.per_object(receiver.instance, attribute)) else None) if receiver.instance in self.classes else None if attribute in self.all_instance_attribute_names else spellings if spellings.members else None
 
     def resolved_class(self, receiver: Receiver) -> str:
         """The scanned class the receiver is, or is an instance of, by its declared type."""
@@ -3076,19 +2981,10 @@ class DeclaredIdentities:
         resolved = self.resolved_class(receiver)
         return not resolved or resolved in spellings.family_bases
 
-    def own_spellings(
-        self, receiver: str, spellings: MemberSpellings
-    ) -> tuple[tuple[str, SourceLocation], ...]:
+    def own_spellings(self, receiver: str, spellings: MemberSpellings) -> tuple[tuple[str, SourceLocation], ...]:
         """The spellings, explicit or derived, of the members below `receiver`:
-        the classes its lookup can return."""
-
-        if not self.in_family(receiver, spellings):
-            return ()
-        return tuple(
-            (value, location)
-            for value, location in spellings.members
-            if receiver in self.ancestors(location.symbol)
-        )
+            the classes its lookup can return."""
+        return () if not self.in_family(receiver, spellings) else tuple(((value, location) for value, location in spellings.members if receiver in self.ancestors(location.symbol)))
 
     def own_members(self, receiver: str) -> Iterator[tuple[str, SourceLocation]]:
         for spellings in self.members.values():
@@ -3151,36 +3047,20 @@ class DeclaredIdentities:
                     return True
         return False
 
-    def proves_member_attribute(
-        self, qualified: str, attribute: str, literal: str
-    ) -> bool:
+    def proves_member_attribute(self, qualified: str, attribute: str, literal: str) -> bool:
         """Whether `Class.<attribute> == literal` is proved at runtime for scanned `qualified`."""
-
         declared = self.class_names.classes.get(qualified)
-        if (
-            declared is None
-            or not declared.top_level
-            or self.class_names.is_enum(qualified)
-        ):
+        if declared is None or not declared.top_level or self.class_names.is_enum(qualified):
             return False
-        is_dataclass = any(
-            d == "dataclass" or d.endswith(".dataclass") for d in declared.decorators
-        )
+        is_dataclass = any((d == 'dataclass' or d.endswith('.dataclass') for d in declared.decorators))
         const_pool = declared.class_constants if is_dataclass else declared.constants
-        if (attribute, literal) in const_pool:
+        if (attribute, literal) in const_pool or ((attribute, literal) in declared.keywords and self._keyword_exposed_as_attribute(qualified, attribute)):
             return True
-        if (attribute, literal) in declared.keywords and self._keyword_exposed_as_attribute(
-            qualified, attribute
-        ):
-            return True
-        module_name = qualified.rpartition(".")[0]
+        module_name = qualified.rpartition('.')[0]
         module = self.class_names.modules.get(module_name)
         if module is not None:
             for derived in DeclaredRoot.derived_spellings_for(Path(module.file_path)):
-                if derived.spelling == attribute and any(
-                    derived.of(declared.name, affix) == literal
-                    for affix in self.class_names.member_affix(qualified, derived)
-                ):
+                if derived.spelling == attribute and any((derived.of(declared.name, affix) == literal for affix in self.class_names.member_affix(qualified, derived))):
                     return True
         return False
 
@@ -3252,11 +3132,8 @@ class DeclaredIdentities:
         }
         return self._resolve_single_class_owner(owners_with_attr, literal, subject_attr)
 
-    def member_spelling_reference(
-        self, detail: Sequence[str], file_path: str
-    ) -> tuple[str, NameImport] | None:
+    def member_spelling_reference(self, detail: Sequence[str], file_path: str) -> tuple[str, NameImport] | None:
         """The proved `Class.<attribute>` replacement and binding for a member-spelling literal."""
-
         tag = detail[0]
         if tag == MemberSpelling.tag:
             _tag, attribute, *receiver_detail, holding, literal = detail
@@ -3267,22 +3144,13 @@ class DeclaredIdentities:
             if spellings is None:
                 return None
             resolved = self.resolved_class(receiver)
-            candidates = (
-                self.own_spellings(resolved, spellings) if resolved else ()
-            ) or spellings.members
-            owners = {
-                f"{module.module_name}.{location.symbol}"
-                for value, location in candidates
-                if value == literal
-                and (module := self.class_names.by_path.get(location.file_path)) is not None
-            }
+            candidates = (self.own_spellings(resolved, spellings) if resolved else ()) or spellings.members
+            owners = {f'{module.module_name}.{location.symbol}' for value, location in candidates if value == literal and (module := self.class_names.by_path.get(location.file_path)) is not None}
             if len(owners) != 1:
                 return None
             qualified = next(iter(owners))
-            owner_name = qualified.rpartition(".")[2]
-            if receiver.name == owner_name or (
-                receiver.text == "cls" and receiver.class_object == owner_name
-            ):
+            owner_name = qualified.rpartition('.')[2]
+            if receiver.name == owner_name or (receiver.text == 'cls' and receiver.class_object == owner_name):
                 return None
         elif tag == ComparedWordSpelling.tag:
             _tag, holding, subject_receiver, subject_attr, _binding, _class_holding, literal = detail
@@ -3292,7 +3160,7 @@ class DeclaredIdentities:
             if selected is None:
                 return None
             attribute, qualified = selected
-            owner_name = qualified.rpartition(".")[2]
+            owner_name = qualified.rpartition('.')[2]
             if subject_attr == attribute and subject_receiver == owner_name:
                 return None
         else:
@@ -3300,21 +3168,18 @@ class DeclaredIdentities:
         if not self.proves_member_attribute(qualified, attribute, literal):
             return None
         how = self.class_import(file_path, int(holding), qualified)
-        if how is None:
-            return None
-        return f"{how.name}.{attribute}", how
+        return None if how is None else (f'{how.name}.{attribute}', how)
 
     def class_import(self, file_path: str, holding: int, qualified: str) -> NameImport | None:
         """How the file binds the class `qualified` where the top-level statement
-        `holding` runs: already bound to it, by a name added to an earlier `from`
-        statement, or by a new `from owner import Name`; never over another binding
-        of the name."""
-
+            `holding` runs: already bound to it, by a name added to an earlier `from`
+            statement, or by a new `from owner import Name`; never over another binding
+            of the name."""
         owners = self.class_names
         module = owners.by_path.get(file_path)
         if module is None:
             return None
-        name = qualified.rpartition(".")[2]
+        name = qualified.rpartition('.')[2]
         binding, free = module.names.reference(holding, name)
         if binding:
             return NameImport(name) if owners.canonical(binding) == qualified else None
@@ -3323,17 +3188,11 @@ class DeclaredIdentities:
         uniform = module.names.uniform_from_by_name.get(name)
         if uniform is not None and owners.canonical(uniform) != qualified:
             return None
-        statement = owners.importable(
-            file_path, holding, name, require_keeps_name=False
-        )
-        if statement is not None and owners.canonical(f"{statement.module}.{name}") == qualified:
+        statement = owners.importable(file_path, holding, name, require_keeps_name=False)
+        if statement is not None and owners.canonical(f'{statement.module}.{name}') == qualified:
             return NameImport(name, statement=statement.index)
-        created = owners.new_import(
-            file_path, holding, name, require_keeps_name=False
-        )
-        if created is not None and owners.canonical(f"{created}.{name}") == qualified:
-            return NameImport(name, created=created)
-        return None
+        created = owners.new_import(file_path, holding, name, require_keeps_name=False)
+        return NameImport(name, created=created) if created is not None and owners.canonical(f'{created}.{name}') == qualified else None
 
     def member_looked_up(
         self, receiver: str, method: str, literal: str
@@ -3362,15 +3221,7 @@ class DeclaredIdentities:
     def resolve(self, site: RestatingSite) -> RestatingSite | None:
         position = IdentitySpelling.positions()[site.detail[0]]
         resolved = position.resolve(site, self)
-        if resolved is None:
-            return None
-        if self.class_names.crosses_dependency_boundary(
-            site.file_path,
-            (location.file_path for location in resolved.declared_at),
-            is_module_spelling=position.respects_target_import_boundary,
-        ):
-            return None
-        return resolved.restated_by(site)
+        return None if resolved is None or self.class_names.crosses_dependency_boundary(site.file_path, (location.file_path for location in resolved.declared_at), is_module_spelling=position.respects_target_import_boundary) else resolved.restated_by(site)
 
     def with_carriers(self, sites: Sequence[RestatingSite]) -> DeclaredIdentities:
         """Name, per rewrite, the one finding that carries it for the whole scan, and the files it rewrites.
@@ -3709,8 +3560,7 @@ class IdentityPositions:
 
     def receiver_reads(self, node_index: int, receiver: ast.expr) -> tuple[str, ...]:
         """The attributes the call's scope reads off the same receiver: the
-        innermost enclosing function, or the module."""
-
+            innermost enclosing function, or the module."""
         all_scopes = self._all_scope_receiver_attrs
         if all_scopes is None:
             grouped: dict[int, dict[str, set[str]]] = {}
@@ -3740,24 +3590,11 @@ class IdentityPositions:
                         else:
                             fn_attrs.add(attr_name)
                     cur = parents[cur]
-            all_scopes = {
-                scope_id: {name: tuple(sorted(attrs)) for name, attrs in bucket.items()}
-                for scope_id, bucket in grouped.items()
-            }
+            all_scopes = {scope_id: {name: tuple(sorted(attrs)) for name, attrs in bucket.items()} for scope_id, bucket in grouped.items()}
             self._all_scope_receiver_attrs = all_scopes
-        scope = next(
-            (
-                ancestor
-                for ancestor in FunctionDefinition.within(
-                    reversed(self.index.ancestor_nodes(node_index))
-                )
-            ),
-            self.parsed_module.module,
-        )
+        scope = next((ancestor for ancestor in FunctionDefinition.within(reversed(self.index.ancestor_nodes(node_index)))), self.parsed_module.module)
         by_receiver = all_scopes.get(id(scope))
-        if by_receiver is None:
-            return ()
-        return by_receiver.get(self.called(receiver), ())
+        return () if by_receiver is None else by_receiver.get(self.called(receiver), ())
 
     REFUSAL_CHECKS: ClassVar[frozenset[str]] = frozenset(
         ("raises", "assertRaises", "assertRaisesRegex")

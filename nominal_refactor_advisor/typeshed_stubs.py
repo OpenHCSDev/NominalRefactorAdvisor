@@ -121,23 +121,18 @@ class AbsentStubRoot(StubRoot):
     """No typeshed is installed: a stdlib name's members are unknown, and say so."""
 
     def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT:
-        root = qualified.partition(".")[0]
-        if root in sys.stdlib_module_names:
-            return answers.unstubbed(qualified, f"no typeshed stubs installed for `{root}`")
-        return answers.undeclared(qualified)
+        root = qualified.partition('.')[0]
+        return answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if root in sys.stdlib_module_names else answers.undeclared(qualified)
 
 
 @cache
 def installed_stub_root() -> StubRoot:
     """The typeshed `stdlib` the installed mypy package carries, located without importing it."""
-
     spec = importlib.util.find_spec(STUB_PROVIDER)
     if spec is None or not spec.submodule_search_locations:
         return AbsentStubRoot()
     directory = Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS
-    if not directory.is_dir():
-        return AbsentStubRoot()
-    return InstalledStubRoot(directory.resolve())
+    return AbsentStubRoot() if not directory.is_dir() else InstalledStubRoot(directory.resolve())
 
 
 # --- branch resolution -------------------------------------------------------------

@@ -40,9 +40,7 @@ def _line_start_offsets(source: str) -> list[int]:
 
 def _source_segment_single_line(source: str, node: ast.AST) -> str:
     segment = ast.get_source_segment(source, node)
-    if not segment:
-        return ""
-    return " ".join(part.strip() for part in segment.splitlines()).strip()
+    return '' if not segment else ' '.join((part.strip() for part in segment.splitlines())).strip()
 
 
 def _end_line_of(stmt: ast.stmt) -> int:

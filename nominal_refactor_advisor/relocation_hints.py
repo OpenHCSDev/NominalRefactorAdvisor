@@ -79,19 +79,8 @@ class MemberReaderIndex:
         )
 
     @classmethod
-    def from_modules_for_names(
-        cls,
-        modules: Sequence[ParsedModule],
-        wanted_names: frozenset[str],
-    ) -> MemberReaderIndex:
-        if not wanted_names:
-            return cls(readers_by_member={})
-        return cls._build_index(
-            (mod.module_name, _module_attr_reads(mod) & wanted_names)
-            for mod in modules
-            if not _is_test_module(mod)
-            and any(name in mod.source for name in wanted_names)
-        )
+    def from_modules_for_names(cls, modules: Sequence[ParsedModule], wanted_names: frozenset[str]) -> MemberReaderIndex:
+        return cls(readers_by_member={}) if not wanted_names else cls._build_index(((mod.module_name, _module_attr_reads(mod) & wanted_names) for mod in modules if not _is_test_module(mod) and any((name in mod.source for name in wanted_names))))
 
     def external_reader_modules(
         self,

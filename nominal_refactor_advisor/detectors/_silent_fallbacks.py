@@ -88,9 +88,7 @@ class ForeignCodeLanguage:
     strong_markers: tuple[str, ...] = ()
 
     def matches(self, lowered: str) -> bool:
-        if any(marker in lowered for marker in self.strong_markers):
-            return True
-        return sum(1 for marker in self.markers if marker in lowered) >= 2
+        return True if any((marker in lowered for marker in self.strong_markers)) else sum((1 for marker in self.markers if marker in lowered)) >= 2
 
 
 _FOREIGN_CODE_LANGUAGES: tuple[ForeignCodeLanguage, ...] = (
@@ -223,11 +221,9 @@ class _DerivedChildPathExprVisitor(ast.NodeVisitor):
     """Classify derived child-path expressions via `ast.NodeVisitor` dispatch."""
 
     def generic_visit(self, node: ast.AST) -> bool:
-        del node
         return False
 
     def visit_Div(self, node: ast.Div) -> bool:
-        del node
         return True
 
     def visit_BinOp(self, node: ast.BinOp) -> bool:
@@ -237,9 +233,7 @@ class _DerivedChildPathExprVisitor(ast.NodeVisitor):
         return bool(self.visit(node.value))
 
     def visit_Call(self, node: ast.Call) -> bool:
-        if not node.args:
-            return False
-        return _JoinCallableVisitor(len(node.args)).matches(node.func)
+        return False if not node.args else _JoinCallableVisitor(len(node.args)).matches(node.func)
 
 
 class _JoinCallableVisitor(ast.NodeVisitor):
@@ -252,7 +246,6 @@ class _JoinCallableVisitor(ast.NodeVisitor):
         return bool(self.visit(func))
 
     def generic_visit(self, node: ast.AST) -> bool:
-        del node
         return False
 
     def visit_Attribute(self, node: ast.Attribute) -> bool:
@@ -293,11 +286,8 @@ def _is_derived_child_path_probe(
 
 def _comprehension_derived_path_binding(generator: ast.comprehension) -> tuple[str | None, bool]:
     """Return `(target_name, is_derived_path)` for a simple comprehension generator binding."""
-
     name = _NAME_ID_VISITOR.visit(generator.target)
-    if name is None:
-        return None, False
-    return name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter))
+    return (None, False) if name is None else (name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter)))
 
 
 def _is_explicit_optional_path_read(
@@ -332,29 +322,13 @@ def _is_explicit_optional_path_read(
 
 def _is_filesystem_discovery_iterable(iterable: ast.expr) -> bool:
     for node in ast.walk(iterable):
-        if isinstance(node, ast.Attribute) and node.attr in _FILESYSTEM_DISCOVERY_SOURCES:
-            return True
-        if isinstance(node, ast.Name) and node.id in {"os", "glob"}:
+        if isinstance(node, ast.Attribute) and node.attr in _FILESYSTEM_DISCOVERY_SOURCES or (isinstance(node, ast.Name) and node.id in {'os', 'glob'}):
             return True
     return False
 
 
 def _is_empty_or_sentinel_fallback(expr: ast.expr) -> bool:
-    if isinstance(expr, ast.Constant) and expr.value in (None, "", False, 0):
-        return True
-    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
-        return len(expr.elts) == 0
-    if isinstance(expr, ast.Dict):
-        return len(expr.keys) == 0
-    if (
-        isinstance(expr, ast.Call)
-        and isinstance(expr.func, ast.Name)
-        and expr.func.id in _EMPTY_CONTAINER_CALLS
-        and not expr.args
-        and not expr.keywords
-    ):
-        return True
-    return False
+    return True if isinstance(expr, ast.Constant) and expr.value in (None, '', False, 0) else len(expr.elts) == 0 if isinstance(expr, (ast.Tuple, ast.List, ast.Set)) else len(expr.keys) == 0 if isinstance(expr, ast.Dict) else bool(isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and (expr.func.id in _EMPTY_CONTAINER_CALLS) and (not expr.args) and (not expr.keywords))
 
 
 def _default_fallback_constructor_name(expr: ast.expr) -> str | None:
@@ -376,29 +350,20 @@ def _default_fallback_constructor_name(expr: ast.expr) -> str | None:
     return None
 
 
-def _is_silent_fallback_statement(
-    statement: ast.stmt, caught_name: str | None
-) -> bool:
+def _is_silent_fallback_statement(statement: ast.stmt, caught_name: str | None) -> bool:
     if isinstance(statement, (ast.Pass, ast.Continue)):
         return True
     if isinstance(statement, ast.Return):
         value = statement.value
-        if value is None:
-            return True
-        if isinstance(value, ast.Name):
-            return value.id != caught_name
-        return isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
+        return True if value is None else value.id != caught_name if isinstance(value, ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
     if isinstance(statement, ast.Assign):
         value = statement.value
-        if isinstance(value, ast.Name):
-            return value.id != caught_name
-        return isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
+        return value.id != caught_name if isinstance(value, ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
     return False
 
 
 def _always_raises(statements: list[ast.stmt]) -> bool:
     """Whether every path through `statements` unconditionally raises."""
-
     for stmt in statements:
         if isinstance(stmt, ast.Raise):
             return True
@@ -406,11 +371,7 @@ def _always_raises(statements: list[ast.stmt]) -> bool:
             if _always_raises(stmt.body) and _always_raises(stmt.orelse):
                 return True
         if isinstance(stmt, ast.Try):
-            if _always_raises(stmt.finalbody):
-                return True
-            if _always_raises(stmt.body) and all(
-                _always_raises(handler.body) for handler in stmt.handlers
-            ):
+            if _always_raises(stmt.finalbody) or (_always_raises(stmt.body) and all((_always_raises(handler.body) for handler in stmt.handlers))):
                 return True
     return False
 
@@ -511,8 +472,7 @@ class _CallFuncKindVisitor(ast.NodeVisitor):
     """Classify a call target as logging/print or `.exception(...)` without type switches."""
 
     def generic_visit(self, node: ast.AST) -> tuple[bool, bool]:
-        del node
-        return False, False
+        return (False, False)
 
     def visit_Name(self, node: ast.Name) -> tuple[bool, bool]:
         return node.id == "print", False
@@ -563,7 +523,6 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
        callback, UI presenter, `errors.append`) before the handler returns, continues
        or passes; the error reached its owner, whatever the handler does next.
     """
-
     caught_name = handler.name
     if not caught_name or not handler.body:
         return False
@@ -573,36 +532,16 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
     for stmt in prefix:
         collector.visit(stmt)
     carried = frozenset(collector.carried)
-    if any(
-        not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0] and _call_passes_any_name(call, carried)
-        for call in collector.calls
-    ):
-        return True
-    if not is_return or returned is None:
-        return False
-    if _is_nonzero_int_exit_code(returned):
-        return bool(prefix) and any(
-            _call_passes_any_name(call, carried)
-            or _CALL_FUNC_KIND_VISITOR.visit(call.func)[1]
-            for call in collector.calls
-        )
-    if _is_empty_or_sentinel_fallback(returned):
-        return False
-    return _expr_references_any_name(returned, carried)
+    return True if any((not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0] and _call_passes_any_name(call, carried) for call in collector.calls)) else False if not is_return or returned is None else bool(prefix) and any((_call_passes_any_name(call, carried) or _CALL_FUNC_KIND_VISITOR.visit(call.func)[1] for call in collector.calls)) if _is_nonzero_int_exit_code(returned) else False if _is_empty_or_sentinel_fallback(returned) else _expr_references_any_name(returned, carried)
 
 
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
     """Whether a broad `except` handler swallows errors into a fallback or degraded return."""
-
-    if not handler.body or _always_raises(handler.body) or _formats_traceback(handler):
-        return False
-    if _is_exception_boundary(handler):
+    if not handler.body or _always_raises(handler.body) or _formats_traceback(handler) or _is_exception_boundary(handler):
         return False
     if len(handler.body) == 1:
         stmt = handler.body[0]
-        if _is_silent_fallback_statement(stmt, handler.name):
-            return True
-        return isinstance(stmt, ast.Return)
+        return True if _is_silent_fallback_statement(stmt, handler.name) else isinstance(stmt, ast.Return)
     return isinstance(handler.body[-1], (ast.Return, ast.Continue, ast.Pass))
 
 
@@ -647,24 +586,12 @@ class EmbeddedCodeLiteralDetector(
         (ObservationTag.SEMANTIC_STRING_LITERAL,),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         index = module.syntax_index
         docstrings = _docstring_node_ids(module.module)
-        joined_child_ids = {
-            id(part)
-            for _node_index, joined in index.indexed_nodes_of_type(ast.JoinedStr)
-            for part in joined.values
-        }
+        joined_child_ids = {id(part) for _node_index, joined in index.indexed_nodes_of_type(ast.JoinedStr) for part in joined.values}
         findings: list[RefactorFinding] = []
-        for node_index, node in sorted(
-            (
-                *index.indexed_nodes_of_type(ast.Constant),
-                *index.indexed_nodes_of_type(ast.JoinedStr),
-            )
-        ):
+        for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Constant), *index.indexed_nodes_of_type(ast.JoinedStr))):
             if id(node) in docstrings or id(node) in joined_child_ids:
                 continue
             text = _string_literal_text(node)
@@ -675,14 +602,7 @@ class EmbeddedCodeLiteralDetector(
                 continue
             language, line_count, char_count = detected
             symbol = index.lexical_symbol(node_index)
-            findings.append(
-                self.build_finding(
-                    f"`{symbol}` embeds {line_count} lines ({char_count:,} chars) of "
-                    f"{language} code in a Python string literal (BOUND-5); move it to "
-                    "an owned source asset.",
-                    (SourceLocation(module.file_path, node.lineno, symbol),),
-                )
-            )
+            findings.append(self.build_finding(f'`{symbol}` embeds {line_count} lines ({char_count:,} chars) of {language} code in a Python string literal (BOUND-5); move it to an owned source asset.', (SourceLocation(module.file_path, node.lineno, symbol),)))
         return findings
 
 
@@ -706,21 +626,12 @@ class SilentMissingPathFallbackDetector(
         (ObservationTag.BRANCH_DISPATCH,),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
-        if not any(method in module.source for method in _EXISTENCE_METHODS):
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
+        if not any((method in module.source for method in _EXISTENCE_METHODS)):
             return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
-        for node_index, node in sorted(
-            (
-                *index.indexed_nodes_of_type(ast.ListComp),
-                *index.indexed_nodes_of_type(ast.SetComp),
-                *index.indexed_nodes_of_type(ast.GeneratorExp),
-            )
-        ):
+        for node_index, node in sorted((*index.indexed_nodes_of_type(ast.ListComp), *index.indexed_nodes_of_type(ast.SetComp), *index.indexed_nodes_of_type(ast.GeneratorExp))):
             derived_path_names: set[str] = set()
             for generator in node.generators:
                 bound_name, is_derived = _comprehension_derived_path_binding(generator)
@@ -732,25 +643,11 @@ class SilentMissingPathFallbackDetector(
                 if _is_filesystem_discovery_iterable(generator.iter):
                     continue
                 frozen_derived = frozenset(derived_path_names)
-                existence_call = next(
-                    (
-                        hit
-                        for condition in generator.ifs
-                        if (hit := _positive_existence_call_node(condition)) is not None
-                        and not _is_derived_child_path_probe(hit, frozen_derived)
-                    ),
-                    None,
-                )
+                existence_call = next((hit for condition in generator.ifs if (hit := _positive_existence_call_node(condition)) is not None and (not _is_derived_child_path_probe(hit, frozen_derived))), None)
                 if existence_call is not None:
                     existence = ast.unparse(existence_call)
                     symbol = index.lexical_symbol(node_index)
-                    findings.append(
-                        self.build_finding(
-                            f"`{symbol}` filters a path collection with `{existence}`, "
-                            "silently dropping missing inputs instead of failing loud.",
-                            (SourceLocation(module.file_path, node.lineno, symbol),),
-                        )
-                    )
+                    findings.append(self.build_finding(f'`{symbol}` filters a path collection with `{existence}`, silently dropping missing inputs instead of failing loud.', (SourceLocation(module.file_path, node.lineno, symbol),)))
                     break
         for node_index, ifexp in index.indexed_nodes_of_type(ast.IfExp):
             existence_call = _positive_existence_call_node(ifexp.test)
@@ -760,38 +657,16 @@ class SilentMissingPathFallbackDetector(
             symbol = index.lexical_symbol(node_index)
             default_ctor = _default_fallback_constructor_name(ifexp.orelse)
             if default_ctor is not None:
-                findings.append(
-                    self.build_finding(
-                        f"`{symbol}` guards `{existence}` with silent fallback to "
-                        f"`{default_ctor}`, masking a missing input path.",
-                        (SourceLocation(module.file_path, ifexp.lineno, symbol),),
-                    )
-                )
-            elif (
-                isinstance(ifexp.body, ast.Call)
-                and _is_empty_or_sentinel_fallback(ifexp.orelse)
-                and not _is_explicit_optional_path_read(existence_call, ifexp)
-            ):
-                findings.append(
-                    self.build_finding(
-                        f"`{symbol}` wraps a call in `if {existence} else "
-                        f"{ast.unparse(ifexp.orelse)}`, silently swallowing missing input.",
-                        (SourceLocation(module.file_path, ifexp.lineno, symbol),),
-                    )
-                )
+                findings.append(self.build_finding(f'`{symbol}` guards `{existence}` with silent fallback to `{default_ctor}`, masking a missing input path.', (SourceLocation(module.file_path, ifexp.lineno, symbol),)))
+            elif isinstance(ifexp.body, ast.Call) and _is_empty_or_sentinel_fallback(ifexp.orelse) and (not _is_explicit_optional_path_read(existence_call, ifexp)):
+                findings.append(self.build_finding(f'`{symbol}` wraps a call in `if {existence} else {ast.unparse(ifexp.orelse)}`, silently swallowing missing input.', (SourceLocation(module.file_path, ifexp.lineno, symbol),)))
         for node_index, boolop in index.indexed_nodes_of_type(ast.BoolOp):
             if not isinstance(boolop.op, ast.Or) or len(boolop.values) < 2:
                 continue
             default_ctor = _default_fallback_constructor_name(boolop.values[-1])
             if default_ctor is not None:
                 symbol = index.lexical_symbol(node_index)
-                findings.append(
-                    self.build_finding(
-                        f"`{symbol}` falls back via `or` to `{default_ctor}`, silently "
-                        "substituting default data when the requested input is empty.",
-                        (SourceLocation(module.file_path, boolop.lineno, symbol),),
-                    )
-                )
+                findings.append(self.build_finding(f'`{symbol}` falls back via `or` to `{default_ctor}`, silently substituting default data when the requested input is empty.', (SourceLocation(module.file_path, boolop.lineno, symbol),)))
         return findings
 
 
@@ -811,11 +686,8 @@ class SilentExceptionFallbackDetector(
         (ObservationTag.ATTRIBUTE_PROBE,),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
-        if "except" not in module.source:
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
+        if 'except' not in module.source:
             return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
@@ -824,16 +696,7 @@ class SilentExceptionFallbackDetector(
             if description is None:
                 continue
             symbol = index.lexical_symbol(node_index)
-            findings.append(
-                self.build_finding(
-                    f"`{symbol}` silently swallows failures via {description}; declare "
-                    "the capability or let the error fail loud.",
-                    (SourceLocation(module.file_path, handler.lineno, symbol),),
-                    metrics=SilentExceptionFallbackMetrics(
-                        handler_signature=description
-                    ),
-                )
-            )
+            findings.append(self.build_finding(f'`{symbol}` silently swallows failures via {description}; declare the capability or let the error fail loud.', (SourceLocation(module.file_path, handler.lineno, symbol),), metrics=SilentExceptionFallbackMetrics(handler_signature=description)))
         return findings
 
 
@@ -907,32 +770,14 @@ class ClonedDeclaredFamilyDetector(
                 )
         return tuple(candidates)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
         if not in_scope_paths:
             return []
         index = CompactClassFamilyIndex.from_modules(modules.modules)
-        return [
-            self._finding_for_candidate(candidate)
-            for candidate in self._candidates_for_class_index(
-                index, in_scope_paths=in_scope_paths
-            )
-        ]
+        return [self._finding_for_candidate(candidate) for candidate in self._candidates_for_class_index(index, in_scope_paths=in_scope_paths)]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ClonedDeclaredFamilyCandidate, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ClonedDeclaredFamilyCandidate, ...]:
         return self._candidates_for_class_index(context.class_index)
 
     def _finding_for_candidate(
@@ -1005,21 +850,16 @@ class SubclassLookupFamilyDetector(
         (ObservationTag.MANUAL_REGISTRATION,),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source
-        if any(token not in source for token in ("class ", "__subclasses__", "classmethod")):
+        if any((token not in source for token in ('class ', '__subclasses__', 'classmethod'))):
             return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
         for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
             if class_node.name == _DECLARED_FAMILY_CLASS_NAME:
                 continue
-            base_names = {
-                ast.unparse(base).rsplit(".", 1)[-1] for base in class_node.bases
-            }
+            base_names = {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}
             if _DECLARED_FAMILY_CLASS_NAME in base_names:
                 continue
             for item in class_node.body:
@@ -1028,17 +868,8 @@ class SubclassLookupFamilyDetector(
                 key_attr = _method_scans_subclasses_by_key(item)
                 if key_attr is None:
                     continue
-                symbol = f"{class_node.name}.{item.name}"
-                findings.append(
-                    self.build_finding(
-                        f"`{symbol}` scans `cls.__subclasses__()` comparing `.{key_attr}` "
-                        "by hand instead of inheriting `DeclaredFamily` (MEMB-1 / MEMB-4).",
-                        (
-                            SourceLocation(module.file_path, class_node.lineno, class_node.name),
-                            SourceLocation(module.file_path, item.lineno, symbol),
-                        ),
-                    )
-                )
+                symbol = f'{class_node.name}.{item.name}'
+                findings.append(self.build_finding(f'`{symbol}` scans `cls.__subclasses__()` comparing `.{key_attr}` by hand instead of inheriting `DeclaredFamily` (MEMB-1 / MEMB-4).', (SourceLocation(module.file_path, class_node.lineno, class_node.name), SourceLocation(module.file_path, item.lineno, symbol))))
         return findings
 
 
@@ -1047,35 +878,12 @@ _WIRE_CODEC_OWNER_NAMES = frozenset(
 )
 
 
-def _describe_manual_to_wire(
-    item: ast.FunctionDef,
-    symbol: str,
-    declared_fields: frozenset[str],
-) -> str | None:
-    del declared_fields
+def _describe_manual_to_wire(item: ast.FunctionDef, symbol: str, declared_fields: frozenset[str]) -> str | None:
     if item.name != _PureToWireRepair.method_name:
         return None
-    calls_fields = any(
-        isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Name) and node.func.id == "fields")
-            or (isinstance(node.func, ast.Attribute) and node.func.attr == "fields")
-        )
-        for node in ast.walk(item)
-    )
-    has_isinstance = any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "isinstance"
-        for node in ast.walk(item)
-    )
-    if not (calls_fields and has_isinstance):
-        return None
-    return (
-        f"`{symbol}` loops `dataclasses.fields(self)` with `isinstance` "
-        "chains to serialize wire fields by hand (IMPL-3 / BOUND-2); "
-        "derive from `WireRecord` / `FieldCodec`."
-    )
+    calls_fields = any((isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == 'fields' or (isinstance(node.func, ast.Attribute) and node.func.attr == 'fields')) for node in ast.walk(item)))
+    has_isinstance = any((isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'isinstance') for node in ast.walk(item)))
+    return None if not (calls_fields and has_isinstance) else f'`{symbol}` loops `dataclasses.fields(self)` with `isinstance` chains to serialize wire fields by hand (IMPL-3 / BOUND-2); derive from `WireRecord` / `FieldCodec`.'
 
 
 def _switched_wire_string_values(expr: ast.expr) -> tuple[str, ...]:
@@ -1091,59 +899,25 @@ def _switched_wire_string_values(expr: ast.expr) -> tuple[str, ...]:
     return ()
 
 
-def _describe_manual_coerce_wire_field(
-    item: ast.FunctionDef,
-    symbol: str,
-    declared_fields: frozenset[str],
-) -> str | None:
+def _describe_manual_coerce_wire_field(item: ast.FunctionDef, symbol: str, declared_fields: frozenset[str]) -> str | None:
     if item.name != _RedundantCoerceWireFieldRepair.method_name:
         return None
-    switched_fields = sorted(
-        {
-            field_name
-            for node in ast.walk(item)
-            if isinstance(node, ast.Compare)
-            for comp in node.comparators
-            for field_name in _switched_wire_string_values(comp)
-            if not declared_fields or field_name in declared_fields
-        }
-    )
-    if not switched_fields:
-        return None
-    return (
-        f"`{symbol}` dispatches on field name strings "
-        f"({', '.join(repr(f) for f in switched_fields)}) instead of "
-        "letting each field's declared type own its wire form (IMPL-1 / TIME-9)."
-    )
+    switched_fields = sorted({field_name for node in ast.walk(item) if isinstance(node, ast.Compare) for comp in node.comparators for field_name in _switched_wire_string_values(comp) if not declared_fields or field_name in declared_fields})
+    return None if not switched_fields else f"`{symbol}` dispatches on field name strings ({', '.join((repr(f) for f in switched_fields))}) instead of letting each field's declared type own its wire form (IMPL-1 / TIME-9)."
 
 
-def _describe_manual_from_wire(
-    item: ast.FunctionDef,
-    symbol: str,
-    declared_fields: frozenset[str],
-) -> str | None:
-    if item.name not in (_PureFromPayloadRepair.method_name, _PureFromWireRepair.method_name):
-        return None
-    if not _has_classmethod_decorator(item) or len(declared_fields) < 3:
+def _describe_manual_from_wire(item: ast.FunctionDef, symbol: str, declared_fields: frozenset[str]) -> str | None:
+    if item.name not in (_PureFromPayloadRepair.method_name, _PureFromWireRepair.method_name) or not _has_classmethod_decorator(item) or len(declared_fields) < 3:
         return None
     read_keys: set[str] = set()
     for node in ast.walk(item):
         match node:
             case ast.Subscript(slice=ast.Constant(value=str() as key)):
                 read_keys.add(key)
-            case ast.Call(
-                func=ast.Attribute(attr="get"),
-                args=[ast.Constant(value=str() as key), *_],
-            ):
+            case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key), *_]):
                 read_keys.add(key)
     matched = sorted(read_keys & declared_fields)
-    if len(matched) < 3:
-        return None
-    return (
-        f"`{symbol}` manually unpacks {len(matched)} declared dataclass "
-        f"fields ({', '.join(repr(k) for k in matched[:6])}) from a raw "
-        "mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
-    )
+    return None if len(matched) < 3 else f"`{symbol}` manually unpacks {len(matched)} declared dataclass fields ({', '.join((repr(k) for k in matched[:6]))}) from a raw mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
 
 
 _WIRE_CODEC_METHOD_CHECKERS: tuple[
@@ -1174,38 +948,24 @@ class ManualWireCodecDetector(
         (ObservationTag.BRANCH_DISPATCH,),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source
-        if any(token not in source for token in ("class ", "dataclass")):
+        if any((token not in source for token in ('class ', 'dataclass'))):
             return []
         index = module.syntax_index
         findings: list[RefactorFinding] = []
         for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
-            if class_node.name in _WIRE_CODEC_OWNER_NAMES or not _is_dataclass_class(
-                class_node
-            ):
+            if class_node.name in _WIRE_CODEC_OWNER_NAMES or not _is_dataclass_class(class_node):
                 continue
-            declared_fields = frozenset(
-                stmt.target.id
-                for stmt in class_node.body
-                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
-            )
+            declared_fields = frozenset((stmt.target.id for stmt in class_node.body if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)))
             for item in class_node.body:
                 if not isinstance(item, ast.FunctionDef):
                     continue
-                symbol = f"{class_node.name}.{item.name}"
+                symbol = f'{class_node.name}.{item.name}'
                 for check in _WIRE_CODEC_METHOD_CHECKERS:
                     message = check(item, symbol, declared_fields)
                     if message is not None:
-                        findings.append(
-                            self.build_finding(
-                                message,
-                                (SourceLocation(module.file_path, item.lineno, symbol),),
-                            )
-                        )
+                        findings.append(self.build_finding(message, (SourceLocation(module.file_path, item.lineno, symbol),)))
                         break
         return findings
 

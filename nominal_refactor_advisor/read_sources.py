@@ -89,10 +89,7 @@ class EmbeddedSource(ReadSource):
 
     def line_at(self, offset: int) -> int:
         """The holding file's line a character of this parse's text sits on."""
-
-        if not self.positions:
-            return self.literal.lineno
-        return self.holder.source.count("\n", 0, self.positions[offset]) + 1
+        return self.literal.lineno if not self.positions else self.holder.source.count('\n', 0, self.positions[offset]) + 1
 
     def line_of(self, node: ast.AST) -> int:
         return self.line_at(self.offsets_in_parse(node)[0])
@@ -162,12 +159,11 @@ _SIMPLE_ESCAPES = {
 def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[int, ...]:
     """Each character of a string literal's value with its offset in `source`,
     then the offset past the last; empty unless the characters decode to `value`."""
-
     start, end = span
     decoded: list[str] = []
     positions: list[int] = []
     segment = source[start:end]
-    line_starts = [0, *(index + 1 for index, character in enumerate(segment) if character == "\n")]
+    line_starts = [0, *(index + 1 for index, character in enumerate(segment) if character == '\n')]
     try:
         tokens = tuple(tokenize.generate_tokens(io.StringIO(segment).readline))
     except (tokenize.TokenError, SyntaxError):
@@ -177,51 +173,49 @@ def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[
         if token.type != tokenize.STRING:
             continue
         text = token.string
-        prefix = text[: len(text) - len(text.lstrip("rRuUbBfF"))].lower()
-        if "b" in prefix or "f" in prefix:
+        prefix = text[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()
+        if 'b' in prefix or 'f' in prefix:
             return ()
-        opening = text[len(prefix) : len(prefix) + 3]
+        opening = text[len(prefix):len(prefix) + 3]
         quote = opening if opening in ('"""', "'''") else text[len(prefix)]
-        body = text[len(prefix) + len(quote) : len(text) - len(quote)]
+        body = text[len(prefix) + len(quote):len(text) - len(quote)]
         body_start = start + line_starts[token.start[0] - 1] + token.start[1] + len(prefix) + len(quote)
         body_end = body_start + len(body)
         index = 0
         while index < len(body):
             character = body[index]
-            following = body[index + 1] if index + 1 < len(body) else ""
-            if character != "\\" or "r" in prefix:
+            following = body[index + 1] if index + 1 < len(body) else ''
+            if character != '\\' or 'r' in prefix:
                 decoded.append(character)
                 positions.append(body_start + index)
                 index += 1
-            elif following == "\n":
+            elif following == '\n':
                 index += 2
             elif following in _SIMPLE_ESCAPES:
                 decoded.append(_SIMPLE_ESCAPES[following])
                 positions.append(body_start + index)
                 index += 2
-            elif following and following in "01234567":
-                window = body[index + 1 : index + 4]
-                digits = len(window) - len(window.lstrip("01234567"))
-                decoded.append(chr(int(body[index + 1 : index + 1 + digits], 8)))
+            elif following and following in '01234567':
+                window = body[index + 1:index + 4]
+                digits = len(window) - len(window.lstrip('01234567'))
+                decoded.append(chr(int(body[index + 1:index + 1 + digits], 8)))
                 positions.append(body_start + index)
                 index += 1 + digits
-            elif following and following in "xuU":
-                width = {"x": 2, "u": 4, "U": 8}[following]
-                decoded.append(chr(int(body[index + 2 : index + 2 + width], 16)))
+            elif following and following in 'xuU':
+                width = {'x': 2, 'u': 4, 'U': 8}[following]
+                decoded.append(chr(int(body[index + 2:index + 2 + width], 16)))
                 positions.append(body_start + index)
                 index += 2 + width
-            elif following == "N":
-                close = body.index("}", index)
-                decoded.append(unicodedata.lookup(body[index + 3 : close]))
+            elif following == 'N':
+                close = body.index('}', index)
+                decoded.append(unicodedata.lookup(body[index + 3:close]))
                 positions.append(body_start + index)
                 index = close + 1
             else:
                 decoded.append(character)
                 positions.append(body_start + index)
                 index += 1
-    if "".join(decoded) != value:
-        return ()
-    return (*positions, body_end)
+    return () if ''.join(decoded) != value else (*positions, body_end)
 
 
 def _aligned(text: str, value: str, positions: tuple[int, ...]) -> tuple[int, ...]:

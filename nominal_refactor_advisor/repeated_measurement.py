@@ -108,12 +108,10 @@ class Event:
 
     def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]:
         """The functions this event can run."""
-        del by_name
         return []
 
     def passed_from(self, caller: FunctionFacts) -> bool:
         """Whether this event hands the caller's own parameters on."""
-        del caller
         return False
 
 
@@ -146,20 +144,16 @@ class CallEvent(Event):
 
     def targets(self, by_name: Mapping[str, list[FunctionFacts]]) -> list[FunctionFacts]:
         """What Python can bind the call to: `Cls.name` that class's method; `self.name` the
-        known implementations, including overrides; a bare `name(...)` its own module's
-        function, else any module function;
-        `obj.name` every same-named function when few share the name and no builtin answers it."""
+            known implementations, including overrides; a bare `name(...)` its own module's
+            function, else any module function;
+            `obj.name` every same-named function when few share the name and no builtin answers it."""
         candidates = by_name.get(self.name, [])
         if self.owner:
             return [f for f in candidates if f.owner == self.owner]
         if not self.receiver:
             functions = [f for f in candidates if not f.owner]
             return [f for f in functions if f.file == self.file] or functions
-        if self.arguments[0] in IMPLICIT_PARAMETERS:
-            return candidates
-        if self.name in UNRESOLVED_NAMES or len(candidates) > SHARED_NAME_LIMIT:
-            return []
-        return candidates
+        return candidates if self.arguments[0] in IMPLICIT_PARAMETERS else [] if self.name in UNRESOLVED_NAMES or len(candidates) > SHARED_NAME_LIMIT else candidates
 
 
 WriteEvent = declare_record('WriteEvent', _bases=(Event,), namespace={'state_write': True, 'handed_over': lambda self: (self.text,)})
@@ -263,7 +257,6 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
 
     def _block(node: ast.stmt | ast.excepthandler, label: str, body: list[ast.stmt], loop: bool) -> None:
         nonlocal _block_id
-        del node
         _block_id += 1
         _path.append((_block_id, label))
         _loops.append(loop)
@@ -591,8 +584,7 @@ class MeasurementFunctionFactsFamily(CollectedFamily[FunctionFacts]):
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[FunctionFacts]:
-        collector = _function_collector(parsed_module.module, parsed_module.module_name, parsed_module.module_name)
-        return collector
+        return _function_collector(parsed_module.module, parsed_module.module_name, parsed_module.module_name)
 
 
 def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[FunctionFacts]:

@@ -124,14 +124,8 @@ class AdmissionLane(ABC):
         """Coarse power-of-two module tier (min 256) isolating scoped vs full-repo cohorts."""
         return 1 << max(8, (max(1, module_count) - 1).bit_length())
 
-    def workload_identity(
-        self,
-        domain: str,
-        module_count: int,
-        exact_identity: Callable[[], str],
-    ) -> str:
+    def workload_identity(self, domain: str, module_count: int, exact_identity: Callable[[], str]) -> str:
         """Select the memory-forecast cohort key for a workload in this lane."""
-        del domain, module_count
         return exact_identity()
 
     def select_backend(self, backends: Any) -> Any:
@@ -162,12 +156,7 @@ class AdmissionLane(ABC):
 
     def effective_priority(self, waited_seconds: float) -> float:
         """Lane priority after wait-time aging so slower lanes never starve indefinitely."""
-        if self.aging_promotion_seconds <= 0.0:
-            return float(self.priority)
-        return max(
-            0.0,
-            float(self.priority) - max(waited_seconds, 0.0) / self.aging_promotion_seconds,
-        )
+        return float(self.priority) if self.aging_promotion_seconds <= 0.0 else max(0.0, float(self.priority) - max(waited_seconds, 0.0) / self.aging_promotion_seconds)
 
     def shares_slot_pool_with(self, other: AdmissionLane) -> bool:
         """Whether `other` draws from this lane's concurrent-job slot pool."""
@@ -178,29 +167,15 @@ class AdmissionLane(ABC):
         return sum(item.remaining_kib for item in reservations)
 
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int:
-        if not has_active_counted and self.idle_admit_cap_kib > 0:
-            return min(forecast_kib, self.idle_admit_cap_kib)
-        return forecast_kib
+        return min(forecast_kib, self.idle_admit_cap_kib) if not has_active_counted and self.idle_admit_cap_kib > 0 else forecast_kib
 
-    def permits_claim(
-        self,
-        channel: str,
-        forecast_kib: int,
-        live: tuple[MemoryReservation, ...],
-        memory: HostMemory,
-        *,
-        budget: AdmissionBudget = ForecastAdmissionBudget(),
-    ) -> bool:
+    def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         """Decide whether live host leases and memory admit one new claim in this lane."""
-        same_pool = tuple(item for item in live if self.shares_slot_pool_with(item.lane))
-        if len(same_pool) >= self.slot_limit():
-            return False
-        if any(item.channel == channel for item in same_pool):
+        same_pool = tuple((item for item in live if self.shares_slot_pool_with(item.lane)))
+        if len(same_pool) >= self.slot_limit() or any((item.channel == channel for item in same_pool)):
             return False
         has_active_counted = bool(live)
-        required = budget.required_spare_kib(
-            self, forecast_kib, has_active_counted=has_active_counted
-        )
+        required = budget.required_spare_kib(self, forecast_kib, has_active_counted=has_active_counted)
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
 
@@ -216,21 +191,10 @@ class IsolatedWorktreeLane(AdmissionLane):
     shares_repo_peak_history: ClassVar[bool] = False
     channel_prefix: ClassVar[str]
 
-    def workload_identity(
-        self,
-        domain: str,
-        module_count: int,
-        exact_identity: Callable[[], str],
-    ) -> str:
-        del exact_identity
+    def workload_identity(self, domain: str, module_count: int, exact_identity: Callable[[], str]) -> str:
         module_bucket = self.cohort_module_bucket(module_count)
-        digest = hashlib.sha256(b"nra-memory-workload-v2\0")
-        digest.update(
-            pickle.dumps(
-                (domain, self.lane_name, module_bucket),
-                protocol=pickle.HIGHEST_PROTOCOL,
-            )
-        )
+        digest = hashlib.sha256(b'nra-memory-workload-v2\x00')
+        digest.update(pickle.dumps((domain, self.lane_name, module_bucket), protocol=pickle.HIGHEST_PROTOCOL))
         return digest.hexdigest()
 
     def channel_for(self, repository: str, directory: str) -> str:
@@ -279,9 +243,7 @@ class CodemodFastLane(IsolatedWorktreeLane):
             yield
 
     def effective_for(self, forecast_kib: int) -> AdmissionLane:
-        if forecast_kib > self.max_forecast_kib:
-            return HeavyAuditLane()
-        return self
+        return HeavyAuditLane() if forecast_kib > self.max_forecast_kib else self
 
 
 ResidentDiffLane = declare_record('ResidentDiffLane', [('lane_name', 'ClassVar[str]', 'resident-diff'), ('priority', 'ClassVar[int]', 1), ('aging_promotion_seconds', 'ClassVar[float]', 120.0), ('channel_prefix', 'ClassVar[str]', 'resident'), ('max_jobs', 'ClassVar[int]', 4), ('reserve_share', 'ClassVar[float]', 0.1), ('min_reserve_kib', 'ClassVar[int]', HostMemory.emergency_floor_cap_kib), ('idle_admit_cap_kib', 'ClassVar[int]', 0), ('cold_fallback_cap_kib', 'ClassVar[int]', 393216), ('cold_base_kib', 'ClassVar[int]', 393216), ('cold_per_module_kib', 'ClassVar[int]', 1536), ('cold_max_kib', 'ClassVar[int]', 2621440)], _bases=(IsolatedWorktreeLane,), namespace={'select_backend': lambda self, backends: backends.resident_backend})

@@ -185,40 +185,9 @@ class TypeCheckingGuardProjection:
         )
 
     @staticmethod
-    def _references_for_statement(
-        statement: ImportStatement,
-    ) -> tuple[TypeCheckingGuardReference, ...]:
-        if (
-            isinstance(statement, ast.ImportFrom)
-            and statement.level == 0
-            and statement.module == "typing"
-        ):
-            return tuple(
-                TypeCheckingGuardReference(
-                    ast.Name(id=ImportBoundNameProjection(statement).alias_bound_name(alias), ctx=ast.Load())
-                )
-                for alias in statement.names
-                if alias.name == "TYPE_CHECKING"
-            )
-        if isinstance(statement, ast.Import):
-            return tuple(
-                TypeCheckingGuardReference(
-                    ast.Attribute(
-                        value=ast.Name(
-                            id=ImportBoundNameProjection(statement).alias_bound_name(alias),
-                            ctx=ast.Load(),
-                        ),
-                        attr="TYPE_CHECKING",
-                        ctx=ast.Load(),
-                    )
-                )
-                for alias in statement.names
-                if alias.name == "typing"
-            )
-        return ()
+    def _references_for_statement(statement: ImportStatement) -> tuple[TypeCheckingGuardReference, ...]:
+        return tuple((TypeCheckingGuardReference(ast.Name(id=ImportBoundNameProjection(statement).alias_bound_name(alias), ctx=ast.Load())) for alias in statement.names if alias.name == 'TYPE_CHECKING')) if isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == 'typing') else tuple((TypeCheckingGuardReference(ast.Attribute(value=ast.Name(id=ImportBoundNameProjection(statement).alias_bound_name(alias), ctx=ast.Load()), attr='TYPE_CHECKING', ctx=ast.Load())) for alias in statement.names if alias.name == 'typing')) if isinstance(statement, ast.Import) else ()
 
     @property
     def preferred_reference_source(self) -> str | None:
-        if not self.references:
-            return None
-        return self.references[0].source
+        return None if not self.references else self.references[0].source

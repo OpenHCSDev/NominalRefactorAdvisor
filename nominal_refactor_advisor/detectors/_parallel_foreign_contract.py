@@ -145,9 +145,7 @@ ParallelContractSite = declare_record('ParallelContractSite', [('repo', 'ClassCo
 
 def _foreign_classes(module_name: str) -> tuple[ClassContractSite, ...]:
     found = InstalledModule.family_items(module_name, ClassContractProjectionFamily)
-    if found is None:
-        return ()
-    return tuple(site for module in found for site in module.sites)
+    return () if found is None else tuple((site for module in found for site in module.sites))
 
 
 def _parallel_contracts(
@@ -264,33 +262,10 @@ class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         contract_modules = ClassContractProjectionFamily.modules_in(projections_by_family)
-        return [
-            self.build_finding(
-                f"`{site.repo.class_symbol}` takes the name of `{site.foreign.class_symbol}`, "
-                f"which its module imports from, and states its whole abstract contract "
-                f"({', '.join(f'`{name}`' for name in site.foreign.abstract)}) without "
-                "inheriting it: one contract, two declarations.",
-                (site.repo.location, site.foreign.location),
-            )
-            for site in _parallel_contracts(class_index, contract_modules)
-        ] + [
-            self.build_finding(
-                f"`{copy.symbol}` dispatches on the type of its argument in {copy.arms} arms and "
-                f"hands one of them to `{copy.foreign_owner()}`, the imported owner of that "
-                "dispatch: the other arms restate cases the owner already encodes.",
-                (copy.location,),
-            )
-            for copy in _dispatch_copies(contract_modules)
-        ]
+        return [self.build_finding(f"`{site.repo.class_symbol}` takes the name of `{site.foreign.class_symbol}`, which its module imports from, and states its whole abstract contract ({', '.join((f'`{name}`' for name in site.foreign.abstract))}) without inheriting it: one contract, two declarations.", (site.repo.location, site.foreign.location)) for site in _parallel_contracts(class_index, contract_modules)] + [self.build_finding(f'`{copy.symbol}` dispatches on the type of its argument in {copy.arms} arms and hands one of them to `{copy.foreign_owner()}`, the imported owner of that dispatch: the other arms restate cases the owner already encodes.', (copy.location,)) for copy in _dispatch_copies(contract_modules)]
 
 
 __all__ = (

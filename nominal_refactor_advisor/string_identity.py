@@ -64,9 +64,7 @@ def _call_root_name(expr: ast.expr) -> str | None:
     current: ast.expr = expr
     while isinstance(current, ast.Attribute):
         current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    return None
+    return current.id if isinstance(current, ast.Name) else None
 
 
 def _module_import_bindings(

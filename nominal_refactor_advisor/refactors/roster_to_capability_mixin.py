@@ -86,22 +86,8 @@ def extract_dotted_string_roster(
     return None
 
 
-def _assignment_name_and_value(
-    statement: ast.stmt,
-) -> tuple[str, ast.expr] | None:
-    if (
-        isinstance(statement, ast.Assign)
-        and len(statement.targets) == 1
-        and isinstance(statement.targets[0], ast.Name)
-    ):
-        return statement.targets[0].id, statement.value
-    if (
-        isinstance(statement, ast.AnnAssign)
-        and isinstance(statement.target, ast.Name)
-        and statement.value is not None
-    ):
-        return statement.target.id, statement.value
-    return None
+def _assignment_name_and_value(statement: ast.stmt) -> tuple[str, ast.expr] | None:
+    return (statement.targets[0].id, statement.value) if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) else (statement.target.id, statement.value) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.value is not None) else None
 
 
 def extract_dotted_class_rosters(
@@ -155,36 +141,11 @@ _CLASS_NAME_ATTRS = frozenset({"__name__", "__qualname__"})
 def dotted_name_format_subject(expr: ast.AST) -> ast.expr | None:
     """Match `f"{x.__module__}.{x.__name__}"`, `f"{x.__module__}.{x.__qualname__}"`,
     or `x.__module__ + "." + x.__name__` and return the class expression `x`."""
-
     if isinstance(expr, ast.JoinedStr) and len(expr.values) == 3:
         first, middle, last = expr.values
-        if (
-            isinstance(first, ast.FormattedValue)
-            and isinstance(middle, ast.Constant)
-            and middle.value == "."
-            and isinstance(last, ast.FormattedValue)
-            and isinstance(first.value, ast.Attribute)
-            and first.value.attr == "__module__"
-            and isinstance(last.value, ast.Attribute)
-            and last.value.attr in _CLASS_NAME_ATTRS
-            and ast.dump(first.value.value) == ast.dump(last.value.value)
-        ):
+        if isinstance(first, ast.FormattedValue) and isinstance(middle, ast.Constant) and (middle.value == '.') and isinstance(last, ast.FormattedValue) and isinstance(first.value, ast.Attribute) and (first.value.attr == '__module__') and isinstance(last.value, ast.Attribute) and (last.value.attr in _CLASS_NAME_ATTRS) and (ast.dump(first.value.value) == ast.dump(last.value.value)):
             return first.value.value
-    if (
-        isinstance(expr, ast.BinOp)
-        and isinstance(expr.op, ast.Add)
-        and isinstance(expr.left, ast.BinOp)
-        and isinstance(expr.left.op, ast.Add)
-        and isinstance(expr.left.right, ast.Constant)
-        and expr.left.right.value == "."
-        and isinstance(expr.left.left, ast.Attribute)
-        and expr.left.left.attr == "__module__"
-        and isinstance(expr.right, ast.Attribute)
-        and expr.right.attr in _CLASS_NAME_ATTRS
-        and ast.dump(expr.left.left.value) == ast.dump(expr.right.value)
-    ):
-        return expr.left.left.value
-    return None
+    return expr.left.left.value if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add) and isinstance(expr.left, ast.BinOp) and isinstance(expr.left.op, ast.Add) and isinstance(expr.left.right, ast.Constant) and (expr.left.right.value == '.') and isinstance(expr.left.left, ast.Attribute) and (expr.left.left.attr == '__module__') and isinstance(expr.right, ast.Attribute) and (expr.right.attr in _CLASS_NAME_ATTRS) and (ast.dump(expr.left.left.value) == ast.dump(expr.right.value)) else None
 
 
 def module_compares_roster_against_dotted_names(
@@ -222,12 +183,8 @@ def module_compares_roster_against_dotted_names(
     return False
 
 
-def most_specific_common_ancestor(
-    class_index: ClassDeclarationIndex,
-    symbols: Sequence[str],
-) -> str | None:
+def most_specific_common_ancestor(class_index: ClassDeclarationIndex, symbols: Sequence[str]) -> str | None:
     """Return the most-specific indexed ancestor shared by every symbol, if any."""
-
     if not symbols:
         return None
     common = set(class_index.ancestor_symbols(symbols[0]))
@@ -235,21 +192,8 @@ def most_specific_common_ancestor(
         common &= set(class_index.ancestor_symbols(symbol))
         if not common:
             return None
-    # Most specific = no other common ancestor descends from it.
-    specific = [
-        anc
-        for anc in common
-        if not any(
-            other != anc and anc in class_index.ancestor_symbols(other)
-            for other in common
-        )
-    ]
-    if not specific:
-        return None
-    return sorted(
-        specific,
-        key=lambda sym: (len(class_index.descendant_symbols(sym)), sym),
-    )[0]
+    specific = [anc for anc in common if not any((other != anc and anc in class_index.ancestor_symbols(other) for other in common))]
+    return None if not specific else sorted(specific, key=lambda sym: (len(class_index.descendant_symbols(sym)), sym))[0]
 
 
 def minimal_sound_ancestor_cover(
@@ -405,16 +349,13 @@ def _exact_min_set_cover(
 
 def _qualname_set_comp_source(expr: ast.AST) -> tuple[str, ast.expr] | None:
     """Match `{f"{k.__module__}.{k.__name__}" for k in <iter>}` -> `(var_name, iter_expr)`."""
-
     if not isinstance(expr, ast.SetComp) or len(expr.generators) != 1:
         return None
     gen = expr.generators[0]
-    if gen.ifs or gen.is_async or not isinstance(gen.target, ast.Name):
+    if gen.ifs or gen.is_async or (not isinstance(gen.target, ast.Name)):
         return None
     subject = dotted_name_format_subject(expr.elt)
-    if isinstance(subject, ast.Name) and subject.id == gen.target.id:
-        return gen.target.id, gen.iter
-    return None
+    return (gen.target.id, gen.iter) if isinstance(subject, ast.Name) and subject.id == gen.target.id else None
 
 
 def _subclass_or_instance_check(

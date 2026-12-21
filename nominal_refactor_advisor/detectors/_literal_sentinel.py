@@ -62,8 +62,7 @@ def _self_attr_extractor_fn(_target: ast.AST):
 
 
 def _self_attr(node: ast.AST) -> str:
-    _extractor_attr = _self_attr_extractor_fn(node)
-    return _extractor_attr
+    return _self_attr_extractor_fn(node)
 
 
 def _domain_literal_extractor_fn(_target: ast.AST):
@@ -143,8 +142,7 @@ def _tuple_contains_none_probe_fn(_target: ast.AST):
         case ast.Tuple() as node:
             for elt in node.elts:
                 if _is_none_constant(elt):
-                    contains_none = True
-                    return contains_none
+                    return True
     return contains_none
 
 
@@ -192,7 +190,6 @@ class _OrOpProbe(ast.NodeVisitor):
         self.is_or = False
 
     def visit_Or(self, node: ast.Or) -> None:
-        del node
         self.is_or = True
 
 
@@ -275,23 +272,14 @@ def _guard_return_coercion_matcher_fn(_target: ast.AST, fallback_expr: ast.AST) 
     return hit
 
 
-def _match_coercion_in_body(
-    body: list[ast.stmt],
-    optional_attrs: frozenset[str],
-) -> tuple[str, _ScalarLiteral, int] | None:
+def _match_coercion_in_body(body: list[ast.stmt], optional_attrs: frozenset[str]) -> tuple[str, _ScalarLiteral, int] | None:
     stmts = _strip_docstring(body)
     if len(stmts) == 1:
         _ret_exprs, _ret_lineno = _return_expr_extractor_fn(stmts[0])
-        if not _ret_exprs:
-            return None
-        _matcher_hit = _single_return_coercion_matcher_fn(_ret_exprs[0], optional_attrs, _ret_lineno)
-        return _matcher_hit
+        return None if not _ret_exprs else _single_return_coercion_matcher_fn(_ret_exprs[0], optional_attrs, _ret_lineno)
     if len(stmts) == 2:
         _tail_ret_exprs, _tail_ret_lineno = _return_expr_extractor_fn(stmts[1])
-        if not _tail_ret_exprs:
-            return None
-        _guard_hit = _guard_return_coercion_matcher_fn(stmts[0], _tail_ret_exprs[0])
-        return _guard_hit
+        return None if not _tail_ret_exprs else _guard_return_coercion_matcher_fn(stmts[0], _tail_ret_exprs[0])
     return None
 
 
@@ -434,21 +422,10 @@ class LiteralSentinelCoercionDetector(IssueDetector):
         (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
     )
 
-    def _collect_findings(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
         return self._scan_modules(modules, lambda _p: True)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         return self._scan_modules(modules, includes_path)
 
     def _scan_modules(

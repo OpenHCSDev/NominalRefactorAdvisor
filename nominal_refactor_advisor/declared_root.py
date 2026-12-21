@@ -95,12 +95,8 @@ class DerivedValue(ValueCarrier):
 
     derived: Callable[[str], object]
 
-    def member(
-        self, attribute: str, class_name: str, value: str, source: str
-    ) -> tuple[list[str], list[str]]:
-        if self.derived(class_name) == value:
-            return [], []
-        return [f"{attribute}={source}"], []
+    def member(self, attribute: str, class_name: str, value: str, source: str) -> tuple[list[str], list[str]]:
+        return ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])
 
 
 @dataclass(frozen=True)
@@ -180,17 +176,7 @@ class DeclaredRoot:
     @staticmethod
     def nearest_pyproject(path: Path) -> Path | None:
         """The closest ``pyproject.toml`` in ``path``'s ancestor directories."""
-
-        if ScanCache.active() is not None and path.is_absolute():
-            return _nearest_pyproject_for_parent(path.parent)
-        return next(
-            (
-                directory / "pyproject.toml"
-                for directory in path.resolve().parents
-                if (directory / "pyproject.toml").is_file()
-            ),
-            None,
-        )
+        return _nearest_pyproject_for_parent(path.parent) if ScanCache.active() is not None and path.is_absolute() else next((directory / 'pyproject.toml' for directory in path.resolve().parents if (directory / 'pyproject.toml').is_file()), None)
 
     @staticmethod
     def project_name(repo_root: Path) -> str:
@@ -389,22 +375,16 @@ class DeclaredRoot:
     @classmethod
     def derived_spellings_for(cls, path: Path) -> tuple[DerivedSpelling, ...]:
         """The families ``path``'s repository declares derive their members' spellings."""
-
         pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            return ()
-        return _derived_spellings_of(pyproject)
+        return () if pyproject is None else _derived_spellings_of(pyproject)
 
     @classmethod
     def first_party_for(cls, path: Path) -> frozenset[str]:
         """The top-level modules ruff's import sort counts as first party for
-        ``path``'s repository: everything directly under each ``[tool.ruff] src``
-        directory (ruff's default is the project root), plus ``known-first-party``."""
-
+            ``path``'s repository: everything directly under each ``[tool.ruff] src``
+            directory (ruff's default is the project root), plus ``known-first-party``."""
         pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            return frozenset()
-        return _first_party_of(pyproject)
+        return frozenset() if pyproject is None else _first_party_of(pyproject)
 
     @staticmethod
     def line_length_of(declared: dict[str, object]) -> int:

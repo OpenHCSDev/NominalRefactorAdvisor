@@ -137,30 +137,15 @@ class AnalysisCacheStatus(Case):
         return Partial if reused_item_count else Miss
 
     @classmethod
-    def from_reuse_coverage(
-        cls,
-        reused_item_count: int,
-        requested_item_count: int,
-    ) -> type[AnalysisCacheStatus]:
+    def from_reuse_coverage(cls, reused_item_count: int, requested_item_count: int) -> type[AnalysisCacheStatus]:
         """Classify cache coverage over a bounded request."""
-        if reused_item_count == requested_item_count:
-            return Hit
-        return cls.from_reused_item_count(reused_item_count)
+        return Hit if reused_item_count == requested_item_count else cls.from_reused_item_count(reused_item_count)
 
     @classmethod
-    def combine(
-        cls,
-        statuses: Iterable[type[AnalysisCacheStatus]],
-    ) -> type[AnalysisCacheStatus]:
+    def combine(cls, statuses: Iterable[type[AnalysisCacheStatus]]) -> type[AnalysisCacheStatus]:
         """Combine independently resolved cache results into one status."""
         statuses = tuple(statuses)
-        if statuses and all(status.is_hit for status in statuses):
-            return Hit
-        if any(status.has_reused_findings for status in statuses):
-            return Partial
-        if statuses and all(status.is_disabled for status in statuses):
-            return Disabled
-        return Miss
+        return Hit if statuses and all((status.is_hit for status in statuses)) else Partial if any((status.has_reused_findings for status in statuses)) else Disabled if statuses and all((status.is_disabled for status in statuses)) else Miss
 
     @classmethod
     def after_analysis(cls, reused_item_count: int) -> type[AnalysisCacheStatus]:
@@ -184,19 +169,11 @@ class AnalysisCacheStatus(Case):
         return None
 
     @classmethod
-    def cached_execution_plan(
-        cls,
-        plan: RefactorExecutionPlanReport | None,
-    ) -> RefactorExecutionPlanReport | None:
-        del plan
+    def cached_execution_plan(cls, plan: RefactorExecutionPlanReport | None) -> RefactorExecutionPlanReport | None:
         return None
 
     @classmethod
-    def cached_findings(
-        cls,
-        findings: tuple[RefactorFinding, ...],
-    ) -> list[RefactorFinding] | None:
-        del findings
+    def cached_findings(cls, findings: tuple[RefactorFinding, ...]) -> list[RefactorFinding] | None:
         return None
 
 
@@ -266,26 +243,16 @@ def analysis_cache_lookup(
 def _is_source_location(value: object) -> bool:
     return isinstance(value, SourceLocation)
 
-def findings_from_sequence(
-    value: Sequence[object],
-) -> tuple[RefactorFinding, ...] | None:
+def findings_from_sequence(value: Sequence[object]) -> tuple[RefactorFinding, ...] | None:
     findings: list[RefactorFinding] = []
     for item in value:
-        if not isinstance(item, RefactorFinding):
-            return None
-        if not isinstance(item.evidence, tuple):
-            return None
-        if not all(_is_source_location(evidence) for evidence in item.evidence):
+        if not isinstance(item, RefactorFinding) or not isinstance(item.evidence, tuple) or (not all((_is_source_location(evidence) for evidence in item.evidence))):
             return None
         findings.append(item)
     return tuple(findings)
 
-def findings_from_value(
-    value: object,
-) -> tuple[RefactorFinding, ...] | None:
-    if not isinstance(value, list):
-        return None
-    return findings_from_sequence(value)
+def findings_from_value(value: object) -> tuple[RefactorFinding, ...] | None:
+    return None if not isinstance(value, list) else findings_from_sequence(value)
 
 def require_findings(
     value: list[RefactorFinding],
@@ -347,13 +314,8 @@ class AnalysisFindingSummaryCachePayload:
     identity: AnalysisCacheIdentity
     summary: FindingSummary
 
-    def lookup(
-        self,
-        requested_identity: AnalysisCacheIdentity,
-    ) -> AnalysisFindingSummaryLookup:
-        if self.identity != requested_identity:
-            return AnalysisFindingSummaryLookup(Miss)
-        return AnalysisFindingSummaryLookup(Hit, self)
+    def lookup(self, requested_identity: AnalysisCacheIdentity) -> AnalysisFindingSummaryLookup:
+        return AnalysisFindingSummaryLookup(Miss) if self.identity != requested_identity else AnalysisFindingSummaryLookup(Hit, self)
 
 
 @dataclass(frozen=True)
@@ -363,16 +325,8 @@ class AnalysisExecutionPlanCachePayload:
     identity: AnalysisExecutionPlanCacheIdentity
     execution_plan: RefactorExecutionPlanReport
 
-    def lookup(
-        self,
-        requested_identity: AnalysisExecutionPlanCacheIdentity,
-    ) -> AnalysisExecutionPlanLookup:
-        if self.identity != requested_identity:
-            return AnalysisExecutionPlanLookup(Miss)
-        return AnalysisExecutionPlanLookup(
-            Hit,
-            self.execution_plan,
-        )
+    def lookup(self, requested_identity: AnalysisExecutionPlanCacheIdentity) -> AnalysisExecutionPlanLookup:
+        return AnalysisExecutionPlanLookup(Miss) if self.identity != requested_identity else AnalysisExecutionPlanLookup(Hit, self.execution_plan)
 
 
 @dataclass(frozen=True)
@@ -385,20 +339,12 @@ class AnalysisCacheRebuildLease:
     cached_lookup: AnalysisCacheLookup | None = None
 
     def cached_findings(self) -> list[RefactorFinding] | None:
-        if self.cached_lookup is None:
-            return None
-        return list(self.cached_lookup.findings)
+        return None if self.cached_lookup is None else list(self.cached_lookup.findings)
 
     def __enter__(self) -> AnalysisCacheRebuildLease:
         return self
 
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        del exc_type, exc, traceback
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None) -> None:
         if self.lock_fd is not None:
             try:
                 fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
@@ -499,9 +445,7 @@ class CachedSourceFileSignature(FileStat):
 
     def resolved_semantic_hash(self, owner, source):
         """Return the cached semantic hash or compute and record it via cache."""
-        if self.semantic_hash is not None:
-            return self.semantic_hash
-        return owner.record_semantic_hash(self.with_semantic_hash(source))
+        return self.semantic_hash if self.semantic_hash is not None else owner.record_semantic_hash(self.with_semantic_hash(source))
 
     def append_if_pending_semantic_hash(self, pending):
         """Append this signature when its semantic hash has not been computed yet."""
@@ -518,10 +462,7 @@ class SourceFileSignatureCachePayload:
 
     def current_entries_by_path(self) -> dict[str, CachedSourceFileSignature] | None:
         """Project current-schema entries into their runtime lookup index."""
-
-        if self.schema != source_file_signature_cache_schema:
-            return None
-        return {entry.path: entry for entry in self.entries}
+        return None if self.schema != source_file_signature_cache_schema else {entry.path: entry for entry in self.entries}
 
 
 def detector_implementation_module_names(
@@ -931,18 +872,12 @@ class DetectorRegistrySignature:
         )
 
     @classmethod
-    def _registered_key_for_detector_type(
-        cls,
-        detector_type: type[IssueDetector],
-        registered_key_by_type: dict[type[IssueDetector], str],
-    ) -> str:
+    def _registered_key_for_detector_type(cls, detector_type: type[IssueDetector], registered_key_by_type: dict[type[IssueDetector], str]) -> str:
         registered_key = registered_key_by_type.get(detector_type)
         if registered_key is not None:
             return registered_key
         detector_id = detector_type.effective_detector_id()
-        if detector_id is not None:
-            return detector_id
-        return detector_type.__qualname__
+        return detector_id if detector_id is not None else detector_type.__qualname__
 
     @classmethod
     def _detector_type_identity(
@@ -1591,62 +1526,30 @@ class AnalysisCacheStorage:
             return None
         return payload if isinstance(payload, payload_type) else None
 
-    def load_finding_payload(
-        self,
-        cache_path: Path,
-        identity: AnalysisCacheEntryIdentity,
-    ) -> AnalysisFindingCacheEntryPayload | None:
+    def load_finding_payload(self, cache_path: Path, identity: AnalysisCacheEntryIdentity) -> AnalysisFindingCacheEntryPayload | None:
         try:
-            with cache_path.open("rb") as handle:
+            with cache_path.open('rb') as handle:
                 raw_payload: object = pickle.load(handle)
                 if isinstance(raw_payload, AnalysisFindingCacheChunkStreamHeader):
-                    payload = self._load_chunked_finding_payload(
-                        handle,
-                        raw_payload,
-                        identity,
-                    )
+                    payload = self._load_chunked_finding_payload(handle, raw_payload, identity)
                 elif isinstance(raw_payload, AnalysisFindingCacheEntryPayload):
                     payload = raw_payload
                 else:
                     return None
-        except (
-            FileNotFoundError,
-            OSError,
-            pickle.PickleError,
-            EOFError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            ImportError,
-        ):
+        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError):
             return None
-        if payload is None or payload.identity != identity:
-            return None
-        if not payload.has_valid_findings:
-            return None
-        return payload
+        return None if payload is None or payload.identity != identity or (not payload.has_valid_findings) else payload
 
     @staticmethod
-    def _load_chunked_finding_payload(
-        handle: BinaryIO,
-        header: AnalysisFindingCacheChunkStreamHeader,
-        identity: AnalysisCacheEntryIdentity,
-    ) -> AnalysisFindingCacheEntryPayload | None:
-        if header.identity != identity:
-            return None
-        if header.finding_count < 0 or header.chunk_size < 1:
+    def _load_chunked_finding_payload(handle: BinaryIO, header: AnalysisFindingCacheChunkStreamHeader, identity: AnalysisCacheEntryIdentity) -> AnalysisFindingCacheEntryPayload | None:
+        if header.identity != identity or header.finding_count < 0 or header.chunk_size < 1:
             return None
         findings: list[RefactorFinding] = []
         remaining = header.finding_count
         while remaining:
             chunk = pickle.load(handle)
             validated_chunk = findings_from_sequence(chunk)
-            if (
-                validated_chunk is None
-                or not validated_chunk
-                or len(validated_chunk) > header.chunk_size
-                or len(validated_chunk) > remaining
-            ):
+            if validated_chunk is None or not validated_chunk or len(validated_chunk) > header.chunk_size or (len(validated_chunk) > remaining):
                 return None
             findings.extend(validated_chunk)
             remaining -= len(validated_chunk)
@@ -1656,47 +1559,15 @@ class AnalysisCacheStorage:
             pass
         else:
             return None
-        return AnalysisFindingCacheEntryPayload(
-            identity=header.identity,
-            findings=tuple(findings),
-        )
+        return AnalysisFindingCacheEntryPayload(identity=header.identity, findings=tuple(findings))
 
-    def load_partial_finding_payload(
-        self,
-        cache_path: Path,
-        identity: AnalysisCacheIdentity,
-        previous_identity: AnalysisCacheIdentity,
-    ) -> AnalysisPartialFindingCachePayload | None:
-        payload = self.load_typed_payload(
-            cache_path,
-            AnalysisPartialFindingCachePayload,
-        )
-        if payload is None:
-            return None
-        if payload.identity != identity:
-            return None
-        if payload.previous_identity != previous_identity:
-            return None
-        if not payload.has_valid_findings:
-            return None
-        return payload
+    def load_partial_finding_payload(self, cache_path: Path, identity: AnalysisCacheIdentity, previous_identity: AnalysisCacheIdentity) -> AnalysisPartialFindingCachePayload | None:
+        payload = self.load_typed_payload(cache_path, AnalysisPartialFindingCachePayload)
+        return None if payload is None or payload.identity != identity or payload.previous_identity != previous_identity or (not payload.has_valid_findings) else payload
 
-    def load_latest_finding_payload(
-        self,
-        cache_path: Path,
-        family_identity: AnalysisCacheFamilyIdentity,
-    ) -> AnalysisLatestFindingCachePayload | None:
-        payload = self.load_typed_payload(
-            cache_path,
-            AnalysisLatestFindingCachePayload,
-        )
-        if payload is None:
-            return None
-        if payload.family_identity != family_identity:
-            return None
-        if not payload.has_valid_findings:
-            return None
-        return payload
+    def load_latest_finding_payload(self, cache_path: Path, family_identity: AnalysisCacheFamilyIdentity) -> AnalysisLatestFindingCachePayload | None:
+        payload = self.load_typed_payload(cache_path, AnalysisLatestFindingCachePayload)
+        return None if payload is None or payload.family_identity != family_identity else None if not payload.has_valid_findings else payload
 
     def load_latest_finding_lookup(
         self,
@@ -1827,11 +1698,7 @@ class CheckoutShardedSourceSignatures(MutableMapping[str, CachedSourceFileSignat
     @staticmethod
     def shard_key(path_text: str | Path) -> str:
         checkout = CheckoutRelocation.containing(path_text)
-        if checkout is None:
-            return "unrooted"
-        return hashlib.blake2s(
-            checkout.root_texts[0].encode("utf-8"), digest_size=8
-        ).hexdigest()
+        return 'unrooted' if checkout is None else hashlib.blake2s(checkout.root_texts[0].encode('utf-8'), digest_size=8).hexdigest()
 
     storage = AliasProperty[AnalysisCacheStorage | None]('_storage')
 
@@ -2151,35 +2018,19 @@ class AnalysisFindingCache:
         except (OSError, CacheCheckoutPathError):
             return
 
-    def load_summary(
-        self,
-        identity: AnalysisCacheIdentity,
-    ) -> AnalysisFindingSummaryLookup:
+    def load_summary(self, identity: AnalysisCacheIdentity) -> AnalysisFindingSummaryLookup:
         storage = self.storage()
         if storage is None:
             return AnalysisFindingSummaryLookup(Disabled)
-        payload = storage.load_typed_payload(
-            storage.summary_path(identity),
-            AnalysisFindingSummaryCachePayload,
-        )
-        if payload is None:
-            return AnalysisFindingSummaryLookup(Miss)
-        return payload.lookup(identity)
+        payload = storage.load_typed_payload(storage.summary_path(identity), AnalysisFindingSummaryCachePayload)
+        return AnalysisFindingSummaryLookup(Miss) if payload is None else payload.lookup(identity)
 
-    def load_execution_plan(
-        self,
-        identity: AnalysisExecutionPlanCacheIdentity,
-    ) -> AnalysisExecutionPlanLookup:
+    def load_execution_plan(self, identity: AnalysisExecutionPlanCacheIdentity) -> AnalysisExecutionPlanLookup:
         storage = self.storage()
         if storage is None:
             return AnalysisExecutionPlanLookup(Disabled)
-        payload = storage.load_typed_payload(
-            storage.execution_plan_path(identity),
-            AnalysisExecutionPlanCachePayload,
-        )
-        if payload is None:
-            return AnalysisExecutionPlanLookup(Miss)
-        return payload.lookup(identity)
+        payload = storage.load_typed_payload(storage.execution_plan_path(identity), AnalysisExecutionPlanCachePayload)
+        return AnalysisExecutionPlanLookup(Miss) if payload is None else payload.lookup(identity)
 
     def store_execution_plan(
         self,
@@ -2246,17 +2097,9 @@ class AnalysisFindingCache:
         except (OSError, CacheCheckoutPathError):
             return
 
-    def load_latest(
-        self,
-        family_identity: AnalysisCacheFamilyIdentity,
-    ) -> AnalysisLatestFindingLookup | None:
+    def load_latest(self, family_identity: AnalysisCacheFamilyIdentity) -> AnalysisLatestFindingLookup | None:
         storage = self.storage()
-        if storage is None:
-            return None
-        return storage.load_latest_finding_lookup(
-            storage.latest_path(family_identity),
-            family_identity,
-        )
+        return None if storage is None else storage.load_latest_finding_lookup(storage.latest_path(family_identity), family_identity)
 
     def _store_latest(
         self,
@@ -2279,28 +2122,13 @@ class AnalysisFindingCache:
         payload = AnalysisFindingSummaryCachePayload(identity, summary)
         storage.store_typed_payload_atomic(storage.summary_path(identity), payload)
 
-    def rebuild_lease(
-        self,
-        identity: AnalysisCacheIdentity,
-        *,
-        poll_interval_seconds: float = 0.05,
-    ) -> AnalysisCacheRebuildLease:
+    def rebuild_lease(self, identity: AnalysisCacheIdentity, *, poll_interval_seconds: float=0.05) -> AnalysisCacheRebuildLease:
         storage = self.storage()
-        if storage is None:
-            return AnalysisCacheRebuildLease(lock_path=None, owns_rebuild=True)
-        return analysis_cache_rebuild_lock_authority_lease(storage, 
-            identity,
-            self.load,
-            poll_interval_seconds=poll_interval_seconds,
-        )
+        return AnalysisCacheRebuildLease(lock_path=None, owns_rebuild=True) if storage is None else analysis_cache_rebuild_lock_authority_lease(storage, identity, self.load, poll_interval_seconds=poll_interval_seconds)
 
     def storage(self) -> AnalysisCacheStorage | None:
-        if self.storage_root is None:
-            return None
-        return AnalysisCacheStorage(self.storage_root)
+        return None if self.storage_root is None else AnalysisCacheStorage(self.storage_root)
 
     def source_signature_cache(self) -> SourceFileSignatureCache | None:
         storage = self.storage()
-        if storage is None:
-            return None
-        return SourceFileSignatureCache(storage)
+        return None if storage is None else SourceFileSignatureCache(storage)

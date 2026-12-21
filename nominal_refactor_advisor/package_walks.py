@@ -39,9 +39,7 @@ class ClassKeyword:
     expression: str
 
     def _keyword_root(self, recursive):
-        if self.package is None:
-            return UnresolvedWalkRoot(self.expression)
-        return PackageWalkRoot(package=self.package, recursive=recursive)
+        return UnresolvedWalkRoot(self.expression) if self.package is None else PackageWalkRoot(package=self.package, recursive=recursive)
 
 
 @dataclass(frozen=True)
@@ -144,17 +142,9 @@ class ModuleWalks(ParsedModuleFact):
 ModuleWalkCalls = declare_record('ModuleWalkCalls', [('calls', 'tuple[PackageWalkCall, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(calls=_walk_calls(parsed_module)))})
 
 
-def _class_symbol(
-    module_name: str,
-    local_class_names: frozenset[str],
-    aliases: dict[str, str],
-    name: str,
-) -> str | None:
+def _class_symbol(module_name: str, local_class_names: frozenset[str], aliases: dict[str, str], name: str) -> str | None:
     """The class a module-level name refers to: its own class, or an imported one."""
-
-    if name in local_class_names:
-        return f"{module_name}.{name}"
-    return aliases.get(name)
+    return f'{module_name}.{name}' if name in local_class_names else aliases.get(name)
 
 
 def _keyword_walk(node: ast.ClassDef) -> KeywordWalk | None:

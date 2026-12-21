@@ -94,12 +94,10 @@ class _ModuleNameAndImportCollector(ast.NodeVisitor):
 
     def _resolve_relative(self, node: ast.ImportFrom) -> str:
         if node.level == 0:
-            return node.module or ""
-        parts = self._module_name.split(".")
-        prefix = parts[: -node.level] if node.level <= len(parts) else []
-        if node.module:
-            return ".".join([*prefix, node.module])
-        return ".".join(prefix)
+            return node.module or ''
+        parts = self._module_name.split('.')
+        prefix = parts[:-node.level] if node.level <= len(parts) else []
+        return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -137,12 +135,7 @@ def _class_is_direct_protocol(node: ast.ClassDef) -> bool:
 
 
 def _class_is_generic_protocol(node: ast.ClassDef) -> bool:
-    if node.type_params:
-        return True
-    return any(
-        _subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, "Generic"}
-        for base in node.bases
-    )
+    return True if node.type_params else any((_subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, 'Generic'} for base in node.bases))
 
 
 def _module_only_declares_protocols(tree_mod: ast.Module, file_path: str) -> bool:
@@ -475,13 +468,7 @@ class RedundantProtocolDetector(
         return matches
 
     @staticmethod
-    def _unique_owner_symbol(
-        class_index: CompactClassFamilyIndex,
-        proto_sym: str,
-        proto: ProtocolDeclRecord,
-        explicit_descendants: Sequence[str],
-        get_satisfier_index: Callable[[], _StructuralSatisfierIndex],
-    ) -> str | None:
+    def _unique_owner_symbol(class_index: CompactClassFamilyIndex, proto_sym: str, proto: ProtocolDeclRecord, explicit_descendants: Sequence[str], get_satisfier_index: Callable[[], _StructuralSatisfierIndex]) -> str | None:
         if explicit_descendants:
             roots = _minimal_inheritance_roots(class_index, explicit_descendants)
             if len(roots) != 1:
@@ -490,35 +477,16 @@ class RedundantProtocolDetector(
             owner_lineage = frozenset((owner_sym, *class_index.descendant_symbols(owner_sym)))
             req_all = proto.required_methods | proto.required_attrs
             if len(req_all) >= 2 and proto.required_methods:
-                other_sats = [
-                    s
-                    for s in _structural_satisfiers(
-                        class_index,
-                        proto_sym,
-                        proto.required_methods,
-                        proto.required_attrs,
-                        satisfier_index=get_satisfier_index(),
-                    )
-                    if s not in owner_lineage
-                ]
+                other_sats = [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage]
                 if other_sats:
                     return None
             return owner_sym
-
         req_all = proto.required_methods | proto.required_attrs
         if len(req_all) < 2 or not proto.required_methods:
             return None
-        satisfiers = _structural_satisfiers(
-            class_index,
-            proto_sym,
-            proto.required_methods,
-            proto.required_attrs,
-            satisfier_index=get_satisfier_index(),
-        )
+        satisfiers = _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())
         roots = _minimal_inheritance_roots(class_index, satisfiers)
-        if len(roots) != 1:
-            return None
-        return roots[0]
+        return None if len(roots) != 1 else roots[0]
 
 
 class RedundantProtocolFindingRecipeSynthesizer(
@@ -531,14 +499,5 @@ class RedundantProtocolFindingRecipeSynthesizer(
     def target_detector_types(cls) -> tuple[type[RedundantProtocolDetector], ...]:
         return (RedundantProtocolDetector,)
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "collapsing a redundant protocol requires source context",
-                (NeededInput.PROOF,),
-            )
-        return evaluate_collapse_protocol_finding(self, finding, context)
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context)

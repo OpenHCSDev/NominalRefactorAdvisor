@@ -125,21 +125,10 @@ class DestinationTable:
 
         return any(row.owner_words() for row in self.rows)
 
-    def module_headers(
-        self,
-        modules: Sequence[ParsedModule],
-        class_headers: Callable[
-            [Sequence[ParsedModule]], Sequence[CompactModuleClassHeader]
-        ],
-    ) -> Sequence[CompactModuleIdentity]:
+    def module_headers(self, modules: Sequence[ParsedModule], class_headers: Callable[[Sequence[ParsedModule]], Sequence[CompactModuleClassHeader]]) -> Sequence[CompactModuleIdentity]:
         """What resolving the table reads of each module: its class headers when a
-        row names classes, else its name and path, which no cached payload holds."""
-
-        if self.reads_classes:
-            return class_headers(modules)
-        return tuple(
-            CompactModuleIdentity(module.module_name, module.file_path) for module in modules
-        )
+            row names classes, else its name and path, which no cached payload holds."""
+        return class_headers(modules) if self.reads_classes else tuple((CompactModuleIdentity(module.module_name, module.file_path) for module in modules))
 
     @staticmethod
     def class_declarations(
@@ -155,16 +144,11 @@ class DestinationTable:
                     declaring.setdefault(declared.qualname, []).append((package, module))
         return declaring
 
-    def scan_domain(
-        self, policy: PythonSourcePathPolicy, roots: tuple[Path, ...]
-    ) -> PythonSourcePathPolicy:
+    def scan_domain(self, policy: PythonSourcePathPolicy, roots: tuple[Path, ...]) -> PythonSourcePathPolicy:
         """The files a move by this table can read, found from raw text before
-        anything parses: `TableDomain`. A table with no rows moves nothing, and its
-        scan keeps every file."""
-
-        if not self.rows:
-            return policy
-        return TableDomain(self, policy, roots).policy()
+            anything parses: `TableDomain`. A table with no rows moves nothing, and its
+            scan keeps every file."""
+        return policy if not self.rows else TableDomain(self, policy, roots).policy()
 
     def destinations(
         self, modules: Iterable[CompactModuleIdentity]
@@ -472,23 +456,13 @@ class TableDomain:
         return ()
 
     @staticmethod
-    def imported_module_names(
-        identity: PythonModulePathIdentity, node: ast.AST
-    ) -> tuple[str, ...]:
+    def imported_module_names(identity: PythonModulePathIdentity, node: ast.AST) -> tuple[str, ...]:
         match node:
             case ast.Import(names=aliases):
-                return tuple(
-                    ".".join(alias.name.split(".")[:end])
-                    for alias in aliases
-                    for end in range(1, alias.name.count(".") + 2)
-                )
+                return tuple(('.'.join(alias.name.split('.')[:end]) for alias in aliases for end in range(1, alias.name.count('.') + 2)))
             case ast.ImportFrom(module=module, level=level, names=aliases):
-                resolved = identity.resolve_import_from_module(
-                    imported_module=module, level=level
-                )
-                if resolved is None:
-                    return ()
-                return (resolved, *(f"{resolved}.{alias.name}" for alias in aliases))
+                resolved = identity.resolve_import_from_module(imported_module=module, level=level)
+                return () if resolved is None else (resolved, *(f'{resolved}.{alias.name}' for alias in aliases))
         return ()
 
     @cached_property
@@ -598,18 +572,10 @@ class ClusterLayers:
             for path in self.present_paths
         }
 
-    def _edges(
-        self, path: str, statements: Callable[[ParsedModule], Iterable[ast.stmt]]
-    ) -> frozenset[str]:
+    def _edges(self, path: str, statements: Callable[[ParsedModule], Iterable[ast.stmt]]) -> frozenset[str]:
         graph = self.context.module_import_graph
         source_file = graph.source_file_for_path(path)
-        if source_file is None:
-            return frozenset()
-        return frozenset(
-            edge
-            for node in statements(self.context.parsed_module_for_source_path(path))
-            for edge in graph.statement_edges(source_file, node)
-        )
+        return frozenset() if source_file is None else frozenset((edge for node in statements(self.context.parsed_module_for_source_path(path)) for edge in graph.statement_edges(source_file, node)))
 
     def joins(self, path: str, other: str) -> bool:
         """Whether `path`'s code moves into the module `other` moves to."""
@@ -748,20 +714,17 @@ class ClusterLayers:
     @cached_property
     def batch_candidates(self) -> tuple[str, ...]:
         """The modules that could relocate together in one stage: every present
-        module while each still declares names, keeps a module of its own and
-        moves into a destination of its own, less the ones `batch_exclusions`
-        names. Each move then derives from the same starting state and names its
-        peers' new homes (`BatchModuleMove`). Fewer than two, or a shared
-        destination, moves one module per stage."""
-
-        declaring = tuple(path for path in self.live_paths if not self.emptied(path))
+            module while each still declares names, keeps a module of its own and
+            moves into a destination of its own, less the ones `batch_exclusions`
+            names. Each move then derives from the same starting state and names its
+            peers' new homes (`BatchModuleMove`). Fewer than two, or a shared
+            destination, moves one module per stage."""
+        declaring = tuple((path for path in self.live_paths if not self.emptied(path)))
         if len(declaring) != len(self.live_paths):
             return ()
-        candidates = tuple(path for path in declaring if path not in self.batch_exclusions)
+        candidates = tuple((path for path in declaring if path not in self.batch_exclusions))
         destinations = [self.destinations[path] for path in candidates]
-        if len(candidates) < 2 or len(set(destinations)) != len(destinations):
-            return ()
-        return candidates
+        return () if len(candidates) < 2 or len(set(destinations)) != len(destinations) else candidates
 
     @cached_property
     def batch_exclusions(self) -> dict[str, str]:
@@ -901,14 +864,9 @@ class ClusterLayers:
     @cached_property
     def next_path(self) -> str | None:
         """The one module that moves next: an emptied module dissolves before
-        anything else relocates; otherwise the first top-layer module by path
-        whose destination it can move into."""
-
-        if self.dissolving_paths:
-            return self.dissolving_paths[0]
-        return next(
-            (path for path in self.tops if path not in self.top_refusals), None
-        )
+            anything else relocates; otherwise the first top-layer module by path
+            whose destination it can move into."""
+        return self.dissolving_paths[0] if self.dissolving_paths else next((path for path in self.tops if path not in self.top_refusals), None)
 
     @cached_property
     def tops(self) -> tuple[str, ...]:

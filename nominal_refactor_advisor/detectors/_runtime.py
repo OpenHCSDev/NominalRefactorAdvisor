@@ -527,25 +527,13 @@ _FORMAL_BOUNDARY_STRING_ID_TOKENS = frozenset(
 FormalBoundaryStringRegistryConstant = declare_record('FormalBoundaryStringRegistryConstant', [('target_name', 'str'), ('value', 'str'), ('line', 'int')])
 
 
-def module_constants(
-    module: ParsedModule,
-) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
-    statements = tuple(
-        statement
-        for statement in module.module.body
-        if isinstance(statement, (ast.Assign, ast.AnnAssign))
-    )
+def module_constants(module: ParsedModule) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
+    statements = tuple((statement for statement in module.module.body if isinstance(statement, (ast.Assign, ast.AnnAssign))))
     constants = constants_from_statements(statements)
     if not constants:
         return ()
-    calls = tuple(
-        node
-        for node in ast.walk(module.module)
-        if isinstance(node, ast.Call) and is_registry_call(node)
-    )
-    if not has_formal_boundary_consumer(calls, constants):
-        return ()
-    return constants
+    calls = tuple((node for node in ast.walk(module.module) if isinstance(node, ast.Call) and is_registry_call(node)))
+    return () if not has_formal_boundary_consumer(calls, constants) else constants
 
 def constants_from_statements(
     statements: Sequence[ast.stmt],
@@ -576,14 +564,9 @@ def constants_from_statements(
                     )
     return tuple(constants)
 
-def has_formal_boundary_consumer(
-    calls: Sequence[ast.Call],
-    constants: tuple[FormalBoundaryStringRegistryConstant, ...],
-) -> bool:
-    constant_names = frozenset(constant.target_name for constant in constants)
-    if not constant_names:
-        return False
-    return any(call_consumes_constant(node, constant_names) for node in calls)
+def has_formal_boundary_consumer(calls: Sequence[ast.Call], constants: tuple[FormalBoundaryStringRegistryConstant, ...]) -> bool:
+    constant_names = frozenset((constant.target_name for constant in constants))
+    return False if not constant_names else any((call_consumes_constant(node, constant_names) for node in calls))
 
 def is_registry_call(node: ast.Call) -> bool:
     call_name = ast.unparse(node.func).lower()
@@ -593,13 +576,7 @@ def is_registry_call(node: ast.Call) -> bool:
     )
 
 def formal_boundary_string_registry_authority_target_names(target: ast.AST) -> tuple[str, ...]:
-    if isinstance(target, ast.Name):
-        return (target.id,)
-    if isinstance(target, (ast.Tuple, ast.List)):
-        return tuple(
-            element.id for element in target.elts if isinstance(element, ast.Name)
-        )
-    return ()
+    return (target.id,) if isinstance(target, ast.Name) else tuple((element.id for element in target.elts if isinstance(element, ast.Name))) if isinstance(target, (ast.Tuple, ast.List)) else ()
 
 def is_registry_constant(target_name: str, value: str) -> bool:
     boundary_tokens = frozenset(
@@ -621,60 +598,31 @@ def call_consumes_constant(
         for child in ast.walk(node)
     )
 
-def source_constants(
-    source_module: SourceModule,
-    syntax_index: NativePythonSyntaxIndex,
-) -> list[FormalBoundaryPythonStringConstant] | None:
+def source_constants(source_module: SourceModule, syntax_index: NativePythonSyntaxIndex) -> list[FormalBoundaryPythonStringConstant] | None:
     """Collect formal-boundary constants without materializing a module AST."""
-
     if not syntax_index.is_complete:
         return None
     try:
-        statements = tuple(
-            syntax_index.statement_for(node)
-            for node in syntax_index.top_level_assignment_statements()
-            if native_assignment_may_declare_constant(syntax_index, node)
-        )
+        statements = tuple((syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements() if native_assignment_may_declare_constant(syntax_index, node)))
         constants = constants_from_statements(statements)
         if not constants:
             return []
-        constant_names = frozenset(constant.target_name for constant in constants)
+        constant_names = frozenset((constant.target_name for constant in constants))
         calls: list[ast.Call] = []
-        for call_node in sorted(
-            syntax_index.common_captures().calls,
-            key=lambda node: (node.start_byte, -node.end_byte),
-        ):
-            function = call_node.child_by_field_name("function")
+        for call_node in sorted(syntax_index.common_captures().calls, key=lambda node: (node.start_byte, -node.end_byte)):
+            function = call_node.child_by_field_name('function')
             if function is None:
                 continue
-            function_source = (
-                syntax_index.source_for(function).decode("utf-8").lower()
-            )
-            if not any(
-                token in function_source
-                for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS
-            ):
+            function_source = syntax_index.source_for(function).decode('utf-8').lower()
+            if not any((token in function_source for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS)):
                 continue
             expression = syntax_index.expression_for(call_node)
             if not isinstance(expression, ast.Call):
                 return None
-            if is_registry_call(expression) and call_consumes_constant(
-                expression,
-                constant_names,
-            ):
+            if is_registry_call(expression) and call_consumes_constant(expression, constant_names):
                 calls.append(expression)
                 break
-        if not has_formal_boundary_consumer(calls, constants):
-            return []
-        return [
-            FormalBoundaryPythonStringConstant(
-                file_path=source_module.file_path,
-                target_name=constant.target_name,
-                value=constant.value,
-                line=constant.line,
-            )
-            for constant in constants
-        ]
+        return [] if not has_formal_boundary_consumer(calls, constants) else [FormalBoundaryPythonStringConstant(file_path=source_module.file_path, target_name=constant.target_name, value=constant.value, line=constant.line) for constant in constants]
     except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
         return None
 
@@ -758,22 +706,8 @@ class FormalBoundaryPythonStringConstantFamily(
     )
 
     @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[FormalBoundaryPythonStringConstant]:
-        del cls
-        return [
-            FormalBoundaryPythonStringConstant(
-                file_path=parsed_module.file_path,
-                target_name=constant.target_name,
-                value=constant.value,
-                line=constant.line,
-            )
-            for constant in module_constants(
-                parsed_module
-            )
-        ]
+    def collect(cls, parsed_module: ParsedModule) -> list[FormalBoundaryPythonStringConstant]:
+        return [FormalBoundaryPythonStringConstant(file_path=parsed_module.file_path, target_name=constant.target_name, value=constant.value, line=constant.line) for constant in module_constants(parsed_module)]
 
 
 FormalBoundaryStringConstantRecord: TypeAlias = FormalBoundaryPythonStringConstant
@@ -1040,18 +974,8 @@ class FormalBoundaryExternalStringRegistryMirrorDetector(
         ),
     )
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[FormalBoundaryPythonStringConstant],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return (
-            findings_from_constants(
-                self,
-                projections,
-            )
-        )
+    def _findings_from_compact_projections(self, projections: Sequence[FormalBoundaryPythonStringConstant], config: DetectorConfig) -> list[RefactorFinding]:
+        return findings_from_constants(self, projections)
 
     def detect_focused_report_scope(
         self,
@@ -1239,26 +1163,9 @@ def module_is_generated_boundary(module: ParsedModule) -> bool:
         module.source,
     )
 
-def source_is_generated_boundary(
-    module_name: str,
-    path: Path,
-    source: str,
-) -> bool:
-    path_tokens = frozenset(
-        token
-        for part in (*module_name.split("."), path.stem)
-        for token in semantic_identifier_token_projection_project(part)
-    )
-    if path_tokens & _GENERATED_BOUNDARY_TOKENS:
-        return True
-    return any(
-        line.lstrip().startswith("#")
-        and bool(
-            frozenset(semantic_identifier_token_projection_project(line))
-            & _GENERATED_BOUNDARY_TOKENS
-        )
-        for line in source.splitlines()[:8]
-    )
+def source_is_generated_boundary(module_name: str, path: Path, source: str) -> bool:
+    path_tokens = frozenset((token for part in (*module_name.split('.'), path.stem) for token in semantic_identifier_token_projection_project(part)))
+    return True if path_tokens & _GENERATED_BOUNDARY_TOKENS else any((line.lstrip().startswith('#') and bool(frozenset(semantic_identifier_token_projection_project(line)) & _GENERATED_BOUNDARY_TOKENS) for line in source.splitlines()[:8]))
 
 def finding_for_key(
     detector: IssueDetector,
@@ -1310,14 +1217,8 @@ class GeneratedBoundarySemanticConstantSiteFamily(
     )
 
     @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[GeneratedBoundarySemanticConstantSite]:
-        del cls
-        return list(
-            module_sites(parsed_module)
-        )
+    def collect(cls, parsed_module: ParsedModule) -> list[GeneratedBoundarySemanticConstantSite]:
+        return list(module_sites(parsed_module))
 
 
 class GeneratedBoundarySemanticConstantMirrorDetector(
@@ -1346,16 +1247,8 @@ class GeneratedBoundarySemanticConstantMirrorDetector(
         ),
     )
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[GeneratedBoundarySemanticConstantSite],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return findings_from_sites(
-            self,
-            projections,
-        )
+    def _findings_from_compact_projections(self, projections: Sequence[GeneratedBoundarySemanticConstantSite], config: DetectorConfig) -> list[RefactorFinding]:
+        return findings_from_sites(self, projections)
 
     def detect_focused_report_scope(
         self,
@@ -1444,37 +1337,13 @@ def _is_runtime_bridge_namespace_call(node: ast.AST) -> bool:
     )
 
 
-def _runtime_namespace_bridge_kind_for_call(
-    node: ast.Call,
-) -> RuntimeNamespaceBridgeKind | None:
-    if not (
-        isinstance(node.func, ast.Attribute)
-        and node.func.attr == "update"
-        and _is_globals_call(node.func.value)
-    ):
-        return None
-    if any(_is_runtime_bridge_namespace_call(argument) for argument in node.args):
-        return RuntimeNamespaceBridgeKind.RUNTIME_BRIDGE_GLOBALS_UPDATE
-    if (
-        len(node.args) == 1
-        and not node.keywords
-        and isinstance(node.args[0], ast.Name | ast.Attribute)
-    ):
-        return RuntimeNamespaceBridgeKind.GLOBALS_UPDATE
-    return None
+def _runtime_namespace_bridge_kind_for_call(node: ast.Call) -> RuntimeNamespaceBridgeKind | None:
+    return None if not (isinstance(node.func, ast.Attribute) and node.func.attr == 'update' and _is_globals_call(node.func.value)) else RuntimeNamespaceBridgeKind.RUNTIME_BRIDGE_GLOBALS_UPDATE if any((_is_runtime_bridge_namespace_call(argument) for argument in node.args)) else RuntimeNamespaceBridgeKind.GLOBALS_UPDATE if len(node.args) == 1 and (not node.keywords) and isinstance(node.args[0], ast.Name | ast.Attribute) else None
 
 
 def _globals_guard_symbol(node: ast.If) -> str | None:
     test = node.test
-    if not isinstance(test, ast.Compare):
-        return None
-    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.NotIn):
-        return None
-    if len(test.comparators) != 1 or not _is_globals_call(test.comparators[0]):
-        return None
-    if isinstance(test.left, ast.Constant) and isinstance(test.left.value, str):
-        return test.left.value
-    return None
+    return None if not isinstance(test, ast.Compare) or len(test.ops) != 1 or (not isinstance(test.ops[0], ast.NotIn)) or (len(test.comparators) != 1) or (not _is_globals_call(test.comparators[0])) else test.left.value if isinstance(test.left, ast.Constant) and isinstance(test.left.value, str) else None
 
 
 class RuntimeNamespaceBridgeDetector(PerModuleIssueDetector):
@@ -1496,73 +1365,36 @@ class RuntimeNamespaceBridgeDetector(PerModuleIssueDetector):
         ),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if not _runtime_namespace_bridge_source_may_match(module.source):
             return []
         sites: list[RuntimeNamespaceBridgeSite] = []
 
         class Visitor(ast.NodeVisitor):
+
             def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
                 for alias in node.names:
                     if alias.name == _RUNTIME_BRIDGE_NAMESPACE_NAME:
-                        sites.append(
-                            RuntimeNamespaceBridgeSite(
-                                line=int(node.lineno),
-                                symbol=ImportBoundNameProjection(node).alias_bound_name(alias),
-                                bridge_kind=(
-                                    RuntimeNamespaceBridgeKind.RUNTIME_BRIDGE_IMPORT
-                                ),
-                            )
-                        )
+                        sites.append(RuntimeNamespaceBridgeSite(line=int(node.lineno), symbol=ImportBoundNameProjection(node).alias_bound_name(alias), bridge_kind=RuntimeNamespaceBridgeKind.RUNTIME_BRIDGE_IMPORT))
                 self.generic_visit(node)
 
             def visit_Call(self, node: ast.Call) -> None:
                 bridge_kind = _runtime_namespace_bridge_kind_for_call(node)
                 if bridge_kind is not None:
-                    sites.append(
-                        RuntimeNamespaceBridgeSite(
-                            line=int(node.lineno),
-                            symbol=ast.unparse(node),
-                            bridge_kind=bridge_kind,
-                        )
-                    )
+                    sites.append(RuntimeNamespaceBridgeSite(line=int(node.lineno), symbol=ast.unparse(node), bridge_kind=bridge_kind))
                 self.generic_visit(node)
 
             def visit_If(self, node: ast.If) -> None:
                 guarded_symbol = _globals_guard_symbol(node)
                 if guarded_symbol is not None:
-                    sites.append(
-                        RuntimeNamespaceBridgeSite(
-                            line=int(node.lineno),
-                            symbol=guarded_symbol,
-                            bridge_kind=(
-                                RuntimeNamespaceBridgeKind.GUARDED_GLOBALS_DEFINITION
-                            ),
-                        )
-                    )
+                    sites.append(RuntimeNamespaceBridgeSite(line=int(node.lineno), symbol=guarded_symbol, bridge_kind=RuntimeNamespaceBridgeKind.GUARDED_GLOBALS_DEFINITION))
                 self.generic_visit(node)
-
         Visitor().visit(module.module)
         if not sites:
             return []
-        bridge_kinds = sorted_tuple(site.bridge_kind.value for site in sites)
-        evidence = tuple(
-            SourceLocation(module.file_path, site.line, site.symbol)
-            for site in sites[:12]
-        )
-        return [
-            self.build_finding(
-                (
-                    f"`{module.path}` has {len(sites)} runtime namespace bridge "
-                    f"site(s): {', '.join(bridge_kinds)}."
-                ),
-                evidence,
-                capability_gap="no runtime namespace bridge or guarded globals definition remains",
-            )
-        ]
+        bridge_kinds = sorted_tuple((site.bridge_kind.value for site in sites))
+        evidence = tuple((SourceLocation(module.file_path, site.line, site.symbol) for site in sites[:12]))
+        return [self.build_finding(f"`{module.path}` has {len(sites)} runtime namespace bridge site(s): {', '.join(bridge_kinds)}.", evidence, capability_gap='no runtime namespace bridge or guarded globals definition remains')]
 
 
 def _native_call_terminal_name(
@@ -1709,21 +1541,14 @@ def _collect_repeated_builder_call_ast_demand(
     )
 
 
-def _collect_repeated_builder_call_source_demand(
-    source_module: SourceModule,
-    syntax_index: NativePythonSyntaxIndex,
-    demand: object,
-) -> list[object] | None:
+def _collect_repeated_builder_call_source_demand(source_module: SourceModule, syntax_index: NativePythonSyntaxIndex, demand: object) -> list[object] | None:
     if not isinstance(demand, RepeatedBuilderCallProjectionDemand):
-        raise TypeError("repeated-builder demand has the wrong authority type")
+        raise TypeError('repeated-builder demand has the wrong authority type')
     builders = _native_repeated_builder_call_shapes(source_module, syntax_index)
-    if builders is None:
-        return None
-    return list(demand.project(tuple(builders)))
+    return None if builders is None else list(demand.project(tuple(builders)))
 
 
 def _has_repeated_builder_items(items: tuple[object, ...], config: object) -> bool:
-    del config
     return bool(items)
 
 
@@ -1738,25 +1563,15 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
     ast_demand_collector = staticmethod(_collect_repeated_builder_call_ast_demand)
 
     @classmethod
-    def project_cached_demand(
-        cls,
-        items: tuple[object, ...],
-        demand: object,
-    ) -> tuple[BuilderCallShape, ...]:
+    def project_cached_demand(cls, items: tuple[object, ...], demand: object) -> tuple[BuilderCallShape, ...]:
         """Project cached builder shapes through their exact demand."""
-
-        del cls
         if not isinstance(demand, RepeatedBuilderCallProjectionDemand):
-            raise TypeError("repeated-builder demand has the wrong authority type")
+            raise TypeError('repeated-builder demand has the wrong authority type')
         return demand.project(items)
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[BuilderCallShape]:
-        del cls
-        return sorted(
-            _module_builder_call_shapes(parsed_module),
-            key=_builder_call_projection_sort_key,
-        )
+        return sorted(_module_builder_call_shapes(parsed_module), key=_builder_call_projection_sort_key)
 
 
 _BARE_NAME_VALUE_FINGERPRINT = "Name(id='ROOT', ctx=Load())"
@@ -2082,50 +1897,21 @@ class ManualClassRegistrationDetector(
         ),
     )
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> Sequence[ManualRegistrationGroup]:
-        del context
-        class_projections = cast(
-            Sequence[CompactModuleClassProjection],
-            projections_by_family[CompactModuleClassProjectionFamily],
-        )
-        module_names = {
-            projection.file_path: projection.module_name
-            for projection in class_projections
-        }
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[ManualRegistrationGroup]:
+        class_projections = cast(Sequence[CompactModuleClassProjection], projections_by_family[CompactModuleClassProjectionFamily])
+        module_names = {projection.file_path: projection.module_name for projection in class_projections}
         groups: dict[str, list[RegistrationShape]] = defaultdict(list)
-        for shape in cast(
-            Sequence[RegistrationShape], projections_by_family[RegistrationShapeFamily]
-        ):
+        for shape in cast(Sequence[RegistrationShape], projections_by_family[RegistrationShapeFamily]):
             groups[shape.registry_name].append(shape)
         candidates: list[ManualRegistrationGroup] = []
         for shapes in groups.values():
-            registrations = sorted_tuple(
-                shapes,
-                key=lambda item: (item.file_path, item.lineno),
-            )
+            registrations = sorted_tuple(shapes, key=lambda item: (item.file_path, item.lineno))
             if len(registrations) < config.min_registration_sites:
                 continue
-            if (
-                len({item.registered_class for item in registrations})
-                < config.min_registration_sites
-            ):
+            if len({item.registered_class for item in registrations}) < config.min_registration_sites:
                 continue
             first = registrations[0]
-            candidates.append(
-                ManualRegistrationGroup(
-                    registrations,
-                    RegistrationOwners.for_package(
-                        class_projections,
-                        module_names.get(first.file_path, ""),
-                        Path(first.file_path),
-                    ),
-                )
-            )
+            candidates.append(ManualRegistrationGroup(registrations, RegistrationOwners.for_package(class_projections, module_names.get(first.file_path, ''), Path(first.file_path))))
         return candidates
 
     def detect_focused_report_scope(
@@ -2241,94 +2027,29 @@ class ManualClassRegistrationDetector(
         )
 
 
-def _target_has_manual_subclass_roster_root(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_manual_subclass_roster_root(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """A roster finding reports the root that owns the roster, not its leaves."""
-
-    del config
-    return any(
-        projection.manual_subclass_roster_roots
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+    return any((projection.manual_subclass_roster_roots for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
-def _target_has_latent_roster(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_latent_roster(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """A latent-roster finding is anchored at the roster declaration itself."""
-
-    del config
-    return any(
-        projection.latent_rosters
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-    )
+    return any((projection.latent_rosters for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection)))
 
 
-def _target_has_predicate_selected_root(
-    projections_by_family: dict[type[CollectedFamily], Sequence[object]],
-    config: DetectorConfig,
-) -> bool:
+def _target_has_predicate_selected_root(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """Predicate-family evidence is located on its selector root."""
-
-    del config
-    return any(
-        indexed_class.predicate_selected_methods
-        and "_registered_types" in indexed_class.direct_declared_member_names
-        for projection in projections_by_family.get(
-            CompactModuleClassProjectionFamily, ()
-        )
-        if isinstance(projection, CompactModuleClassProjection)
-        for indexed_class in projection.classes
-    )
+    return any((indexed_class.predicate_selected_methods and '_registered_types' in indexed_class.direct_declared_member_names for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection) for indexed_class in projection.classes))
 
 
 _CompactConcreteFamilyContext = declare_record('_CompactConcreteFamilyContext', [('class_index', 'CompactClassFamilyIndex'), ('class_reference_resolver', 'CompactClassReferenceResolver'), ('module_name_by_file_path', 'tuple[tuple[str, str], ...]'), ('manual_subclass_roster_roots', 'tuple[CompactManualSubclassRosterRoot, ...]'), ('latent_rosters', 'tuple[LatentRosterObservation, ...]'), ('parallel_mirrored_leaf_family_builder', 'ParallelMirroredLeafFamilyComponentBuilder'), ('projections', 'tuple[CompactModuleClassProjection, ...]', ())])
 
 
-def _compact_concrete_family_context(
-    projections: Sequence[CompactModuleClassProjection],
-    config: DetectorConfig,
-    *,
-    class_index: CompactClassFamilyIndex | None = None,
-) -> _CompactConcreteFamilyContext:
-    del config
+def _compact_concrete_family_context(projections: Sequence[CompactModuleClassProjection], config: DetectorConfig, *, class_index: CompactClassFamilyIndex | None=None) -> _CompactConcreteFamilyContext:
     proj_tuple = tuple(projections)
     if class_index is None:
         class_index = build_compact_class_family_index(proj_tuple)
-    return _CompactConcreteFamilyContext(
-        class_index=class_index,
-        class_reference_resolver=CompactClassReferenceResolver.from_index(
-            proj_tuple,
-            class_index,
-        ),
-        module_name_by_file_path=tuple(
-            (projection.file_path, projection.module_name) for projection in proj_tuple
-        ),
-        manual_subclass_roster_roots=tuple(
-            root
-            for projection in proj_tuple
-            for root in projection.manual_subclass_roster_roots
-        ),
-        latent_rosters=tuple(
-            roster for projection in proj_tuple for roster in projection.latent_rosters
-        ),
-        parallel_mirrored_leaf_family_builder=(
-            ParallelMirroredLeafFamilyComponentBuilder.from_projections(
-                proj_tuple,
-                class_index=class_index,
-            )
-        ),
-        projections=proj_tuple,
-    )
+    return _CompactConcreteFamilyContext(class_index=class_index, class_reference_resolver=CompactClassReferenceResolver.from_index(proj_tuple, class_index), module_name_by_file_path=tuple(((projection.file_path, projection.module_name) for projection in proj_tuple)), manual_subclass_roster_roots=tuple((root for projection in proj_tuple for root in projection.manual_subclass_roster_roots)), latent_rosters=tuple((roster for projection in proj_tuple for roster in projection.latent_rosters)), parallel_mirrored_leaf_family_builder=ParallelMirroredLeafFamilyComponentBuilder.from_projections(proj_tuple, class_index=class_index), projections=proj_tuple)
 
 
 def _compact_concrete_family_context_from_repository(
@@ -2693,13 +2414,8 @@ class LatentImplementationRosterDetector(
         return self.executable_evaluation(recipe)
 
 
-def _compact_class_display_name(
-    indexed_class: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> str:
-    if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1:
-        return indexed_class.simple_name
-    return indexed_class.symbol
+def _compact_class_display_name(indexed_class: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> str:
+    return indexed_class.simple_name if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1 else indexed_class.symbol
 
 
 def _compact_concrete_descendants(
@@ -3429,16 +3145,8 @@ class TypeKeyedBehaviorProjectionDetector(
         ),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> Sequence[TypeKeyedBehaviorProjectionComponent]:
-        del config
-        return context.cached(
-            TypeKeyedBehaviorProjectionComponentBuilder,
-            lambda: _type_keyed_behavior_projection_components(context),
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> Sequence[TypeKeyedBehaviorProjectionComponent]:
+        return context.cached(TypeKeyedBehaviorProjectionComponentBuilder, lambda: _type_keyed_behavior_projection_components(context))
 
     def detect_focused_report_scope(
         self,
@@ -3525,13 +3233,7 @@ class EnumKeyedDerivedMapFacadeDetector(
     )
     supports_focused_report_scope = True
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> Sequence[EnumKeyedDerivedMapFacadeComponent]:
-        del context, config
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[EnumKeyedDerivedMapFacadeComponent]:
         return _enum_keyed_derived_map_facade_components(projections_by_family)
 
     def detect_focused_report_scope(
@@ -3702,16 +3404,8 @@ class ExactTypeGuardInheritanceRetreatDetector(
         ),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ExactTypeGuardInheritanceRetreatCandidate, ...]:
-        del config
-        return _exact_type_guard_candidates_from_compact_projections(
-            context.projections,
-            class_index=context.class_index,
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ExactTypeGuardInheritanceRetreatCandidate, ...]:
+        return _exact_type_guard_candidates_from_compact_projections(context.projections, class_index=context.class_index)
 
     def detect_focused_report_scope(
         self,
@@ -4071,12 +3765,7 @@ def _import_from_signature(
 
 def _is_import_error_handler(handler: ast.ExceptHandler) -> bool:
     for exception_type in exception_types(handler):
-        if isinstance(exception_type, ast.Name):
-            return exception_type.id == "ImportError"
-        return isinstance(exception_type, ast.Tuple) and any(
-            isinstance(item, ast.Name) and item.id == "ImportError"
-            for item in exception_type.elts
-        )
+        return exception_type.id == 'ImportError' if isinstance(exception_type, ast.Name) else isinstance(exception_type, ast.Tuple) and any((isinstance(item, ast.Name) and item.id == 'ImportError' for item in exception_type.elts))
     return False
 
 
@@ -4200,37 +3889,17 @@ class ScopedShapeWrapperDetector(PerModuleIssueDetector):
         ),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         wrapper_pairs = _guarded_wrapper_spec_pairs(module)
         if len(wrapper_pairs) < 2:
             return []
-        evidence_items = [
-            SourceLocation(module.file_path, pair.spec_line, pair.spec_name)
-            for pair in wrapper_pairs[:6]
-        ]
-        evidence_items.extend(
-            (
-                SourceLocation(module.file_path, pair.function_line, pair.function_name)
-                for pair in wrapper_pairs[:6]
-            )
-        )
-        evidence = tuple(
-            sorted(evidence_items, key=lambda item: (item.line, item.symbol))[:8]
-        )
-        function_names = ", ".join(pair.function_name for pair in wrapper_pairs)
-        spec_names = ", ".join(pair.spec_name for pair in wrapper_pairs)
-        node_families = ", ".join(
-            sorted({"/".join(pair.node_types) for pair in wrapper_pairs})
-        )
-        return [
-            self.build_finding(
-                f"{module.path} encodes guarded wrapper functions {function_names} and specs {spec_names} as parallel wrapper/spec pairs over node families {node_families}.",
-                evidence,
-            )
-        ]
+        evidence_items = [SourceLocation(module.file_path, pair.spec_line, pair.spec_name) for pair in wrapper_pairs[:6]]
+        evidence_items.extend((SourceLocation(module.file_path, pair.function_line, pair.function_name) for pair in wrapper_pairs[:6]))
+        evidence = tuple(sorted(evidence_items, key=lambda item: (item.line, item.symbol))[:8])
+        function_names = ', '.join((pair.function_name for pair in wrapper_pairs))
+        spec_names = ', '.join((pair.spec_name for pair in wrapper_pairs))
+        node_families = ', '.join(sorted({'/'.join(pair.node_types) for pair in wrapper_pairs}))
+        return [self.build_finding(f'{module.path} encodes guarded wrapper functions {function_names} and specs {spec_names} as parallel wrapper/spec pairs over node families {node_families}.', evidence)]
 
 
 class ForeignFamilySiteDetector(
@@ -4256,50 +3925,20 @@ class ForeignFamilySiteDetector(
             for family in cls.family_root_owner.concrete_families()
         )
 
-    def _collect_findings(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        scanned_roots = frozenset(
-            module.module_name.partition(".")[0] for module in modules
-        )
-        if scanned_roots.isdisjoint(type(self).applicable_family_roots()):
-            return []
-        return super()._collect_findings(modules, config)
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        scanned_roots = frozenset((module.module_name.partition('.')[0] for module in modules))
+        return [] if scanned_roots.isdisjoint(type(self).applicable_family_roots()) else super()._collect_findings(modules, config)
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[ForeignFamilySiteModule],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        scanned_roots = frozenset(
-            projection.module_name.partition(".")[0] for projection in projections
-        )
+    def _findings_from_compact_projections(self, projections: Sequence[ForeignFamilySiteModule], config: DetectorConfig) -> list[RefactorFinding]:
+        scanned_roots = frozenset((projection.module_name.partition('.')[0] for projection in projections))
         sites_by_family: dict[str, list[ForeignFamilySiteShape]] = defaultdict(list)
         for projection in projections:
             for site in projection.sites:
-                family_root = site.family.partition(".")[0]
+                family_root = site.family.partition('.')[0]
                 if family_root not in scanned_roots:
                     continue
                 sites_by_family[site.family].append(site)
-        return [
-            self.build_finding(
-                self.finding_message.format(
-                    count=len(sites),
-                    modules=len({site.file_path for site in sites}),
-                    family=family,
-                ),
-                tuple(
-                    SourceLocation(site.file_path, site.lineno, site.symbol)
-                    for site in sorted(
-                        sites, key=lambda site: (site.file_path, site.lineno)
-                    )
-                ),
-            )
-            for family, sites in sorted(sites_by_family.items())
-        ]
+        return [self.build_finding(self.finding_message.format(count=len(sites), modules=len({site.file_path for site in sites}), family=family), tuple((SourceLocation(site.file_path, site.lineno, site.symbol) for site in sorted(sites, key=lambda site: (site.file_path, site.lineno))))) for family, sites in sorted(sites_by_family.items())]
 
     def evaluate_recipe_for_finding(
         self,

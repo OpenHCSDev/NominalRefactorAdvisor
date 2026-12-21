@@ -90,10 +90,7 @@ class JsonReport(JsonProjectable, ABC):
 
         raise NotImplementedError
 
-    def project_json_value(
-        self, projection: JsonReportValueProjection
-    ) -> JsonObject:
-        del projection
+    def project_json_value(self, projection: JsonReportValueProjection) -> JsonObject:
         return json_report_object(self)
 
 
@@ -118,34 +115,7 @@ class JsonReportValueProjection:
 
     def project(self, value: object) -> JsonValue:
         value_type = type(value)
-        if (
-            value_type is str
-            or value_type is int
-            or value_type is bool
-            or value_type is float
-            or value is None
-        ):
-            return cast(JsonScalar, value)
-        if value_type is tuple:
-            return tuple(self.project(item) for item in cast(tuple[object, ...], value))
-        if value_type is list:
-            return [self.project(item) for item in cast(list[object], value)]
-        if value_type is dict:
-            return JsonObject(
-                {
-                    (
-                        key
-                        if type(key) is str
-                        else self.mapping_key(key)
-                    ): self.project(item)
-                    for key, item in cast(dict[object, object], value).items()
-                }
-            )
-        if isinstance(value, JsonProjectable):
-            return value.project_json_value(self)
-        if isinstance(value, StrEnum):
-            return value.value
-        return self._project_dispatch(value)
+        return cast(JsonScalar, value) if value_type is str or value_type is int or value_type is bool or (value_type is float) or (value is None) else tuple((self.project(item) for item in cast(tuple[object, ...], value))) if value_type is tuple else [self.project(item) for item in cast(list[object], value)] if value_type is list else JsonObject({key if type(key) is str else self.mapping_key(key): self.project(item) for key, item in cast(dict[object, object], value).items()}) if value_type is dict else value.project_json_value(self) if isinstance(value, JsonProjectable) else value.value if isinstance(value, StrEnum) else self._project_dispatch(value)
 
     @singledispatchmethod
     def _project_dispatch(self, value: object) -> JsonValue:
@@ -185,11 +155,7 @@ class JsonReportValueProjection:
         )
 
     def mapping_key(self, key: object) -> str:
-        if type(key) is str:
-            return cast(str, key)
-        if isinstance(key, JsonMappingKey):
-            return key.project_json_key()
-        return self._mapping_key_dispatch(key)
+        return cast(str, key) if type(key) is str else key.project_json_key() if isinstance(key, JsonMappingKey) else self._mapping_key_dispatch(key)
 
     @singledispatchmethod
     def _mapping_key_dispatch(self, key: object) -> str:
@@ -344,43 +310,10 @@ def json_report_object(report: JsonReport) -> JsonObject:
     return type(report).project_json_object(report)
 
 
-def declared_dataclass_field(
-    metadata: Mapping[object, object],
-    *,
-    default: DataclassFieldValueT | object = MISSING,
-    default_factory: Callable[[], DataclassFieldValueT] | object = MISSING,
-    compare: bool = True,
-    repr: bool = True,
-) -> DataclassFieldValueT:
+def declared_dataclass_field(metadata: Mapping[object, object], *, default: DataclassFieldValueT | object=MISSING, default_factory: Callable[[], DataclassFieldValueT] | object=MISSING, compare: bool=True, repr: bool=True) -> DataclassFieldValueT:
     if default is not MISSING and default_factory is not MISSING:
-        raise TypeError("declared dataclass fields cannot declare two defaults")
-    if default is not MISSING:
-        return cast(
-            DataclassFieldValueT,
-            field(
-                default=default,
-                metadata=metadata,
-                compare=compare,
-                repr=repr,
-            ),
-        )
-    if default_factory is not MISSING:
-        return cast(
-            DataclassFieldValueT,
-            field(
-                default_factory=cast(
-                    Callable[[], DataclassFieldValueT],
-                    default_factory,
-                ),
-                metadata=metadata,
-                compare=compare,
-                repr=repr,
-            ),
-        )
-    return cast(
-        DataclassFieldValueT,
-        field(metadata=metadata, compare=compare, repr=repr),
-    )
+        raise TypeError('declared dataclass fields cannot declare two defaults')
+    return cast(DataclassFieldValueT, field(default=default, metadata=metadata, compare=compare, repr=repr)) if default is not MISSING else cast(DataclassFieldValueT, field(default_factory=cast(Callable[[], DataclassFieldValueT], default_factory), metadata=metadata, compare=compare, repr=repr)) if default_factory is not MISSING else cast(DataclassFieldValueT, field(metadata=metadata, compare=compare, repr=repr))
 
 
 def json_report_field_metadata(

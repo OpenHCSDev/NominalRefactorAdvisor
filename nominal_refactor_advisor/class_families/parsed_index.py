@@ -138,38 +138,17 @@ class ClassFamilyIndex(ClassDeclarationIndex[IndexedClass], ParsedModuleSetFact)
     def derive(cls, modules: ParsedModuleSet) -> ClassFamilyIndex:
         return ClassFamilyIndexBuilder(modules.modules).build()
 
-    def projected(
-        self,
-        previous_modules: Iterable[ParsedModule],
-        projected_modules: tuple[ParsedModule, ...],
-    ) -> ClassFamilyIndex:
+    def projected(self, previous_modules: Iterable[ParsedModule], projected_modules: tuple[ParsedModule, ...]) -> ClassFamilyIndex:
         """This index over a projected source state. Its inputs are each module's
-        class records and header core; when every module that left or replaced
-        a parse declares no class and keeps an equal header core, the inputs are
-        unchanged and so is the index. Otherwise it is rebuilt from the facts
-        its unchanged parses already hold, resolving again only the records a
-        changed symbol could resolve differently."""
-
+            class records and header core; when every module that left or replaced
+            a parse declares no class and keeps an equal header core, the inputs are
+            unchanged and so is the index. Otherwise it is rebuilt from the facts
+            its unchanged parses already hold, resolving again only the records a
+            changed symbol could resolve differently."""
         previous = {module.file_path: module for module in previous_modules}
         projected = {module.file_path: module for module in projected_modules}
-        replaced = tuple(
-            (previous.get(path), projected.get(path))
-            for path in previous.keys() | projected.keys()
-            if previous.get(path) is not projected.get(path)
-        )
-        if all(
-            old is not None
-            and new is not None
-            and not old.fact(ModuleIndexedClasses).records
-            and not new.fact(ModuleIndexedClasses).records
-            and old.fact(ModuleClassHeaderCore) == new.fact(ModuleClassHeaderCore)
-            for old, new in replaced
-        ):
-            return self
-        return ClassFamilyIndexBuilder(
-            projected_modules,
-            previous=ClassFamilyIndexPredecessor(self, previous),
-        ).build()
+        replaced = tuple(((previous.get(path), projected.get(path)) for path in previous.keys() | projected.keys() if previous.get(path) is not projected.get(path)))
+        return self if all((old is not None and new is not None and (not old.fact(ModuleIndexedClasses).records) and (not new.fact(ModuleIndexedClasses).records) and (old.fact(ModuleClassHeaderCore) == new.fact(ModuleClassHeaderCore)) for old, new in replaced)) else ClassFamilyIndexBuilder(projected_modules, previous=ClassFamilyIndexPredecessor(self, previous)).build()
 
 
 @dataclass(frozen=True)
@@ -239,9 +218,7 @@ class ModuleClassReferenceResolver:
         return self.reference_resolution.symbol_for_node(node)
 
     def _direct_constructor_symbol(self, node: ast.AST) -> str | None:
-        if not isinstance(node, ast.Call):
-            return None
-        return self.reference_resolution.symbol_for_node(node.func)
+        return None if not isinstance(node, ast.Call) else self.reference_resolution.symbol_for_node(node.func)
 
 
 class ClassReferenceSymbolCollector(ast.NodeVisitor):
@@ -359,15 +336,10 @@ class ClassFamilyIndexPredecessor:
     index: ClassFamilyIndex
     modules_by_file_path: dict[str, ParsedModule]
 
-    def resolution_of(
-        self, record: IndexedClass, module: ParsedModule
-    ) -> IndexedClass | None:
+    def resolution_of(self, record: IndexedClass, module: ParsedModule) -> IndexedClass | None:
         """What the predecessor resolved this record to, when its module is the
-        same parse there."""
-
-        if self.modules_by_file_path.get(record.file_path) is not module:
-            return None
-        return self.index.classes_by_symbol.get(record.symbol)
+            same parse there."""
+        return None if self.modules_by_file_path.get(record.file_path) is not module else self.index.classes_by_symbol.get(record.symbol)
 
 
 @dataclass(frozen=True)
@@ -607,36 +579,18 @@ class ClassFamilyIndexBuilder:
 
     def moved_terminal_names(self, known_symbols: frozenset[str]) -> frozenset[str]:
         """The terminal names of symbols this build knows and the previous did
-        not, or the reverse. A base reference resolves against the known
-        symbols that end in its own terminal name and no others, so a record
-        none of whose bases end in one of these resolves as it did."""
+            not, or the reverse. A base reference resolves against the known
+            symbols that end in its own terminal name and no others, so a record
+            none of whose bases end in one of these resolves as it did."""
+        return frozenset() if self.previous is None else frozenset((symbol.rsplit('.', 1)[-1] for symbol in known_symbols ^ self.previous.index.known_symbols))
 
-        if self.previous is None:
-            return frozenset()
-        return frozenset(
-            symbol.rsplit(".", 1)[-1]
-            for symbol in known_symbols ^ self.previous.index.known_symbols
-        )
-
-    def reused_record(
-        self, record: IndexedClass, moved_terminal_names: frozenset[str]
-    ) -> IndexedClass | None:
+    def reused_record(self, record: IndexedClass, moved_terminal_names: frozenset[str]) -> IndexedClass | None:
         """The previous build's resolution of this same record, when no changed
-        symbol could resolve one of its bases differently."""
-
+            symbol could resolve one of its bases differently."""
         if self.previous is None:
             return None
-        previous = self.previous.resolution_of(
-            record, self.module_by_file_path[record.file_path]
-        )
-        if previous is None:
-            return None
-        if any(
-            reference.resolved_parts[-1] in moved_terminal_names
-            for reference in record.registry_facts.base_references
-        ):
-            return None
-        return previous
+        previous = self.previous.resolution_of(record, self.module_by_file_path[record.file_path])
+        return None if previous is None or any((reference.resolved_parts[-1] in moved_terminal_names for reference in record.registry_facts.base_references)) else previous
 
     @cached_property
     def module_by_file_path(self) -> dict[str, ParsedModule]:

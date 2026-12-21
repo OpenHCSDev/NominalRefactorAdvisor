@@ -81,9 +81,7 @@ class _ComparisonTest(_NoneTest):
 
     def absent_when_true(self, name: str) -> bool | None:
         compare = cast(ast.Compare, self.node)
-        if len(compare.ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name:
-            return None
-        if not spells_none(compare.comparators[0]):
+        if len(compare.ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])):
             return None
         operator = _IdentityOperator.decoded(compare.ops[0])
         return None if operator is None else operator.absent_when_true
@@ -276,9 +274,7 @@ class _SubscriptAnnotation(_OptionalAnnotation):
 
     def present(self, source: str) -> str:
         subscript = cast(ast.Subscript, self.node)
-        if ExpressionReference.decoded(subscript.value).terminal_name == "Optional":
-            return f": {ast.unparse(subscript.slice)}"
-        return super().present(source)
+        return f': {ast.unparse(subscript.slice)}' if ExpressionReference.decoded(subscript.value).terminal_name == 'Optional' else super().present(source)
 
 
 _NoAnnotation = declare_member('_NoAnnotation', (_OptionalAnnotation,), adapts=type(None), present=lambda self, source: '')

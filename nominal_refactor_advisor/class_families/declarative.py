@@ -21,8 +21,9 @@ def declare_record(
     module: str | None = None,
 ) -> type:
     """Declare a dataclass record with caller module identity preserved for pickling and typing."""
-    mod = module if module is not None else sys._getframe(1).f_globals["__name__"]
-    return dataclasses.make_dataclass(
+    caller = sys._getframe(1)
+    mod = module if module is not None else caller.f_globals["__name__"]
+    cls = dataclasses.make_dataclass(
         name,
         fields,
         bases=_bases,
@@ -34,6 +35,8 @@ def declare_record(
         namespace=dict(namespace) if namespace is not None else None,
         module=mod,
     )
+    cls._declared_source_location = (caller.f_code.co_filename, caller.f_lineno)
+    return cls
 
 
 def declare_member(
@@ -45,10 +48,13 @@ def declare_member(
     **attrs: object,
 ) -> type:
     """Declare a nominal class member with caller module identity preserved."""
-    mod = _module if _module is not None else sys._getframe(1).f_globals["__name__"]
+    caller = sys._getframe(1)
+    mod = _module if _module is not None else caller.f_globals["__name__"]
 
     def _populate(ns: dict[str, object]) -> None:
         ns["__module__"] = mod
         ns.update(attrs)
 
-    return types.new_class(name, _bases, dict(_kwds) if _kwds is not None else None, _populate)
+    cls = types.new_class(name, _bases, dict(_kwds) if _kwds is not None else None, _populate)
+    cls._declared_source_location = (caller.f_code.co_filename, caller.f_lineno)
+    return cls

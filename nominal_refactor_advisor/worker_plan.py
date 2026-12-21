@@ -53,14 +53,7 @@ def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext |
     the read-only AST graph.  Other platforms retain their supported default
     start method.
     """
-
-    if threading.current_thread() is not threading.main_thread():
-        return None
-    return (
-        multiprocessing.get_context("fork")
-        if sys.platform.startswith("linux")
-        else None
-    )
+    return None if threading.current_thread() is not threading.main_thread() else multiprocessing.get_context('fork') if sys.platform.startswith('linux') else None
 
 
 ParentBatchAllocation = declare_member('ParentBatchAllocation', parent_batch_count=ConstantProperty[int](1))
@@ -729,14 +722,8 @@ class WorkerMemoryCost:
 
     def kib(self, parent_resident_kib: int) -> int:
         measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
-        cow_floor = (
-            parent_resident_kib * self._COW_FLOOR_NUMERATOR // self._COW_FLOOR_DENOMINATOR
-            if parent_resident_kib >= self._COW_LARGE_PARENT_KIB
-            else 0
-        )
-        if measured > 0:
-            return max(self._MIN_WORKER_KIB, measured, cow_floor)
-        return max(self._MIN_WORKER_KIB, parent_resident_kib // 2, cow_floor)
+        cow_floor = parent_resident_kib * self._COW_FLOOR_NUMERATOR // self._COW_FLOOR_DENOMINATOR if parent_resident_kib >= self._COW_LARGE_PARENT_KIB else 0
+        return max(self._MIN_WORKER_KIB, measured, cow_floor) if measured > 0 else max(self._MIN_WORKER_KIB, parent_resident_kib // 2, cow_floor)
 
     def remember_peak(self, peak: int) -> None:
         """Keep `peak` KiB as this directory's measurement; a non-positive one says nothing."""
@@ -833,9 +820,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         if threading.current_thread() is not threading.main_thread():
             return 1
         count = max(1, min(self.desired_worker_count, self._worker_capacity))
-        if ResidentRepoStore.is_enabled():
-            return min(count, max(1, min(6, (os.cpu_count() or 2) // 2)))
-        return count
+        return min(count, max(1, min(6, (os.cpu_count() or 2) // 2))) if ResidentRepoStore.is_enabled() else count
 
     @property
     def desired_worker_count(self) -> int:
@@ -884,9 +869,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
 
     @property
     def process_map_chunksize(self) -> int:
-        if not self.uses_process_pool:
-            return 1
-        return max(1, self.work_item_count // (self.effective_worker_count * 2))
+        return 1 if not self.uses_process_pool else max(1, self.work_item_count // (self.effective_worker_count * 2))
 
 
 class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
@@ -918,9 +901,7 @@ class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
     @property
     def effective_worker_count(self) -> int:
         count = super().effective_worker_count
-        if ResidentRepoStore.is_enabled():
-            return min(count, 2)
-        return count
+        return min(count, 2) if ResidentRepoStore.is_enabled() else count
 
 
 def _flush_loaded_family_sqlite_stores() -> None:

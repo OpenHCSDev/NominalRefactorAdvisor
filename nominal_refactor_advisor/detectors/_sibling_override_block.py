@@ -342,20 +342,10 @@ class SiblingOverrideBlockDetector(
             )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
-        block_modules = SiblingOverrideBlockProjectionFamily.modules_in(
-            projections_by_family
-        )
-        return self._findings_from_sites(
-            _find_sibling_override_blocks_from_compact(class_index, block_modules)
-        )
+        block_modules = SiblingOverrideBlockProjectionFamily.modules_in(projections_by_family)
+        return self._findings_from_sites(_find_sibling_override_blocks_from_compact(class_index, block_modules))
 
     def action_keys_for_finding(
         self,

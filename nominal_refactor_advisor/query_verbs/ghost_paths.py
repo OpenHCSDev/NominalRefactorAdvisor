@@ -56,9 +56,7 @@ def _default_repo_name(root: Path) -> str:
 
 
 def _format_utc(ts: float) -> str:
-    if ts <= 0.0:
-        return "never"
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return 'never' if ts <= 0.0 else datetime.fromtimestamp(ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +70,6 @@ class _GhostPathRow(ABC):
     sort_rank: ClassVar[int]
 
     def included(self, *, include_hit: bool) -> bool:
-        del include_hit
         return True
 
     def sort_key(self) -> tuple[int, float, str]:

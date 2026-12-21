@@ -207,11 +207,7 @@ class RaisedLookupError:
         )
 
     def import_source(self, snapshot: CodemodSourceSnapshot, source_path: str) -> str:
-        if self.declaring_file_path is not None:
-            return DeclaredNameImport.scanned_import_source(
-                snapshot, source_path, self.declaring_file_path, self.name
-            )
-        return f"from {self.module_name} import {self.name}"
+        return DeclaredNameImport.scanned_import_source(snapshot, source_path, self.declaring_file_path, self.name) if self.declaring_file_path is not None else f'from {self.module_name} import {self.name}'
 
 
 @dataclass(frozen=True, kw_only=True)

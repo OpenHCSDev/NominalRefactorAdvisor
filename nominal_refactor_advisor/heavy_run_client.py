@@ -131,10 +131,8 @@ class HeavyRunConfig(ZMQConfig):
 
     @staticmethod
     def _runtime_socket_base() -> Path:
-        uid_runtime = Path(f"/run/user/{os.getuid()}")
-        if uid_runtime.is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK):
-            return uid_runtime
-        return Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir())
+        uid_runtime = Path(f'/run/user/{os.getuid()}')
+        return uid_runtime if uid_runtime.is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())
 
     def socket_root(self) -> Path:
         cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
@@ -559,15 +557,10 @@ class RunsHere(HeavyOutcome):
                 return terminal.answer().replay()
 
 
-def heavy_run[Invocation: HeavyRequestOwner](
-    run: Callable[[Invocation], int],
-) -> Callable[[Invocation], int]:
+def heavy_run[Invocation: HeavyRequestOwner](run: Callable[[Invocation], int]) -> Callable[[Invocation], int]:
     """Run an entry point through the host server with its owner's declared input scope."""
 
     @wraps(run)
     def heavy(invocation: Invocation) -> int:
-        if HeavyRun.holding():
-            return run(invocation)
-        return HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
-
+        return run(invocation) if HeavyRun.holding() else HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
     return heavy

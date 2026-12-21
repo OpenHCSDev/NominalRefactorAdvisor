@@ -62,19 +62,7 @@ class _CarrierCollapseNameLoadTransformer(ast.NodeTransformer):
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
         field_name = self.fields_by_parameter_name.get(node.id)
-        if field_name is None or not isinstance(node.ctx, ast.Load):
-            return node
-        return ast.copy_location(
-            ast.Attribute(
-                value=ast.Name(
-                    id=self.carrier_parameter_name,
-                    ctx=ast.Load(),
-                ),
-                attr=field_name,
-                ctx=ast.Load(),
-            ),
-            node,
-        )
+        return node if field_name is None or not isinstance(node.ctx, ast.Load) else ast.copy_location(ast.Attribute(value=ast.Name(id=self.carrier_parameter_name, ctx=ast.Load()), attr=field_name, ctx=ast.Load()), node)
 
 
 @dataclass(frozen=True)
@@ -255,24 +243,10 @@ class _ClosedCarrierCollapseSourceRewrite:
             )
         return tuple(rewrites)
 
-    def _carrier_annotation(
-        self,
-        target: AstTargetDigest,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> ast.expr:
+    def _carrier_annotation(self, target: AstTargetDigest, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr:
         """The carrier class as a reference where the participant's module resolves it, else quoted."""
-
         name = self.authority_target.name
-        if ModuleReferenceScope(
-            self.context.module_nodes_by_file_path[target.file_path]
-        ).resolves(
-            name,
-            node.lineno,
-            annotation=True,
-            interpreter=DeclaredInterpreter.of(Path(target.file_path)),
-        ):
-            return ast.Name(id=name, ctx=ast.Load())
-        return ast.Constant(value=name)
+        return ast.Name(id=name, ctx=ast.Load()) if ModuleReferenceScope(self.context.module_nodes_by_file_path[target.file_path]).resolves(name, node.lineno, annotation=True, interpreter=DeclaredInterpreter.of(Path(target.file_path))) else ast.Constant(value=name)
 
     @cached_property
     def participant_rewrites_by_symbol(

@@ -177,14 +177,12 @@ _TRANSFERABLE_CLASS_DECORATORS: frozenset[str] = frozenset({"total_ordering"})
 def _parse_dataclass_options(decorator: ast.expr) -> dict[str, bool] | None:
     """Parse `@dataclass` / `@dataclass(...)` keyword flags structurally; None if non-constant/unknown."""
     probe = _CollapseAstProbe()
-    if probe.name_id(decorator) == "dataclass":
+    if probe.name_id(decorator) == 'dataclass':
         return dict(_DATACLASS_DEFAULTS)
     call_node = probe.as_call(decorator)
     if call_node is None:
-        if _decorator_leaf_name(decorator) == "dataclass":
-            return dict(_DATACLASS_DEFAULTS)
-        return None
-    if _decorator_leaf_name(decorator) != "dataclass" or call_node.args:
+        return dict(_DATACLASS_DEFAULTS) if _decorator_leaf_name(decorator) == 'dataclass' else None
+    if _decorator_leaf_name(decorator) != 'dataclass' or call_node.args:
         return None
     kw_split = CallKeywords.of(call_node.keywords)
     if kw_split.splats:
@@ -707,12 +705,7 @@ def _is_async_fn_node(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return _CollapseAstProbe().is_async_fn(node)
 
 
-def _match_standalone_super_stmt(
-    stmt: ast.stmt,
-    *,
-    method_name: str,
-    expect_async: bool,
-) -> ast.Call | None:
+def _match_standalone_super_stmt(stmt: ast.stmt, *, method_name: str, expect_async: bool) -> ast.Call | None:
     """Match a bare `super().<method_name>(...)` (or `await super().<method_name>(...)`) stmt."""
     probe = _CollapseAstProbe()
     target = probe.expr_value(stmt)
@@ -729,13 +722,7 @@ def _match_standalone_super_stmt(
     if attr is None or attr.attr != method_name:
         return None
     inner = probe.as_call(attr.value)
-    if inner is None:
-        return None
-    if inner.args or inner.keywords:
-        return None
-    if probe.name_id(inner.func) != "super":
-        return None
-    return call
+    return None if inner is None or inner.args or inner.keywords else None if probe.name_id(inner.func) != 'super' else call
 
 
 def _count_super_calls_in_fn(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -814,12 +801,7 @@ def _is_simple_inline_arg_expr(expr: ast.expr) -> bool:
     return attr is not None and probe.as_name(attr.value) is not None
 
 
-def _bind_super_call_to_mixin_fn(
-    super_call: ast.Call,
-    mixin_fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    owner_lines: Sequence[str],
-    mixin_lines: Sequence[str],
-) -> tuple[str, dict[str, tuple[ast.expr, str]]] | None:
+def _bind_super_call_to_mixin_fn(super_call: ast.Call, mixin_fn: ast.FunctionDef | ast.AsyncFunctionDef, owner_lines: Sequence[str], mixin_lines: Sequence[str]) -> tuple[str, dict[str, tuple[ast.expr, str]]] | None:
     """Bind `super().method(...)` args to `mixin_fn`'s params; None if variadic or mismatched."""
     probe = _CollapseAstProbe()
     args = mixin_fn.args
@@ -831,16 +813,14 @@ def _bind_super_call_to_mixin_fn(
     mixin_self = all_pos[0].arg
     params_pos = all_pos[1:]
     posonly_names = {a.arg for a in args.posonlyargs[1:]}
-    if any(probe.is_starred(arg) for arg in super_call.args):
+    if any((probe.is_starred(arg) for arg in super_call.args)):
         return None
     kw_split = CallKeywords.of(super_call.keywords)
-    if kw_split.splats:
-        return None
-    if len(super_call.args) > len(params_pos):
+    if kw_split.splats or len(super_call.args) > len(params_pos):
         return None
     pos_defaults: dict[str, ast.expr] = {}
     if args.defaults:
-        for param, default_expr in zip(params_pos[-len(args.defaults) :], args.defaults):
+        for param, default_expr in zip(params_pos[-len(args.defaults):], args.defaults):
             pos_defaults[param.arg] = default_expr
     kw_defaults: dict[str, ast.expr] = {}
     for param, kw_def in zip(args.kwonlyargs, args.kw_defaults):
@@ -862,7 +842,7 @@ def _bind_super_call_to_mixin_fn(
         if default_node is None:
             return None
         bound[param.arg] = (default_node, _node_exact_source(mixin_lines, default_node))
-    return mixin_self, bound
+    return (mixin_self, bound)
 
 
 def _replace_names_in_stmt_lines(
@@ -1200,14 +1180,12 @@ class _TopLevelBindingsCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.import_nodes: list[ast.Import | ast.ImportFrom] = []
 
     def _resolve_import_from_module(self, node: ast.ImportFrom) -> str:
-        base = node.module or ""
+        base = node.module or ''
         if node.level == 0:
             return base
-        parts = self._module_name.split(".")
-        parent_parts = parts[: max(len(parts) - node.level, 0)]
-        if base:
-            return ".".join((*parent_parts, base))
-        return ".".join(parent_parts)
+        parts = self._module_name.split('.')
+        parent_parts = parts[:max(len(parts) - node.level, 0)]
+        return '.'.join((*parent_parts, base)) if base else '.'.join(parent_parts)
 
     def collect_module(self, tree: ast.Module) -> None:
         for stmt in tree.body:
@@ -1347,9 +1325,7 @@ class _ScopedRefCollectorBase(FunctionDefVisitorMixin, ast.NodeVisitor):
         return True
 
     def _precedes_owner_at_import_time(self, lineno: int) -> bool:
-        if not self._in_owner_file or self._deferred_scope_depth > 0:
-            return False
-        return lineno <= self._owner_end_lineno
+        return False if not self._in_owner_file or self._deferred_scope_depth > 0 else lineno <= self._owner_end_lineno
 
     def _in_owner_class_body_eval(self) -> bool:
         return self._in_owner_class_body and self._deferred_scope_depth == 0
@@ -1504,9 +1480,7 @@ class _ScopedRefCollectorBase(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.visit(kw)
 
     def _is_explicit_super_on_target(self, node: ast.Call) -> bool:
-        if not node.args:
-            return False
-        return _CollapseAstProbe().name_id(node.args[0]) == self._target
+        return False if not node.args else _CollapseAstProbe().name_id(node.args[0]) == self._target
 
     def visit_Call(self, node: ast.Call) -> None:
         target_func = _CollapseAstProbe().direct_call_target_name(node.func)
@@ -1660,9 +1634,7 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         self._body_type_param_subs = body_type_param_subs
 
     def _targets_annotated_subscript(self, node: ast.Subscript) -> bool:
-        if self._annotation_depth <= 0:
-            return False
-        return _CollapseAstProbe().name_id(node.value) == self._target
+        return False if self._annotation_depth <= 0 else _CollapseAstProbe().name_id(node.value) == self._target
 
     def _slice_contains_target_name(self, expr: ast.expr) -> bool:
         probe = _CollapseAstProbe()
@@ -1837,20 +1809,10 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         super().visit_Subscript(node)
 
     def _can_rewrite_to_promoted_base(self, attr_name: str) -> bool:
-        if not (self._promoted_base and self._can_use_promoted_base):
-            return False
-        return attr_name not in self._mixin_members
+        return False if not (self._promoted_base and self._can_use_promoted_base) else attr_name not in self._mixin_members
 
     def _bare_class_attr_end_col(self, node: ast.Attribute) -> int:
-        if node.attr not in self._hoisted_mixin_members:
-            return 0
-        if not _CollapseAstProbe().is_load_ctx(node.ctx):
-            return 0
-        if self._nested_class_depth > 0 or self._comprehension_scope_depth > 0:
-            return 0
-        if node.lineno != node.end_lineno:
-            return 0
-        return node.end_col_offset or 0
+        return 0 if node.attr not in self._hoisted_mixin_members or not _CollapseAstProbe().is_load_ctx(node.ctx) or self._nested_class_depth > 0 or (self._comprehension_scope_depth > 0) or (node.lineno != node.end_lineno) else node.end_col_offset or 0
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
@@ -1934,22 +1896,10 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         self.generic_visit(node)
 
 
-def _import_insertion_line(
-    tree: ast.Module,
-    import_nodes: list[ast.Import | ast.ImportFrom],
-    skip_lines: frozenset[int],
-) -> int:
+def _import_insertion_line(tree: ast.Module, import_nodes: list[ast.Import | ast.ImportFrom], skip_lines: frozenset[int]) -> int:
     """Return 1-indexed line after which new top-level imports can be safely inserted."""
-    candidates = [
-        node.end_lineno or node.lineno
-        for node in import_nodes
-        if not any(ln in skip_lines for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1))
-    ]
-    if candidates:
-        return max(candidates)
-    if tree.body and _is_string_expr_stmt(tree.body[0]):
-        return tree.body[0].end_lineno or tree.body[0].lineno
-    return 0
+    candidates = [node.end_lineno or node.lineno for node in import_nodes if not any((ln in skip_lines for ln in range(node.lineno, (node.end_lineno or node.lineno) + 1)))]
+    return max(candidates) if candidates else tree.body[0].end_lineno or tree.body[0].lineno if tree.body and _is_string_expr_stmt(tree.body[0]) else 0
 
 
 def _append_import_lines_edit(
@@ -1978,11 +1928,7 @@ def _append_import_lines_edit(
 
 
 def _matches_rewritable_span(span_text: str, old_name: str, replacement: str) -> bool:
-    if span_text == old_name:
-        return True
-    if span_text.replace(" ", "") == f"{old_name}.{replacement}":
-        return True
-    return span_text.startswith(f"{old_name}[") and span_text.endswith("]")
+    return True if span_text == old_name or span_text.replace(' ', '') == f'{old_name}.{replacement}' else span_text.startswith(f'{old_name}[') and span_text.endswith(']')
 
 
 def _apply_span_replacements_to_lines(
@@ -2462,26 +2408,10 @@ class _ClassBodyDeclaredNameNoneProbe(ast.NodeVisitor):
         return
 
     def declares_family_root(self, mixin: OverlapClass) -> bool:
-        if mixin.facts.declares_autoregister_meta or "__registry__" in self.assigned_names:
-            return True
-        if any(kw.arg == "affix" for kw in mixin.node.keywords):
-            return True
-        return any(
-            base.rsplit(".", 1)[-1] in _REGISTERING_FAMILY_BASE_NAMES
-            for base in mixin.facts.declared_base_names
-        )
+        return True if mixin.facts.declares_autoregister_meta or '__registry__' in self.assigned_names or any((kw.arg == 'affix' for kw in mixin.node.keywords)) else any((base.rsplit('.', 1)[-1] in _REGISTERING_FAMILY_BASE_NAMES for base in mixin.facts.declared_base_names))
 
     def is_unregistered_member(self, mixin: OverlapClass) -> bool:
-        if mixin.facts.is_abstract:
-            return True
-        if "declared_name" in self.assigned_values and _NoneConstantProbe.matches(
-            self.assigned_values["declared_name"]
-        ):
-            return True
-        return any(
-            kw.arg == "declared_name" and _NoneConstantProbe.matches(kw.value)
-            for kw in mixin.node.keywords
-        )
+        return True if mixin.facts.is_abstract or ('declared_name' in self.assigned_values and _NoneConstantProbe.matches(self.assigned_values['declared_name'])) else any((kw.arg == 'declared_name' and _NoneConstantProbe.matches(kw.value) for kw in mixin.node.keywords))
 
 
 _STDLIB_INERT_INIT_SUBCLASS_BASES: frozenset[str] = frozenset(
@@ -2959,11 +2889,7 @@ _KNOWN_EMPTY_EXTERNAL_SYMBOLS: frozenset[str] = frozenset(
 def _statement_declared_names(stmt: ast.stmt) -> tuple[str, ...]:
     """Return every member name declared by a single class-body statement."""
     name = _statement_name(stmt)
-    if name:
-        return (name,)
-    if isinstance(stmt, ast.Assign):
-        return tuple(target.id for target in stmt.targets if isinstance(target, ast.Name))
-    return ()
+    return (name,) if name else tuple((target.id for target in stmt.targets if isinstance(target, ast.Name))) if isinstance(stmt, ast.Assign) else ()
 
 
 def _resolve_symbol_following_aliases(
@@ -3306,9 +3232,7 @@ class _SuperKwargsCallCollector(NonNestedScopeVisitor):
 def _arg_annotation_text(arg: ast.arg) -> str:
     """Return unparsed annotation text for an AST parameter, or empty string when unannotated."""
     rendered = ast.unparse(arg)
-    if ":" not in rendered:
-        return ""
-    return rendered.split(":", 1)[1].strip()
+    return '' if ':' not in rendered else rendered.split(':', 1)[1].strip()
 
 
 def _class_method_def(
@@ -3536,22 +3460,8 @@ def _inherited_concrete_method_names(
     return frozenset(concrete)
 
 
-def _class_is_generic_after_collapse(
-    owner_node: ast.ClassDef,
-    remaining_ancestors: frozenset[str],
-    promoted_entries: Sequence[tuple[str, str | None]],
-) -> bool:
-    if owner_node.type_params:
-        return True
-    if "typing.Generic" in remaining_ancestors:
-        return True
-    return any(
-        _base_simple_name(base) == "Generic"
-        for base in owner_node.bases
-    ) or any(
-        sym == "typing.Generic" or text == "Generic" or text.startswith("Generic[")
-        for text, sym in promoted_entries
-    )
+def _class_is_generic_after_collapse(owner_node: ast.ClassDef, remaining_ancestors: frozenset[str], promoted_entries: Sequence[tuple[str, str | None]]) -> bool:
+    return True if owner_node.type_params or 'typing.Generic' in remaining_ancestors else any((_base_simple_name(base) == 'Generic' for base in owner_node.bases)) or any((sym == 'typing.Generic' or text == 'Generic' or text.startswith('Generic[') for text, sym in promoted_entries))
 
 
 def _resolved_direct_bases(
@@ -3566,16 +3476,11 @@ def _resolved_direct_bases(
     return listed[: len(cls_obj.node.bases)]
 
 
-def _is_unresolved_external_symbol(
-    snapshot: CodemodSourceSnapshot,
-    symbol: str,
-) -> bool:
+def _is_unresolved_external_symbol(snapshot: CodemodSourceSnapshot, symbol: str) -> bool:
     if symbol in _KNOWN_EMPTY_EXTERNAL_SYMBOLS:
         return False
     index = snapshot.overlap_class_index
-    if symbol in index.classes_by_symbol:
-        return False
-    return snapshot.class_overlap_verdicts.ancestor(symbol) is None
+    return False if symbol in index.classes_by_symbol else snapshot.class_overlap_verdicts.ancestor(symbol) is None
 
 
 def _promoted_external_mro_risk(
@@ -3682,53 +3587,31 @@ def _earlier_base_declares_dataclass_fields(
     return ""
 
 
-def _append_folded_member_edits(
-    edits: list[NominalSourceEdit],
-    owner: OverlapClass,
-    owner_source: str,
-    field_lines: list[str],
-    other_lines: list[str],
-    rationale: str,
-    owner_updated_lines: dict[int, str] | None = None,
-    *,
-    hoisted_owner_stmts: Sequence[ast.stmt] = (),
-) -> None:
+def _append_folded_member_edits(edits: list[NominalSourceEdit], owner: OverlapClass, owner_source: str, field_lines: list[str], other_lines: list[str], rationale: str, owner_updated_lines: dict[int, str] | None=None, *, hoisted_owner_stmts: Sequence[ast.stmt]=()) -> None:
     """Insert `field_lines` before `owner`'s own fields (preserving dataclass MRO order) and append `other_lines`."""
-    if not field_lines and not other_lines:
+    if not field_lines and (not other_lines):
         return
     owner_src_lines = owner_source.splitlines(keepends=True)
     hoisted_ids = {id(stmt) for stmt in hoisted_owner_stmts}
     pending_other = list(other_lines)
 
     def _line_text(lineno: int) -> str:
-        if owner_updated_lines is not None and lineno in owner_updated_lines:
-            return owner_updated_lines.pop(lineno)
-        return owner_src_lines[lineno - 1]
+        return owner_updated_lines.pop(lineno) if owner_updated_lines is not None and lineno in owner_updated_lines else owner_src_lines[lineno - 1]
 
     def _drop_updated_span(start: int, end: int) -> None:
         if owner_updated_lines is None:
             return
         for ln in range(start, end + 1):
             owner_updated_lines.pop(ln, None)
-
     body = owner.node.body
     last_stmt = body[-1]
     if len(body) == 1 and isinstance(last_stmt, ast.Pass):
         combined: list[str] = list(field_lines)
         if field_lines and pending_other:
-            combined.append("\n")
+            combined.append('\n')
         combined.extend(pending_other)
-        edits.append(
-            SourceSpanEdit.from_replacement_lines(
-                file_path=owner.file_path,
-                start_line=last_stmt.lineno,
-                end_line=last_stmt.lineno,
-                replacement_lines=tuple(combined),
-                rationale=rationale,
-            )
-        )
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=last_stmt.lineno, end_line=last_stmt.lineno, replacement_lines=tuple(combined), rationale=rationale))
         return
-
     owner_end_line = owner.node.end_lineno or owner.node.lineno
     has_docstring = _is_string_expr_stmt(body[0])
     first_non_doc: ast.stmt | None = None
@@ -3736,67 +3619,33 @@ def _append_folded_member_edits(
         if has_docstring and len(body) == 1:
             doc_end = body[0].end_lineno or body[0].lineno
             doc_tail = _line_text(doc_end)
-            if not doc_tail.endswith("\n"):
-                doc_tail = f"{doc_tail}\n"
-            combined = [doc_tail, "\n", *field_lines]
+            if not doc_tail.endswith('\n'):
+                doc_tail = f'{doc_tail}\n'
+            combined = [doc_tail, '\n', *field_lines]
             if pending_other:
-                combined.extend(["\n", *pending_other])
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=owner.file_path,
-                    start_line=doc_end,
-                    end_line=doc_end,
-                    replacement_lines=tuple(combined),
-                    rationale=rationale,
-                )
-            )
+                combined.extend(['\n', *pending_other])
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=doc_end, end_line=doc_end, replacement_lines=tuple(combined), rationale=rationale))
             return
-
         first_non_doc = body[1] if has_docstring else body[0]
         insert_line = statement_start_line(first_non_doc)
         if id(first_non_doc) in hoisted_ids:
             first_end = first_non_doc.end_lineno or first_non_doc.lineno
             _drop_updated_span(insert_line, first_end)
             if pending_other and first_end == owner_end_line:
-                repl: tuple[str, ...] = (*field_lines, "\n", *pending_other)
+                repl: tuple[str, ...] = (*field_lines, '\n', *pending_other)
                 pending_other = []
             else:
                 repl = tuple(field_lines)
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=owner.file_path,
-                    start_line=insert_line,
-                    end_line=first_end,
-                    replacement_lines=repl,
-                    rationale=rationale,
-                )
-            )
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=insert_line, end_line=first_end, replacement_lines=repl, rationale=rationale))
         elif pending_other and insert_line == owner_end_line:
             anchor = _line_text(insert_line)
-            if not anchor.endswith("\n"):
-                anchor = f"{anchor}\n"
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=owner.file_path,
-                    start_line=insert_line,
-                    end_line=insert_line,
-                    replacement_lines=(*field_lines, anchor, "\n", *pending_other),
-                    rationale=rationale,
-                )
-            )
+            if not anchor.endswith('\n'):
+                anchor = f'{anchor}\n'
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=insert_line, end_line=insert_line, replacement_lines=(*field_lines, anchor, '\n', *pending_other), rationale=rationale))
             pending_other = []
         else:
             anchor = _line_text(insert_line)
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=owner.file_path,
-                    start_line=insert_line,
-                    end_line=insert_line,
-                    replacement_lines=(*field_lines, anchor),
-                    rationale=rationale,
-                )
-            )
-
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=insert_line, end_line=insert_line, replacement_lines=(*field_lines, anchor), rationale=rationale))
     for hoisted_stmt in hoisted_owner_stmts:
         if hoisted_stmt is first_non_doc:
             continue
@@ -3804,39 +3653,20 @@ def _append_folded_member_edits(
         h_end = hoisted_stmt.end_lineno or hoisted_stmt.lineno
         _drop_updated_span(h_start, h_end)
         if pending_other and h_end == owner_end_line:
-            repl_lines: tuple[str, ...] = ("\n", *pending_other)
+            repl_lines: tuple[str, ...] = ('\n', *pending_other)
             pending_other = []
         else:
             repl_lines = ()
-        edits.append(
-            SourceSpanEdit.from_replacement_lines(
-                file_path=owner.file_path,
-                start_line=h_start,
-                end_line=h_end,
-                replacement_lines=repl_lines,
-                rationale=rationale,
-            )
-        )
-
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=h_start, end_line=h_end, replacement_lines=repl_lines, rationale=rationale))
     if pending_other:
         tail_line = _line_text(owner_end_line)
-        if not tail_line.endswith("\n"):
-            tail_line = f"{tail_line}\n"
-        edits.append(
-            SourceSpanEdit.from_replacement_lines(
-                file_path=owner.file_path,
-                start_line=owner_end_line,
-                end_line=owner_end_line,
-                replacement_lines=(tail_line, "\n", *pending_other),
-                rationale=rationale,
-            )
-        )
+        if not tail_line.endswith('\n'):
+            tail_line = f'{tail_line}\n'
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=owner_end_line, end_line=owner_end_line, replacement_lines=(tail_line, '\n', *pending_other), rationale=rationale))
 
 
 def _skip_promoted_base_name(name: str, existing_base_names: frozenset[str]) -> bool:
-    if not name:
-        return True
-    return name in _TRIVIAL_BASES or name in existing_base_names
+    return True if not name else name in _TRIVIAL_BASES or name in existing_base_names
 
 
 def _type_param_name_probe(_node: ast.AST):

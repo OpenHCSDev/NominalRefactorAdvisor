@@ -95,10 +95,7 @@ class CompactFunctionParameter(ABC):
 
     def with_default_from(self, names: frozenset[str]) -> CompactFunctionParameter:
         """This parameter as declared with a default exactly when `names` holds it."""
-
-        if self.name in names:
-            return self.defaulted()
-        return self.undefaulted()
+        return self.defaulted() if self.name in names else self.undefaulted()
 
     @abstractmethod
     def defaulted(self) -> DefaultedFunctionParameter:
@@ -243,7 +240,6 @@ class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
     violation = AliasProperty[CompactCallBindingViolation]('violation_kind')
 
     def argument_for(self, parameter_name: str) -> None:
-        del parameter_name
         return None
 
     def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
@@ -323,90 +319,30 @@ class CompactFunctionSignature:
     def without_leading_parameters(self, count: int) -> Self:
         return type(self)(self.parameters[count:])
 
-    def bind(
-        self,
-        positional_arguments: tuple[CompactCallArgument[CallValueT], ...],
-        keyword_arguments: tuple[CompactKeywordArgument[CallValueT], ...],
-    ) -> CompactCallBinding[CallValueT]:
-        if any(argument.is_unpacked for argument in positional_arguments) or any(
-            argument.is_unpacked for argument in keyword_arguments
-        ):
-            return ViolatedCompactCallBinding(
-                CompactCallBindingViolation.VARIADIC_UNPACKING
-            )
-
+    def bind(self, positional_arguments: tuple[CompactCallArgument[CallValueT], ...], keyword_arguments: tuple[CompactKeywordArgument[CallValueT], ...]) -> CompactCallBinding[CallValueT]:
+        if any((argument.is_unpacked for argument in positional_arguments)) or any((argument.is_unpacked for argument in keyword_arguments)):
+            return ViolatedCompactCallBinding(CompactCallBindingViolation.VARIADIC_UNPACKING)
         values_by_parameter: dict[str, list[tuple[CallValueT, str | None]]] = {}
-        fixed_positional_parameters = tuple(
-            parameter
-            for parameter in self.parameters
-            if parameter.kind.accepts_positional and not parameter.kind.variadic
-        )
-        variadic_positional = next(
-            (
-                parameter
-                for parameter in self.parameters
-                if parameter.kind is CompactParameterKind.VAR_POSITIONAL
-            ),
-            None,
-        )
+        fixed_positional_parameters = tuple((parameter for parameter in self.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
+        variadic_positional = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_POSITIONAL), None)
         for index, argument in enumerate(positional_arguments):
             if index < len(fixed_positional_parameters):
                 parameter = fixed_positional_parameters[index]
             elif variadic_positional is not None:
                 parameter = variadic_positional
             else:
-                return ViolatedCompactCallBinding(
-                    CompactCallBindingViolation.TOO_MANY_POSITIONAL_ARGUMENTS
-                )
-            values_by_parameter.setdefault(parameter.name, []).append(
-                (argument.value, None)
-            )
-
-        keyword_parameters = {
-            parameter.name: parameter
-            for parameter in self.parameters
-            if parameter.kind.accepts_keyword and not parameter.kind.variadic
-        }
-        variadic_keyword = next(
-            (
-                parameter
-                for parameter in self.parameters
-                if parameter.kind is CompactParameterKind.VAR_KEYWORD
-            ),
-            None,
-        )
+                return ViolatedCompactCallBinding(CompactCallBindingViolation.TOO_MANY_POSITIONAL_ARGUMENTS)
+            values_by_parameter.setdefault(parameter.name, []).append((argument.value, None))
+        keyword_parameters = {parameter.name: parameter for parameter in self.parameters if parameter.kind.accepts_keyword and (not parameter.kind.variadic)}
+        variadic_keyword = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_KEYWORD), None)
         for argument in keyword_arguments:
             assert argument.name is not None
             parameter = keyword_parameters.get(argument.name)
             if parameter is None:
                 if variadic_keyword is None:
-                    return ViolatedCompactCallBinding(
-                        CompactCallBindingViolation.UNEXPECTED_KEYWORD_ARGUMENT
-                    )
+                    return ViolatedCompactCallBinding(CompactCallBindingViolation.UNEXPECTED_KEYWORD_ARGUMENT)
                 parameter = variadic_keyword
             elif parameter.name in values_by_parameter:
-                return ViolatedCompactCallBinding(
-                    CompactCallBindingViolation.DUPLICATE_ARGUMENT
-                )
-            values_by_parameter.setdefault(parameter.name, []).append(
-                (argument.value, argument.name)
-            )
-
-        if self.required_names - values_by_parameter.keys():
-            return ViolatedCompactCallBinding(
-                CompactCallBindingViolation.MISSING_REQUIRED_ARGUMENT
-            )
-
-        return ExactCompactCallBinding(
-            arguments=tuple(
-                CompactBoundCallArgument(
-                    parameter_name=parameter.name,
-                    values=tuple(value for value, _keyword_name in values),
-                    keyword_names=tuple(
-                        keyword_name for _value, keyword_name in values
-                    ),
-                )
-                for parameter in self.parameters
-                if (values := values_by_parameter.get(parameter.name)) is not None
-            )
-        )
+                return ViolatedCompactCallBinding(CompactCallBindingViolation.DUPLICATE_ARGUMENT)
+            values_by_parameter.setdefault(parameter.name, []).append((argument.value, argument.name))
+        return ViolatedCompactCallBinding(CompactCallBindingViolation.MISSING_REQUIRED_ARGUMENT) if self.required_names - values_by_parameter.keys() else ExactCompactCallBinding(arguments=tuple((CompactBoundCallArgument(parameter_name=parameter.name, values=tuple((value for value, _keyword_name in values)), keyword_names=tuple((keyword_name for _value, keyword_name in values))) for parameter in self.parameters if (values := values_by_parameter.get(parameter.name)) is not None)))

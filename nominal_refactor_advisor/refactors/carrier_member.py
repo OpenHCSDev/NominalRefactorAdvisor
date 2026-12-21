@@ -323,23 +323,12 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
             return None
         return None
 
-    def family_import(
-        self, snapshot: CodemodSourceSnapshot, carrier: CarrierField, source_path: str
-    ) -> tuple[ModuleImportMutation, ...]:
+    def family_import(self, snapshot: CodemodSourceSnapshot, carrier: CarrierField, source_path: str) -> tuple[ModuleImportMutation, ...]:
         """The family's import into the field's module, when it does not bind it."""
-
         family_path = carrier.family.file_path
         name = carrier.family.node.name
         if family_path == source_path:
             return ()
         module = snapshot.module_nodes_by_file_path[source_path]
         binding = carrier.answered.named_class(source_path, name, (module,))
-        if binding is not None and binding.symbol == carrier.family_symbol:
-            return ()
-        return self.required_import_mutations(
-            source_path,
-            import_source=snapshot.module_import_graph.required_import_source(
-                importing_file_path=source_path, imported_file_path=family_path, imported_name=name,
-            ),
-            default_rationale=f"The field is typed by {name}.",
-        )
+        return () if binding is not None and binding.symbol == carrier.family_symbol else self.required_import_mutations(source_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=family_path, imported_name=name), default_rationale=f'The field is typed by {name}.')

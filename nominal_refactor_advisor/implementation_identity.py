@@ -126,13 +126,8 @@ def _package_tree_fingerprint(package_root: Path) -> str:
     return hasher.hexdigest()
 
 
-def _declaration_cache_key(
-    declaration_tuple: tuple[type[object], ...],
-    package_root: Path,
-    package_prefix: str,
-) -> str | None:
+def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_root: Path, package_prefix: str) -> str | None:
     """Return a stable cache key iff every declaration lives in a static module under package_root."""
-
     if not declaration_tuple:
         return None
     resolved_root = package_root.resolve()
@@ -140,11 +135,7 @@ def _declaration_cache_key(
     for declaration in declaration_tuple:
         module_name = declaration.__module__
         qualname = declaration.__qualname__
-        if "<locals>" in qualname:
-            return None
-        if module_name != package_prefix and not module_name.startswith(
-            f"{package_prefix}."
-        ):
+        if '<locals>' in qualname or (module_name != package_prefix and (not module_name.startswith(f'{package_prefix}.'))):
             return None
         module = sys.modules.get(module_name)
         if module is None:
@@ -156,8 +147,8 @@ def _declaration_cache_key(
             Path(module_file).resolve().relative_to(resolved_root)
         except ValueError:
             return None
-        parts.append(f"{module_name}:{qualname}")
-    return ";".join(parts)
+        parts.append(f'{module_name}:{qualname}')
+    return ';'.join(parts)
 
 
 class _DeclarationIdentityDiskCache:
@@ -256,15 +247,8 @@ class _DeclarationIdentityDiskCache:
             )
         self._entries = loaded
 
-    def get(
-        self,
-        declaration_tuple: tuple[type[object], ...],
-    ) -> tuple[str, ...] | None:
-        cache_key = _declaration_cache_key(
-            declaration_tuple,
-            self._package_root,
-            self._package_prefix,
-        )
+    def get(self, declaration_tuple: tuple[type[object], ...]) -> tuple[str, ...] | None:
+        cache_key = _declaration_cache_key(declaration_tuple, self._package_root, self._package_prefix)
         if cache_key is None:
             return None
         self._ensure_loaded()
@@ -273,9 +257,7 @@ class _DeclarationIdentityDiskCache:
             return None
         stored_digest, module_names = entry
         current_digest = self._reached_modules_digest(module_names)
-        if current_digest is None or current_digest != stored_digest:
-            return None
-        return module_names
+        return None if current_digest is None or current_digest != stored_digest else module_names
 
     def put(
         self,
@@ -565,22 +547,10 @@ def _module_name(value: object) -> str | None:
 
 
 def _callable_dependencies(value: object) -> tuple[object, ...]:
-    function = getattr(value, "__func__", value)
-    function_code = getattr(function, "__code__", None)
-    function_globals = getattr(function, "__globals__", None)
-    if function_code is None or not isinstance(function_globals, dict):
-        return ()
-    return (
-        *(
-            dependency
-            for dependency_name in function_code.co_names
-            if (dependency := function_globals.get(dependency_name)) is not None
-        ),
-        *_annotation_dependencies(function, function_globals),
-        *(getattr(function, "__defaults__", None) or ()),
-        *(getattr(function, "__kwdefaults__", None) or {}).values(),
-        *_closure_dependencies(function),
-    )
+    function = getattr(value, '__func__', value)
+    function_code = getattr(function, '__code__', None)
+    function_globals = getattr(function, '__globals__', None)
+    return () if function_code is None or not isinstance(function_globals, dict) else (*(dependency for dependency_name in function_code.co_names if (dependency := function_globals.get(dependency_name)) is not None), *_annotation_dependencies(function, function_globals), *(getattr(function, '__defaults__', None) or ()), *(getattr(function, '__kwdefaults__', None) or {}).values(), *_closure_dependencies(function))
 
 
 def _annotation_dependencies(
@@ -651,14 +621,9 @@ def _text_signature(value: str) -> str:
 
 
 @sheddable_lru_cache(maxsize=4096)
-def _source_signature(
-    path_text: str,
-    mtime_ns: int,
-    size: int,
-) -> str:
-    del mtime_ns, size
+def _source_signature(path_text: str, mtime_ns: int, size: int) -> str:
     try:
         payload = Path(path_text).read_bytes()
     except OSError:
-        payload = path_text.encode("utf-8")
+        payload = path_text.encode('utf-8')
     return hashlib.blake2s(payload, digest_size=16).hexdigest()

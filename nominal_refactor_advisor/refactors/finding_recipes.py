@@ -171,15 +171,9 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
         )
 
     @classmethod
-    def execution_plan_for_findings(
-        cls,
-        findings: tuple[RefactorFinding, ...],
-        root: Path,
-    ) -> RefactorExecutionPlanReport:
+    def execution_plan_for_findings(cls, findings: tuple[RefactorFinding, ...], root: Path) -> RefactorExecutionPlanReport:
         semantic_groups = cls.semantic_descent_finding_groups(findings, root)
-        if semantic_groups is None:
-            return build_refactor_execution_plan(list(findings), root)
-        return build_refactor_execution_plan_from_groups(semantic_groups, root)
+        return build_refactor_execution_plan(list(findings), root) if semantic_groups is None else build_refactor_execution_plan_from_groups(semantic_groups, root)
 
     @staticmethod
     def semantic_descent_finding_groups(
@@ -301,30 +295,13 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
 
     @classmethod
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
-        if cls.target_detector_classes:
-            return cls.target_detector_classes
-        if cls.target_detector_names:
-            return tuple(
-                det
-                for detector_id in cls.target_detector_names
-                if (det := IssueDetector.registered_detector_type_for_id(detector_id))
-                is not None
-            )
-        return super().target_detector_types()
+        return cls.target_detector_classes if cls.target_detector_classes else tuple((det for detector_id in cls.target_detector_names if (det := IssueDetector.registered_detector_type_for_id(detector_id)) is not None)) if cls.target_detector_names else super().target_detector_types()
 
     @classmethod
-    def finding_matches_concept(
-        cls,
-        finding: RefactorFinding,
-        concept_type: type[RefactorConcept],
-        selector_context: CodemodSelectorContext,
-    ) -> bool:
+    def finding_matches_concept(cls, finding: RefactorFinding, concept_type: type[RefactorConcept], selector_context: CodemodSelectorContext) -> bool:
         """Project one finding through its executable declaration's concept MRO."""
-
         evaluator = FindingRecipeEvaluator.for_finding(finding)
-        if evaluator is None:
-            return False
-        return evaluator.matches_concept(finding, concept_type, selector_context)
+        return False if evaluator is None else evaluator.matches_concept(finding, concept_type, selector_context)
 
     @classmethod
     def findings_for_concept(
@@ -501,27 +478,13 @@ class PrimaryEvidenceActionKeysMixin:
 
     action_key_child_subject: ClassVar[str | None] = None
 
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         evidence = finding.primary_evidence
-        if evidence is None:
-            return ()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            ((evidence.file_path, self.primary_action_subject(evidence)),),
-        )
+        return () if evidence is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, self.primary_action_subject(evidence)),))
 
     def primary_action_subject(self, evidence: SourceLocation) -> str:
         """The subject the key names: the witness's symbol, or its declared child."""
-
-        if self.action_key_child_subject is None:
-            return evidence.subject_symbol
-        return FindingRecipeActionKey.child_subject(
-            evidence.subject_symbol,
-            self.action_key_child_subject,
-        )
+        return evidence.subject_symbol if self.action_key_child_subject is None else FindingRecipeActionKey.child_subject(evidence.subject_symbol, self.action_key_child_subject)
 
 
 class PrimaryEvidenceLineActionKeysMixin(PrimaryEvidenceActionKeysMixin):
@@ -564,10 +527,8 @@ class FindingEvidenceActionKeysMixin:
 class SingleSourcePathFindingMixin:
     @staticmethod
     def source_path(finding: RefactorFinding) -> str | None:
-        file_paths = frozenset(evidence.file_path for evidence in finding.evidence)
-        if len(file_paths) != 1:
-            return None
-        return next(iter(file_paths))
+        file_paths = frozenset((evidence.file_path for evidence in finding.evidence))
+        return None if len(file_paths) != 1 else next(iter(file_paths))
 
 
 
@@ -728,52 +689,25 @@ class SourceDesignLeadRecipeSynthesizer(
         "this finding requires a domain-level source design change before mechanical refactoring"
     )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del finding, context
-        return self.rejected_evaluation(
-            self.source_change_reason,
-            (NeededInput.SOURCE_CHANGE,),
-        )
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation(self.source_change_reason, (NeededInput.SOURCE_CHANGE,))
 
 
 class SemanticMirrorFindingRecipeEvaluator(DelegatedRecipeDeclaration):
     """Evaluate a declared semantic-mirror finding through its metric contract."""
 
     @classmethod
-    def possible_declaration_types(
-        cls,
-        finding: RefactorFinding,
-    ) -> tuple[type[object], ...] | None:
+    def possible_declaration_types(cls, finding: RefactorFinding) -> tuple[type[object], ...] | None:
         strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
-        if strategy is None:
-            return (cls,)
-        return strategy.possible_declaration_types()
+        return (cls,) if strategy is None else strategy.possible_declaration_types()
 
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
-        if strategy is None:
-            return ()
-        return strategy.action_keys_for_finding(finding)
+        return () if strategy is None else strategy.action_keys_for_finding(finding)
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
-        if strategy is None:
-            return self.rejected_evaluation(
-                "semantic mirror metrics have no registered recipe strategy",
-                (NeededInput.OPERATION,),
-            )
-        return strategy.evaluate_mirror_recipe(finding, context)
+        return self.rejected_evaluation('semantic mirror metrics have no registered recipe strategy', (NeededInput.OPERATION,)) if strategy is None else strategy.evaluate_mirror_recipe(finding, context)
 
 
 class SingleEvidenceSiteFindingRecipeSynthesizer(FindingRecipeSynthesizer):

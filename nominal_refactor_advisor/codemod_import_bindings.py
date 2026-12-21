@@ -29,23 +29,8 @@ class ModuleImportBinding:
     name: str
     request: RequestedImportStatement
 
-    def register_candidate(
-        self,
-        *,
-        key: tuple[ModuleImportBindingIdentity, ModuleImportScope],
-        identity: ModuleImportBindingIdentity,
-        explicit_by_key: dict[
-            tuple[ModuleImportBindingIdentity, ModuleImportScope],
-            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
-        ],
-        fallback_by_key: dict[
-            tuple[ModuleImportBindingIdentity, ModuleImportScope],
-            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
-        ],
-    ) -> None:
+    def register_candidate(self, *, key: tuple[ModuleImportBindingIdentity, ModuleImportScope], identity: ModuleImportBindingIdentity, explicit_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]], fallback_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]]) -> None:
         """Register an explicit binding, taking precedence over star-projected fallbacks."""
-
-        del fallback_by_key
         explicit_by_key.setdefault(key, (self, identity))
 
     def requires_source_removal(self, kept_names: Collection[str]) -> bool:
@@ -75,32 +60,16 @@ class ModuleImportBinding:
             )
         )
 
-    def identity(
-        self,
-        import_graph: SourceModuleImportGraph,
-        importing_file_path: str,
-    ) -> ModuleImportBindingIdentity | None:
+    def identity(self, import_graph: SourceModuleImportGraph, importing_file_path: str) -> ModuleImportBindingIdentity | None:
         statement = self.request.statement
         alias = statement.names[0]
         if isinstance(statement, ast.Import):
-            return DirectModuleImportBindingIdentity(
-                module_name=alias.name,
-            )
+            return DirectModuleImportBindingIdentity(module_name=alias.name)
         importing_file = import_graph.source_file_for_path(importing_file_path)
         if importing_file is None:
             return None
-        module_name = (
-            importing_file.module_path_identity.resolve_import_from_module(
-                imported_module=statement.module,
-                level=statement.level,
-            )
-        )
-        if module_name is None:
-            return None
-        return FromModuleImportBindingIdentity(
-            module_name=module_name,
-            member_name=alias.name,
-        )
+        module_name = importing_file.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
+        return None if module_name is None else FromModuleImportBindingIdentity(module_name=module_name, member_name=alias.name)
 
 
 @dataclass(frozen=True)
@@ -119,15 +88,12 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
     @property
     def runtime_origin(self) -> tuple[str, str] | None:
         """The class a stdlib `typing` alias stands for (`typing.Iterable` is
-        `collections.abc.Iterable`), as (module, qualname); None for anything else."""
-
-        if self.module_name != "typing" or self.imported_name is None:
+            `collections.abc.Iterable`), as (module, qualname); None for anything else."""
+        if self.module_name != 'typing' or self.imported_name is None:
             return None
         origin = getattr(typing, self.imported_name, None)
-        origin = getattr(origin, "__origin__", None)
-        if not isinstance(origin, type):
-            return None
-        return (origin.__module__, origin.__qualname__)
+        origin = getattr(origin, '__origin__', None)
+        return None if not isinstance(origin, type) else (origin.__module__, origin.__qualname__)
 
     def means_same_object(self, other: ModuleImportBindingIdentity) -> bool:
         """Whether two imports bind the same runtime object: the same import, or a
@@ -217,37 +183,21 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
             f"{target_module_name}."
         )
 
-    def attribute_reference_for_symbol(
-        self, target_module_name: str, symbol_name: str
-    ) -> str:
+    def attribute_reference_for_symbol(self, target_module_name: str, symbol_name: str) -> str:
         """Return `symbol_name` when this binding imports `target_module_name`
-        directly as a module namespace, or ``""`` otherwise."""
+            directly as a module namespace, or ``""`` otherwise."""
+        return ''
 
-        del target_module_name, symbol_name
-        return ""
-
-    def may_have_import_side_effects(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        bound_name: str,
-        binding_count: int,
-    ) -> bool:
+    def may_have_import_side_effects(self, import_graph: SourceModuleImportGraph, *, bound_name: str, binding_count: int) -> bool:
         """Whether pruning an unreferenced import of this binding could drop a side effect."""
-
-        del import_graph, bound_name, binding_count
         return False
 
     def binds_root_package(self, bound_name: str) -> bool:
         """Whether this binding directly imports `bound_name` as its own root module."""
-
-        del bound_name
         return False
 
     def is_subpackage_of(self, bound_name: str) -> bool:
         """Whether this binding directly imports a submodule under `bound_name.`."""
-
-        del bound_name
         return False
 
     def is_dotted_package_binding(self, bound_name: str) -> bool:
@@ -255,15 +205,9 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
 
         return self.binds_root_package(bound_name) or self.is_subpackage_of(bound_name)
 
-    def read_homes(
-        self,
-        moved_modules: Mapping[str, str],
-        declaring_module: Callable[[str, str], str | None],
-    ) -> Mapping[str, str]:
+    def read_homes(self, moved_modules: Mapping[str, str], declaring_module: Callable[[str, str], str | None]) -> Mapping[str, str]:
         """`moved_modules` as this binding reads them. A module import reads the
-        module itself, wherever it moves."""
-
-        del declaring_module
+            module itself, wherever it moves."""
         return moved_modules
 
 
@@ -320,19 +264,8 @@ class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
     def _alias_source_names(self) -> tuple[str, str]:
         return (self.module_name, self.module_name.partition(".")[0])
 
-    def _render_source_for_alias(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        importing_file_path: str,
-        scope: ModuleImportScope,
-        alias: ast.alias,
-    ) -> str:
-        del import_graph, importing_file_path
-        return RequestedImportStatement(
-            ast.Import(names=[alias]),
-            scope=scope,
-        ).one_name_source
+    def _render_source_for_alias(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, scope: ModuleImportScope, alias: ast.alias) -> str:
+        return RequestedImportStatement(ast.Import(names=[alias]), scope=scope).one_name_source
 
 
 @dataclass(frozen=True)
@@ -349,51 +282,27 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
             or f"{self.module_name}.{self.member_name}" == target_module_name
         )
 
-    def may_have_import_side_effects(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        bound_name: str,
-        binding_count: int,
-    ) -> bool:
-        del bound_name, binding_count
-        return (
-            import_graph.unique_source_file_for_module_name(
-                f"{self.module_name}.{self.member_name}"
-            )
-            is not None
-        )
+    def may_have_import_side_effects(self, import_graph: SourceModuleImportGraph, *, bound_name: str, binding_count: int) -> bool:
+        return import_graph.unique_source_file_for_module_name(f'{self.module_name}.{self.member_name}') is not None
 
-    def read_homes(
-        self,
-        moved_modules: Mapping[str, str],
-        declaring_module: Callable[[str, str], str | None],
-    ) -> Mapping[str, str]:
+    def read_homes(self, moved_modules: Mapping[str, str], declaring_module: Callable[[str, str], str | None]) -> Mapping[str, str]:
         """A name a moved module only re-binds is read from the module declaring it
-        (`declaring_module(module, name)`), at that module's new home if it moves too:
-        the move leaves an unread re-binding behind, so the new home lacks it."""
-
+            (`declaring_module(module, name)`), at that module's new home if it moves too:
+            the move leaves an unread re-binding behind, so the new home lacks it."""
         if self.module_name not in moved_modules:
             return moved_modules
         owner = declaring_module(self.module_name, self.member_name)
-        if owner is None or owner == self.module_name:
-            return moved_modules
-        return {**moved_modules, self.module_name: moved_modules.get(owner, owner)}
+        return moved_modules if owner is None or owner == self.module_name else {**moved_modules, self.module_name: moved_modules.get(owner, owner)}
 
-    def moved(
-        self, moved_modules: Mapping[str, str], bound_name: str
-    ) -> FromModuleImportBindingIdentity:
+    def moved(self, moved_modules: Mapping[str, str], bound_name: str) -> FromModuleImportBindingIdentity:
         """`from pkg.a import Name` follows `pkg.a` to its new home; `from pkg import a`,
-        where `a` is itself a moved module, imports `a`'s new home from its new parent
-        package (bound as before, `source_for` aliases a renamed leaf)."""
-        del bound_name
-        peer = moved_modules.get(f"{self.module_name}.{self.member_name}")
+            where `a` is itself a moved module, imports `a`'s new home from its new parent
+            package (bound as before, `source_for` aliases a renamed leaf)."""
+        peer = moved_modules.get(f'{self.module_name}.{self.member_name}')
         if peer is not None:
-            parent, _, leaf = peer.rpartition(".")
+            parent, _, leaf = peer.rpartition('.')
             return replace(self, module_name=parent, member_name=leaf)
-        return replace(
-            self, module_name=moved_modules.get(self.module_name, self.module_name)
-        )
+        return replace(self, module_name=moved_modules.get(self.module_name, self.module_name))
 
     def is_destination_declaration(
         self,

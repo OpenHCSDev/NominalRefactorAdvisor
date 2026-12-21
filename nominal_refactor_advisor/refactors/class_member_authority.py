@@ -242,70 +242,27 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         return ResolvedClassTarget.from_digest(target=target, node=node)
 
     @staticmethod
-    def optional_class_target(
-        source_index: SourceIndex,
-        nodes_by_target_id: Mapping[str, AstTargetNode],
-        *,
-        source_path: str | None,
-        class_name: str,
-    ) -> ResolvedClassTarget | None:
-        matches = ClassMemberPromotionTargets.matching_class_targets(
-            source_index,
-            source_path=source_path,
-            class_name=class_name,
-        )
+    def optional_class_target(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> ResolvedClassTarget | None:
+        matches = ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name)
         if len(matches) != 1:
             return None
         target = matches[0]
         node = nodes_by_target_id[target.target_id]
-        if not isinstance(node, ast.ClassDef):
-            return None
-        return ResolvedClassTarget.from_digest(target=target, node=node)
+        return None if not isinstance(node, ast.ClassDef) else ResolvedClassTarget.from_digest(target=target, node=node)
 
     @staticmethod
-    def optional_class_target_rejection_reason(
-        source_index: SourceIndex,
-        nodes_by_target_id: Mapping[str, AstTargetNode],
-        *,
-        source_path: str | None,
-        class_name: str,
-    ) -> str | None:
-        matches = ClassMemberPromotionTargets.matching_class_targets(
-            source_index,
-            source_path=source_path,
-            class_name=class_name,
-        )
+    def optional_class_target_rejection_reason(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> str | None:
+        matches = ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name)
         if len(matches) != 1:
-            return f"Expected one class target for {class_name!r}"
+            return f'Expected one class target for {class_name!r}'
         target = matches[0]
         node = nodes_by_target_id[target.target_id]
-        if not isinstance(node, ast.ClassDef):
-            return f"Target {target.qualname!r} is not a class definition"
-        return None
+        return f'Target {target.qualname!r} is not a class definition' if not isinstance(node, ast.ClassDef) else None
 
     @staticmethod
-    def matching_class_targets(
-        source_index: SourceIndex,
-        *,
-        source_path: str | None,
-        class_name: str,
-    ) -> tuple[AstTargetDigest, ...]:
-        resolved_source_path = (
-            None
-            if source_path is None
-            else SourcePathResolutionAuthority.from_source_index(
-                source_path,
-                source_index,
-            ).optional_path()
-        )
-        if source_path is not None and resolved_source_path is None:
-            return ()
-        return tuple(
-            target
-            for target in source_index.targets_matching_symbol(class_name)
-            if target.node_kind.is_class
-            and (source_path is None or target.file_path == resolved_source_path)
-        )
+    def matching_class_targets(source_index: SourceIndex, *, source_path: str | None, class_name: str) -> tuple[AstTargetDigest, ...]:
+        resolved_source_path = None if source_path is None else SourcePathResolutionAuthority.from_source_index(source_path, source_index).optional_path()
+        return () if source_path is not None and resolved_source_path is None else tuple((target for target in source_index.targets_matching_symbol(class_name) if target.node_kind.is_class and (source_path is None or target.file_path == resolved_source_path)))
 
     @property
     def insertion_target(self) -> ResolvedClassTarget:
@@ -348,69 +305,29 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
 
     @cached_property
     def shared_resolved_ancestor_symbols(self) -> frozenset[str]:
-        ancestor_sets = tuple(
-            set(self.required_class_family_index.ancestor_symbols(symbol))
-            for symbol in self.required_class_symbols
-        )
-        if not ancestor_sets:
-            return frozenset()
-        return frozenset(set.intersection(*ancestor_sets))
+        ancestor_sets = tuple((set(self.required_class_family_index.ancestor_symbols(symbol)) for symbol in self.required_class_symbols))
+        return frozenset() if not ancestor_sets else frozenset(set.intersection(*ancestor_sets))
 
     @cached_property
     def shared_declared_nominal_base_names(self) -> frozenset[str]:
-        base_name_sets = tuple(
-            {
-                base_name
-                for base_name in indexed_class.declared_base_names
-                if ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)
-            }
-            for indexed_class in self.indexed_classes
-        )
-        if not base_name_sets:
-            return frozenset()
-        return frozenset(set.intersection(*base_name_sets))
+        base_name_sets = tuple(({base_name for base_name in indexed_class.declared_base_names if ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)} for indexed_class in self.indexed_classes))
+        return frozenset() if not base_name_sets else frozenset(set.intersection(*base_name_sets))
 
-    def exact_method_declaration_failure(
-        self,
-        method_names: tuple[str, ...],
-    ) -> str | None:
+    def exact_method_declaration_failure(self, method_names: tuple[str, ...]) -> str | None:
         """Return the first source-level obstacle shared by method promotions."""
-
-        if any("." in target.qualname for target in self.targets):
-            return "Method promotion requires top-level class targets"
+        if any(('.' in target.qualname for target in self.targets)):
+            return 'Method promotion requires top-level class targets'
         for class_target in self.targets:
-            source_lines = tuple(
-                self.source_for(class_target.file_path).splitlines(keepends=True)
-            )
-            binding_snapshot = self.parsed_module_for_source_path(
-                class_target.file_path
-            ).fact(ClassLineBindingSnapshots).snapshots[class_target.node.lineno]
-            class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-                class_target.node.body
-            )
+            source_lines = tuple(self.source_for(class_target.file_path).splitlines(keepends=True))
+            binding_snapshot = self.parsed_module_for_source_path(class_target.file_path).fact(ClassLineBindingSnapshots).snapshots[class_target.node.lineno]
+            class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(class_target.node.body)
             for statement in FunctionDefinition.within(class_target.node.body):
                 if statement.name not in method_names:
                     continue
-                profile = ClassMethodPromotionSafetyProfile.from_method(
-                    statement,
-                    binding_snapshot,
-                    class_bound_names,
-                    source_lines=source_lines,
-                    admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(
-                        class_target
-                    ),
-                )
+                profile = ClassMethodPromotionSafetyProfile.from_method(statement, binding_snapshot, class_bound_names, source_lines=source_lines, admit_mro_pickle_hooks=ClassMemberMoveProofContext.is_plain_mro_class(class_target))
                 if profile.hazards:
-                    return profile.failure_at(
-                        qualname=f"{class_target.qualname}.{statement.name}",
-                        file_path=class_target.file_path,
-                        line=statement.lineno,
-                    )
-        if not self.methods_match_exactly(method_names):
-            return (
-                "Method promotion requires one exact declaration source per method role"
-            )
-        return None
+                    return profile.failure_at(qualname=f'{class_target.qualname}.{statement.name}', file_path=class_target.file_path, line=statement.lineno)
+        return 'Method promotion requires one exact declaration source per method role' if not self.methods_match_exactly(method_names) else None
 
     def methods_match_exactly(self, method_names: tuple[str, ...]) -> bool:
         """Prove one complete declaration source for every promoted method role."""
@@ -483,20 +400,13 @@ class ExactLeafMethodAncestorPromotionTargets:
 
     def validation_failure(self) -> str | None:
         if not self.participants.targets:
-            return "Existing-ancestor method promotion requires participating leaves"
-        if "." in self.authority.qualname:
-            return "Existing-ancestor method promotion requires a top-level authority"
-        if any(
-            target.file_path != self.authority.file_path
-            for target in self.participants.targets
-        ):
-            return "Existing-ancestor method promotion requires one source file"
-        declaration_failure = self.participants.exact_method_declaration_failure(
-            self.component.method_names
-        )
-        if declaration_failure is not None:
-            return declaration_failure
-        return None
+            return 'Existing-ancestor method promotion requires participating leaves'
+        if '.' in self.authority.qualname:
+            return 'Existing-ancestor method promotion requires a top-level authority'
+        if any((target.file_path != self.authority.file_path for target in self.participants.targets)):
+            return 'Existing-ancestor method promotion requires one source file'
+        declaration_failure = self.participants.exact_method_declaration_failure(self.component.method_names)
+        return declaration_failure if declaration_failure is not None else None
 
 
 @dataclass(frozen=True)
@@ -1141,25 +1051,7 @@ class ModuleDeclarationRelocation:
             )
 
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
-        if not self.requires_relocation:
-            return ()
-        return (
-            SourceInsertion(
-                file_path=self.file_path,
-                insertion_line=self.insertion_line,
-                inserted_lines=(
-                    *SourceTargetEditor.source_lines(self.span.source_from(self.source)),
-                    "\n",
-                    "\n",
-                ),
-                rationale=rationale,
-            ),
-            SourceSpanDeletion(
-                file_path=self.file_path,
-                span=SourceLineSpan(self.span.start_line - 2, self.span.end_line),
-                rationale=rationale,
-            ),
-        )
+        return () if not self.requires_relocation else (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=(*SourceTargetEditor.source_lines(self.span.source_from(self.source)), '\n', '\n'), rationale=rationale), SourceSpanDeletion(file_path=self.file_path, span=SourceLineSpan(self.span.start_line - 2, self.span.end_line), rationale=rationale))
 
 
 _ExistingDataclassFieldAuthoritySourceRewrite = declare_record('_ExistingDataclassFieldAuthoritySourceRewrite', [('targets', 'ExistingDataclassFieldAuthorityTargets'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'source_edits': lambda self: (*self.targets.relocation_edits(), *ClassBaseAdditionReplacementPlan(base_name=self.targets.authority_name, rationale=self.rationale).source_edits(self.targets.participants), *ClassMemberDeletionReplacementPlan(member_names=self.targets.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale).source_edits(self.targets.participants))})
@@ -1419,13 +1311,8 @@ class ClassMemberPromotionStatement(ABC):
         member_name = self.name
         return frozenset((member_name,)) if member_name else frozenset()
 
-    def require_independent_of_promoted(
-        self,
-        source_class: ResolvedClassTarget,
-        promoted_names: frozenset[str],
-    ) -> None:
+    def require_independent_of_promoted(self, source_class: ResolvedClassTarget, promoted_names: frozenset[str]) -> None:
         """Verify this unpromoted statement does not depend on promoted class declarations."""
-        del source_class, promoted_names
 
     def require_safe_move(
         self,
@@ -1448,12 +1335,7 @@ class ClassDeclarationPromotionStatement(ClassMemberPromotionStatement):
             target = self.statement.targets[0]
             if isinstance(target, ast.Name):
                 return target.id
-        if isinstance(self.statement, ast.AnnAssign) and isinstance(
-            self.statement.target,
-            ast.Name,
-        ):
-            return self.statement.target.id
-        return None
+        return self.statement.target.id if isinstance(self.statement, ast.AnnAssign) and isinstance(self.statement.target, ast.Name) else None
 
     def require_independent_of_promoted(
         self,
@@ -1513,9 +1395,7 @@ class ClassMethodPromotionStatement(ClassMemberPromotionStatement):
 
     @property
     def name(self) -> str | None:
-        if isinstance(self.statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return self.statement.name
-        return None
+        return self.statement.name if isinstance(self.statement, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
 
     def require_safe_move(
         self,
@@ -1572,9 +1452,7 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
     @staticmethod
     def is_plain_mro_class(target: ResolvedClassTarget) -> bool:
         """True when the class statement has no decorators and no custom metaclass keyword."""
-        if target.node.decorator_list:
-            return False
-        return not any(keyword.arg == "metaclass" for keyword in target.node.keywords)
+        return False if target.node.decorator_list else not any((keyword.arg == 'metaclass' for keyword in target.node.keywords))
 
     def into_new_abc(self) -> Self:
         """The destination is a new class `ABCMeta` creates, which nothing instantiates
@@ -1628,12 +1506,8 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
 
     source_lines = AliasProperty[tuple[str, ...]]('lines')
 
-    def require_no_attached_leading_comment(
-        self,
-        member: ClassMemberPromotionStatement,
-    ) -> None:
+    def require_no_attached_leading_comment(self, member: ClassMemberPromotionStatement) -> None:
         """Comments carry no runtime semantics; keep them in place without blocking lifts."""
-        del member
 
 
 

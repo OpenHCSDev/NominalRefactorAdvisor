@@ -55,12 +55,10 @@ class Repository:
             return None
         repo_path = Path(*parts[:marker_index])
         revision = parts[marker_index + 1]
-        relative = PurePosixPath(*parts[marker_index + 2 :]).as_posix()
+        relative = PurePosixPath(*parts[marker_index + 2:]).as_posix()
         try:
             repository = cls(repo_path)
-            if relative not in repository.python_paths(revision, "."):
-                return None
-            return repository.source(revision, relative)
+            return None if relative not in repository.python_paths(revision, '.') else repository.source(revision, relative)
         except (OSError, RuntimeError, ValueError):
             return None
 

@@ -85,8 +85,6 @@ class ArchitectureGuardConstraint(
 
     def may_match_source(self, source: str) -> bool:
         """Fast sound substring check: False only when `matches` is provably empty."""
-
-        del source
         return True
 
     @abstractmethod
@@ -356,18 +354,8 @@ class ArchitectureGuardViolationTarget(DataclassJsonReport):
     qualname: str | None = "<module>"
 
     @classmethod
-    def from_location_target(
-        cls,
-        location: SourceLocation,
-        target: AstTargetDigest | None,
-    ) -> ArchitectureGuardViolationTarget:
-        if target is None:
-            return cls(file_path=location.file_path)
-        return cls(
-            target_id=target.target_id,
-            qualname=target.qualname,
-            file_path=target.file_path,
-        )
+    def from_location_target(cls, location: SourceLocation, target: AstTargetDigest | None) -> ArchitectureGuardViolationTarget:
+        return cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path)
 
 
 @dataclass(frozen=True)

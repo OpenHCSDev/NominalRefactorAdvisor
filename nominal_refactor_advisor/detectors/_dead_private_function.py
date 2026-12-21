@@ -182,9 +182,7 @@ def _is_protocol_class_def(node: ClassDefinition) -> bool:
 
 def _is_private_method_candidate(fn: FunctionDefinition) -> bool:
     name = fn.name
-    if not name.startswith("_") or name.startswith("__"):
-        return False
-    return _has_only_safe_method_decorators(fn.decorator_list)
+    return False if not name.startswith('_') or name.startswith('__') else _has_only_safe_method_decorators(fn.decorator_list)
 
 
 def _collect_private_methods(
@@ -329,15 +327,9 @@ class DeadPrivateFunctionDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self, sites: Sequence[RestatingSite], context: frozenset[str]
-    ) -> str:
-        del context
-        listed = _listed(f"`{site.group}`" for site in sites)
-        return (
-            f"{len(sites)} undecorated top-level private function(s) have zero "
-            f"references across the scan: {listed}."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
+        listed = _listed((f'`{site.group}`' for site in sites))
+        return f'{len(sites)} undecorated top-level private function(s) have zero references across the scan: {listed}.'
 
     def evaluate_recipe_for_finding(
         self,
@@ -484,15 +476,9 @@ class DeadPrivateMethodDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def describe(
-        self, sites: Sequence[RestatingSite], context: _PrivateMethodScanContext
-    ) -> str:
-        del context
-        listed = _listed(f"`{site.symbol}`" for site in sites)
-        return (
-            f"{len(sites)} private method(s) have zero references across the scan: "
-            f"{listed}."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: _PrivateMethodScanContext) -> str:
+        listed = _listed((f'`{site.symbol}`' for site in sites))
+        return f'{len(sites)} private method(s) have zero references across the scan: {listed}.'
 
     def evaluate_recipe_for_finding(
         self,

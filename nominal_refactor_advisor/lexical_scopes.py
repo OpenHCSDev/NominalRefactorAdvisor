@@ -38,13 +38,9 @@ class LexicalNameResolution(AttributedStrEnum):
             raise ValueError(f"Unproved class namespace binding for {name!r}")
 
     @classmethod
-    def join(
-        cls, resolutions: Iterable[LexicalNameResolution]
-    ) -> LexicalNameResolution:
+    def join(cls, resolutions: Iterable[LexicalNameResolution]) -> LexicalNameResolution:
         alternatives = frozenset(resolutions)
-        if len(alternatives) == 1:
-            return next(iter(alternatives))
-        return cls.UNPROVED
+        return next(iter(alternatives)) if len(alternatives) == 1 else cls.UNPROVED
 
 
 class LexicalScopeABC(ABC):
@@ -56,15 +52,8 @@ class LexicalScopeABC(ABC):
     hides_enclosing_class_namespace: ClassVar[bool] = True
     records_variable_annotations: ClassVar[bool] = False
 
-    def resolve_name(
-        self,
-        name: str,
-        *,
-        class_namespace_visible: bool,
-    ) -> LexicalNameResolution | None:
-        if name in self.declarations.global_names:
-            return LexicalNameResolution.EXTERNAL
-        return self.local_resolution_for(name)
+    def resolve_name(self, name: str, *, class_namespace_visible: bool) -> LexicalNameResolution | None:
+        return LexicalNameResolution.EXTERNAL if name in self.declarations.global_names else self.local_resolution_for(name)
 
     @abstractmethod
     def local_resolution_for(self, name: str) -> LexicalNameResolution | None:
@@ -190,28 +179,15 @@ class ClassNamespaceScope(LexicalScopeABC):
     def execution_namespace(self) -> ClassNamespaceScope:
         return self
 
-    def augmented_read_resolution(
-        self, resolution: LexicalNameResolution
-    ) -> LexicalNameResolution:
-        # One token both reads the module and writes the class. A name
-        # replacement cannot independently preserve those two owners.
-        if resolution.is_external_candidate:
-            return LexicalNameResolution.UNPROVED
-        return resolution
+    def augmented_read_resolution(self, resolution: LexicalNameResolution) -> LexicalNameResolution:
+        return LexicalNameResolution.UNPROVED if resolution.is_external_candidate else resolution
 
     def local_resolution_for(self, name: str) -> LexicalNameResolution | None:
         resolution = self.resolution_for(name)
-        if (
-            resolution is LexicalNameResolution.EXTERNAL
-            and name not in self.declarations.local_names
-        ):
-            return None
-        return resolution
+        return None if resolution is LexicalNameResolution.EXTERNAL and name not in self.declarations.local_names else resolution
 
     def resolution_for(self, name: str) -> LexicalNameResolution:
-        if name in self.unproved_execution_names:
-            return LexicalNameResolution.UNPROVED
-        return self.bindings.get(name, LexicalNameResolution.EXTERNAL)
+        return LexicalNameResolution.UNPROVED if name in self.unproved_execution_names else self.bindings.get(name, LexicalNameResolution.EXTERNAL)
 
     def unproved_execution(self, names: Iterable[str]) -> _UnprovedExecutionGuard:
         """Keep affected reads open while traversing an unproved execution region."""
@@ -236,17 +212,8 @@ class ClassNamespaceScope(LexicalScopeABC):
             for name in set().union(*snapshots)
         }
 
-    def resolve_name(
-        self,
-        name: str,
-        *,
-        class_namespace_visible: bool,
-    ) -> LexicalNameResolution | None:
-        if not class_namespace_visible:
-            return None
-        if name in self.declarations.global_names:
-            return LexicalNameResolution.EXTERNAL
-        return self.local_resolution_for(name)
+    def resolve_name(self, name: str, *, class_namespace_visible: bool) -> LexicalNameResolution | None:
+        return None if not class_namespace_visible else LexicalNameResolution.EXTERNAL if name in self.declarations.global_names else self.local_resolution_for(name)
 
 
 @dataclass(eq=False)

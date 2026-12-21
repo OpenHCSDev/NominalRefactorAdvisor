@@ -214,12 +214,7 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
             context=context,
         )
 
-    def _evaluate_mro_collapse(
-        self,
-        finding: RefactorFinding,
-        leaf_sym: str,
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
+    def _evaluate_mro_collapse(self, finding: RefactorFinding, leaf_sym: str, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
         operations: list[RefactorRecipeOperation] = []
@@ -227,32 +222,12 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
             if anc_sym == leaf_sym or anc_sym not in family_index.classes_by_symbol:
                 continue
             anc_cls = family_index.classes_by_symbol[anc_sym]
-            non_neutral = tuple(
-                base
-                for base in anc_cls.resolved_base_symbols
-                if base not in _INERT_BASES
-            )
+            non_neutral = tuple((base for base in anc_cls.resolved_base_symbols if base not in _INERT_BASES))
             if len(non_neutral) != 1 or non_neutral[0] not in family_index.classes_by_symbol:
                 continue
             parent_cls = family_index.classes_by_symbol[non_neutral[0]]
-            operations.append(
-                _collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), (
-                        f"Collapse intermediate base `{anc_cls.qualname}` into "
-                        f"`{parent_cls.qualname}` to reduce MRO depth."
-                    ))
-            )
-        if not operations:
-            return self.rejected_evaluation(
-                "no behavior-free single-parent intermediate base found in MRO",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-collapse-mro-intermediates",
-            reason="Collapse behavior-free intermediate bases to bring MRO depth under ceiling.",
-            operations=operations,
-            context=context,
-        )
+            operations.append(_collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), f'Collapse intermediate base `{anc_cls.qualname}` into `{parent_cls.qualname}` to reduce MRO depth.'))
+        return self.rejected_evaluation('no behavior-free single-parent intermediate base found in MRO', (NeededInput.SOURCE_CHANGE,)) if not operations else _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-collapse-mro-intermediates', reason='Collapse behavior-free intermediate bases to bring MRO depth under ceiling.', operations=operations, context=context)
 
 
 class SiblingHierarchyHoistFindingRecipeSynthesizer(

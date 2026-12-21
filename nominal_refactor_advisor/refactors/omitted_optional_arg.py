@@ -115,12 +115,10 @@ def _annotation_is_builtin_scalar(annotation: ast.expr) -> bool:
 
 def _is_eligible_kwarg(kwarg: ast.arg) -> bool:
     name = kwarg.arg
-    if name.startswith("_") or len(name) < 4:
+    if name.startswith('_') or len(name) < 4:
         return False
     annotations = declared_annotations(kwarg)
-    if annotations:
-        return not _annotation_is_builtin_scalar(annotations[0])
-    return name not in _GENERIC_SCALAR_PARAM_NAMES
+    return not _annotation_is_builtin_scalar(annotations[0]) if annotations else name not in _GENERIC_SCALAR_PARAM_NAMES
 
 
 def _optional_none_kwonly_names(function: FunctionNode) -> tuple[str, ...]:
@@ -376,32 +374,15 @@ def _function_parameter_names(function: FunctionNode) -> frozenset[str]:
     )
 
 
-def _resolve_receiver_class(
-    receiver: ast.expr,
-    module_name: str,
-    enclosing_class: _EnclosingClass,
-    has_self: bool,
-    has_cls: bool,
-    class_index: CompactClassFamilyIndex,
-    class_resolver: CompactClassReferenceResolver,
-) -> str | None:
-    self_or_cls = enclosing_class.resolve_self_or_cls_symbol(
-        receiver,
-        has_self=has_self,
-        has_cls=has_cls,
-    )
+def _resolve_receiver_class(receiver: ast.expr, module_name: str, enclosing_class: _EnclosingClass, has_self: bool, has_cls: bool, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver) -> str | None:
+    self_or_cls = enclosing_class.resolve_self_or_cls_symbol(receiver, has_self=has_self, has_cls=has_cls)
     if self_or_cls is not None:
         return self_or_cls
     parts = _reference_parts(receiver)
     if parts is None:
         return None
-    resolved = class_resolver.symbol_for(
-        module_name=module_name,
-        reference_parts=parts,
-    )
-    if resolved is None or resolved not in class_index.classes_by_symbol:
-        return None
-    return resolved
+    resolved = class_resolver.symbol_for(module_name=module_name, reference_parts=parts)
+    return None if resolved is None or resolved not in class_index.classes_by_symbol else resolved
 
 
 def _none_narrowed_binding(test: ast.expr, *, on_true: bool) -> tuple[str | None, str | None]:
@@ -754,44 +735,28 @@ def find_omitted_optional_args_in_module(
     return sites
 
 
-def insert_keyword_argument(
-    geometry: SourceTextGeometry,
-    call: ast.Call,
-    param_name: str,
-    binding_source: str,
-) -> SourceTextSpanReplacement:
+def insert_keyword_argument(geometry: SourceTextGeometry, call: ast.Call, param_name: str, binding_source: str) -> SourceTextSpanReplacement:
     """`param_name=binding_source` appended to the call's arguments, laid out as they are:
     inline, or on its own line when the closing parenthesis stands on its own."""
-
     call_start, call_end = geometry.required_node_offsets(call)
     source = geometry.source
-    if call_end <= call_start or source[call_end - 1] != ")":
-        raise NeedsInput(
-            f"call at line {call.lineno} does not terminate at closing paren",
-            NeededInput.PROOF,
-        )
+    if call_end <= call_start or source[call_end - 1] != ')':
+        raise NeedsInput(f'call at line {call.lineno} does not terminate at closing paren', NeededInput.PROOF)
     close_offset = call_end - 1
-    kw_text = f"{param_name}={binding_source}"
+    kw_text = f'{param_name}={binding_source}'
 
     def inserted(offset: int, text: str) -> SourceTextSpanReplacement:
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=offset, end_offset=offset, replacement_source=text,
-        )
-
+        return SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=text)
     opening = geometry.call_argument_span(call).start_offset
-    last_nl = source.rfind("\n", opening, close_offset)
-    close_indent = source[last_nl + 1 : close_offset]
-    own_line = last_nl >= 0 and not close_indent.strip()
-    arg_indent = f"{close_indent}    "
+    last_nl = source.rfind('\n', opening, close_offset)
+    close_indent = source[last_nl + 1:close_offset]
+    own_line = last_nl >= 0 and (not close_indent.strip())
+    arg_indent = f'{close_indent}    '
     if not (call.args or call.keywords):
-        return inserted(last_nl + 1, f"{arg_indent}{kw_text},\n") if own_line else inserted(close_offset, kw_text)
-    last_end = max(geometry.required_node_offsets(node)[1] for node in (*call.args, *call.keywords))
-    trailing_comma = source[last_end:close_offset].lstrip().startswith(",")
-    if not own_line:
-        return inserted(close_offset, f" {kw_text}" if trailing_comma else f", {kw_text}")
-    if trailing_comma:
-        return inserted(last_nl + 1, f"{arg_indent}{kw_text},\n")
-    return inserted(last_end, f",\n{arg_indent}{kw_text}")
+        return inserted(last_nl + 1, f'{arg_indent}{kw_text},\n') if own_line else inserted(close_offset, kw_text)
+    last_end = max((geometry.required_node_offsets(node)[1] for node in (*call.args, *call.keywords)))
+    trailing_comma = source[last_end:close_offset].lstrip().startswith(',')
+    return inserted(close_offset, f' {kw_text}' if trailing_comma else f', {kw_text}') if not own_line else inserted(last_nl + 1, f'{arg_indent}{kw_text},\n') if trailing_comma else inserted(last_end, f',\n{arg_indent}{kw_text}')
 
 
 @dataclass(frozen=True)

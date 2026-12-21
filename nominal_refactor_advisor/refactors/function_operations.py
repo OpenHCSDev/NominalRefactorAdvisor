@@ -591,7 +591,6 @@ def _forwarder_arg_expr_probe(expression: ast.expr) -> bool:
 
     def _reject(node: ast.AST) -> None:
         nonlocal accepted
-        del node
         accepted = False
 
     def _visit_children(_cur: ast.AST) -> None:
@@ -826,9 +825,7 @@ class _ForwarderAstHelper(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        if self._bound:
-            return self.generic_visit(node)
-        return node
+        return self.generic_visit(node) if self._bound else node
 
     @classmethod
     def substitute(cls, call: ast.Call, bound: Mapping[str, ast.expr]) -> str:
@@ -858,9 +855,7 @@ class _FixedForwarderBindings:
 
     @staticmethod
     def _is_lookup_invariant_arg(argument: ast.expr, pure_local_names: frozenset[str]) -> bool:
-        if _ForwarderConstantProbe.accepts(argument):
-            return True
-        return _pure_local_name_probe(argument, pure_local_names)
+        return True if _ForwarderConstantProbe.accepts(argument) else _pure_local_name_probe(argument, pure_local_names)
 
     def _inline_arguments(
         self,
@@ -1197,18 +1192,10 @@ class _SelfAttributeChainProbe(ShallowAstNodeProbe):
         self._free_names: frozenset[str] = frozenset()
 
     @classmethod
-    def match_expression(
-        cls,
-        node: ast.expr,
-        self_name: str,
-        *,
-        allow_str_coercion: bool,
-    ) -> tuple[ast.expr, frozenset[str]] | None:
+    def match_expression(cls, node: ast.expr, self_name: str, *, allow_str_coercion: bool) -> tuple[ast.expr, frozenset[str]] | None:
         probe = cls(self_name, allow_str_coercion=allow_str_coercion)
         probe.visit(node)
-        if probe._matched_expr is None:
-            return None
-        return probe._matched_expr, probe._free_names
+        return None if probe._matched_expr is None else (probe._matched_expr, probe._free_names)
 
     @classmethod
     def match_attribute(
@@ -1272,16 +1259,11 @@ class _SelfExpressionForwarder(_Forwarder):
         return name_probe.identifier
 
     @staticmethod
-    def _single_returned_expr(
-        method: ast.FunctionDef,
-    ) -> ast.expr | None:
+    def _single_returned_expr(method: ast.FunctionDef) -> ast.expr | None:
         body = _SelfExpressionForwarder._body_without_docstring(method)
-        if len(body) != 1:
-            return None
-        return _single_return_value_probe(body[0])
+        return None if len(body) != 1 else _single_return_value_probe(body[0])
 
     def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        del use, parents
         return True
 
     def _substitute_self(self, receiver: ast.expr) -> str:
@@ -1336,8 +1318,7 @@ class _PropertyForwarderBody(_SelfExpressionForwarder):
             NeededInput.OPERATION,
         )
 
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
-        del use, file_path, pure_local_names
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str:
         return self._substitute_self(receiver)
 
 
@@ -1365,35 +1346,20 @@ class _MethodAttributeAliasBody(_SelfExpressionForwarder):
         )
 
     @classmethod
-    def of(
-        cls, method: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> _MethodAttributeAliasBody | None:
+    def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> _MethodAttributeAliasBody | None:
         """The attribute chain, or None when the method is not a bare attribute alias."""
-
         sync_method = as_ast(method, ast.FunctionDef)
-        if (
-            sync_method is None
-            or sync_method.decorator_list
-            or not cls._has_only_self_parameter(sync_method.args)
-        ):
+        if sync_method is None or sync_method.decorator_list or (not cls._has_only_self_parameter(sync_method.args)):
             return None
         returned = cls._single_returned_expr(sync_method)
         if returned is None:
             return None
-        matched_attr = _SelfAttributeChainProbe.match_attribute(
-            returned, sync_method.args.args[0].arg
-        )
-        if matched_attr is None:
-            return None
-        return cls(sync_method, matched_attr)
+        matched_attr = _SelfAttributeChainProbe.match_attribute(returned, sync_method.args.args[0].arg)
+        return None if matched_attr is None else cls(sync_method, matched_attr)
 
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
-        del pure_local_names
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str:
         if _call_argument_presence_probe(use):
-            raise NeedsInput(
-                f"{file_path!r}:{use.lineno} passes arguments to attribute alias {self.method.name!r}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'{file_path!r}:{use.lineno} passes arguments to attribute alias {self.method.name!r}', NeededInput.PROOF)
         return self._substitute_self(receiver)
 
 

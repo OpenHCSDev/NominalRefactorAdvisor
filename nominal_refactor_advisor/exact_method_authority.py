@@ -193,34 +193,14 @@ class CompactExactMethodOrbit:
     methods: tuple[CompactClassMethod, ...]
 
     @classmethod
-    def from_declarations(
-        cls,
-        indexed_classes: tuple[CompactIndexedClass, ...],
-        methods: tuple[CompactClassMethod, ...],
-    ) -> Self | None:
+    def from_declarations(cls, indexed_classes: tuple[CompactIndexedClass, ...], methods: tuple[CompactClassMethod, ...]) -> Self | None:
         """Build one orbit only when every declaration proves one exact source."""
-
         if len(indexed_classes) < 2 or len(indexed_classes) != len(methods):
             return None
-        file_paths = frozenset(item.file_path for item in indexed_classes)
-        method_names = frozenset(method.method_name for method in methods)
-        source_digests = frozenset(
-            method.exact_promotion_source_digest for method in methods
-        )
-        if (
-            len(file_paths) != 1
-            or len(method_names) != 1
-            or len(source_digests) != 1
-            or None in source_digests
-            or len(frozenset(method.line_count for method in methods)) != 1
-        ):
-            return None
-        return cls(
-            file_path=next(iter(file_paths)),
-            method_name=next(iter(method_names)),
-            indexed_classes=indexed_classes,
-            methods=methods,
-        )
+        file_paths = frozenset((item.file_path for item in indexed_classes))
+        method_names = frozenset((method.method_name for method in methods))
+        source_digests = frozenset((method.exact_promotion_source_digest for method in methods))
+        return None if len(file_paths) != 1 or len(method_names) != 1 or len(source_digests) != 1 or (None in source_digests) or (len(frozenset((method.line_count for method in methods))) != 1) else cls(file_path=next(iter(file_paths)), method_name=next(iter(method_names)), indexed_classes=indexed_classes, methods=methods)
 
     @property
     def class_symbols(self) -> tuple[str, ...]:
@@ -834,56 +814,18 @@ class ExactMethodRoleComponentBuilder:
             )
         return components[0]
 
-    def _has_existing_or_unsafe_authority(
-        self,
-        orbit: CompactExactMethodOrbit,
-    ) -> bool:
+    def _has_existing_or_unsafe_authority(self, orbit: CompactExactMethodOrbit) -> bool:
         indexed_classes = orbit.indexed_classes
         participant_symbols = frozenset(orbit.class_symbols)
-        ancestor_sets = tuple(
-            frozenset(self.class_index.ancestor_symbols(indexed_class.symbol))
-            for indexed_class in indexed_classes
-        )
-        if any(participant_symbols & ancestors for ancestors in ancestor_sets):
+        ancestor_sets = tuple((frozenset(self.class_index.ancestor_symbols(indexed_class.symbol)) for indexed_class in indexed_classes))
+        if any((participant_symbols & ancestors for ancestors in ancestor_sets)) or any((indexed_class.class_keyword_names or indexed_class.declares_autoregister_meta or (not indexed_class.base_resolution_is_complete) or (not indexed_class.class_decorators_are_promotion_safe) or (not indexed_class.class_header_is_reconstructible) for indexed_class in indexed_classes)):
             return True
-        if any(
-            indexed_class.class_keyword_names
-            or indexed_class.declares_autoregister_meta
-            or not indexed_class.base_resolution_is_complete
-            or not indexed_class.class_decorators_are_promotion_safe
-            or not indexed_class.class_header_is_reconstructible
-            for indexed_class in indexed_classes
-        ):
-            return True
-        if any(
-            ancestor.class_keyword_names or ancestor.declares_autoregister_meta
-            for ancestors in ancestor_sets
-            for ancestor_symbol in ancestors
-            if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None
-        ):
+        if any((ancestor.class_keyword_names or ancestor.declares_autoregister_meta for ancestors in ancestor_sets for ancestor_symbol in ancestors if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None)):
             return True
         if ancestor_sets and set.intersection(*(set(item) for item in ancestor_sets)):
             return True
-        shared_declared_nominal_bases = set.intersection(
-            *(
-                {
-                    base_name
-                    for base_name in indexed_class.declared_base_names
-                    if ClassSymbolResolutionAuthority.establishes_nominal_family(
-                        base_name
-                    )
-                }
-                for indexed_class in indexed_classes
-            )
-        )
-        if shared_declared_nominal_bases:
-            return True
-        return any(
-            orbit.method_name in ancestor.method_names
-            for ancestor_symbols in ancestor_sets
-            for ancestor_symbol in ancestor_symbols
-            if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None
-        )
+        shared_declared_nominal_bases = set.intersection(*({base_name for base_name in indexed_class.declared_base_names if ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)} for indexed_class in indexed_classes))
+        return True if shared_declared_nominal_bases else any((orbit.method_name in ancestor.method_names for ancestor_symbols in ancestor_sets for ancestor_symbol in ancestor_symbols if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None))
 
 
 @dataclass(frozen=True)
@@ -1006,140 +948,37 @@ class ParallelMirroredLeafFamilyComponentBuilder:
             min_shared_roles=self.minimum_product_role_count,
         )
 
-    def _component_for_roots(
-        self,
-        roots: tuple[CompactIndexedClass, ...],
-        *,
-        min_shared_roles: int,
-    ) -> ParallelMirroredLeafFamilyComponent | None:
-        if len(roots) < 2:
+    def _component_for_roots(self, roots: tuple[CompactIndexedClass, ...], *, min_shared_roles: int) -> ParallelMirroredLeafFamilyComponent | None:
+        if len(roots) < 2 or len(frozenset((root.file_path for root in roots))) != 1 or any(('.' in root.qualname for root in roots)):
             return None
-        if len(frozenset(root.file_path for root in roots)) != 1:
-            return None
-        if any("." in root.qualname for root in roots):
-            return None
-        shared_contract = sorted_tuple(
-            set.intersection(*(set(root.abstract_method_names) for root in roots))
-        )
+        shared_contract = sorted_tuple(set.intersection(*(set(root.abstract_method_names) for root in roots)))
         if not shared_contract:
             return None
-        root_tokens = tuple(
-            CLASS_NAME_ALGEBRA.ordered_tokens(root.simple_name) for root in roots
-        )
-        shared_suffix = CLASS_NAME_ALGEBRA.longest_common_token_suffix(
-            tuple(root.simple_name for root in roots)
-        )
+        root_tokens = tuple((CLASS_NAME_ALGEBRA.ordered_tokens(root.simple_name) for root in roots))
+        shared_suffix = CLASS_NAME_ALGEBRA.longest_common_token_suffix(tuple((root.simple_name for root in roots)))
         if not shared_suffix:
             return None
-        axis_prefixes = tuple(
-            tokens[: len(tokens) - len(shared_suffix)] for tokens in root_tokens
-        )
+        axis_prefixes = tuple((tokens[:len(tokens) - len(shared_suffix)] for tokens in root_tokens))
         if not all(axis_prefixes) or len(frozenset(axis_prefixes)) != len(roots):
             return None
-        role_maps = tuple(
-            self._leaf_roles(root, axis_prefix)
-            for root, axis_prefix in zip(roots, axis_prefixes, strict=True)
-        )
-        if any(role_map is None for role_map in role_maps):
+        role_maps = tuple((self._leaf_roles(root, axis_prefix) for root, axis_prefix in zip(roots, axis_prefixes, strict=True)))
+        if any((role_map is None for role_map in role_maps)):
             return None
-        exact_role_maps = tuple(
-            role_map for role_map in role_maps if role_map is not None
-        )
-        shared_role_names = sorted_tuple(
-            set.intersection(*(set(role_map) for role_map in exact_role_maps))
-        )
-        required_role_count = max(
-            min_shared_roles,
-            min(len(role_map) for role_map in exact_role_maps) // 2,
-        )
-        roles = tuple(
-            role
-            for role_name in shared_role_names
-            if (
-                role := self._role_component(
-                    role_name,
-                    tuple(role_map[role_name] for role_map in exact_role_maps),
-                    shared_contract,
-                )
-            )
-            is not None
-        )
-        if len(roles) < required_role_count:
-            return None
-        if len(frozenset(role.authority_name for role in roles)) != len(roles):
-            return None
-        return ParallelMirroredLeafFamilyComponent(
-            roots=roots,
-            contract_method_names=shared_contract,
-            roles=roles,
-        )
+        exact_role_maps = tuple((role_map for role_map in role_maps if role_map is not None))
+        shared_role_names = sorted_tuple(set.intersection(*(set(role_map) for role_map in exact_role_maps)))
+        required_role_count = max(min_shared_roles, min((len(role_map) for role_map in exact_role_maps)) // 2)
+        roles = tuple((role for role_name in shared_role_names if (role := self._role_component(role_name, tuple((role_map[role_name] for role_map in exact_role_maps)), shared_contract)) is not None))
+        return None if len(roles) < required_role_count or len(frozenset((role.authority_name for role in roles))) != len(roles) else ParallelMirroredLeafFamilyComponent(roots=roots, contract_method_names=shared_contract, roles=roles)
 
-    def _leaf_roles(
-        self,
-        root: CompactIndexedClass,
-        axis_prefix_tokens: tuple[str, ...],
-    ) -> dict[str, CompactIndexedClass] | None:
-        descendants = tuple(
-            descendant
-            for symbol in self.class_index.descendant_symbols(root.symbol)
-            if (descendant := self.class_index.class_for(symbol)) is not None
-            if not descendant.is_abstract
-            if descendant.file_path == root.file_path
-            if "." not in descendant.qualname
-            if descendant.base_resolution_is_complete
-            if descendant.direct_base_count == 1
-            if descendant.resolved_base_symbols == (root.symbol,)
-            if descendant.class_header_is_reconstructible
-            if descendant.class_decorators_are_promotion_safe
-            if not descendant.class_keyword_names
-        )
-        declarations = tuple(
-            (" ".join(role_tokens), descendant)
-            for descendant in descendants
-            if (tokens := CLASS_NAME_ALGEBRA.ordered_tokens(descendant.simple_name))
-            if len(tokens) > len(axis_prefix_tokens)
-            if tokens[: len(axis_prefix_tokens)] == axis_prefix_tokens
-            if (role_tokens := tokens[len(axis_prefix_tokens) :])
-        )
-        multiplicity = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(
-            declarations,
-            lambda declaration: declaration[0],
-        )
-        if multiplicity.ambiguous_handles:
-            return None
-        return {
-            role_name: descendant
-            for role_name, descendant in (
-                multiplicity.unambiguous_declarations_by_handle.values()
-            )
-        }
+    def _leaf_roles(self, root: CompactIndexedClass, axis_prefix_tokens: tuple[str, ...]) -> dict[str, CompactIndexedClass] | None:
+        descendants = tuple((descendant for symbol in self.class_index.descendant_symbols(root.symbol) if (descendant := self.class_index.class_for(symbol)) is not None if not descendant.is_abstract if descendant.file_path == root.file_path if '.' not in descendant.qualname if descendant.base_resolution_is_complete if descendant.direct_base_count == 1 if descendant.resolved_base_symbols == (root.symbol,) if descendant.class_header_is_reconstructible if descendant.class_decorators_are_promotion_safe if not descendant.class_keyword_names))
+        declarations = tuple(((' '.join(role_tokens), descendant) for descendant in descendants if (tokens := CLASS_NAME_ALGEBRA.ordered_tokens(descendant.simple_name)) if len(tokens) > len(axis_prefix_tokens) if tokens[:len(axis_prefix_tokens)] == axis_prefix_tokens if (role_tokens := tokens[len(axis_prefix_tokens):])))
+        multiplicity = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(declarations, lambda declaration: declaration[0])
+        return None if multiplicity.ambiguous_handles else {role_name: descendant for role_name, descendant in multiplicity.unambiguous_declarations_by_handle.values()}
 
-    def _role_component(
-        self,
-        role_name: str,
-        classes: tuple[CompactIndexedClass, ...],
-        contract_method_names: tuple[str, ...],
-    ) -> ExactMirroredLeafRoleComponent | None:
-        method_orbits = tuple(
-            orbit
-            for method_name in contract_method_names
-            if (
-                orbit := self._method_orbit(
-                    classes,
-                    method_name,
-                )
-            )
-            is not None
-        )
-        if len(method_orbits) != len(contract_method_names):
-            return None
-        if receiver_closed_exact_method_orbits(method_orbits) != method_orbits:
-            return None
-        return ExactMirroredLeafRoleComponent(
-            role_name=role_name,
-            classes=classes,
-            method_orbits=method_orbits,
-        )
+    def _role_component(self, role_name: str, classes: tuple[CompactIndexedClass, ...], contract_method_names: tuple[str, ...]) -> ExactMirroredLeafRoleComponent | None:
+        method_orbits = tuple((orbit for method_name in contract_method_names if (orbit := self._method_orbit(classes, method_name)) is not None))
+        return None if len(method_orbits) != len(contract_method_names) or receiver_closed_exact_method_orbits(method_orbits) != method_orbits else ExactMirroredLeafRoleComponent(role_name=role_name, classes=classes, method_orbits=method_orbits)
 
     def _method_orbit(
         self,

@@ -65,18 +65,11 @@ class PythonModulePathIdentity(
         return cls(path=path, import_name=import_name)
 
     @classmethod
-    def from_compiler_path(
-        cls, path: Path, import_name: str,
-    ) -> PythonModulePathIdentity:
+    def from_compiler_path(cls, path: Path, import_name: str) -> PythonModulePathIdentity:
         """Decode a compiler provider's native or PEP 561 stub-package path."""
         stub_identity = PythonStubPackageModulePathIdentity(path=path, import_name=import_name)
         relative = stub_identity.declared_source_relative_path
-        if (
-            path.suffix == ".pyi"
-            and stub_identity.resolved_path.parts[-len(relative.parts):] == relative.parts
-        ):
-            return stub_identity
-        return cls(path=path, import_name=import_name)
+        return stub_identity if path.suffix == '.pyi' and stub_identity.resolved_path.parts[-len(relative.parts):] == relative.parts else cls(path=path, import_name=import_name)
 
     @classmethod
     def from_path(
@@ -143,20 +136,18 @@ class PythonModulePathIdentity(
     @property
     def declared_source_relative_path(self) -> Path:
         if self.is_package_init:
-            module_parts = tuple(self.import_name.split("."))
-            if module_parts == ("__init__",):
-                return Path(self.path.name)
-            return Path(*module_parts, self.path.name)
+            module_parts = tuple(self.import_name.split('.'))
+            return Path(self.path.name) if module_parts == ('__init__',) else Path(*module_parts, self.path.name)
         stem = self.path.stem
-        if "." in stem:
+        if '.' in stem:
             if self.import_name == stem:
                 return Path(self.path.name)
-            suffix = f".{stem}"
+            suffix = f'.{stem}'
             if self.import_name.endswith(suffix):
-                prefix = self.import_name[: -len(suffix)]
-                return Path(*prefix.split("."), self.path.name)
-        module_parts = tuple(self.import_name.split("."))
-        return Path(*module_parts[:-1], f"{module_parts[-1]}{self.path.suffix}")
+                prefix = self.import_name[:-len(suffix)]
+                return Path(*prefix.split('.'), self.path.name)
+        module_parts = tuple(self.import_name.split('.'))
+        return Path(*module_parts[:-1], f'{module_parts[-1]}{self.path.suffix}')
 
     @cached_property
     def resolved_path(self) -> Path:
@@ -209,17 +200,11 @@ def _directory_import_root(package_directory: Path, analysis_root: Path) -> Path
     if import_root is not None:
         return _namespace_package_import_root(import_root)
     try:
-        parts = Path(abspath(package_directory)).relative_to(
-            Path(abspath(analysis_root))
-        ).parts
+        parts = Path(abspath(package_directory)).relative_to(Path(abspath(analysis_root))).parts
     except ValueError:
         return analysis_root
-    unnameable = [
-        index for index, part in enumerate(parts) if not python_module_name_is_importable(part)
-    ]
-    if unnameable:
-        return analysis_root.joinpath(*parts[: unnameable[-1] + 1])
-    return _namespace_package_import_root(analysis_root)
+    unnameable = [index for index, part in enumerate(parts) if not python_module_name_is_importable(part)]
+    return analysis_root.joinpath(*parts[:unnameable[-1] + 1]) if unnameable else _namespace_package_import_root(analysis_root)
 
 
 def _is_project_root(directory: Path) -> bool:
@@ -267,24 +252,19 @@ def _namespace_package_import_root(analysis_root: Path) -> Path:
     `.git`, optionally via `src/`), return the project's import root so modules
     keep their full dotted names (`pkg.mod`, not `mod`) during single-file,
     subpackage, or regular-subpackage-under-namespace-package scans."""
-
     resolved = analysis_root.resolve()
-    if _is_project_root(resolved) or (
-        resolved.name == "src" and _is_project_root(resolved.parent)
-    ):
+    if _is_project_root(resolved) or (resolved.name == 'src' and _is_project_root(resolved.parent)):
         return analysis_root
     cursor = resolved
     while cursor != cursor.parent:
         if not python_module_name_is_importable(cursor.name):
             return analysis_root
         parent = cursor.parent
-        if parent.name == "src" and _is_project_root(parent.parent):
+        if parent.name == 'src' and _is_project_root(parent.parent):
             return parent
         if _is_project_root(parent):
             declared_roots = _declared_package_container_roots(parent)
-            if resolved in declared_roots:
-                return analysis_root
-            return parent
+            return analysis_root if resolved in declared_roots else parent
         cursor = parent
     return analysis_root
 

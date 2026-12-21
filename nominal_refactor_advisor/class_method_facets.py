@@ -267,14 +267,11 @@ class ClassMethodReceiverSteps:
     @staticmethod
     def member_path(callee: ast.expr, aliases: frozenset[str]) -> str | None:
         """The member path a callee names on the receiver, when it is nothing else."""
-
         names: list[str] = []
         while isinstance(callee, ast.Attribute):
             names.append(callee.attr)
             callee = callee.value
-        if not names or not isinstance(callee, ast.Name) or callee.id not in aliases:
-            return None
-        return ".".join(reversed(names))
+        return None if not names or not isinstance(callee, ast.Name) or callee.id not in aliases else '.'.join(reversed(names))
 
 
 MethodPromotionHazardPredicate: TypeAlias = Callable[[MethodPromotionInspection], bool]
@@ -318,11 +315,7 @@ MRO_LOOKUP_PICKLE_HOOKS: frozenset[str] = frozenset(
 
 def _is_direct_namespace_sensitive(inspection: MethodPromotionInspection) -> bool:
     name = inspection.method.name
-    if not (name.startswith("__") and name.endswith("__")):
-        return False
-    if inspection.admit_mro_pickle_hooks and name in MRO_LOOKUP_PICKLE_HOOKS:
-        return False
-    return True
+    return not (not (name.startswith('__') and name.endswith('__')) or (inspection.admit_mro_pickle_hooks and name in MRO_LOOKUP_PICKLE_HOOKS))
 
 
 def _is_pure_constant_default(expression: ast.expr) -> bool:

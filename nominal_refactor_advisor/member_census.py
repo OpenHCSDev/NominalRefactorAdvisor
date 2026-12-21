@@ -244,17 +244,11 @@ class CensusCorpus:
 
     @cached_property
     def projections(self) -> tuple:
-        if self.precomputed_projections is not None:
-            return self.precomputed_projections
-        return CompactModuleClassProjectionFamily.collect_modules(self.modules)
+        return self.precomputed_projections if self.precomputed_projections is not None else CompactModuleClassProjectionFamily.collect_modules(self.modules)
 
     @cached_property
     def class_index(self) -> CompactClassFamilyIndex:
-        if self.precomputed_class_index is not None:
-            return self.precomputed_class_index
-        return CompactClassRepositoryContext.from_projections(
-            self.projections, self.config
-        ).class_index
+        return self.precomputed_class_index if self.precomputed_class_index is not None else CompactClassRepositoryContext.from_projections(self.projections, self.config).class_index
 
     @cached_property
     def module_names(self) -> tuple[str, ...]:

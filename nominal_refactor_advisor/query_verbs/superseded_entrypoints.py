@@ -191,29 +191,18 @@ def _concrete_hook_scopes_for_member(
 def _command_family_key_attrs(mro_recs: Sequence[QueryClassRecord]) -> tuple[str, ...]:
     """Return explicit command key attribute names declared across `mro_recs`, if any."""
     member_names = {member[0] for rec in mro_recs for member in rec.members}
-    if not any(hook in member_names for hook in _COMMAND_HOOK_METHODS):
+    if not any((hook in member_names for hook in _COMMAND_HOOK_METHODS)):
         return ()
-    reg_key = _extract_mro_attr_literal(mro_recs, ("__registry_key__",))
-    if reg_key in _ALLOWED_REGISTRY_KEYS and reg_key in member_names:
-        return (reg_key, *_COMMAND_KEY_ATTRS)
-    matched = tuple(key for key in _COMMAND_KEY_ATTRS if key in member_names)
-    return matched
+    reg_key = _extract_mro_attr_literal(mro_recs, ('__registry_key__',))
+    return (reg_key, *_COMMAND_KEY_ATTRS) if reg_key in _ALLOWED_REGISTRY_KEYS and reg_key in member_names else tuple((key for key in _COMMAND_KEY_ATTRS if key in member_names))
 
 
-def _is_declared_command_family(
-    index: RepositoryQueryIndex,
-    base_rec: QueryClassRecord,
-    mro_recs: Sequence[QueryClassRecord],
-) -> bool:
+def _is_declared_command_family(index: RepositoryQueryIndex, base_rec: QueryClassRecord, mro_recs: Sequence[QueryClassRecord]) -> bool:
     """True when a `DeclaredFamily` root exposes both a CLI/tool surface and an execution hook."""
     if not base_rec.is_nominal_family:
         return False
     member_names = {member[0] for rec in mro_recs for member in rec.members}
-    if not any(hook in member_names for hook in _COMMAND_HOOK_METHODS):
-        return False
-    if not any(surface in member_names for surface in _COMMAND_SURFACE_METHODS):
-        return False
-    return bool(index.family_member_names(base_rec))
+    return False if not any((hook in member_names for hook in _COMMAND_HOOK_METHODS)) or not any((surface in member_names for surface in _COMMAND_SURFACE_METHODS)) else bool(index.family_member_names(base_rec))
 
 
 def _make_candidate(
@@ -484,9 +473,7 @@ def _git_touch_profile(
 
 
 def _format_ts(ts: int) -> str:
-    if ts <= 0:
-        return "unknown"
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    return 'unknown' if ts <= 0 else datetime.fromtimestamp(ts, tz=timezone.utc).strftime('%Y-%m-%d')
 
 
 class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):

@@ -62,21 +62,8 @@ class FieldShadowsParentMethodSite:
         )
 
     def evidence(self) -> tuple[SourceLocation, ...]:
-        primary = SourceLocation(
-            self.subclass_file_path,
-            self.field_line,
-            f"{self.subclass_qualname}.{self.member_name}",
-        )
-        if not self.ancestor_file_path:
-            return (primary,)
-        return (
-            primary,
-            SourceLocation(
-                self.ancestor_file_path,
-                self.ancestor_method_line,
-                f"{self.ancestor_qualname}.{self.member_name}",
-            ),
-        )
+        primary = SourceLocation(self.subclass_file_path, self.field_line, f'{self.subclass_qualname}.{self.member_name}')
+        return (primary,) if not self.ancestor_file_path else (primary, SourceLocation(self.ancestor_file_path, self.ancestor_method_line, f'{self.ancestor_qualname}.{self.member_name}'))
 
     def sort_key(self) -> tuple[str, int, str, str]:
         return (
@@ -91,14 +78,8 @@ def _is_dunder_name(name: str) -> bool:
     return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
-def _is_ignored_member_name(
-    name: str,
-    own_callables: frozenset[str],
-    seen: Mapping[str, tuple[int, str]],
-) -> bool:
-    if name in seen or name in own_callables:
-        return True
-    return _is_dunder_name(name)
+def _is_ignored_member_name(name: str, own_callables: frozenset[str], seen: Mapping[str, tuple[int, str]]) -> bool:
+    return True if name in seen or name in own_callables else _is_dunder_name(name)
 
 
 def _own_non_callable_members(
@@ -148,18 +129,9 @@ def _own_non_callable_members(
     )
 
 
-def _ancestor_declarations(
-    class_index: CompactClassFamilyIndex,
-    symbol: str,
-) -> tuple[CompactIndexedClass, ...]:
+def _ancestor_declarations(class_index: CompactClassFamilyIndex, symbol: str) -> tuple[CompactIndexedClass, ...]:
     prefix = class_index.declared_mro_authority.lookup_prefix(symbol)
-    if len(prefix) > 1:
-        return prefix[1:]
-    return tuple(
-        ancestor
-        for anc_symbol in class_index.ancestor_symbols(symbol)
-        if (ancestor := class_index.class_for(anc_symbol)) is not None
-    )
+    return prefix[1:] if len(prefix) > 1 else tuple((ancestor for anc_symbol in class_index.ancestor_symbols(symbol) if (ancestor := class_index.class_for(anc_symbol)) is not None))
 
 
 def _ancestor_callable_by_name(
@@ -198,39 +170,19 @@ def _ancestor_data_names(
     return names
 
 
-def _find_shadowed_ancestor_method(
-    member_name: str,
-    ancestors: Sequence[CompactIndexedClass],
-    callable_cache: dict[str, dict[str, CompactCallableMemberDeclaration]],
-    data_cache: dict[str, frozenset[str]],
-) -> tuple[CompactIndexedClass, CompactCallableMemberDeclaration, str] | None:
+def _find_shadowed_ancestor_method(member_name: str, ancestors: Sequence[CompactIndexedClass], callable_cache: dict[str, dict[str, CompactCallableMemberDeclaration]], data_cache: dict[str, frozenset[str]]) -> tuple[CompactIndexedClass, CompactCallableMemberDeclaration, str] | None:
     for ancestor in ancestors:
-        callable_decl = _ancestor_callable_by_name(ancestor, callable_cache).get(
-            member_name
-        )
+        callable_decl = _ancestor_callable_by_name(ancestor, callable_cache).get(member_name)
         if callable_decl is not None:
             kind_label = callable_decl.non_property_kind_label()
-            if kind_label is None:
-                return None
-            return (ancestor, callable_decl, kind_label)
+            return None if kind_label is None else (ancestor, callable_decl, kind_label)
         if member_name in _ancestor_data_names(ancestor, data_cache):
-            # An intermediate ancestor already declared this data attribute and owns
-            # any shadow finding against deeper ancestors; do not re-report every leaf.
             return None
     return None
 
 
-def _in_focused_symbols(
-    class_index: CompactClassFamilyIndex,
-    symbol: str,
-    focused_symbols: frozenset[str],
-) -> bool:
-    if symbol in focused_symbols:
-        return True
-    return any(
-        anc_symbol in focused_symbols
-        for anc_symbol in class_index.ancestor_symbols(symbol)
-    )
+def _in_focused_symbols(class_index: CompactClassFamilyIndex, symbol: str, focused_symbols: frozenset[str]) -> bool:
+    return True if symbol in focused_symbols else any((anc_symbol in focused_symbols for anc_symbol in class_index.ancestor_symbols(symbol)))
 
 
 def find_field_shadows_parent_method(
@@ -308,16 +260,8 @@ class FieldShadowsParentMethodDetector(
         evidence=lambda candidate: candidate.evidence(),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[FieldShadowsParentMethodSite, ...]:
-        del config
-        return find_field_shadows_parent_method(
-            context.class_index,
-            target_symbols=context.focused_class_symbols,
-        )
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[FieldShadowsParentMethodSite, ...]:
+        return find_field_shadows_parent_method(context.class_index, target_symbols=context.focused_class_symbols)
 
     def detect_focused_report_scope(
         self,

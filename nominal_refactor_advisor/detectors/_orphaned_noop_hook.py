@@ -101,15 +101,8 @@ def _own_call(node: ast.Call) -> str:
     return ""
 
 
-def _method_definition_items_have_sites_or_calls(
-    items: tuple[object, ...],
-    config: object,
-) -> bool:
-    del config
-    return any(
-        isinstance(item, MethodDefinitionModule) and (bool(item.sites) or bool(item.calls))
-        for item in items
-    )
+def _method_definition_items_have_sites_or_calls(items: tuple[object, ...], config: object) -> bool:
+    return any((isinstance(item, MethodDefinitionModule) and (bool(item.sites) or bool(item.calls)) for item in items))
 
 
 class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionModule]):
@@ -123,36 +116,17 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
     focused_report_local_only = False
 
     @classmethod
-    def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
-    ) -> MethodDefinitionModule:
-        del sites
+    def build_module(cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]) -> MethodDefinitionModule:
         definitions: list[MethodDefinitionSite] = []
         calls: list[HookCallSite] = []
         for class_symbol, node in cls._classes(parsed_module, parsed_module.module.body, ()):
             for statement in node.body:
                 match statement:
                     case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                        symbol = f"{class_symbol}.{name}"
-                        definitions.append(MethodDefinitionSite(
-                            parsed_module.file_path, statement.lineno, symbol, class_symbol, (name,),
-                            class_symbol,
-                            name.startswith("_")
-                            and not name.startswith("__")
-                            and _no_op(statement)
-                            and all(
-                                ExpressionReference.decoded(decorator).called_name in _BINDING_DECORATORS
-                                for decorator in statement.decorator_list
-                            ),
-                        ))
-                        calls.extend(
-                            HookCallSite(parsed_module.file_path, inner.lineno, symbol, class_symbol, (method,), class_symbol)
-                            for inner in ast.walk(statement)
-                            if isinstance(inner, ast.Call) and (method := _own_call(inner))
-                        )
-        return MethodDefinitionModule(
-            module_name=parsed_module.module_name, sites=tuple(definitions), calls=tuple(calls)
-        )
+                        symbol = f'{class_symbol}.{name}'
+                        definitions.append(MethodDefinitionSite(parsed_module.file_path, statement.lineno, symbol, class_symbol, (name,), class_symbol, name.startswith('_') and (not name.startswith('__')) and _no_op(statement) and all((ExpressionReference.decoded(decorator).called_name in _BINDING_DECORATORS for decorator in statement.decorator_list))))
+                        calls.extend((HookCallSite(parsed_module.file_path, inner.lineno, symbol, class_symbol, (method,), class_symbol) for inner in ast.walk(statement) if isinstance(inner, ast.Call) and (method := _own_call(inner))))
+        return MethodDefinitionModule(module_name=parsed_module.module_name, sites=tuple(definitions), calls=tuple(calls))
 
 
     @classmethod
@@ -318,13 +292,7 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
             for orphan in orphans
         ]
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         modules = MethodDefinitionProjectionFamily.modules_in(projections_by_family)
         return self._findings_from_orphans(_orphaned_calls(class_index, modules))

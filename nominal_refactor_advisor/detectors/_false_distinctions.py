@@ -194,10 +194,7 @@ class NameOnlySubclassDetector(
             f"every spelling of it constructs or raises it{alongside}."
         )
 
-    def operation_for(
-        self, target: SourceRewriteTarget, context: CodemodSelectorContext
-    ) -> RefactorRecipeOperation:
-        del context
+    def operation_for(self, target: SourceRewriteTarget, context: CodemodSelectorContext) -> RefactorRecipeOperation:
         return RedirectEmptySubclassOperation(target=target)
 
 

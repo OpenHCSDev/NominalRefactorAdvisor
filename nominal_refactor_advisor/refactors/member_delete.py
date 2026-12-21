@@ -73,18 +73,12 @@ class DeletedMember(FamilyMember):
 
 
     @staticmethod
-    def _writes_self_member(
-        assignment: AssignmentStatement,
-        self_name: str,
-        member_name: str,
-    ) -> bool:
+    def _writes_self_member(assignment: AssignmentStatement, self_name: str, member_name: str) -> bool:
         if len(assignment.targets) != 1:
             return False
         target = assignment.targets[0]
         for attr in AttributeAccess.within((target,)):
-            if attr.attr != member_name:
-                return False
-            return any(name.id == self_name for name in NameExpression.within((attr.value,)))
+            return False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,))))
         return False
 
     @classmethod

@@ -15,33 +15,14 @@ PYTHON_PUBLIC_EXPORT_ASSIGNMENT = "__all__"
 PublicExportPolicy = declare_record('PublicExportPolicy', [('module_name', 'str'), ('types_only', 'bool', True), ('allow_callables', 'bool', False), ('include_enums', 'bool', False), ('exclude_abstract', 'bool', False), ('root_types', 'tuple[type[object], ...]', ()), ('explicit_names', 'frozenset[str]', frozenset()), ('package_reexports', 'bool', False)], namespace={'owns_module': lambda self, module_name: module_name == self.module_name or (self.package_reexports and module_name.startswith(f'{self.module_name}.'))})
 
 
-def matches_public_export_policy(
-    name: str, value: object, policy: PublicExportPolicy
-) -> bool:
+def matches_public_export_policy(name: str, value: object, policy: PublicExportPolicy) -> bool:
     """Return whether a binding should appear in a derived public surface."""
-
-    if name.startswith("_"):
+    if name.startswith('_'):
         return False
     if name in policy.explicit_names:
         return True
     module = inspect.getmodule(value)
-    if module is None or not policy.owns_module(module.__name__):
-        return False
-    if policy.types_only and (not isinstance(value, type)):
-        return False
-    if not policy.types_only and (not (isinstance(value, type) or callable(value))):
-        return False
-    if (
-        policy.exclude_abstract
-        and isinstance(value, type)
-        and inspect.isabstract(value)
-    ):
-        return False
-    if policy.include_enums and isinstance(value, type) and issubclass(value, Enum):
-        return True
-    if policy.root_types and isinstance(value, type):
-        return issubclass(value, policy.root_types)
-    return True if isinstance(value, type) else policy.allow_callables
+    return False if module is None or not policy.owns_module(module.__name__) or (policy.types_only and (not isinstance(value, type))) or (not policy.types_only and (not (isinstance(value, type) or callable(value)))) or (policy.exclude_abstract and isinstance(value, type) and inspect.isabstract(value)) else True if policy.include_enums and isinstance(value, type) and issubclass(value, Enum) else issubclass(value, policy.root_types) if policy.root_types and isinstance(value, type) else True if isinstance(value, type) else policy.allow_callables
 
 
 def derive_public_exports(

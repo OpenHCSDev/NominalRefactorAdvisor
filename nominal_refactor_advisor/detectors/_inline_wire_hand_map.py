@@ -76,11 +76,9 @@ def _is_decoder_function(name: str) -> bool:
 def _callee_class_name(func: ast.expr) -> str:
     leaf = ExpressionReference.decoded(func).terminal_name
     if not leaf:
-        return ""
-    stripped = leaf.lstrip("_")
-    if stripped and stripped[0].isupper():
-        return leaf
-    return ""
+        return ''
+    stripped = leaf.lstrip('_')
+    return leaf if stripped and stripped[0].isupper() else ''
 
 
 def _is_string_literal(node: ast.AST) -> bool:
@@ -111,15 +109,11 @@ def _contains_sentinel(expr: ast.AST) -> bool:
 
 
 def _extract_require_mapping_key(node: ast.Call) -> tuple[str, bool]:
-    if len(node.args) >= 2 and _is_string_literal(node.args[1]):
-        return (_fast_expr_source(node.args[0]), True)
-    return ("", False)
+    return (_fast_expr_source(node.args[0]), True) if len(node.args) >= 2 and _is_string_literal(node.args[1]) else ('', False)
 
 
 def _extract_mapping_get(node: ast.Call) -> tuple[str, bool]:
-    if node.args and _is_string_literal(node.args[0]) and isinstance(node.func, ast.Attribute):
-        return (_fast_expr_source(node.func.value), False)
-    return ("", False)
+    return (_fast_expr_source(node.func.value), False) if node.args and _is_string_literal(node.args[0]) and isinstance(node.func, ast.Attribute) else ('', False)
 
 
 def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
@@ -280,13 +274,9 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
         callee_name, var_name, key_count, kind = site.detail
-        return (
-            f"`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) "
-            f"({kind}) outside a boundary decoder."
-        )
+        return f'`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) ({kind}) outside a boundary decoder.'
 
 
 __all__ = (

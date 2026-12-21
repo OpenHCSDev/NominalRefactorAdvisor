@@ -79,14 +79,9 @@ class CompactExplicitPublicExportContract(CompactModulePublicExportContract):
     exported_names: tuple[str, ...]
 
     @classmethod
-    def from_declaration(
-        cls,
-        declaration: ModulePublicExportSourceAuthority,
-    ) -> CompactExplicitPublicExportContract | None:
+    def from_declaration(cls, declaration: ModulePublicExportSourceAuthority) -> CompactExplicitPublicExportContract | None:
         names = declaration.exported_names
-        if names is None:
-            return None
-        return cls(names)
+        return None if names is None else cls(names)
 
     def exposure_for(self, name: str) -> CompactPublicNameExposure:
         return (
@@ -97,14 +92,9 @@ class CompactExplicitPublicExportContract(CompactModulePublicExportContract):
 
     def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]:
         """An exported name may not leave while `__all__` stays and lists it.
-        When `__all__` moves with every name it lists, the contract moves whole
-        and nothing is broken."""
-
-        if "__all__" in moved_names and frozenset(self.exported_names) <= frozenset(
-            moved_names
-        ):
-            return ()
-        return tuple(name for name in moved_names if name in self.exported_names)
+            When `__all__` moves with every name it lists, the contract moves whole
+            and nothing is broken."""
+        return () if '__all__' in moved_names and frozenset(self.exported_names) <= frozenset(moved_names) else tuple((name for name in moved_names if name in self.exported_names))
 
 
 CompactUnresolvedPublicExportContract = declare_record('CompactUnresolvedPublicExportContract', _bases=(CompactModulePublicExportContract,), namespace={'exposure_for': lambda self, name: CompactPublicNameExposure.UNRESOLVED, 'blocked_relocations': lambda self, moved_names: moved_names})
@@ -348,17 +338,12 @@ def _public_names_call_decoder(_node: ast.AST, collector: _PublicNamesModuleBind
     return result
 
 
-def _resolve_public_names_from_objects_call(
-    module: ast.Module,
-    value: ast.expr,
-) -> tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None:
+def _resolve_public_names_from_objects_call(module: ast.Module, value: ast.expr) -> tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None:
     """Statically resolve `__all__ = public_names_from_objects(...)` imported from
     `python_introspect` when every argument's runtime exported name is proven."""
-
     collector = _PublicNamesModuleBindingCollector()
     collector.collect(module)
-    decoder = _public_names_call_decoder(value, collector)
-    return decoder
+    return _public_names_call_decoder(value, collector)
 
 
 def _export_assignment_prefix_reader(statement: ast.Assign | ast.AnnAssign) -> str:
@@ -369,25 +354,16 @@ def _export_assignment_prefix_reader(statement: ast.Assign | ast.AnnAssign) -> s
     return prefix
 
 
-def format_export_string_sequence(
-    names: tuple[str, ...],
-    *,
-    is_tuple: bool,
-    multiline: bool,
-    indent: str = "",
-    double_quotes: bool = False,
-) -> str:
-    open_ch, close_ch = ("(", ")") if is_tuple else ("[", "]")
+def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, multiline: bool, indent: str='', double_quotes: bool=False) -> str:
+    open_ch, close_ch = ('(', ')') if is_tuple else ('[', ']')
     if not names:
-        return f"{open_ch}{close_ch}"
+        return f'{open_ch}{close_ch}'
     render_name = json.dumps if double_quotes else repr
     if multiline:
-        item_indent = f"{indent}    "
-        body = "\n".join(f"{item_indent}{render_name(name)}," for name in names)
-        return f"{open_ch}\n{body}\n{indent}{close_ch}"
-    if is_tuple and len(names) == 1:
-        return f"({render_name(names[0])},)"
-    return f"{open_ch}{', '.join(render_name(name) for name in names)}{close_ch}"
+        item_indent = f'{indent}    '
+        body = '\n'.join((f'{item_indent}{render_name(name)},' for name in names))
+        return f'{open_ch}\n{body}\n{indent}{close_ch}'
+    return f'({render_name(names[0])},)' if is_tuple and len(names) == 1 else f"{open_ch}{', '.join((render_name(name) for name in names))}{close_ch}"
 
 
 def _pruned_public_names_arg_filter(_node: ast.AST, object_name_map: dict[str, str], removed_names: frozenset[str]):
@@ -553,9 +529,7 @@ class ModulePublicExportSourceAuthority:
         if self._call_exported_names is not None:
             return self._call_exported_names
         references = self.literal_references
-        if references is None:
-            return None
-        return sorted_tuple({reference.name for reference in references})
+        return None if references is None else sorted_tuple({reference.name for reference in references})
 
     @staticmethod
     def export_targets(
@@ -609,60 +583,42 @@ class ModulePublicExportSourceAuthority:
 
     def name_references(self, name: str) -> tuple[PublicExportNameReference, ...]:
         references = self.literal_references
-        if references is None:
-            return ()
-        return tuple(reference for reference in references if reference.name == name)
+        return () if references is None else tuple((reference for reference in references if reference.name == name))
 
 
-def module_public_export_contract(
-    parsed_module: ParsedModule,
-) -> CompactModulePublicExportContract:
+def module_public_export_contract(parsed_module: ParsedModule) -> CompactModulePublicExportContract:
     module = parsed_module.module
-    if PYTHON_PUBLIC_EXPORT_ASSIGNMENT not in (
-        LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module.body)
-    ):
+    if PYTHON_PUBLIC_EXPORT_ASSIGNMENT not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module.body):
         return CompactImplicitPublicExportContract()
     declaration = ModulePublicExportSourceAuthority.from_module(module)
-    if declaration is None:
-        return CompactUnresolvedPublicExportContract()
-    return (
-        CompactExplicitPublicExportContract.from_declaration(declaration)
-        or CompactUnresolvedPublicExportContract()
-    )
+    return CompactUnresolvedPublicExportContract() if declaration is None else CompactExplicitPublicExportContract.from_declaration(declaration) or CompactUnresolvedPublicExportContract()
 
 
 LazyExportTableEntry = declare_record('LazyExportTableEntry', [('value_node', 'ast.expr'), ('names', 'tuple[str, ...]'), ('is_tuple', 'bool')])
 
 
-def _lazy_export_entry_removal_offsets(
-    source: str,
-    key_start: int,
-    val_end: int,
-) -> tuple[int, int]:
+def _lazy_export_entry_removal_offsets(source: str, key_start: int, val_end: int) -> tuple[int, int]:
     """Return `(start, end)` offsets that cleanly delete an emptied `lazy_exports` dict entry."""
-
-    line_start = source.rfind("\n", 0, key_start) + 1
+    line_start = source.rfind('\n', 0, key_start) + 1
     if not source[line_start:key_start].strip():
-        nl = source.find("\n", val_end)
+        nl = source.find('\n', val_end)
         tail = source[val_end:] if nl == -1 else source[val_end:nl]
         stripped_tail = tail.lstrip()
-        after_comma = stripped_tail[1:] if stripped_tail.startswith(",") else stripped_tail
-        if not after_comma.strip() or after_comma.lstrip().startswith("#"):
-            return line_start, (len(source) if nl == -1 else nl + 1)
+        after_comma = stripped_tail[1:] if stripped_tail.startswith(',') else stripped_tail
+        if not after_comma.strip() or after_comma.lstrip().startswith('#'):
+            return (line_start, len(source) if nl == -1 else nl + 1)
     idx = val_end
-    while idx < len(source) and source[idx] in " \t":
+    while idx < len(source) and source[idx] in ' \t':
         idx += 1
-    if idx < len(source) and source[idx] == ",":
+    if idx < len(source) and source[idx] == ',':
         idx += 1
-        while idx < len(source) and source[idx] in " \t":
+        while idx < len(source) and source[idx] in ' \t':
             idx += 1
-        return key_start, idx
+        return (key_start, idx)
     back = key_start - 1
-    while back >= 0 and source[back] in " \t":
+    while back >= 0 and source[back] in ' \t':
         back -= 1
-    if back >= 0 and source[back] == ",":
-        return back, val_end
-    return key_start, val_end
+    return (back, val_end) if back >= 0 and source[back] == ',' else (key_start, val_end)
 
 
 def _line_indent_at(source: str, offset: int) -> tuple[str, bool]:
@@ -744,57 +700,24 @@ class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
 
     destination_entry: LazyExportTableEntry
 
-    def span_replacements(
-        self,
-        source: str,
-        *,
-        destination_module_name: str,
-        node_offsets: Callable[[ast.AST], tuple[int, int]],
-    ) -> tuple[tuple[int, int, str], ...]:
-        del destination_module_name
+    def span_replacements(self, source: str, *, destination_module_name: str, node_offsets: Callable[[ast.AST], tuple[int, int]]) -> tuple[tuple[int, int, str], ...]:
         key_start, _ = node_offsets(self.source_key)
         val_start, val_end = node_offsets(self.source_entry.value_node)
-        src_multiline = "\n" in source[val_start:val_end]
+        src_multiline = '\n' in source[val_start:val_end]
         double_quotes = key_start < len(source) and source[key_start] == '"'
         line_indent, _ = _line_indent_at(source, key_start)
         if self.remaining_source_names:
-            source_replacement = (
-                val_start,
-                val_end,
-                format_export_string_sequence(
-                    self.remaining_source_names,
-                    is_tuple=self.source_entry.is_tuple,
-                    multiline=src_multiline,
-                    indent=line_indent,
-                    double_quotes=double_quotes,
-                ),
-            )
+            source_replacement = (val_start, val_end, format_export_string_sequence(self.remaining_source_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes))
         else:
-            rm_start, rm_end = _lazy_export_entry_removal_offsets(
-                source, key_start, val_end
-            )
-            source_replacement = (rm_start, rm_end, "")
+            rm_start, rm_end = _lazy_export_entry_removal_offsets(source, key_start, val_end)
+            source_replacement = (rm_start, rm_end, '')
         dest_val_start, dest_val_end = node_offsets(self.destination_entry.value_node)
         dest_slice = source[dest_val_start:dest_val_end]
-        dest_multiline = "\n" in dest_slice
+        dest_multiline = '\n' in dest_slice
         dest_indent, _ = _line_indent_at(source, dest_val_start)
-        dest_double_quotes = (
-            '"' in dest_slice if ('"' in dest_slice or "'" in dest_slice) else double_quotes
-        )
-        merged_names = tuple(
-            dict.fromkeys((*self.destination_entry.names, *self.relocated_names))
-        )
-        dest_replacement = (
-            dest_val_start,
-            dest_val_end,
-            format_export_string_sequence(
-                merged_names,
-                is_tuple=self.destination_entry.is_tuple,
-                multiline=dest_multiline,
-                indent=dest_indent,
-                double_quotes=dest_double_quotes,
-            ),
-        )
+        dest_double_quotes = '"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes
+        merged_names = tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names)))
+        dest_replacement = (dest_val_start, dest_val_end, format_export_string_sequence(merged_names, is_tuple=self.destination_entry.is_tuple, multiline=dest_multiline, indent=dest_indent, double_quotes=dest_double_quotes))
         return (source_replacement, dest_replacement)
 
 
@@ -832,17 +755,9 @@ def _lazy_exports_dict_collector_fn(_target: ast.AST):
     return dicts
 
 
-def _decode_static_string_sequence(
-    expr: ast.expr,
-) -> LazyExportTableEntry | None:
+def _decode_static_string_sequence(expr: ast.expr) -> LazyExportTableEntry | None:
     _decoder_is_tuple, _decoder_references, _decoder_valid = _string_sequence_decoder(expr)
-    if not _decoder_valid:
-        return None
-    return LazyExportTableEntry(
-        value_node=expr,
-        names=tuple(ref.name for ref in _decoder_references),
-        is_tuple=_decoder_is_tuple,
-    )
+    return None if not _decoder_valid else LazyExportTableEntry(value_node=expr, names=tuple((ref.name for ref in _decoder_references)), is_tuple=_decoder_is_tuple)
 
 
 def lazy_export_table_rewrites(

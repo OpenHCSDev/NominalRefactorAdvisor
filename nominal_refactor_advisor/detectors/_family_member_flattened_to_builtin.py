@@ -237,10 +237,7 @@ class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
     focused_report_local_only = False
 
     @classmethod
-    def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
-    ) -> FlatteningModule:
-        del sites
+    def build_module(cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]) -> FlatteningModule:
         return _ModuleProjection(parsed_module).module()
 
 
@@ -613,13 +610,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
             ))
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         modules = FlatteningProjectionFamily.modules_in(projections_by_family)
         return self._findings_from_collapses(_collapses(class_index, modules))

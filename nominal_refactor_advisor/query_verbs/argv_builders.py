@@ -62,11 +62,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
     @staticmethod
     def _normalize_flag(raw: str) -> str:
         cleaned = raw.strip()
-        if not cleaned:
-            return ""
-        if cleaned.startswith("-"):
-            return cleaned
-        return f"--{cleaned}"
+        return '' if not cleaned else cleaned if cleaned.startswith('-') else f'--{cleaned}'
 
     @staticmethod
     def _collect_family_contract(
@@ -118,45 +114,29 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         return head_base in ("python", "python3", "uv", "cd", "sh", "bash", "env")
 
     @classmethod
-    def _match_family_site(
-        cls,
-        *,
-        mod_rel: str,
-        flags: tuple[str, ...],
-        refs: tuple[str, ...],
-        preview: str,
-        owner_rel: str,
-        owner_name: str,
-        owner_module: str,
-        member_names: dict[str, str],
-        member_fqn_to_wire: dict[str, str],
-        member_short_to_wire: dict[str, str],
-        family_flags: set[str],
-    ) -> tuple[str, ...]:
+    def _match_family_site(cls, *, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str, owner_rel: str, owner_name: str, owner_module: str, member_names: dict[str, str], member_fqn_to_wire: dict[str, str], member_short_to_wire: dict[str, str], family_flags: set[str]) -> tuple[str, ...]:
         reasons: list[str] = []
         matched_scripts: list[str] = []
         matched_members: list[str] = []
         for ref in refs:
-            if ref.startswith("@member:"):
-                raw_ref = ref[len("@member:") :]
+            if ref.startswith('@member:'):
+                raw_ref = ref[len('@member:'):]
                 wire = member_fqn_to_wire.get(raw_ref)
                 if wire is None:
-                    wire = member_short_to_wire.get(raw_ref.rsplit(".", 1)[-1])
+                    wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
                 if wire is not None:
-                    matched_members.append(f"{wire} (@member)")
+                    matched_members.append(f'{wire} (@member)')
                 continue
-            if ref == owner_rel or ref.endswith(f"/{owner_name}"):
+            if ref == owner_rel or ref.endswith(f'/{owner_name}'):
                 matched_scripts.append(ref)
-            elif ref == owner_name or ref == f"-m {owner_module}":
+            elif ref == owner_name or ref == f'-m {owner_module}':
                 matched_scripts.append(ref)
-        allow_word_match = bool(matched_scripts) or cls._preview_allows_python_subcommand(
-            preview
-        )
+        allow_word_match = bool(matched_scripts) or cls._preview_allows_python_subcommand(preview)
         if not matched_members and allow_word_match:
             for wire in sorted(member_names):
                 if len(wire) < 3:
                     continue
-                if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])", preview):
+                if re.search(f'(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])', preview):
                     matched_members.append(wire)
         matched_flags = sorted(set(flags) & family_flags)
         if matched_scripts:
@@ -165,37 +145,18 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             reasons.append(f"member={','.join(dict.fromkeys(matched_members))}")
         if matched_flags:
             reasons.append(f"flags={','.join(matched_flags)}")
-        if matched_scripts or matched_members:
-            return tuple(reasons)
-        if len(matched_flags) >= 2:
-            return tuple(reasons)
-        if matched_flags and mod_rel == owner_rel:
-            return tuple(reasons)
-        return ()
+        return tuple(reasons) if matched_scripts or matched_members else tuple(reasons) if len(matched_flags) >= 2 else tuple(reasons) if matched_flags and mod_rel == owner_rel else ()
 
     @staticmethod
-    def _matches_substring_target(
-        *,
-        needle: str,
-        mod_rel: str,
-        flags: tuple[str, ...],
-        refs: tuple[str, ...],
-        preview: str,
-    ) -> bool:
-        if needle in preview.lower() or needle in mod_rel.lower():
-            return True
-        if any(needle in ref.lower() for ref in refs):
-            return True
-        return any(needle in flag.lower() for flag in flags)
+    def _matches_substring_target(*, needle: str, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str) -> bool:
+        return True if needle in preview.lower() or needle in mod_rel.lower() or any((needle in ref.lower() for ref in refs)) else any((needle in flag.lower() for flag in flags))
 
     @staticmethod
     def _cluster_key(hit: _ArgvBuilderHit) -> str:
         for ref in hit.refs:
-            if not ref.startswith("@member:"):
+            if not ref.startswith('@member:'):
                 return ref
-        if len(hit.flags) >= 2:
-            return " ".join(hit.flags[:4])
-        return ""
+        return ' '.join(hit.flags[:4]) if len(hit.flags) >= 2 else ''
 
     @classmethod
     def execute(

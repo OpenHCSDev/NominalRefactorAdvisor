@@ -119,13 +119,9 @@ class SingleFieldMarkerMixinDetector(
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
-        (field_name,) = site.detail
-        return (
-            f"`{site.symbol}` is a zero-method, zero-base `*Mixin` declaring only "
-            f"a single field `{field_name}`."
-        )
+        field_name, = site.detail
+        return f'`{site.symbol}` is a zero-method, zero-base `*Mixin` declaring only a single field `{field_name}`.'
 
 
 __all__ = (

@@ -102,7 +102,6 @@ def _kind_key_label_probe(node: ast.AST) -> str | None:
                     _result = '.'.join(chain)
             return _result
         case _:
-            del node
             return None
 
 
@@ -120,7 +119,6 @@ class _HandlerValueProbe(ShallowAstNodeProbe):
         return bool(stripped) and stripped[0].islower() and not name.isupper()
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
         self.is_handler = True
 
     def visit_Name(self, node: ast.Name) -> None:
@@ -155,7 +153,6 @@ def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
                 _result = (target_name, node.value)
             return _result
         case _:
-            del node
             return None
 
 
@@ -385,15 +382,10 @@ class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
-        count = site.detail[0] if site.detail else "?"
-        keys = ", ".join(repr(k) for k in site.detail[1:6])
-        return (
-            f"`{site.symbol}` defines a {count}-entry kind-keyed handler dispatch table "
-            f"({keys}) looked up and invoked at runtime instead of dispatching through "
-            "`DeclaredFamily` member methods (IMPL-1 / IMPL-6 / MEMB-1; Paper1 Thm 4.6)."
-        )
+        count = site.detail[0] if site.detail else '?'
+        keys = ', '.join((repr(k) for k in site.detail[1:6]))
+        return f'`{site.symbol}` defines a {count}-entry kind-keyed handler dispatch table ({keys}) looked up and invoked at runtime instead of dispatching through `DeclaredFamily` member methods (IMPL-1 / IMPL-6 / MEMB-1; Paper1 Thm 4.6).'
 
 
 # ---------------------------------------------------------------------------
@@ -558,15 +550,9 @@ class DeadExceptFamilyLookupDetector(
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
-        callee = site.detail[0] if site.detail else "member_named"
-        return (
-            f"`{site.symbol}` catches `KeyError` around `{callee}(...)`, which raises "
-            "`UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch "
-            "is dead and crashes on unknown inputs; use `member_or_default(...)` or catch "
-            "`UnknownFamilyMember`."
-        )
+        callee = site.detail[0] if site.detail else 'member_named'
+        return f'`{site.symbol}` catches `KeyError` around `{callee}(...)`, which raises `UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch is dead and crashes on unknown inputs; use `member_or_default(...)` or catch `UnknownFamilyMember`.'
 
     def evaluate_recipe_for_finding(
         self,

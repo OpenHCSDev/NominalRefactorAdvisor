@@ -126,11 +126,8 @@ def container_of(value: object) -> ContainerClass:
 def container_named(qualified: str) -> ContainerClass:
     """The container class an annotation head's qualified name binds, read off
     the module that defines it; a module not installed names no class."""
-
-    module, _, name = qualified.rpartition(".")
-    if importlib.util.find_spec(module) is None:
-        return UNNAMED_CONTAINER
-    return container_of(vars(importlib.import_module(module)).get(name))
+    module, _, name = qualified.rpartition('.')
+    return UNNAMED_CONTAINER if importlib.util.find_spec(module) is None else container_of(vars(importlib.import_module(module)).get(name))
 
 
 class DeclaredType(ABC):
@@ -149,14 +146,8 @@ class DeclaredType(ABC):
     def awaited_called(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
         return UndeclaredType(f"{self.spelled()} has no declared async method `{name}`")
 
-    def reaches_method_owner(
-        self,
-        reaching_symbols: frozenset[str],
-        reaching_ancestors: frozenset[str],
-        is_nominal_class: Callable[[str], bool],
-    ) -> bool | None:
+    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
         """Whether this declared type can reach `reaching_symbols`, or `None` if unproved."""
-        del reaching_symbols, reaching_ancestors, is_nominal_class
         return None
 
     def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
@@ -197,11 +188,9 @@ class DeclaredType(ABC):
 
     def outside_family_symbols(self, family: frozenset[str]) -> tuple[str, ...] | None:
         """Non-`family` class symbols of this declared type, `()` when all lie in `family`
-        or represent `None`, and `None` when no declared class symbols are known."""
+            or represent `None`, and `None` when no declared class symbols are known."""
         symbols = self.class_symbols()
-        if not symbols:
-            return None
-        return tuple(sym for sym in symbols if sym not in family)
+        return None if not symbols else tuple((sym for sym in symbols if sym not in family))
 
     def why_no_class(self) -> str:
         """Why a value of this type is no instance of a scanned class."""
@@ -267,32 +256,16 @@ class DeclaredScannedClasses(DeclaredType):
     def class_symbols(self) -> tuple[str, ...]:
         return self.symbols
 
-    def reaches_method_owner(
-        self,
-        reaching_symbols: frozenset[str],
-        reaching_ancestors: frozenset[str],
-        is_nominal_class: Callable[[str], bool],
-    ) -> bool | None:
-        if any(sym in reaching_symbols for sym in self.symbols):
-            return True
-        if self.symbols and all(
-            sym not in reaching_ancestors and is_nominal_class(sym)
-            for sym in self.symbols
-        ):
-            return False
-        return None
+    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
+        return True if any((sym in reaching_symbols for sym in self.symbols)) else False if self.symbols and all((sym not in reaching_ancestors and is_nominal_class(sym) for sym in self.symbols)) else None
 
     @abstractmethod
     def with_symbols(self, symbols: tuple[str, ...]) -> DeclaredType:
         raise NotImplementedError
 
-    def family_joined(
-        self, other: DeclaredScannedClasses, typing: DeclaredReceiverTyping
-    ) -> DeclaredType:
+    def family_joined(self, other: DeclaredScannedClasses, typing: DeclaredReceiverTyping) -> DeclaredType:
         symbols = tuple(sorted({*self.symbols, *other.symbols}))
-        if typing.one_family(symbols):
-            return self.with_symbols(symbols)
-        return self.heterogeneous(other)
+        return self.with_symbols(symbols) if typing.one_family(symbols) else self.heterogeneous(other)
 
 
 DeclaredInstance = declare_record('DeclaredInstance', [('symbols', 'tuple[str, ...]')], _bases=(DeclaredScannedClasses,), namespace={'attribute': lambda self, typing, name: typing.joined((typing.member_read(symbol, name, self) for symbol in self.symbols)), 'called': lambda self, typing, name: typing.joined((typing.method_call(symbol, name, self) for symbol in self.symbols)), 'awaited_called': lambda self, typing, name: typing.joined((typing.awaited_method_call(symbol, name, self) for symbol in self.symbols)), 'with_symbols': lambda self, symbols: DeclaredInstance(symbols), 'instance_symbols': lambda self: self.symbols, 'class_object': lambda self: DeclaredClassObject(self.symbols), 'spelled': lambda self: ' | '.join((f'`{symbol}`' for symbol in self.symbols)), 'join': lambda self, other, typing: other.join_instance(self, typing), 'join_instance': lambda self, other, typing: self.family_joined(other, typing)})
@@ -312,19 +285,8 @@ class DeclaredForeignInstance(DeclaredType):
     def class_symbols(self) -> tuple[str, ...]:
         return self.qualified_names
 
-    def reaches_method_owner(
-        self,
-        reaching_symbols: frozenset[str],
-        reaching_ancestors: frozenset[str],
-        is_nominal_class: Callable[[str], bool],
-    ) -> bool | None:
-        del reaching_symbols
-        if self.qualified_names and all(
-            fqn not in reaching_ancestors and is_nominal_class(fqn)
-            for fqn in self.qualified_names
-        ):
-            return False
-        return None
+    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
+        return False if self.qualified_names and all((fqn not in reaching_ancestors and is_nominal_class(fqn) for fqn in self.qualified_names)) else None
 
     def spelled(self) -> str:
         return " | ".join(f"`{name}`" for name in self.qualified_names)
@@ -371,9 +333,7 @@ class DeclaredTuple(DeclaredType):
         return typing.joined(self.items)
 
     def indexed(self, position: int) -> DeclaredType:
-        if -len(self.items) <= position < len(self.items):
-            return self.items[position]
-        return UndeclaredType(f"{self.spelled()} has no position {position}")
+        return self.items[position] if -len(self.items) <= position < len(self.items) else UndeclaredType(f'{self.spelled()} has no position {position}')
 
     def subscripted(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return typing.joined(self.items)
@@ -391,14 +351,7 @@ class DeclaredTuple(DeclaredType):
         return other.join_tuple(self, typing)
 
     def join_tuple(self, other: DeclaredTuple, typing: DeclaredReceiverTyping) -> DeclaredType:
-        if len(self.items) != len(other.items):
-            return self.heterogeneous(other)
-        return DeclaredTuple(
-            tuple(
-                mine.join(theirs, typing)
-                for mine, theirs in zip(self.items, other.items, strict=True)
-            )
-        )
+        return self.heterogeneous(other) if len(self.items) != len(other.items) else DeclaredTuple(tuple((mine.join(theirs, typing) for mine, theirs in zip(self.items, other.items, strict=True))))
 
 
 @dataclass(frozen=True)
@@ -553,9 +506,7 @@ class MappingHead(AnnotationHead):
     )
 
     def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        if len(typed) != 2:
-            return UndeclaredType("a mapping annotation takes a key and a value type")
-        return DeclaredMapping(typed[0], typed[1], self.container)
+        return UndeclaredType('a mapping annotation takes a key and a value type') if len(typed) != 2 else DeclaredMapping(typed[0], typed[1], self.container)
 
 
 ClassHead = declare_member('ClassHead', (AnnotationHead,), spellings=frozenset(), declared=lambda self, items, typed, typing, named: named())
@@ -668,14 +619,9 @@ class DeclaredReceiverTyping:
         )
 
     @classmethod
-    def from_modules(
-        cls,
-        modules: ParsedModuleSet,
-        class_index: CompactClassFamilyIndex | None = None,
-    ) -> DeclaredReceiverTyping:
+    def from_modules(cls, modules: ParsedModuleSet, class_index: CompactClassFamilyIndex | None=None) -> DeclaredReceiverTyping:
         """Scan-cached typing built from lightweight `CompactModuleClassHeader` + top-level AST
-        declarations without collecting whole-repo `CompactModuleClassProjectionFamily`."""
-        del class_index
+            declarations without collecting whole-repo `CompactModuleClassProjectionFamily`."""
         return _declared_receiver_typing_from_modules(modules)
 
     @classmethod
@@ -777,11 +723,8 @@ class DeclaredReceiverTyping:
     def declaring(self, symbol: str) -> DeclaredReceiverTyping:
         """The typing whose index holds `symbol`: this one, else the stubs'.
 
-        `chased` yields only symbols one of the two holds."""
-
-        if symbol in self.class_index.classes_by_symbol:
-            return self
-        return self.declarations.typing
+            `chased` yields only symbols one of the two holds."""
+        return self if symbol in self.class_index.classes_by_symbol else self.declarations.typing
 
     def member_read(
         self, symbol: str, name: str, receiver: DeclaredInstance
@@ -907,11 +850,10 @@ class DeclaredReceiverTyping:
     def generic_arguments(self, symbol: str, owner_symbol: str) -> Mapping[str, DeclaredType]:
         """The types `symbol`'s bases bind `owner_symbol`'s type variables to.
 
-        Walks the declared bases from `symbol` up to the owner, evaluating each
-        subscripted base's arguments where the subscript is written, under the
-        bindings already made below it.
-        """
-
+            Walks the declared bases from `symbol` up to the owner, evaluating each
+            subscripted base's arguments where the subscript is written, under the
+            bindings already made below it.
+            """
         key = (symbol, owner_symbol)
         cached = self._generic_arguments_cache.get(key)
         if cached is not None:
@@ -932,31 +874,17 @@ class DeclaredReceiverTyping:
             if declaration is None:
                 continue
             scope = AnnotationScope(DeclaredInstance((symbol,)), bound)
-            for reference, arguments in zip(
-                declaration.base_references, declaration.base_argument_sources, strict=False
-            ):
-                def bindings(
-                    parameters: tuple[str, ...],
-                    arguments: tuple[str, ...] = arguments,
-                    module: str = declaration.module_name,
-                    scope: AnnotationScope = scope,
-                ) -> Mapping[str, DeclaredType]:
-                    if len(parameters) != len(arguments):
-                        return {}
-                    return {
-                        parameter: self.annotation_source_type(module, argument, scope)
-                        for parameter, argument in zip(parameters, arguments, strict=True)
-                    }
+            for reference, arguments in zip(declaration.base_references, declaration.base_argument_sources, strict=False):
 
+                def bindings(parameters: tuple[str, ...], arguments: tuple[str, ...]=arguments, module: str=declaration.module_name, scope: AnnotationScope=scope) -> Mapping[str, DeclaredType]:
+                    return {} if len(parameters) != len(arguments) else {parameter: self.annotation_source_type(module, argument, scope) for parameter, argument in zip(parameters, arguments, strict=True)}
                 self.chased(reference.qualified_name).pend_base(pending, bindings, self)
         self._generic_arguments_cache[key] = {}
         return {}
 
     def enum_members(self, symbol: str) -> DeclaredType:
         declaration = self.declaring(symbol).class_index.class_for(symbol)
-        if declaration is not None and declaration.direct_enum_member_names:
-            return DeclaredInstance((symbol,))
-        return UndeclaredType(f"the class `{symbol}` is no enum, not a declared collection")
+        return DeclaredInstance((symbol,)) if declaration is not None and declaration.direct_enum_member_names else UndeclaredType(f'the class `{symbol}` is no enum, not a declared collection')
 
     def class_symbol(self, module_name: str, parts: tuple[str, ...]) -> ScannedClassLookup:
         """The scanned class a module-level name chain names, through re-exports.
@@ -1015,11 +943,8 @@ class DeclaredReceiverTyping:
 
     def unscanned(self, qualified: str) -> DeclaredType:
         """A name no scanned or stub class binds: undeclared inside the scanned
-        packages and the stub modules, a declared foreign class outside them."""
-
-        if qualified.partition(".")[0] in self.scanned_roots:
-            return UndeclaredType(f"`{qualified}` names no scanned class")
-        return self.declarations.unbound(qualified)
+            packages and the stub modules, a declared foreign class outside them."""
+        return UndeclaredType(f'`{qualified}` names no scanned class') if qualified.partition('.')[0] in self.scanned_roots else self.declarations.unbound(qualified)
 
     def resolve_type_alias(self, qualified: str) -> tuple[str, str, str] | None:
         """Follow re-exports to a module-level type alias `(symbol, module, expr)`."""
@@ -1086,63 +1011,24 @@ class DeclaredReceiverTyping:
 
         return self.class_symbol(module_name, parts).constructed(self, module_name, parts)
 
-    def called_unscanned(
-        self, module_name: str, parts: tuple[str, ...]
-    ) -> DeclaredType:
+    def called_unscanned(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType:
         """A call of a name no scanned class binds: a declared function's return,
-        an installed external class constructor, or a method of the reference before it."""
-
+            an installed external class constructor, or a method of the reference before it."""
         function = self.qualified(module_name, parts)
-        if function in self.function_returns:
-            return self.function_result(function)
-        if self.resolve_external_constructors and _is_installed_external_class(
-            function, self.scanned_roots
-        ):
-            return DeclaredForeignInstance((function,))
-        if len(parts) > 1:
-            return self.reference(module_name, parts[:-1]).called(self, parts[-1])
-        return UndeclaredType(
-            f"`{'.'.join(parts)}(...)` calls no scanned class or annotated function"
-        )
+        return self.function_result(function) if function in self.function_returns else DeclaredForeignInstance((function,)) if self.resolve_external_constructors and _is_installed_external_class(function, self.scanned_roots) else self.reference(module_name, parts[:-1]).called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`{'.'.join(parts)}(...)` calls no scanned class or annotated function")
 
-    def awaited_called_reference(
-        self, module_name: str, parts: tuple[str, ...]
-    ) -> DeclaredType:
+    def awaited_called_reference(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType:
         """`await f(...)` or `await C.m(...)` for an `async def` function or method."""
-
         function = self.qualified(module_name, parts)
         declared = self.function_returns.get(function, ())
-        if declared:
-            if len(declared) == 1 and declared[0].is_async:
-                return self.function_result(function)
-            return UndeclaredType(f"`{function}` is not a single async function")
-        if len(parts) > 1:
-            return self.reference(module_name, parts[:-1]).awaited_called(self, parts[-1])
-        return UndeclaredType(
-            f"`await {'.'.join(parts)}(...)` calls no annotated async function"
-        )
+        return (self.function_result(function) if len(declared) == 1 and declared[0].is_async else UndeclaredType(f'`{function}` is not a single async function')) if declared else self.reference(module_name, parts[:-1]).awaited_called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`await {'.'.join(parts)}(...)` calls no annotated async function")
 
-    def _qualified_in(
-        self,
-        module_name: str,
-        parts: tuple[str, ...],
-        aliases_map: Mapping[str, Mapping[str, str]],
-    ) -> str:
+    def _qualified_in(self, module_name: str, parts: tuple[str, ...], aliases_map: Mapping[str, Mapping[str, str]]) -> str:
         head, *rest = parts
         aliases = aliases_map.get(module_name)
         if aliases is None:
-            aliases = (
-                import_aliases_map(module_name)
-                if module_name.partition(".")[0] not in self.scanned_roots
-                else {}
-            )
-        if head in aliases:
-            return ".".join((aliases[head], *rest))
-        if head in self.definitions_by_module.get(module_name, frozenset()) or not hasattr(
-            builtins, head
-        ):
-            return ".".join((module_name, *parts))
-        return ".".join(("builtins", *parts))
+            aliases = import_aliases_map(module_name) if module_name.partition('.')[0] not in self.scanned_roots else {}
+        return '.'.join((aliases[head], *rest)) if head in aliases else '.'.join((module_name, *parts)) if head in self.definitions_by_module.get(module_name, frozenset()) or not hasattr(builtins, head) else '.'.join(('builtins', *parts))
 
     def qualified(self, module_name: str, parts: tuple[str, ...]) -> str:
         """The qualified name a module-level name chain spells at runtime."""
@@ -1178,9 +1064,7 @@ class DeclaredReceiverTyping:
 
     # annotations ---------------------------------------------------------------
 
-    def annotation_source_type(
-        self, module_name: str, source: str, scope: AnnotationScope
-    ) -> DeclaredType:
+    def annotation_source_type(self, module_name: str, source: str, scope: AnnotationScope) -> DeclaredType:
         if scope is OUTSIDE_METHOD:
             key = (module_name, source)
             cached = self._outside_annotation_cache.get(key)
@@ -1188,17 +1072,13 @@ class DeclaredReceiverTyping:
                 return cached
             expression = _parse_annotation_expr(source)
             if expression is None:
-                result: DeclaredType = UndeclaredType(
-                    f"annotation `{source}` does not parse"
-                )
+                result: DeclaredType = UndeclaredType(f'annotation `{source}` does not parse')
             else:
                 result = self.annotation_type(module_name, expression, scope)
             self._outside_annotation_cache[key] = result
             return result
         expression = _parse_annotation_expr(source)
-        if expression is None:
-            return UndeclaredType(f"annotation `{source}` does not parse")
-        return self.annotation_type(module_name, expression, scope)
+        return UndeclaredType(f'annotation `{source}` does not parse') if expression is None else self.annotation_type(module_name, expression, scope)
 
     def annotation_type(
         self, module_name: str, annotation: ast.expr, scope: AnnotationScope
@@ -1218,25 +1098,12 @@ class DeclaredReceiverTyping:
                 return self.named_type(module_name, annotation, scope)
         return UndeclaredType(f"annotation `{ast.unparse(annotation)}` names no type")
 
-    def named_type(
-        self,
-        module_name: str,
-        annotation: ast.Name | ast.Attribute,
-        scope: AnnotationScope,
-    ) -> DeclaredType:
+    def named_type(self, module_name: str, annotation: ast.Name | ast.Attribute, scope: AnnotationScope) -> DeclaredType:
         parts = _reference_parts(annotation)
         if not parts:
-            return UndeclaredType(f"annotation `{ast.unparse(annotation)}` names no type")
+            return UndeclaredType(f'annotation `{ast.unparse(annotation)}` names no type')
         qualified = self.annotation_qualified(module_name, parts)
-        if qualified in scope.parameters:
-            return scope.parameters[qualified]
-        if qualified in SELF_SPELLINGS:
-            return scope.self_type
-        if qualified in ANY_SPELLINGS:
-            return UndeclaredType("`Any` declares no type")
-        return self.annotation_class_symbol(module_name, parts).annotation_instance(
-            self, scope
-        )
+        return scope.parameters[qualified] if qualified in scope.parameters else scope.self_type if qualified in SELF_SPELLINGS else UndeclaredType('`Any` declares no type') if qualified in ANY_SPELLINGS else self.annotation_class_symbol(module_name, parts).annotation_instance(self, scope)
 
     def subscripted_type(
         self,
@@ -1257,29 +1124,15 @@ class DeclaredReceiverTyping:
             items, typed, self, lambda: self.named_type(module_name, head, scope)
         )
 
-    def inherited_parameter_type(
-        self,
-        class_symbol: str,
-        method_name: str,
-        param_index: int,
-        param_name: str,
-    ) -> DeclaredType:
+    def inherited_parameter_type(self, class_symbol: str, method_name: str, param_index: int, param_name: str) -> DeclaredType:
         """Inherit a base method's parameter annotation for an unannotated override."""
-
         mro_type = self.class_index.declared_mro_authority.resolve(class_symbol).mro_type
-        ancestor_symbols = (
-            tuple(decl.symbol for decl in mro_type.declarations[1:])
-            if mro_type is not None
-            else tuple(self.class_index.ancestor_symbols(class_symbol))
-        )
+        ancestor_symbols = tuple((decl.symbol for decl in mro_type.declarations[1:])) if mro_type is not None else tuple(self.class_index.ancestor_symbols(class_symbol))
         scope = AnnotationScope(DeclaredInstance((class_symbol,)))
         matched_owners: list[str] = []
         inherited_types: list[DeclaredType] = []
         for ancestor_symbol in ancestor_symbols:
-            if any(
-                ancestor_symbol in self.declaring(seen).class_index.ancestor_symbols(seen)
-                for seen in matched_owners
-            ):
+            if any((ancestor_symbol in self.declaring(seen).class_index.ancestor_symbols(seen) for seen in matched_owners)):
                 continue
             ancestor_typing = self.declaring(ancestor_symbol)
             ancestor = ancestor_typing.class_index.class_for(ancestor_symbol)
@@ -1289,39 +1142,21 @@ class DeclaredReceiverTyping:
             for declaration in ancestor.callable_member_declarations:
                 if declaration.name != method_name or not declaration.parameter_annotations:
                     continue
-                by_name = next(
-                    (
-                        expr
-                        for _idx, pname, expr in declaration.parameter_annotations
-                        if pname == param_name
-                    ),
-                    None,
-                )
+                by_name = next((expr for _idx, pname, expr in declaration.parameter_annotations if pname == param_name), None)
                 if by_name is not None:
                     decl_expr = by_name
                     break
-                by_index = next(
-                    (
-                        expr
-                        for idx, _pname, expr in declaration.parameter_annotations
-                        if idx == param_index
-                    ),
-                    None,
-                )
+                by_index = next((expr for idx, _pname, expr in declaration.parameter_annotations if idx == param_index), None)
                 if by_index is not None:
                     decl_expr = by_index
                     break
             if decl_expr is None:
                 continue
-            resolved = ancestor_typing.annotation_source_type(
-                ancestor.module_name, decl_expr, scope
-            )
+            resolved = ancestor_typing.annotation_source_type(ancestor.module_name, decl_expr, scope)
             for declared_item in resolved.declared_items():
                 matched_owners.append(ancestor_symbol)
                 inherited_types.append(declared_item)
-        if inherited_types:
-            return self.joined(inherited_types)
-        return UndeclaredType(f"`{param_name}` declares no annotation")
+        return self.joined(inherited_types) if inherited_types else UndeclaredType(f'`{param_name}` declares no annotation')
 
     # joins -----------------------------------------------------------------------
 
@@ -1450,11 +1285,8 @@ class ScannedClassLookup(ABC):
     def instance(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         """The name used as an annotation."""
 
-    def annotation_instance(
-        self, typing: DeclaredReceiverTyping, scope: AnnotationScope
-    ) -> DeclaredType:
+    def annotation_instance(self, typing: DeclaredReceiverTyping, scope: AnnotationScope) -> DeclaredType:
         """The name used as an annotation, allowing type alias expansion."""
-        del scope
         return self.instance(typing)
 
     @abstractmethod
@@ -1537,10 +1369,7 @@ class StubDeclarations:
 
     def answered(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT:
         """The stub root's answer for a name, unless the scan holds its package."""
-
-        if qualified.partition(".")[0] in self.shadowed_roots:
-            return answers.undeclared(qualified)
-        return self.root.answer(qualified, answers)
+        return answers.undeclared(qualified) if qualified.partition('.')[0] in self.shadowed_roots else self.root.answer(qualified, answers)
 
     def chased(self, qualified: str) -> ScannedClassLookup:
         cached = self._chased_cache.get(qualified)
@@ -1646,11 +1475,7 @@ class StubUnbound(StubAnswers[DeclaredType]):
     undeclared, a stdlib name without stubs says so, anything else is foreign."""
 
     def declared_in(self, stub: ParsedModule, qualified: str) -> DeclaredType:
-        if stub.module_name == qualified:
-            return DeclaredForeignInstance((qualified,))
-        return UndeclaredType(
-            f"`{qualified}` names no class the `{stub.module_name}` stub declares"
-        )
+        return DeclaredForeignInstance((qualified,)) if stub.module_name == qualified else UndeclaredType(f'`{qualified}` names no class the `{stub.module_name}` stub declares')
 
     def undeclared(self, qualified: str) -> DeclaredType:
         return DeclaredForeignInstance((qualified,))
@@ -1826,9 +1651,7 @@ class _AwaitedMethodCall(_MethodCall):
     """Awaiting `await receiver.name(...)`: only `async def` methods unwrap here."""
 
     def annotated_method(self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod) -> DeclaredType:
-        if not declaration.is_async:
-            return UndeclaredType(f"`{owner.symbol}.{self.name}` is not an async method")
-        return super().annotated_method(owner, declaration)
+        return UndeclaredType(f'`{owner.symbol}.{self.name}` is not an async method') if not declaration.is_async else super().annotated_method(owner, declaration)
 
 
 def _reference_parts(node: ast.expr) -> tuple[str, ...]:
@@ -1865,7 +1688,6 @@ class ReceiverRoot(ABC):
 
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath:
         """`await P(...)`, for a path P starting here."""
-        del path
         return unresolved("the awaited call's callee is not a declared async callable")
 
     def call_of(
@@ -1900,16 +1722,10 @@ class ReceiverRoot(ABC):
         return ()
 
     def carried_paths(self, path: ReceiverPath) -> tuple[ReceiverPath, ...]:
-        if path.steps:
-            return (path,)
-        return (
-            path,
-            *(value for part in self.carried_parts() for value in part.carried_paths()),
-        )
+        return (path,) if path.steps else (path, *(value for part in self.carried_parts() for value in part.carried_paths()))
 
     def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
         """Scanned class symbols whose method/classmethod call forms this root."""
-        del typing
         return ()
 
 
@@ -1938,9 +1754,7 @@ class OwnClassRoot(ReceiverRoot):
         return DeclaredClassObject((self.class_symbol,))
 
     def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath:
-        if path.steps:
-            return super().call_of(path, builder, arguments, pending)
-        return ReceiverPath(OwnInstanceRoot(self.class_symbol))
+        return super().call_of(path, builder, arguments, pending) if path.steps else ReceiverPath(OwnInstanceRoot(self.class_symbol))
 
 
 @dataclass(frozen=True)
@@ -1963,29 +1777,19 @@ class ReferenceRoot(ReceiverRoot):
         return self.module_name != module or self.parts[0] not in uncertain
 
     def attribute_of(self, path: ReceiverPath, name: str) -> ReceiverPath:
-        if path.steps:
-            return super().attribute_of(path, name)
-        return ReceiverPath(ReferenceRoot(self.module_name, (*self.parts, name)))
+        return super().attribute_of(path, name) if path.steps else ReceiverPath(ReferenceRoot(self.module_name, (*self.parts, name)))
 
     def method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath:
-        if path.steps:
-            return super().method_call_of(path, name)
-        return ReceiverPath(CalledReferenceRoot(self.module_name, (*self.parts, name)))
+        return super().method_call_of(path, name) if path.steps else ReceiverPath(CalledReferenceRoot(self.module_name, (*self.parts, name)))
 
     def awaited_method_call_of(self, path: ReceiverPath, name: str) -> ReceiverPath:
-        if path.steps:
-            return super().awaited_method_call_of(path, name)
-        return ReceiverPath(AwaitedCalledReferenceRoot(self.module_name, (*self.parts, name)))
+        return super().awaited_method_call_of(path, name) if path.steps else ReceiverPath(AwaitedCalledReferenceRoot(self.module_name, (*self.parts, name)))
 
     def awaited_call_of(self, path: ReceiverPath) -> ReceiverPath:
-        if path.steps:
-            return super().awaited_call_of(path)
-        return ReceiverPath(AwaitedCalledReferenceRoot(self.module_name, self.parts))
+        return super().awaited_call_of(path) if path.steps else ReceiverPath(AwaitedCalledReferenceRoot(self.module_name, self.parts))
 
     def call_of(self, path: ReceiverPath, builder: ReceiverPathBuilder, arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath:
-        if path.steps:
-            return super().call_of(path, builder, arguments, pending)
-        return builder.module_call(self.parts, arguments, pending)
+        return super().call_of(path, builder, arguments, pending) if path.steps else builder.module_call(self.parts, arguments, pending)
 
 
 @dataclass(frozen=True)
@@ -1999,9 +1803,7 @@ class CalledReferenceRoot(ReceiverRoot):
         return typing.called_reference(self.module_name, self.parts)
 
     def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
-        if len(self.parts) < 2:
-            return ()
-        return typing.reference(self.module_name, self.parts[:-1]).class_symbols()
+        return () if len(self.parts) < 2 else typing.reference(self.module_name, self.parts[:-1]).class_symbols()
 
 
 AwaitedCalledReferenceRoot = declare_record('AwaitedCalledReferenceRoot', [('module_name', 'str'), ('parts', 'tuple[str, ...]')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.awaited_called_reference(self.module_name, self.parts)})
@@ -2043,15 +1845,8 @@ class ReceiverStep(ABC):
     ) -> DeclaredType:
         raise NotImplementedError
 
-    def collect_holder_fields(
-        self,
-        current: DeclaredType,
-        scanned_classes: Mapping[str, CompactIndexedClass],
-        family_fields_for: Callable[[str], tuple[tuple[str, str], ...]],
-        out: list[tuple[str, str]],
-    ) -> None:
+    def collect_holder_fields(self, current: DeclaredType, scanned_classes: Mapping[str, CompactIndexedClass], family_fields_for: Callable[[str], tuple[tuple[str, str], ...]], out: list[tuple[str, str]]) -> None:
         """Record `(holder_symbol, field_name)` pairs through which this step produces a value."""
-        del current, scanned_classes, family_fields_for, out
 
 
 @dataclass(frozen=True)
@@ -2061,14 +1856,7 @@ class AttributeStep(ReceiverStep):
     def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
         return declared.attribute(typing, self.name)
 
-    def collect_holder_fields(
-        self,
-        current: DeclaredType,
-        scanned_classes: Mapping[str, CompactIndexedClass],
-        family_fields_for: Callable[[str], tuple[tuple[str, str], ...]],
-        out: list[tuple[str, str]],
-    ) -> None:
-        del family_fields_for
+    def collect_holder_fields(self, current: DeclaredType, scanned_classes: Mapping[str, CompactIndexedClass], family_fields_for: Callable[[str], tuple[tuple[str, str], ...]], out: list[tuple[str, str]]) -> None:
         for holder_sym in current.class_symbols():
             if holder_sym in scanned_classes:
                 out.append((holder_sym, self.name))
@@ -2414,32 +2202,22 @@ class ReceiverPathBuilder:
     # expressions -------------------------------------------------------------
 
     def path_of(self, expression: ast.expr) -> ReceiverPath:
-        if expression not in self.parents:
-            return unresolved(f"`{ast.unparse(expression)}` is not in this module's tree")
-        return self._path(expression, frozenset())
+        return unresolved(f"`{ast.unparse(expression)}` is not in this module's tree") if expression not in self.parents else self._path(expression, frozenset())
 
     def _path(self, expression: ast.expr, pending: Pending) -> ReceiverPath:
         reference = ExpressionReference.decoded(expression)
         mapping_items = reference.mapping_items
         if mapping_items is not None:
-            return ReceiverPath(MappingItemsRoot(tuple(self._path(item, pending) for item in mapping_items)))
-        if selected_values := reference.selected_values:
-            return ReceiverPath(UnionRoot(tuple(self._path(value, pending) for value in selected_values)))
+            return ReceiverPath(MappingItemsRoot(tuple((self._path(item, pending) for item in mapping_items))))
+        if (selected_values := reference.selected_values):
+            return ReceiverPath(UnionRoot(tuple((self._path(value, pending) for value in selected_values))))
         match expression:
             case ast.Name(id=name):
                 return self._name(expression, name, pending)
             case ast.Attribute(value=value, attr=attribute):
                 return self._path(value, pending).attribute(attribute)
             case ast.Call(func=ast.Attribute(value=value, attr=method), args=arguments):
-                if (
-                    arguments
-                    and (callee := _reference_parts(expression.func))
-                    and self._qualified_reference(callee) in TYPED_DECODE_METHODS
-                ):
-                    return ReceiverPath(
-                        AnnotatedRoot(self.module_name, ast.unparse(arguments[0]))
-                    )
-                return self._path(value, pending).method_call(method)
+                return ReceiverPath(AnnotatedRoot(self.module_name, ast.unparse(arguments[0]))) if arguments and (callee := _reference_parts(expression.func)) and (self._qualified_reference(callee) in TYPED_DECODE_METHODS) else self._path(value, pending).method_call(method)
             case ast.Call(func=func, args=arguments):
                 return self._path(func, pending).call(self, arguments, pending)
             case ast.Await(value=ast.Call(func=ast.Attribute(value=value, attr=method))):
@@ -2453,9 +2231,7 @@ class ReceiverPathBuilder:
                         return base.then(SubscriptStep())
                     case ast.Constant(value=int() as position):
                         return base.then(IndexStep(position))
-                    case ast.UnaryOp(
-                        op=ast.USub(), operand=ast.Constant(value=int() as position)
-                    ):
+                    case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=int() as position)):
                         return base.then(IndexStep(-position))
                     case ast.Slice():
                         return base.then(SliceStep())
@@ -2463,49 +2239,27 @@ class ReceiverPathBuilder:
             case ast.Constant(value=None):
                 return ReceiverPath(NoneRoot())
             case ast.Constant(value=value):
-                return ReceiverPath(LiteralRoot(f"builtins.{type(value).__name__}"))
+                return ReceiverPath(LiteralRoot(f'builtins.{type(value).__name__}'))
             case ast.JoinedStr():
-                return ReceiverPath(LiteralRoot("builtins.str"))
+                return ReceiverPath(LiteralRoot('builtins.str'))
             case ast.DictComp(key=key, value=value):
-                return ReceiverPath(
-                    MappingDisplayRoot(self._path(key, pending), self._path(value, pending))
-                )
+                return ReceiverPath(MappingDisplayRoot(self._path(key, pending), self._path(value, pending)))
             case ast.IfExp(body=body, orelse=orelse):
                 left = self._path(body, pending)
                 right = self._path(orelse, pending)
                 return left if left == right else ReceiverPath(UnionRoot((left, right)))
-            case ast.Tuple(elts=items) if not any(
-                isinstance(item, ast.Starred) for item in items
-            ):
-                return ReceiverPath(
-                    TupleDisplayRoot(tuple(self._path(item, pending) for item in items))
-                )
+            case ast.Tuple(elts=items) if not any((isinstance(item, ast.Starred) for item in items)):
+                return ReceiverPath(TupleDisplayRoot(tuple((self._path(item, pending) for item in items))))
             case ast.List(elts=items) | ast.Set(elts=items) | ast.Tuple(elts=items) if items:
-                return ReceiverPath(
-                    CollectionDisplayRoot(
-                        tuple(self._display_element(item, pending) for item in items),
-                        container_of(DISPLAY_CLASSES[type(expression)]),
-                    )
-                )
-            case ast.ListComp(elt=element) | ast.SetComp(elt=element) | ast.GeneratorExp(
-                elt=element
-            ):
-                return ReceiverPath(
-                    CollectionDisplayRoot(
-                        (self._path(element, pending),),
-                        container_of(DISPLAY_CLASSES[type(expression)]),
-                    )
-                )
-        return unresolved(
-            f"`{ast.unparse(expression)}` is a {type(expression).__name__} expression"
-        )
+                return ReceiverPath(CollectionDisplayRoot(tuple((self._display_element(item, pending) for item in items)), container_of(DISPLAY_CLASSES[type(expression)])))
+            case ast.ListComp(elt=element) | ast.SetComp(elt=element) | ast.GeneratorExp(elt=element):
+                return ReceiverPath(CollectionDisplayRoot((self._path(element, pending),), container_of(DISPLAY_CLASSES[type(expression)])))
+        return unresolved(f'`{ast.unparse(expression)}` is a {type(expression).__name__} expression')
 
     def _qualified_reference(self, parts: tuple[str, ...]) -> str:
         head, *rest = parts
         target = self.aliases.get(head)
-        if target is None:
-            return ".".join(parts)
-        return ".".join((target, *rest))
+        return '.'.join(parts) if target is None else '.'.join((target, *rest))
 
     def _display_element(self, item: ast.expr, pending: Pending) -> ReceiverPath:
         """A display item's element type: a starred iterable contributes its elements."""
@@ -2515,45 +2269,19 @@ class ReceiverPathBuilder:
                 return self._path(iterable, pending).then(ElementStep())
         return self._path(item, pending)
 
-    def module_call(
-        self,
-        parts: tuple[str, ...],
-        arguments: Sequence[ast.expr],
-        pending: Pending,
-    ) -> ReceiverPath:
+    def module_call(self, parts: tuple[str, ...], arguments: Sequence[ast.expr], pending: Pending) -> ReceiverPath:
         """A call of a module-level or builtin name."""
-
         if len(parts) != 1:
             return ReceiverPath(CalledReferenceRoot(self.module_name, parts))
-        (name,) = parts
+        name, = parts
         if name not in self.module_names and name in COLLECTING_BUILTINS:
-            if len(arguments) != 1:
-                return unresolved(f"`{name}(...)` takes no single iterable")
-            return self._path(arguments[0], pending).then(
-                CollectedStep(container_of(vars(builtins)[name]))
-            )
+            return unresolved(f'`{name}(...)` takes no single iterable') if len(arguments) != 1 else self._path(arguments[0], pending).then(CollectedStep(container_of(vars(builtins)[name])))
         if name not in self.module_names and name in ELEMENT_BUILTINS:
             match arguments:
                 case [iterable] | [iterable, ast.Constant(value=None)]:
                     return self._path(iterable, pending).then(ElementStep())
-            return unresolved(f"`{name}(...)` has a default of another type")
-        if name not in self.module_names and name == "iter" and len(arguments) == 1:
-            return self._path(arguments[0], pending).then(
-                CollectedStep(container_of(vars(builtins)[name]))
-            )
-        if name not in self.module_names and name == ENUMERATE_BUILTIN:
-            if not arguments:
-                return unresolved("`enumerate()` has no iterable")
-            return self._path(arguments[0], pending).then(EnumeratedStep())
-        if self.aliases.get(name) in CAST_FUNCTIONS and len(arguments) == 2:
-            return ReceiverPath(
-                CastRoot(
-                    self.module_name,
-                    ast.unparse(arguments[0]),
-                    self._path(arguments[1], pending),
-                )
-            )
-        return ReceiverPath(CalledReferenceRoot(self.module_name, parts))
+            return unresolved(f'`{name}(...)` has a default of another type')
+        return self._path(arguments[0], pending).then(CollectedStep(container_of(vars(builtins)[name]))) if name not in self.module_names and name == 'iter' and (len(arguments) == 1) else (unresolved('`enumerate()` has no iterable') if not arguments else self._path(arguments[0], pending).then(EnumeratedStep())) if name not in self.module_names and name == ENUMERATE_BUILTIN else ReceiverPath(CastRoot(self.module_name, ast.unparse(arguments[0]), self._path(arguments[1], pending))) if self.aliases.get(name) in CAST_FUNCTIONS and len(arguments) == 2 else ReceiverPath(CalledReferenceRoot(self.module_name, parts))
 
     # names -----------------------------------------------------------------
 
@@ -2605,76 +2333,40 @@ class ReceiverPathBuilder:
                     return ReceiverPath(ReferenceRoot(self.module_name, (name,)))
                 case ast.Lambda(args=arguments):
                     if name in _parameter_names(arguments):
-                        return unresolved(f"`{name}` is a lambda parameter")
+                        return unresolved(f'`{name}` is a lambda parameter')
                 case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
                     for generator in scope.generators:
-                        found = self._target_path(
-                            generator.target,
-                            name,
-                            _element_thunk(self, generator.iter, pending),
-                        )
+                        found = self._target_path(generator.target, name, _element_thunk(self, generator.iter, pending))
                         if found:
                             return found[0]
                 case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    _nodes, bound_names, globals_nonlocals, param_names = (
-                        self._function_scope_facts(scope)
-                    )
+                    _nodes, bound_names, globals_nonlocals, param_names = self._function_scope_facts(scope)
                     if name in globals_nonlocals:
-                        return unresolved(f"`{name}` is declared global or nonlocal")
+                        return unresolved(f'`{name}` is declared global or nonlocal')
                     if name in param_names or name in bound_names:
-                        loop_path = self._enclosing_loop_binding(
-                            scope, node, name, pending
-                        )
-                        if loop_path is not None:
-                            return loop_path
-                        return self._function_binding(scope, name, pending)
-        return unresolved(f"`{name}` is bound by no scope")
+                        loop_path = self._enclosing_loop_binding(scope, node, name, pending)
+                        return loop_path if loop_path is not None else self._function_binding(scope, name, pending)
+        return unresolved(f'`{name}` is bound by no scope')
 
-    def _enclosing_loop_binding(
-        self,
-        function: FunctionNode,
-        node: ast.AST,
-        name: str,
-        pending: Pending,
-    ) -> ReceiverPath | None:
+    def _enclosing_loop_binding(self, function: FunctionNode, node: ast.AST, name: str, pending: Pending) -> ReceiverPath | None:
         """If `node` is evaluated directly inside a `for`/`async for` body in
-        `function` whose target binds `name` and whose body never rebinds or
-        deletes `name`, resolve `name` to that loop's target path rather than
-        merging unrelated sibling loops."""
-
+            `function` whose target binds `name` and whose body never rebinds or
+            deletes `name`, resolve `name` to that loop's target path rather than
+            merging unrelated sibling loops."""
         child = node
         current = self.parents.get(node)
         for _depth in range(len(self.parents) + 1):
-            if current is None or current is function:
+            if current is None or current is function or isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.GeneratorExp)):
                 return None
-            if isinstance(
-                current,
-                (
-                    ast.FunctionDef,
-                    ast.AsyncFunctionDef,
-                    ast.ClassDef,
-                    ast.Lambda,
-                    ast.GeneratorExp,
-                ),
-            ):
-                return None
-            if isinstance(current, (ast.For, ast.AsyncFor)) and any(
-                statement is child for statement in current.body
-            ):
+            if isinstance(current, (ast.For, ast.AsyncFor)) and any((statement is child for statement in current.body)):
                 if name in _target_names([current.target]):
                     if name in self._loop_bound_names_for(current):
                         return None
                     key = (id(current), name)
                     if key in pending:
                         return None
-                    found = self._target_path(
-                        current.target,
-                        name,
-                        _element_thunk(self, current.iter, pending | {key}),
-                    )
-                    if found:
-                        return found[0]
-                    return None
+                    found = self._target_path(current.target, name, _element_thunk(self, current.iter, pending | {key}))
+                    return found[0] if found else None
             child = current
             current = self.parents.get(current)
         return None
@@ -2781,21 +2473,14 @@ class ReceiverPathBuilder:
     def _parameter_paths(self, function: FunctionNode, name: str) -> list[ReceiverPath]:
         arguments = function.args
         placement = self._placement(function)
-        for index, parameter in enumerate(
-            (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)
-        ):
+        for index, parameter in enumerate((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)):
             if parameter.arg != name:
                 continue
             if index == 0:
                 for own in placement.first_parameter(function):
                     return [own]
-            return [
-                self._annotated(function, annotation)
-                for annotation in declared_annotations(parameter)
-            ] or [placement.unannotated_parameter(function, index, name)]
-        if any(parameter.arg == name for parameter in variadic_parameters(arguments)):
-            return [unresolved(f"`{name}` collects variadic arguments")]
-        return []
+            return [self._annotated(function, annotation) for annotation in declared_annotations(parameter)] or [placement.unannotated_parameter(function, index, name)]
+        return [unresolved(f'`{name}` collects variadic arguments')] if any((parameter.arg == name for parameter in variadic_parameters(arguments))) else []
 
     def _annotated(self, function: FunctionNode, annotation: ast.expr) -> ReceiverPath:
         return ReceiverPath(

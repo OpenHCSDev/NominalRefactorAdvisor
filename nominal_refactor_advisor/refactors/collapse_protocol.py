@@ -122,9 +122,7 @@ _NON_PHANTOM_BASE_NAMES: frozenset[str] = frozenset(
 
 def _is_test_path(file_path: str) -> bool:
     path = Path(file_path)
-    if path.name.startswith("test_") or path.name.endswith("_test.py"):
-        return True
-    return any(part in _TEST_DIR_NAMES for part in path.parts)
+    return True if path.name.startswith('test_') or path.name.endswith('_test.py') else any((part in _TEST_DIR_NAMES for part in path.parts))
 
 
 def _is_dunder(name: str) -> bool:
@@ -132,9 +130,7 @@ def _is_dunder(name: str) -> bool:
 
 
 def _is_required_method_name(name: str) -> bool:
-    if name == "__call__":
-        return True
-    return not _is_dunder(name)
+    return True if name == '__call__' else not _is_dunder(name)
 
 
 class _DecoratorLeafProbe(_SingleValueAstProbe[str]):
@@ -195,13 +191,9 @@ def _is_stub_body(stmts: Sequence[ast.stmt]) -> bool:
     return all(_StubStatementProbe.matches(stmt) for stmt in stmts)
 
 
-def _is_protocol_class(
-    cls: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> bool:
+def _is_protocol_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
     """PEP 544: a class is a Protocol iff `Protocol` is listed directly in its own bases."""
-    del class_index
-    return any(base.rsplit(".", 1)[-1] == _PROTOCOL_BASE_NAME for base in cls.declared_base_names)
+    return any((base.rsplit('.', 1)[-1] == _PROTOCOL_BASE_NAME for base in cls.declared_base_names))
 
 
 class _ContractBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -283,24 +275,8 @@ def _has_non_phantom_base(
     return False
 
 
-def _is_pure_abstract_contract_abc(
-    contract: OverlapClass,
-    inspector: _ContractBodyInspector,
-    class_index: CompactClassFamilyIndex | None = None,
-    *,
-    allow_empty_marker: bool = False,
-) -> bool:
-    if not contract.facts.is_abstract:
-        return False
-    if _has_dataclass_decorator(contract.node):
-        return False
-    if class_index is not None and _has_non_phantom_base(contract.facts, class_index):
-        return False
-    if inspector.has_concrete_method or inspector.has_concrete_state:
-        return False
-    if allow_empty_marker:
-        return True
-    return bool(inspector.required_methods or inspector.required_attrs)
+def _is_pure_abstract_contract_abc(contract: OverlapClass, inspector: _ContractBodyInspector, class_index: CompactClassFamilyIndex | None=None, *, allow_empty_marker: bool=False) -> bool:
+    return False if not contract.facts.is_abstract or _has_dataclass_decorator(contract.node) or (class_index is not None and _has_non_phantom_base(contract.facts, class_index)) or inspector.has_concrete_method or inspector.has_concrete_state else True if allow_empty_marker else bool(inspector.required_methods or inspector.required_attrs)
 
 
 def _base_generic_typevar_items(
@@ -444,16 +420,7 @@ def _node_within_any_subscript(
 
 
 def _class_is_generic(class_node: ast.ClassDef, facts: CompactIndexedClass) -> bool:
-    if class_node.type_params:
-        return True
-    return any(
-        base.rsplit(".", 1)[-1].split("[", 1)[0] in {"Generic", _PROTOCOL_BASE_NAME}
-        and "[" in base
-        for base in facts.declared_base_names
-    ) or any(
-        base.rsplit(".", 1)[-1] == "Generic"
-        for base in facts.declared_base_names
-    )
+    return True if class_node.type_params else any((base.rsplit('.', 1)[-1].split('[', 1)[0] in {'Generic', _PROTOCOL_BASE_NAME} and '[' in base for base in facts.declared_base_names)) or any((base.rsplit('.', 1)[-1] == 'Generic' for base in facts.declared_base_names))
 
 
 def _contract_required_members(
@@ -535,17 +502,12 @@ class _StructuralSatisfierIndex:
             for method_name in callable_methods:
                 self._symbols_by_method.setdefault(method_name, set()).add(sym)
 
-    def satisfiers(
-        self,
-        contract_symbol: str,
-        req_methods: frozenset[str],
-        req_attrs: frozenset[str],
-    ) -> tuple[str, ...]:
+    def satisfiers(self, contract_symbol: str, req_methods: frozenset[str], req_attrs: frozenset[str]) -> tuple[str, ...]:
         req_all = req_methods | req_attrs
         if not req_all or not req_methods:
             return ()
         method_buckets = [self._symbols_by_method.get(m) for m in req_methods]
-        if any(bucket is None for bucket in method_buckets):
+        if any((bucket is None for bucket in method_buckets)):
             return ()
         non_empty = [b for b in method_buckets if b is not None]
         non_empty.sort(key=len)
@@ -555,15 +517,7 @@ class _StructuralSatisfierIndex:
             if not candidates:
                 return ()
         candidates.discard(contract_symbol)
-        if not req_attrs:
-            return tuple(sorted(candidates))
-        return tuple(
-            sorted(
-                sym
-                for sym in candidates
-                if req_all.issubset(self._members_by_symbol[sym][0])
-            )
-        )
+        return tuple(sorted(candidates)) if not req_attrs else tuple(sorted((sym for sym in candidates if req_all.issubset(self._members_by_symbol[sym][0]))))
 
 
 def _structural_satisfiers(
@@ -624,12 +578,10 @@ class _ImportEdgeCollector(NonNestedScopeVisitor):
 
     def _resolve_relative(self, node: ast.ImportFrom) -> str:
         if node.level == 0:
-            return node.module or ""
-        parts = self._module_name.split(".")
-        prefix = parts[: -node.level] if node.level <= len(parts) else []
-        if node.module:
-            return ".".join([*prefix, node.module])
-        return ".".join(prefix)
+            return node.module or ''
+        parts = self._module_name.split('.')
+        prefix = parts[:-node.level] if node.level <= len(parts) else []
+        return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
 
     def _match_known(self, candidate: str) -> str:
         if candidate in self._known:
@@ -659,11 +611,7 @@ class _ImportEdgeCollector(NonNestedScopeVisitor):
                 self.edges.add(matched)
 
     def _is_ignored_import_from(self, base_mod: str, node: ast.ImportFrom) -> bool:
-        if not self._ignored_module or not self._ignored_names:
-            return False
-        if not _import_matches_module(base_mod, self._ignored_module):
-            return False
-        return all(alias.name in self._ignored_names for alias in node.names)
+        return False if not self._ignored_module or not self._ignored_names or (not _import_matches_module(base_mod, self._ignored_module)) else all((alias.name in self._ignored_names for alias in node.names))
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         base_mod = self._resolve_relative(node)
@@ -813,9 +761,7 @@ class _AllExportFinder(ast.NodeVisitor):
         return
 
     def excluded_ids(self) -> frozenset[int]:
-        if self._all_node is None:
-            return frozenset()
-        return frozenset((id(self._all_node),))
+        return frozenset() if self._all_node is None else frozenset((id(self._all_node),))
 
     def append_prune_edit(
         self,
@@ -863,9 +809,7 @@ class _AllExportFinder(ast.NodeVisitor):
 
 
 def _is_single_line_constant(node: ast.Constant) -> bool:
-    if node.end_lineno is None or node.end_col_offset is None:
-        return False
-    return node.end_lineno == node.lineno
+    return False if node.end_lineno is None or node.end_col_offset is None else node.end_lineno == node.lineno
 
 
 def _extract_node_source_utf8(
@@ -1008,12 +952,8 @@ def type_param_names(params: Sequence[ast.type_param]) -> frozenset[str]:
             out.add(tv.name)
     return frozenset(out)
 
-def collect_allowed_name_nodes(
-    root: ast.AST, allowed: frozenset[str]
-) -> tuple[ast.Name, ...]:
-    if not allowed:
-        return ()
-    return tuple(n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed)
+def collect_allowed_name_nodes(root: ast.AST, allowed: frozenset[str]) -> tuple[ast.Name, ...]:
+    return () if not allowed else tuple((n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed))
 
 def collect_names_excluding_subtrees(
     root: ast.AST,
@@ -1097,9 +1037,7 @@ def cast_arg_matches_bare_target(arg: ast.expr, target_name: str) -> bool:
 
 def cast_attr_module_alias(func: ast.expr) -> str:
     attr = as_ast(func, ast.Attribute)
-    if attr is not None and attr.attr == "cast":
-        return name_id(attr.value) or ""
-    return ""
+    return name_id(attr.value) or '' if attr is not None and attr.attr == 'cast' else ''
 
 def direct_call_name(expr: ast.expr) -> str:
     call = as_ast(expr, ast.Call)
@@ -1107,25 +1045,15 @@ def direct_call_name(expr: ast.expr) -> str:
 
 def as_type_checking_if(stmt: ast.stmt) -> ast.If | None:
     if_node = as_ast(stmt, ast.If)
-    if if_node is not None and name_id(if_node.test) == "TYPE_CHECKING" and not if_node.orelse:
-        return if_node
-    return None
+    return if_node if if_node is not None and name_id(if_node.test) == 'TYPE_CHECKING' and (not if_node.orelse) else None
 
 def collect_typing_import_aliases(imp: ast.stmt) -> tuple[str, ...]:
     imp_node = as_ast(imp, ast.Import)
-    if imp_node is None:
-        return ()
-    return tuple(
-        alias.asname or alias.name
-        for alias in imp_node.names
-        if alias.name in _TYPING_MODULE_NAMES
-    )
+    return () if imp_node is None else tuple((alias.asname or alias.name for alias in imp_node.names if alias.name in _TYPING_MODULE_NAMES))
 
 def imports_typing_any(stmt: ast.stmt) -> bool:
     imp_from = as_ast(stmt, ast.ImportFrom)
-    if imp_from is None or imp_from.module not in _TYPING_MODULE_NAMES:
-        return False
-    return any((alias.asname or alias.name) == "Any" for alias in imp_from.names)
+    return False if imp_from is None or imp_from.module not in _TYPING_MODULE_NAMES else any(((alias.asname or alias.name) == 'Any' for alias in imp_from.names))
 
 
 class _ProtocolRefCollector(_ScopedRefCollectorBase):
@@ -1298,9 +1226,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         super().visit_AnnAssign(node)
 
     def _is_module_level_simple_target(self, targets: Sequence[ast.expr]) -> bool:
-        if self._deferred_scope_depth != 0 or len(targets) != 1:
-            return False
-        return _CollapseAstProbe().name_id(targets[0]) is not None
+        return False if self._deferred_scope_depth != 0 or len(targets) != 1 else _CollapseAstProbe().name_id(targets[0]) is not None
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
@@ -1316,18 +1242,10 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         return self._isinstance_allowed
 
     def _is_redundant_owner_cast_value(self, expr: ast.expr) -> bool:
-        if self._in_owner_class_body and _CollapseAstProbe().name_id(expr) == "self":
-            return True
-        return direct_call_name(expr) == self._owner_name
+        return True if self._in_owner_class_body and _CollapseAstProbe().name_id(expr) == 'self' else direct_call_name(expr) == self._owner_name
 
     def _can_unwrap_cast_call(self, node: ast.Call) -> bool:
-        if len(node.args) != 2 or node.keywords:
-            return False
-        if not self._source_lines_bytes:
-            return False
-        if not cast_arg_matches_bare_target(node.args[0], self._target):
-            return False
-        return self._unwrap_bare_cast or self._is_redundant_owner_cast_value(node.args[1])
+        return False if len(node.args) != 2 or node.keywords or (not self._source_lines_bytes) else False if not cast_arg_matches_bare_target(node.args[0], self._target) else self._unwrap_bare_cast or self._is_redundant_owner_cast_value(node.args[1])
 
     def _try_unwrap_cast_call(self, node: ast.Call) -> bool:
         if not self._can_unwrap_cast_call(node):
@@ -1402,9 +1320,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         super().visit_Call(node)
 
     def _try_collapse_target_subscript(self, node: ast.Subscript) -> bool:
-        if self._annotation_depth <= 0 or not self._collapse_subscript:
-            return False
-        if _CollapseAstProbe().name_id(node.value) != self._target:
+        if self._annotation_depth <= 0 or not self._collapse_subscript or _CollapseAstProbe().name_id(node.value) != self._target:
             return False
         end_ln = node.end_lineno
         end_col = node.end_col_offset
@@ -1412,18 +1328,11 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
             return False
         if not self._has_future_annotations and self._precedes_owner_at_import_time(node.lineno):
             self.unsafe_ref = True
-            self.unsafe_reason = (
-                f"import-time annotation referencing `{self._target}` at line {node.lineno} "
-                f"precedes `{self._owner_name}` (line {self._owner_lineno})."
-            )
+            self.unsafe_reason = f'import-time annotation referencing `{self._target}` at line {node.lineno} precedes `{self._owner_name}` (line {self._owner_lineno}).'
             return True
-        self.range_replacements.append(
-            (node.lineno, node.col_offset, end_ln, end_col, self._owner_name)
-        )
+        self.range_replacements.append((node.lineno, node.col_offset, end_ln, end_col, self._owner_name))
         if self._active_fn_stack:
-            self._collapsed_subscripts_by_fn.setdefault(
-                id(self._active_fn_stack[-1]), []
-            ).append(node)
+            self._collapsed_subscripts_by_fn.setdefault(id(self._active_fn_stack[-1]), []).append(node)
         self.uses_owner_name = True
         return True
 
@@ -1443,15 +1352,10 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         super().visit_Subscript(node)
 
     def _reject_eager_forward_ref(self, node: ast.Name) -> bool:
-        if node.id != self._target or self._eager_annotation_depth <= 0:
-            return False
-        if not self._precedes_owner_at_import_time(node.lineno):
+        if node.id != self._target or self._eager_annotation_depth <= 0 or (not self._precedes_owner_at_import_time(node.lineno)):
             return False
         self.unsafe_ref = True
-        self.unsafe_reason = (
-            f"import-time type alias referencing `{self._target}` at line {node.lineno} "
-            f"precedes `{self._owner_name}` (line {self._owner_lineno})."
-        )
+        self.unsafe_reason = f'import-time type alias referencing `{self._target}` at line {node.lineno} precedes `{self._owner_name}` (line {self._owner_lineno}).'
         return True
 
     def visit_Name(self, node: ast.Name) -> None:
@@ -1810,9 +1714,7 @@ def _is_module_emptied_by_deletions(
 
 def _import_matches_module(imported_module: str, target_module: str) -> bool:
     """True when `imported_module` equals `target_module` or shares it under a package prefix."""
-    if imported_module == target_module:
-        return True
-    return imported_module.endswith(f".{target_module}")
+    return True if imported_module == target_module else imported_module.endswith(f'.{target_module}')
 
 
 def _resolve_owner_import_module(
@@ -1876,23 +1778,9 @@ def _type_checking_if_blocks(tree_mod: ast.Module) -> list[ast.If]:
     return blocks
 
 
-def _matches_deleted_contract_import(
-    node: ast.AST,
-    bindings: _TopLevelBindingsCollector,
-    contract_module_name: str,
-    deleted_names: frozenset[str],
-) -> ast.ImportFrom | None:
+def _matches_deleted_contract_import(node: ast.AST, bindings: _TopLevelBindingsCollector, contract_module_name: str, deleted_names: frozenset[str]) -> ast.ImportFrom | None:
     imp_from = _CollapseAstProbe().as_import_from(node)
-    if imp_from is None:
-        return None
-    if not _import_matches_module(
-        bindings._resolve_import_from_module(imp_from),
-        contract_module_name,
-    ):
-        return None
-    if not any(alias.name in deleted_names for alias in imp_from.names):
-        return None
-    return imp_from
+    return None if imp_from is None or not _import_matches_module(bindings._resolve_import_from_module(imp_from), contract_module_name) else None if not any((alias.name in deleted_names for alias in imp_from.names)) else imp_from
 
 
 def _matching_imports_in_module(
@@ -2312,16 +2200,8 @@ def _auto_resolve_owner(
     )
 
 
-def _owner_name_is_shadowed(
-    file_path: str,
-    owner_file_path: str,
-    owner_module_name: str,
-    owner_name: str,
-    bindings: _TopLevelBindingsCollector,
-) -> bool:
-    if file_path == owner_file_path or owner_name not in bindings.all_bound:
-        return False
-    return not _binds_same_owner_import(bindings, owner_module_name, owner_name)
+def _owner_name_is_shadowed(file_path: str, owner_file_path: str, owner_module_name: str, owner_name: str, bindings: _TopLevelBindingsCollector) -> bool:
+    return False if file_path == owner_file_path or owner_name not in bindings.all_bound else not _binds_same_owner_import(bindings, owner_module_name, owner_name)
 
 
 class _ContractRewritePolicy(ABC):
@@ -2443,44 +2323,18 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
     def owner_file_context(self, file_path: str) -> tuple[bool, int]:
         return (file_path == self.owner.file_path, self.owner.node.lineno)
 
-    def resolve_import_line(
-        self,
-        *,
-        parsed: ParsedModule,
-        tree_mod: ast.Module,
-        bindings: _TopLevelBindingsCollector,
-        contract: OverlapClass,
-        contract_module: str,
-        matching_imports: Sequence[ast.ImportFrom],
-        has_future_ann: bool,
-    ) -> str:
-        del tree_mod, has_future_ann
+    def resolve_import_line(self, *, parsed: ParsedModule, tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract: OverlapClass, contract_module: str, matching_imports: Sequence[ast.ImportFrom], has_future_ann: bool) -> str:
         file_path = parsed.file_path
         contract_name = contract.facts.simple_name
         owner_name = self.replacement_name
-        if _owner_name_is_shadowed(
-            file_path, self.owner.file_path, self.owner_module, owner_name, bindings
-        ):
-            raise NeedsInput(
-                f"`{file_path}` already binds `{owner_name}` to another declaration; "
-                f"rewriting `{contract_name}` to `{owner_name}` would shadow it.",
-                NeededInput.PROOF,
-            )
+        if _owner_name_is_shadowed(file_path, self.owner.file_path, self.owner_module, owner_name, bindings):
+            raise NeedsInput(f'`{file_path}` already binds `{owner_name}` to another declaration; rewriting `{contract_name}` to `{owner_name}` would shadow it.', NeededInput.PROOF)
         if file_path == self.owner.file_path or owner_name in bindings.all_bound:
-            return ""
+            return ''
         if _module_reaches(self.adjacency, self.owner_module, parsed.module_name):
-            raise NeedsInput(
-                f"rewriting `{contract.qualname}` to `{self.owner.qualname}` in `{parsed.module_name}` "
-                f"would introduce an import cycle (`{self.owner_module}` already reaches "
-                f"`{parsed.module_name}`).",
-                NeededInput.PROOF,
-            )
-        owner_import_mod = _resolve_owner_import_module(
-            self.owner_module,
-            contract_module,
-            tuple(bindings._resolve_import_from_module(imp) for imp in matching_imports),
-        )
-        return f"from {owner_import_mod} import {owner_name}"
+            raise NeedsInput(f'rewriting `{contract.qualname}` to `{self.owner.qualname}` in `{parsed.module_name}` would introduce an import cycle (`{self.owner_module}` already reaches `{parsed.module_name}`).', NeededInput.PROOF)
+        owner_import_mod = _resolve_owner_import_module(self.owner_module, contract_module, tuple((bindings._resolve_import_from_module(imp) for imp in matching_imports)))
+        return f'from {owner_import_mod} import {owner_name}'
 
 
 @dataclass(frozen=True, slots=True)
@@ -2506,52 +2360,22 @@ class _PhantomFallbackPolicy(_ContractRewritePolicy):
             f"unwraps `cast({contract.facts.simple_name}, ...)`, and deletes `{contract.qualname}`{suffix}"
         )
 
-    def drop_subclass_bases(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        contract: OverlapClass,
-        rationale: str,
-    ) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]:
-        del snapshot, contract, rationale
-        return [], {}, {}
+    def drop_subclass_bases(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, rationale: str) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]:
+        return ([], {}, {})
 
     def owner_file_context(self, file_path: str) -> tuple[bool, int]:
-        del file_path
         return (False, 0)
 
-    def resolve_import_line(
-        self,
-        *,
-        parsed: ParsedModule,
-        tree_mod: ast.Module,
-        bindings: _TopLevelBindingsCollector,
-        contract: OverlapClass,
-        contract_module: str,
-        matching_imports: Sequence[ast.ImportFrom],
-        has_future_ann: bool,
-    ) -> str:
-        del contract_module, matching_imports
+    def resolve_import_line(self, *, parsed: ParsedModule, tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract: OverlapClass, contract_module: str, matching_imports: Sequence[ast.ImportFrom], has_future_ann: bool) -> str:
         file_path = parsed.file_path
         contract_name = contract.facts.simple_name
-        if self.fallback_type == "Any":
-            if "Any" in bindings.all_bound and not _binds_typing_any(bindings):
-                raise NeedsInput(
-                    f"`{file_path}` already binds `Any` to a non-typing declaration; "
-                    f"rewriting `{contract_name}` to `Any` would shadow it.",
-                    NeededInput.PROOF,
-                )
-            if "Any" in bindings.all_bound:
-                return ""
-            if has_future_ann and _typing_any_bound_in_type_checking(tree_mod):
-                return ""
-            return "from typing import Any"
+        if self.fallback_type == 'Any':
+            if 'Any' in bindings.all_bound and (not _binds_typing_any(bindings)):
+                raise NeedsInput(f'`{file_path}` already binds `Any` to a non-typing declaration; rewriting `{contract_name}` to `Any` would shadow it.', NeededInput.PROOF)
+            return '' if 'Any' in bindings.all_bound or (has_future_ann and _typing_any_bound_in_type_checking(tree_mod)) else 'from typing import Any'
         if self.fallback_type in bindings.local_defs:
-            raise NeedsInput(
-                f"`{file_path}` shadows builtin `{self.fallback_type}`; "
-                f"rewriting `{contract_name}` to `{self.fallback_type}` is unsafe.",
-                NeededInput.PROOF,
-            )
-        return ""
+            raise NeedsInput(f'`{file_path}` shadows builtin `{self.fallback_type}`; rewriting `{contract_name}` to `{self.fallback_type}` is unsafe.', NeededInput.PROOF)
+        return ''
 
 
 @dataclass(frozen=True, kw_only=True)

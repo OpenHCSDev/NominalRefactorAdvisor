@@ -506,7 +506,4 @@ class ScopedImportBindings(ParsedModuleFact):
     @classmethod
     def inner_import_aliases(cls, parsed_module: ParsedModule) -> Iterable[tuple[str, str]]:
         """Each inner-scope import alias without indexing modules that have no inner imports."""
-
-        if not parsed_module.fact(ModuleImportStatements).inner_imports:
-            return ()
-        return parsed_module.fact(cls).aliases()
+        return () if not parsed_module.fact(ModuleImportStatements).inner_imports else parsed_module.fact(cls).aliases()

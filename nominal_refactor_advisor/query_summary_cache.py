@@ -599,11 +599,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return decode_pickle_record(raw_bytes, record_type, source_label)
 
     def _prefetched_blob(self, key: tuple[str, str]) -> tuple[bool, bytes | None]:
-        if self._prefetched_blobs is None or self._prefetched_keys is None:
-            return False, None
-        if key not in self._prefetched_keys:
-            return False, None
-        return True, self._prefetched_blobs.get(key)
+        return (False, None) if self._prefetched_blobs is None or self._prefetched_keys is None else (False, None) if key not in self._prefetched_keys else (True, self._prefetched_blobs.get(key))
 
     def _read_record[Record](
         self, bucket: str, cache_key: str, record_type: type[Record]
@@ -822,11 +818,8 @@ class _QuerySource(ABC):
         self.source_path = source_path
         self._prefetched_cache: tuple[frozenset[str], SourceSummaryInput] | None = None
 
-    def prefetched_inputs(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> SummaryInput | None:
+    def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
         """Return the likely cache key ahead of `prepare_summary` for batched SQLite lookup."""
-        del summaries, roots
         return None
 
     @abstractmethod
@@ -841,21 +834,10 @@ class _QuerySource(ABC):
     @abstractmethod
     def byte_size(self) -> int: ...
 
-    def _prepare_source_text(
-        self,
-        summaries: _ModuleSummaries,
-        roots: frozenset[str],
-        source_text: QuerySourceText,
-    ) -> ModuleSummaryPreparation:
-        inputs = summaries.source_inputs_for(
-            self.identity, roots, source_digest=source_text.digest
-        )
+    def _prepare_source_text(self, summaries: _ModuleSummaries, roots: frozenset[str], source_text: QuerySourceText) -> ModuleSummaryPreparation:
+        inputs = summaries.source_inputs_for(self.identity, roots, source_digest=source_text.digest)
         summary = summaries.get(inputs)
-        if summary is not None:
-            return summary
-        return SourceModuleSummaryRequest(
-            inputs=inputs, source_text=source_text, source_path=self.source_path,
-        )
+        return summary if summary is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         return _BoundQuerySummary(
@@ -982,18 +964,12 @@ class CapturedSourceQuerySource(_CapturedSourceTextBase):
         self._prefetched_cache = (roots, inputs)
         return inputs
 
-    def prepare_summary(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
         cached = self._prefetched_cache
         if cached is not None and cached[0] == roots:
             inputs = cached[1]
             summary = summaries.get(inputs)
-            if summary is not None:
-                return summary
-            return SourceModuleSummaryRequest(
-                inputs=inputs, source_text=self._query_source_text, source_path=self.source_path,
-            )
+            return summary if summary is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=self._query_source_text, source_path=self.source_path)
         return self._prepare_source_text(summaries, roots, self._query_source_text)
 
 
@@ -1012,19 +988,11 @@ class _RecordedQuerySource(_QuerySource):
     byte_size = AliasProperty[int]('record.byte_size')
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
-        if summary is self.summary:
-            return _BoundQuerySummary(self.record, summary)
-        return super().bind(summary)
+        return _BoundQuerySummary(self.record, summary) if summary is self.summary else super().bind(summary)
 
-    def prepare_summary(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
         if self.summary.inputs.repo_roots == roots:
             return self.summary
         inputs = self.summary.inputs.recontext_inputs(self.identity, roots)
         summary = summaries.get(inputs)
-        if summary is None:
-            return self.summary.inputs.recontext_request(
-                inputs, self.summary, summaries.syntax_for, self.source_path
-            )
-        return summary
+        return self.summary.inputs.recontext_request(inputs, self.summary, summaries.syntax_for, self.source_path) if summary is None else summary

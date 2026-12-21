@@ -89,19 +89,8 @@ class AttributeAliasMethodFindingRecipeSynthesizer(
     repeated alias onto the shared base its declaring classes inherit."""
 
     search_nice = 5
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "factoring an attribute-alias method requires source context and member evidence",
-                (NeededInput.PROOF,),
-            )
-        if len(finding.evidence) == 1:
-            return self._evaluate_lone_alias(finding, context)
-        return self._evaluate_repeated_alias(finding, context)
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation('factoring an attribute-alias method requires source context and member evidence', (NeededInput.PROOF,)) if context is None or not finding.evidence else self._evaluate_lone_alias(finding, context) if len(finding.evidence) == 1 else self._evaluate_repeated_alias(finding, context)
 
     def _evaluate_lone_alias(
         self,

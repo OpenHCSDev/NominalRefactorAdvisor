@@ -69,9 +69,7 @@ _SKIPPED_CONSUMER_DIRS: frozenset[str] = frozenset(
 
 def _requirement_name(spec: str) -> str | None:
     match = _REQ_NAME_RE.match(spec)
-    if match is None:
-        return None
-    return distribution_name(match.group(1))
+    return None if match is None else distribution_name(match.group(1))
 
 
 def _is_test_path(file_path: str | Path) -> bool:
@@ -83,14 +81,11 @@ def _is_test_path(file_path: str | Path) -> bool:
 
 
 def _is_skipped_consumer_name(name: str) -> bool:
-    if name in _SKIPPED_CONSUMER_DIRS:
-        return True
-    return name.startswith(".") or name.endswith(".egg-info")
+    return True if name in _SKIPPED_CONSUMER_DIRS else name.startswith('.') or name.endswith('.egg-info')
 
 
 @singledispatch
 def _nonempty_str(value: object) -> str | None:
-    del value
     return None
 
 
@@ -102,7 +97,6 @@ def _nonempty_str_from_str(value: str) -> str | None:
 
 @singledispatch
 def _as_mapping(value: object) -> Mapping[str, object]:
-    del value
     return {}
 
 
@@ -122,7 +116,6 @@ def _toml_table(data: Mapping[str, object], *path: str) -> Mapping[str, object]:
 
 @singledispatch
 def _str_sequence(value: object) -> tuple[str, ...]:
-    del value
     return ()
 
 
@@ -198,21 +191,19 @@ def _enclosing_repo_root(path: Path) -> Path | None:
 
 
 def _git_main_checkout_root(repo_root: Path) -> Path:
-    git_marker = repo_root / ".git"
+    git_marker = repo_root / '.git'
     if not git_marker.is_file():
         return repo_root
     try:
-        first_line = git_marker.read_text(encoding="utf-8").splitlines()[0].strip()
+        first_line = git_marker.read_text(encoding='utf-8').splitlines()[0].strip()
     except (OSError, IndexError):
         return repo_root
-    if not first_line.startswith("gitdir:"):
+    if not first_line.startswith('gitdir:'):
         return repo_root
-    raw_gitdir = first_line.partition(":")[2].strip()
+    raw_gitdir = first_line.partition(':')[2].strip()
     gitdir = Path(raw_gitdir)
     gitdir = gitdir.resolve() if gitdir.is_absolute() else (repo_root / gitdir).resolve()
-    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
-        return gitdir.parent.parent.parent
-    return repo_root
+    return gitdir.parent.parent.parent if gitdir.parent.name == 'worktrees' and gitdir.parent.parent.name == '.git' else repo_root
 
 
 def _source_roots_for_checkout(checkout_root: Path) -> tuple[Path, ...]:
@@ -228,9 +219,7 @@ def _source_roots_for_checkout(checkout_root: Path) -> tuple[Path, ...]:
 
 
 def _is_scannable_python_file(entry: Path, seen: set[Path]) -> bool:
-    if entry.suffix != ".py" or entry in seen:
-        return False
-    return not _is_test_path(entry)
+    return False if entry.suffix != '.py' or entry in seen else not _is_test_path(entry)
 
 
 def _iter_consumer_python_files(roots: tuple[Path, ...]) -> Iterator[Path]:
@@ -360,30 +349,13 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
             pyproject_location=str(pyproject_path),
         )
 
-    def preferred_over(
-        self,
-        existing: SiblingConsumerRepository,
-    ) -> SiblingConsumerRepository:
-        del existing
+    def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository:
         return self
 
     entry_point_location = AliasProperty[str]('pyproject_location')
 
-    def is_covered(
-        self,
-        covered_project_names: frozenset[str],
-        covered_repos: frozenset[Path],
-        covered_top_packages: frozenset[str],
-    ) -> bool:
-        del covered_top_packages
-        if self.project_name in covered_project_names:
-            return True
-        return any(
-            self.repo_root == covered
-            or self.repo_root.is_relative_to(covered)
-            or covered.is_relative_to(self.repo_root)
-            for covered in covered_repos
-        )
+    def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
+        return True if self.project_name in covered_project_names else any((self.repo_root == covered or self.repo_root.is_relative_to(covered) or covered.is_relative_to(self.repo_root) for covered in covered_repos))
 
 
 @dataclass(frozen=True)
@@ -400,16 +372,8 @@ class InstalledConsumerRepository(SiblingConsumerRepository):
     def entry_point_location(self) -> str:
         return f"{self.project_name} entry-points"
 
-    def is_covered(
-        self,
-        covered_project_names: frozenset[str],
-        covered_repos: frozenset[Path],
-        covered_top_packages: frozenset[str],
-    ) -> bool:
-        del covered_repos
-        if self.project_name in covered_project_names:
-            return True
-        return bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)
+    def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
+        return True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)
 
 
 def _top_packages_for_checkout(source_roots: tuple[Path, ...]) -> frozenset[str]:
@@ -446,20 +410,18 @@ def _explicit_consumer_paths(repo_root: Path, data: Mapping[str, object]) -> tup
 
 
 def _local_editable_checkout_from_dist(dist: importlib_metadata.Distribution) -> Path | None:
-    raw = dist.read_text("direct_url.json")
+    raw = dist.read_text('direct_url.json')
     if not raw:
         return None
     try:
         payload = _as_mapping(json.loads(raw))
     except ValueError:
         return None
-    url = _nonempty_str(payload.get("url"))
-    if url is None or not url.startswith("file://"):
+    url = _nonempty_str(payload.get('url'))
+    if url is None or not url.startswith('file://'):
         return None
     candidate = Path(unquote(urlparse(url).path))
-    if not candidate.is_dir():
-        return None
-    return lexical_absolute_path(candidate)
+    return None if not candidate.is_dir() else lexical_absolute_path(candidate)
 
 
 def _installed_dist_source_roots(
@@ -526,22 +488,12 @@ def _dir_mtime_ns(path: Path) -> int:
 
 
 @lru_cache(maxsize=64)
-def _cached_discover_sibling_consumers(
-    repo_root_str: str,
-    pyproject_mtime_ns: int,
-    parent_mtime_ns: int,
-    main_parent_mtime_ns: int,
-) -> tuple[SiblingConsumerRepository, ...]:
-    del pyproject_mtime_ns, parent_mtime_ns, main_parent_mtime_ns
+def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: int, parent_mtime_ns: int, main_parent_mtime_ns: int) -> tuple[SiblingConsumerRepository, ...]:
     repo_root = Path(repo_root_str)
     main_root = _git_main_checkout_root(repo_root)
-    own_data = _load_pyproject(repo_root / "pyproject.toml")
+    own_data = _load_pyproject(repo_root / 'pyproject.toml')
     own_name = _project_name_from_pyproject(own_data)
-    own_ep_groups = frozenset(
-        group
-        for group, _, _ in _entry_points_from_pyproject(own_data)
-        if group not in _GENERIC_ENTRY_POINT_GROUPS
-    )
+    own_ep_groups = frozenset((group for group, _, _ in _entry_points_from_pyproject(own_data) if group not in _GENERIC_ENTRY_POINT_GROUPS))
     by_project: dict[str, SiblingConsumerRepository] = {}
 
     def _register(consumer: SiblingConsumerRepository) -> None:
@@ -550,16 +502,12 @@ def _cached_discover_sibling_consumers(
         if consumer.repo_root in {repo_root, main_root}:
             return
         existing = by_project.get(consumer.project_name)
-        by_project[consumer.project_name] = (
-            consumer if existing is None else consumer.preferred_over(existing)
-        )
-
+        by_project[consumer.project_name] = consumer if existing is None else consumer.preferred_over(existing)
     for explicit_root in _explicit_consumer_paths(repo_root, own_data):
         _register(CheckoutConsumerRepository.from_checkout(explicit_root))
-    parent_data = _load_pyproject(repo_root.parent / "pyproject.toml")
+    parent_data = _load_pyproject(repo_root.parent / 'pyproject.toml')
     for member_root in _explicit_consumer_paths(repo_root.parent, parent_data):
         _register(CheckoutConsumerRepository.from_checkout(member_root))
-
     if own_name is not None:
         scan_parents: list[Path] = []
         for candidate_parent in dict.fromkeys((main_root.parent, repo_root.parent)):
@@ -577,42 +525,35 @@ def _cached_discover_sibling_consumers(
             except OSError:
                 continue
             for child in child_entries:
-                if not child.is_dir() or child.name.startswith("."):
+                if not child.is_dir() or child.name.startswith('.'):
                     continue
                 resolved_child = lexical_absolute_path(child)
                 if resolved_child in {repo_root, main_root}:
                     continue
-                child_data = _load_pyproject(resolved_child / "pyproject.toml")
+                child_data = _load_pyproject(resolved_child / 'pyproject.toml')
                 if not child_data:
                     continue
                 child_deps = _declared_dependencies_from_pyproject(child_data)
-                child_ep_groups = frozenset(
-                    group
-                    for group, _, _ in _entry_points_from_pyproject(child_data)
-                    if group not in _GENERIC_ENTRY_POINT_GROUPS
-                )
+                child_ep_groups = frozenset((group for group, _, _ in _entry_points_from_pyproject(child_data) if group not in _GENERIC_ENTRY_POINT_GROUPS))
                 if own_name in child_deps or not own_ep_groups.isdisjoint(child_ep_groups):
-                    _register(
-                        CheckoutConsumerRepository.from_checkout(resolved_child, data=child_data)
-                    )
-
+                    _register(CheckoutConsumerRepository.from_checkout(resolved_child, data=child_data))
         for site_packages in _site_packages_dirs_for_repo(repo_root, main_root):
             try:
                 dists = tuple(importlib_metadata.distributions(path=[str(site_packages)]))
             except OSError:
                 continue
             for dist in dists:
-                raw_name = dist.metadata.get("Name")
+                raw_name = dist.metadata.get('Name')
                 if not raw_name:
                     continue
                 dist_name = distribution_name(raw_name)
                 if dist_name == own_name:
                     continue
                 reqs = dist.requires or ()
-                depends_on_own = any(_requirement_name(spec) == own_name for spec in reqs)
-                dist_eps = tuple((ep.group, ep.name, ep.value) for ep in dist.entry_points)
-                shares_ep_group = any(group in own_ep_groups for group, _, _ in dist_eps)
-                if not depends_on_own and not shares_ep_group:
+                depends_on_own = any((_requirement_name(spec) == own_name for spec in reqs))
+                dist_eps = tuple(((ep.group, ep.name, ep.value) for ep in dist.entry_points))
+                shares_ep_group = any((group in own_ep_groups for group, _, _ in dist_eps))
+                if not depends_on_own and (not shares_ep_group):
                     continue
                 editable_root = _local_editable_checkout_from_dist(dist)
                 if editable_root is not None:
@@ -621,20 +562,9 @@ def _cached_discover_sibling_consumers(
                 if dist_name in by_project:
                     continue
                 dist_roots, top_packages = _installed_dist_source_roots(dist, site_packages)
-                if not dist_roots and not dist_eps:
+                if not dist_roots and (not dist_eps):
                     continue
-                _register(
-                    InstalledConsumerRepository(
-                        project_name=dist_name,
-                        display_name=f"{dist_name} (installed in {site_packages.parent.parent.parent.name})",
-                        repo_root=site_packages,
-                        source_roots=dist_roots,
-                        entry_points=dist_eps,
-                        top_packages=top_packages,
-                        with_hint=f"<path-to-{dist_name}-checkout>",
-                    )
-                )
-
+                _register(InstalledConsumerRepository(project_name=dist_name, display_name=f'{dist_name} (installed in {site_packages.parent.parent.parent.name})', repo_root=site_packages, source_roots=dist_roots, entry_points=dist_eps, top_packages=top_packages, with_hint=f'<path-to-{dist_name}-checkout>'))
     return tuple(sorted(by_project.values(), key=lambda c: c.project_name))
 
 
@@ -654,7 +584,6 @@ def discover_sibling_consumer_repositories(
 
 @singledispatch
 def _ast_string_literal(node: object) -> str | None:
-    del node
     return None
 
 
@@ -781,9 +710,7 @@ def _resolve_relative_import(
 def _dotted_expr_name(expr: ast.expr) -> str | None:
     extractor = _DottedNameExtractor()
     extractor.visit(expr)
-    if not extractor.valid or not extractor.parts:
-        return None
-    return ".".join(extractor.parts)
+    return None if not extractor.valid or not extractor.parts else '.'.join(extractor.parts)
 
 
 class _ClassBodySurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -987,16 +914,7 @@ class _RemovedPublicSurface:
         return self.has_removals or bool(self.removed_private_symbols)
 
     def with_private_symbols(self) -> _RemovedPublicSurface:
-        if not self.removed_private_symbols:
-            return self
-        return _RemovedPublicSurface(
-            repo_root=self.repo_root,
-            deleted_modules=self.deleted_modules,
-            removed_symbols=self.removed_symbols | self.removed_private_symbols,
-            removed_private_symbols=frozenset(),
-            removed_members=self.removed_members,
-            removed_entry_point_groups=self.removed_entry_point_groups,
-        )
+        return self if not self.removed_private_symbols else _RemovedPublicSurface(repo_root=self.repo_root, deleted_modules=self.deleted_modules, removed_symbols=self.removed_symbols | self.removed_private_symbols, removed_private_symbols=frozenset(), removed_members=self.removed_members, removed_entry_point_groups=self.removed_entry_point_groups)
 
     @property
     def top_packages(self) -> frozenset[str]:

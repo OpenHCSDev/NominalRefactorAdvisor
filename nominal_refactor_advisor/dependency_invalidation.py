@@ -88,14 +88,9 @@ def _loaded_names(node: ast.AST) -> frozenset[str]:
     )
 
 
-def _docstring_stmt(
-    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-) -> ast.stmt | None:
+def _docstring_stmt(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> ast.stmt | None:
     """Return `node`'s leading docstring statement if present, else ``None``."""
-
-    if node.body and ast.get_docstring(node, clean=False) is not None:
-        return node.body[0]
-    return None
+    return node.body[0] if node.body and ast.get_docstring(node, clean=False) is not None else None
 
 
 class _ImportTimeCodeReducer(ast.NodeTransformer):
@@ -155,14 +150,7 @@ class _TrackedUsageUnit:
         target.append(key)
 
     @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del qualified, path
+    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool:
         return key in reads.used
 
 
@@ -189,31 +177,17 @@ class DeclarationUnit(Case):
 
     @classmethod
     def signature_multiplicity(cls, raw_count: int) -> int:
-        del raw_count
         return 1
 
     @classmethod
-    def classify_delta(
-        cls,
-        qualified: str,
-        acc: _ModuleDeltaAccumulator,
-        unannotated_pool: frozenset[str],
-    ) -> None:
-        del unannotated_pool
+    def classify_delta(cls, qualified: str, acc: _ModuleDeltaAccumulator, unannotated_pool: frozenset[str]) -> None:
         acc.has_non_function_change = True
         if qualified:
-            acc.interface_names.add(qualified.split(".", 1)[0])
-            acc.interface_names.add(qualified.rsplit(".", 1)[-1])
+            acc.interface_names.add(qualified.split('.', 1)[0])
+            acc.interface_names.add(qualified.rsplit('.', 1)[-1])
 
     @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del key, qualified, path, reads
+    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool:
         return False
 
 
@@ -255,14 +229,7 @@ class BindingUnit(DeclarationUnit):
         acc.top_level.add(qualified.split(".", 1)[0])
 
     @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del key, path
+    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool:
         return qualified in reads.names
 
 
@@ -283,15 +250,8 @@ class ClassHeaderUnit(_TrackedUsageUnit, DeclarationUnit):
         acc.top_level.add(qualified.split(".", 1)[0])
 
     @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del path
-        return key in reads.used or qualified.rsplit(".", 1)[-1] in reads.names
+    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool:
+        return key in reads.used or qualified.rsplit('.', 1)[-1] in reads.names
 
 
 class _ClassMemberDeclarationUnit(_TrackedUsageUnit, DeclarationUnit):
@@ -344,14 +304,7 @@ class SideEffectUnit(DeclarationUnit):
         acc.has_side_effect = True
 
     @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del key, qualified
+    def is_selected_by_reads(cls, key: str, qualified: str, path: str, reads: BuildReads) -> bool:
         return path in reads.imported
 
 
@@ -749,17 +702,8 @@ class RepositoryUnitDelta:
     @property
     def interface_changed_modules(self) -> frozenset[str]:
         """Modules whose external interface or compiler-observed contract changed."""
-
-        ast_changed = frozenset(
-            name
-            for name, delta in self.module_deltas.items()
-            if name in self.added_modules
-            or name in self.removed_modules
-            or not delta.is_annotated_body_only
-        )
-        if self.compiler_interface_changed is None:
-            return ast_changed
-        return ast_changed | self.compiler_interface_changed
+        ast_changed = frozenset((name for name, delta in self.module_deltas.items() if name in self.added_modules or name in self.removed_modules or (not delta.is_annotated_body_only)))
+        return ast_changed if self.compiler_interface_changed is None else ast_changed | self.compiler_interface_changed
 
     @property
     def changed_classes(self) -> frozenset[str]:
@@ -1119,15 +1063,9 @@ class SourceDependencyGraph:
         )
 
 
-def _module_family_content_signature(
-    module: ParsedModule,
-    family: type[CollectedFamily[object]],
-) -> str | None:
+def _module_family_content_signature(module: ParsedModule, family: type[CollectedFamily[object]]) -> str | None:
     """Fast per-module content signature for `family` from memory or disk cache, else None."""
-
-    if module.has_family_batch(family):
-        return module.family_batch(family).content_signature
-    return module.collected_family_cache.load_content_signature(family)
+    return module.family_batch(family).content_signature if module.has_family_batch(family) else module.collected_family_cache.load_content_signature(family)
 
 
 def single_family_projection_digest(
@@ -1390,12 +1328,7 @@ class FamilyProjectionSignatureCache:
             digest_size=16,
         ).hexdigest()
 
-    def focused_context_signature(
-        self,
-        families: Sequence[type[CollectedFamily[object]]],
-        *,
-        allow_compute_all: bool = False,
-    ) -> str | None:
+    def focused_context_signature(self, families: Sequence[type[CollectedFamily[object]]], *, allow_compute_all: bool=False) -> str | None:
         """Context signature for focused report-scope shards using report-local digests when sound."""
         if not families:
             return None
@@ -1407,20 +1340,13 @@ class FamilyProjectionSignatureCache:
         for family in families:
             if is_local_fn(family):
                 has_report_local = True
-                fam_digest = self.report_local_family_digest(
-                    family, allow_compute_all=allow_compute_all
-                )
+                fam_digest = self.report_local_family_digest(family, allow_compute_all=allow_compute_all)
             else:
                 fam_digest = self.family_digest(family, allow_compute_all=allow_compute_all)
             if fam_digest is None:
                 return None
             parts.append((family.__module__, family.__qualname__, fam_digest))
-        if not has_report_local:
-            return self.context_signature(families, allow_compute_all=allow_compute_all)
-        return hashlib.blake2s(
-            repr(("family-projection-focused-context-v1", tuple(parts))).encode(),
-            digest_size=16,
-        ).hexdigest()
+        return self.context_signature(families, allow_compute_all=allow_compute_all) if not has_report_local else hashlib.blake2s(repr(('family-projection-focused-context-v1', tuple(parts))).encode(), digest_size=16).hexdigest()
 
 
 def family_projection_context_signature(
@@ -1501,10 +1427,7 @@ class FamilyProjectionDelta:
 
     def affects_any(self, families: Sequence[type[CollectedFamily[object]]]) -> bool:
         """True unless every family in `families` is certified unchanged between base and head."""
-
-        if not families:
-            return True
-        return any(family not in self.unchanged_families for family in families)
+        return True if not families else any((family not in self.unchanged_families for family in families))
 
 
 class DetectorInvalidationScope(Case):
@@ -1555,12 +1478,7 @@ class WholeRepositoryProjectionInvalidation(DetectorInvalidationScope):
     value = "whole_repository_projection"
 
     @classmethod
-    def affected_modules_for(
-        cls,
-        plan: DependencyInvalidationPlan,
-        all_modules: ParsedModuleSet,
-    ) -> ParsedModuleSet:
-        del plan
+    def affected_modules_for(cls, plan: DependencyInvalidationPlan, all_modules: ParsedModuleSet) -> ParsedModuleSet:
         return all_modules
 
 
@@ -1867,12 +1785,10 @@ class ExecutedCodeTracker:
         return resolved.is_relative_to(self.repo_root)
 
     def relative_posix(self, filename: str) -> str | None:
-        if not filename or filename.startswith("<"):
+        if not filename or filename.startswith('<'):
             return None
         path = Path(filename)
-        if not self.owns(path):
-            return None
-        return path.resolve().relative_to(self.repo_root).as_posix()
+        return None if not self.owns(path) else path.resolve().relative_to(self.repo_root).as_posix()
 
     def open(self) -> ExecutionWindow:
         window = ExecutionWindow(self)

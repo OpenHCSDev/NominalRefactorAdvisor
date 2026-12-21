@@ -109,9 +109,7 @@ class FindingProjection:
 
     def class_list(self, findings: tuple[RefactorFinding, ...]) -> str:
         class_names = self.class_names(findings)
-        if not class_names:
-            return "the family"
-        return self.human_join(list(class_names))
+        return 'the family' if not class_names else self.human_join(list(class_names))
 
     def registry_hook_examples(self, findings: tuple[RefactorFinding, ...]) -> str:
         for finding in findings:
@@ -119,21 +117,11 @@ class FindingProjection:
             if pairs:
                 return self.human_join(list(pairs))
         class_names = self.class_names(findings)
-        if class_names:
-            return self.human_join(list(class_names))
-        return "the participating classes"
+        return self.human_join(list(class_names)) if class_names else 'the participating classes'
 
     def field_execution_level(self, findings: tuple[RefactorFinding, ...]) -> str:
-        levels = {
-            level
-            for finding in findings
-            if (level := finding.metrics.plan_field_execution_level) is not None
-        }
-        if not levels:
-            return "unknown_level"
-        if len(levels) == 1:
-            return next(iter(levels))
-        return "mixed_levels"
+        levels = {level for finding in findings if (level := finding.metrics.plan_field_execution_level) is not None}
+        return 'unknown_level' if not levels else next(iter(levels)) if len(levels) == 1 else 'mixed_levels'
 
     def first_metric_value(
         self,
@@ -168,16 +156,8 @@ class FindingProjection:
         return "dispatch_by_kind"
 
     def dispatch_axis(self, findings: tuple[RefactorFinding, ...]) -> str:
-        axes = {
-            axis
-            for finding in findings
-            if (axis := finding.metrics.plan_dispatch_axis) is not None
-        }
-        if not axes:
-            return "the dispatch axis"
-        if len(axes) == 1:
-            return next(iter(axes))
-        return "the shared dispatch axes"
+        axes = {axis for finding in findings if (axis := finding.metrics.plan_dispatch_axis) is not None}
+        return 'the dispatch axis' if not axes else next(iter(axes)) if len(axes) == 1 else 'the shared dispatch axes'
 
     def statement_count(self, findings: tuple[RefactorFinding, ...]) -> int:
         return int(
@@ -187,13 +167,7 @@ class FindingProjection:
         )
 
     def human_join(self, items: tuple[str, ...] | list[str]) -> str:
-        if not items:
-            return ""
-        if len(items) == 1:
-            return items[0]
-        if len(items) == 2:
-            return f"{items[0]} and {items[1]}"
-        return f"{', '.join(items[:-1])}, and {items[-1]}"
+        return '' if not items else items[0] if len(items) == 1 else f'{items[0]} and {items[1]}' if len(items) == 2 else f"{', '.join(items[:-1])}, and {items[-1]}"
 
     def dedupe_preserve_order(self, items) -> list[str]:
         seen: set[str] = set()
@@ -469,9 +443,7 @@ class _FindingRelationFacts:
 
     def common_dir_depth(self, right: _FindingRelationFacts) -> int:
         shared_prefixes = self.relative_parent_prefixes & right.relative_parent_prefixes
-        if not shared_prefixes:
-            return 0
-        return max(len(prefix) for prefix in shared_prefixes)
+        return 0 if not shared_prefixes else max((len(prefix) for prefix in shared_prefixes))
 
 
 @dataclass(frozen=True)
@@ -583,9 +555,7 @@ class SubsystemNameProjection:
         if prefix:
             return str(Path(*prefix))
         first = _safe_relative(paths[0], self.root)
-        if first.parent != Path("."):
-            return str(first.parent)
-        return first.stem
+        return str(first.parent) if first.parent != Path('.') else first.stem
 
     def paths(self) -> tuple[Path, ...]:
         return tuple(
@@ -697,21 +667,11 @@ class ExecutionPartitionPlanner(SemanticRecord):
             key=lambda cluster: (cluster.subsystem, len(cluster.findings)),
         )
 
-    def partition_cluster(
-        self, cluster: _FindingCluster
-    ) -> tuple[_FindingCluster, ...]:
+    def partition_cluster(self, cluster: _FindingCluster) -> tuple[_FindingCluster, ...]:
         grouped: dict[ExecutionPartitionAxis, list[RefactorFinding]] = defaultdict(list)
         for finding in cluster.findings:
             grouped[self.axis_for(finding)].append(finding)
-        if len(grouped) <= 1:
-            return (cluster,)
-        return tuple(
-            self.cluster_for_axis(axis, group_findings)
-            for axis, group_findings in sorted(
-                grouped.items(),
-                key=lambda item: item[0].sort_key,
-            )
-        )
+        return (cluster,) if len(grouped) <= 1 else tuple((self.cluster_for_axis(axis, group_findings) for axis, group_findings in sorted(grouped.items(), key=lambda item: item[0].sort_key)))
 
     @staticmethod
     def cluster_for_axis(
@@ -739,12 +699,8 @@ class ExecutionPartitionPlanner(SemanticRecord):
         )
 
     def primary_evidence_file(self, finding: RefactorFinding) -> Path:
-        paths = tuple(
-            sorted(_safe_relative(path, self.root) for path in _evidence_paths(finding))
-        )
-        if not paths:
-            return Path(self.root.name)
-        return paths[0]
+        paths = tuple(sorted((_safe_relative(path, self.root) for path in _evidence_paths(finding))))
+        return Path(self.root.name) if not paths else paths[0]
 
 
 def _symbol_roots(finding: RefactorFinding) -> set[str]:
@@ -868,15 +824,9 @@ def _estimate_outcome(
     )
 
 
-def _aggregate_certification(
-    findings: tuple[RefactorFinding, ...],
-) -> CertificationLevel:
+def _aggregate_certification(findings: tuple[RefactorFinding, ...]) -> CertificationLevel:
     certifications = {finding.certification for finding in findings}
-    if certifications == {CERTIFIED}:
-        return CERTIFIED
-    if CertificationLevel.SPECULATIVE in certifications:
-        return CertificationLevel.SPECULATIVE
-    return STRONG_HEURISTIC
+    return CERTIFIED if certifications == {CERTIFIED} else CertificationLevel.SPECULATIVE if CertificationLevel.SPECULATIVE in certifications else STRONG_HEURISTIC
 
 
 def _plan_summary(
@@ -894,16 +844,8 @@ def _plan_summary(
 
 
 def _current_partial_view(findings: tuple[RefactorFinding, ...]) -> str:
-    observations = _render_tag_values(
-        sorted({tag for finding in findings for tag in finding.observation_tags}),
-        attrgetter("label"),
-    )
-    if not observations:
-        return "The subsystem is currently described by mixed structural observations."
-    return (
-        "The subsystem is currently observed through "
-        f"{_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery."
-    )
+    observations = _render_tag_values(sorted({tag for finding in findings for tag in finding.observation_tags}), attrgetter('label'))
+    return 'The subsystem is currently described by mixed structural observations.' if not observations else f'The subsystem is currently observed through {_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery.'
 
 
 def _safe_identifier(value: str) -> str:
@@ -919,10 +861,7 @@ def _render_tag_values(items, projector) -> tuple[str, ...]:
 
 
 def _unique_capabilities(findings: tuple[RefactorFinding, ...]) -> list[CapabilityTag]:
-    capabilities = sorted(
-        {tag for finding in findings for tag in finding.capability_tags}
-    )
-    return capabilities
+    return sorted({tag for finding in findings for tag in finding.capability_tags})
 
 
 @cache
@@ -959,9 +898,7 @@ def _parent_prefixes(
 
 @cache
 def _relative_root(root: Path) -> Path:
-    if root.is_file():
-        return root.parent
-    return root
+    return root.parent if root.is_file() else root
 
 
 def _factor_cluster_relation(

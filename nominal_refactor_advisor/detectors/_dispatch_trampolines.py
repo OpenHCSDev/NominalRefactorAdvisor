@@ -46,9 +46,7 @@ def _is_trampoline_method_name(name: str) -> bool:
 
 
 def _is_class_or_private_helper_param(name: str) -> bool:
-    if name.startswith("_") and name != "_":
-        return True
-    return len(name) >= 2 and name[0].isupper() and any(ch.islower() for ch in name)
+    return True if name.startswith('_') and name != '_' else len(name) >= 2 and name[0].isupper() and any((ch.islower() for ch in name))
 
 
 def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
@@ -70,30 +68,22 @@ def _noop_expr_probe(node: ast.AST, param_names: frozenset[str]):
         case ast.Name():
             return node.id in param_names
         case ast.Tuple():
-            del param_names
             return bool(node.elts) and all((_noop_expr_probe(elt, frozenset()) for elt in node.elts))
         case _:
-            del node, param_names
             return False
 
 
 def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
     match node:
         case ast.Pass():
-            del node
             return True
         case ast.Expr():
             return ast.unparse(node.value) == '...'
         case ast.Return():
             _result = False
             returned = optional_values(node)
-            if not returned:
-                _result = True
-                return _result
-            _result = _noop_expr_probe(returned[0], param_names)
-            return _result
+            return True if not returned else _noop_expr_probe(returned[0], param_names)
         case _:
-            del node, param_names
             return False
 
 
@@ -102,16 +92,8 @@ def _is_delete_stmt(stmt: ast.stmt) -> bool:
 
 
 def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> bool:
-    body = [
-        stmt
-        for stmt in statements_after_docstring(method.body)
-        if not _is_delete_stmt(stmt)
-    ]
-    if not body:
-        return True
-    if len(body) != 1:
-        return False
-    return _noop_stmt_probe(body[0], param_names)
+    body = [stmt for stmt in statements_after_docstring(method.body) if not _is_delete_stmt(stmt)]
+    return True if not body else False if len(body) != 1 else _noop_stmt_probe(body[0], param_names)
 
 
 class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -195,14 +177,10 @@ class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
         kind, arity, sample = site.detail
-        detail = f" (captured: {sample})" if sample else ""
-        return (
-            f"`{site.symbol}` is a `{kind}` dispatch trampoline taking {arity} "
-            f"non-receiver parameter(s){detail}."
-        )
+        detail = f' (captured: {sample})' if sample else ''
+        return f'`{site.symbol}` is a `{kind}` dispatch trampoline taking {arity} non-receiver parameter(s){detail}.'
 
 
 __all__ = (

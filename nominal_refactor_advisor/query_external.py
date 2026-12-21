@@ -100,14 +100,9 @@ class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
     def syntax_input(self) -> QuerySyntaxInput:
         return self
 
-    def recover_tree(
-        self,
-        source_text: QuerySourceText,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-    ) -> ast.Module:
-        del syntax_bytes_for
+    def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         if source_text.digest != self.inputs.source_digest:
-            raise ValueError(f"External source text digest mismatch for {self.inputs.identity.import_name}")
+            raise ValueError(f'External source text digest mismatch for {self.inputs.identity.import_name}')
         return source_text.parse(str(self.inputs.identity.path))
 
 

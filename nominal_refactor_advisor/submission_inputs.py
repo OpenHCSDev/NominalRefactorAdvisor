@@ -114,14 +114,7 @@ class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     code: ClassVar[str]
 
     @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del added
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
         present.append(rel_path)
         restore.append(rel_path)
 
@@ -134,14 +127,7 @@ class _GitAddedStatus(_GitDiffStatus):
     code = "A"
 
     @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del restore
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
         present.append(rel_path)
         added.append(rel_path)
 
@@ -150,14 +136,7 @@ class _GitDeletedStatus(_GitDiffStatus):
     code = "D"
 
     @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del present, added
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
         restore.append(rel_path)
 
 
@@ -492,40 +471,21 @@ class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
     whole_files: frozenset[str]
 
     @classmethod
-    def capture(
-        cls, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
-    ) -> SubmittedDiffInputs:
-        requested = tuple(Path(path) for path in invocation.requested_paths)
+    def capture(cls, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy) -> SubmittedDiffInputs:
+        requested = tuple((Path(path) for path in invocation.requested_paths))
         ref = capture_diff_ref(requested, base_ref)
-        root, base = ref.repo_root, ref.merge_base
+        root, base = (ref.repo_root, ref.merge_base)
         changes = _GitPythonDiffChanges.from_repo(root, base)
         untracked = _git_untracked_python_paths(root)
-        scope = _discover_diff_scope(
-            root, base, requested, policy, git_changes=changes, untracked_paths=untracked,
-        )
-        context = (
-            AnalysisPathScope.from_requested_roots(requested, auto_context=True).analysis_roots
-            if invocation.auto_context_root and requested else ()
-        ) + tuple(Path(path) for path in invocation.context_roots)
+        scope = _discover_diff_scope(root, base, requested, policy, git_changes=changes, untracked_paths=untracked)
+        context = (AnalysisPathScope.from_requested_roots(requested, auto_context=True).analysis_roots if invocation.auto_context_root and requested else ()) + tuple((Path(path) for path in invocation.context_roots))
 
         def capture_scope(files: tuple[str, ...]) -> SubmittedAnalysisPathScope | None:
-            if not files:
-                return None
-            return SubmittedAnalysisPathScope.capture(AnalysisPathScope.from_requested_roots(
-                tuple((root / path).resolve() for path in files),
-                context_roots=context, auto_context=invocation.auto_context_root,
-            ))
-
+            return None if not files else SubmittedAnalysisPathScope.capture(AnalysisPathScope.from_requested_roots(tuple(((root / path).resolve() for path in files)), context_roots=context, auto_context=invocation.auto_context_root))
         lines, whole = _git_changed_lines_by_file(root, base, scope.changed_files, untracked)
         base_paths = tuple(sorted({*changes.restore_from_base, *scope.base_files}))
         sources = _git_show_batch(root, base, base_paths)
-        return cls(
-            invocation=invocation, submitted_ref=ref, source_policy=policy,
-            changes=changes, untracked_paths=untracked, diff_scope=scope,
-            context_roots=context, head_scope=capture_scope(scope.head_files),
-            base_scope=capture_scope(scope.base_files), base_sources=sources,
-            changed_lines=lines, whole_files=whole,
-        )
+        return cls(invocation=invocation, submitted_ref=ref, source_policy=policy, changes=changes, untracked_paths=untracked, diff_scope=scope, context_roots=context, head_scope=capture_scope(scope.head_files), base_scope=capture_scope(scope.base_files), base_sources=sources, changed_lines=lines, whole_files=whole)
 
     @property
     def reader_roots(self) -> tuple[Path, ...]:
@@ -926,21 +886,11 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
 
     def normalized_path(self, path: Path) -> Path:
         path = lexical_absolute_path(path)
-        if path in self._identities_by_logical_path:
-            return self._identities_by_logical_path[path].resolved_path
-        # Diagnostic paths outside the reader domain remain absolute identities;
-        # this projects names, not source access. Reads still require a retained file.
-        return next(
-            (self._roots_by_path[root].resolved_root / path.relative_to(root)
-             for root in (path, *path.parents) if root in self._roots_by_path),
-            path,
-        )
+        return self._identities_by_logical_path[path].resolved_path if path in self._identities_by_logical_path else next((self._roots_by_path[root].resolved_root / path.relative_to(root) for root in (path, *path.parents) if root in self._roots_by_path), path)
 
     def is_file(self, path: Path) -> bool:
         path = lexical_absolute_path(path)
-        if path in self._roots_by_path:
-            return stat.S_ISREG(self._roots_by_path[path].mode)
-        return path in self._identities_by_logical_path
+        return stat.S_ISREG(self._roots_by_path[path].mode) if path in self._roots_by_path else path in self._identities_by_logical_path
 
     def exists(self, path: Path) -> bool:
         path = lexical_absolute_path(path)
@@ -957,9 +907,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     def analysis_root(self, root: Path) -> Path:
         root = lexical_absolute_path(root)
         source = self._source_root(root)
-        if root == source.root:
-            return source.analysis_root
-        return root.parent if self.is_file(root) else root
+        return source.analysis_root if root == source.root else root.parent if self.is_file(root) else root
 
     def _selected_identities(
         self, roots: Iterable[Path], policy: PythonSourcePathPolicy

@@ -80,33 +80,24 @@ def _module_imports_module(parsed_module: ParsedModule, target_module_name: str)
     return False
 
 
-def _is_symbol_string_surface(
-    value: str,
-    target_name: str,
-    name_pattern: re.Pattern[str],
-) -> bool:
+def _is_symbol_string_surface(value: str, target_name: str, name_pattern: re.Pattern[str]) -> bool:
     """Whether a string literal is a plausible Python symbol, qualname, or type
     expression naming `target_name` rather than unrelated prose."""
-
     stripped = value.strip()
     if not stripped or not name_pattern.search(stripped):
         return False
-    if stripped == target_name:
-        return True
-    if ":" in stripped and _QUALIFIED_ENTRY_POINT_RE.fullmatch(stripped):
+    if stripped == target_name or (':' in stripped and _QUALIFIED_ENTRY_POINT_RE.fullmatch(stripped)):
         return True
     try:
-        ast.parse(stripped, mode="eval")
+        ast.parse(stripped, mode='eval')
     except SyntaxError:
         return False
     return True
 
 
-def _trimmed_surface_excerpt(text: str, *, limit: int = 120) -> str:
-    compact = " ".join(text.split())
-    if len(compact) <= limit:
-        return compact
-    return f"{compact[: limit - 3]}..."
+def _trimmed_surface_excerpt(text: str, *, limit: int=120) -> str:
+    compact = ' '.join(text.split())
+    return compact if len(compact) <= limit else f'{compact[:limit - 3]}...'
 
 
 @dataclass(frozen=True)
@@ -126,13 +117,7 @@ class _ModuleDynamicNameSurfaceIndex(ParsedModuleFact):
 
     @cached_property
     def comment_text(self) -> str:
-        if "#" not in self.source:
-            return ""
-        return "\n".join(
-            token.string
-            for token in tokenize.generate_tokens(io.StringIO(self.source).readline)
-            if token.type == tokenize.COMMENT
-        )
+        return '' if '#' not in self.source else '\n'.join((token.string for token in tokenize.generate_tokens(io.StringIO(self.source).readline) if token.type == tokenize.COMMENT))
 
     def format_comment_surface_error(
         self,
@@ -324,31 +309,8 @@ class DeclarationAuthorityImportReference:
     alias: ast.alias
 
     @classmethod
-    def for_name(
-        cls,
-        module: ParsedModule,
-        imported_name: str,
-    ) -> tuple[DeclarationAuthorityImportReference, ...]:
-        if (
-            imported_name.isascii()
-            and module.source.isascii()
-            and imported_name not in module.source
-        ):
-            return ()
-        return tuple(
-            cls(module, imported_module_name, statement, alias)
-            for statement in module.module.body
-            if isinstance(statement, ast.ImportFrom)
-            if (
-                imported_module_name := module.module_path_identity.resolve_import_from_module(
-                    imported_module=statement.module,
-                    level=statement.level,
-                )
-            )
-            is not None
-            for alias in statement.names
-            if alias.name == imported_name
-        )
+    def for_name(cls, module: ParsedModule, imported_name: str) -> tuple[DeclarationAuthorityImportReference, ...]:
+        return () if imported_name.isascii() and module.source.isascii() and (imported_name not in module.source) else tuple((cls(module, imported_module_name, statement, alias) for statement in module.module.body if isinstance(statement, ast.ImportFrom) if (imported_module_name := module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is not None for alias in statement.names if alias.name == imported_name))
 
     @property
     def local_name(self) -> str:

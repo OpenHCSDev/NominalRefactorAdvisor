@@ -289,8 +289,7 @@ class AssignmentSourceEffect(ClassNamespaceEffect):
             raise ValueError("Assignment requires its original evaluated result")
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        del environment
-        raise ValueError("Assignment requires its original evaluation operation")
+        raise ValueError('Assignment requires its original evaluation operation')
 
 
 class AugmentedAssignmentSourceEffect(ClassNamespaceEffect):
@@ -298,26 +297,14 @@ class AugmentedAssignmentSourceEffect(ClassNamespaceEffect):
 
     node: ast.AugAssign
 
-    def application_operations(
-        self,
-        site: SourceEffectSite,
-        source: SourceProductFlowProjection,
-    ) -> tuple[SourceFlowOperation, ...]:
-        del site
-        operations = tuple(
-            operation
-            for operation in source.operations_by_node.get(self.node.target, ())
-            if isinstance(operation.event, CompactMutation)
-        )
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
+        operations = tuple((operation for operation in source.operations_by_node.get(self.node.target, ()) if isinstance(operation.event, CompactMutation)))
         if len(operations) != 1:
-            raise ValueError(
-                "Augmented assignment requires one original target mutation"
-            )
+            raise ValueError('Augmented assignment requires one original target mutation')
         return operations
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        del environment
-        raise ValueError("Augmented assignment execution remains unproved")
+        raise ValueError('Augmented assignment execution remains unproved')
 
 
 class AugmentedTargetReadEffect(ClassNamespaceEffect, ABC):
@@ -325,19 +312,10 @@ class AugmentedTargetReadEffect(ClassNamespaceEffect, ABC):
 
     application_event_types = (CompactCallableReferenceUse,)
 
-    def application_operations(
-        self,
-        site: SourceEffectSite,
-        source: SourceProductFlowProjection,
-    ) -> tuple[SourceFlowOperation, ...]:
-        del site
-        operations = tuple(
-            operation
-            for operation in source.operations_by_node.get(self.node, ())
-            if isinstance(operation.event, self.application_event_types)
-        )
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
+        operations = tuple((operation for operation in source.operations_by_node.get(self.node, ()) if isinstance(operation.event, self.application_event_types)))
         if len(operations) != 1:
-            raise ValueError("Augmented target read has no original operation")
+            raise ValueError('Augmented target read has no original operation')
         return operations
 
 
@@ -399,22 +377,12 @@ class DictionaryConstructionEffect(ClassNamespaceEffect):
 
     node: ast.Dict
 
-    def earliest_application(
-        self,
-        source: SourceProductFlowProjection,
-        evaluation: SourceFlowEvaluation,
-    ) -> CompactFlowPosition:
+    def earliest_application(self, source: SourceProductFlowProjection, evaluation: SourceFlowEvaluation) -> CompactFlowPosition:
         """Refine only the earliest possible effect, not native assembly timing."""
         if evaluation.node is not self.node:
-            raise ValueError("Dictionary effect requires its original evaluation")
-        operand = (
-            NativeCreationBackend.current().dictionary_construction_initial_operand(
-                self.node
-            )
-        )
-        if operand is None:
-            return super().earliest_application(source, evaluation)
-        return source.evaluation_operand_entry(evaluation, operand)
+            raise ValueError('Dictionary effect requires its original evaluation')
+        operand = NativeCreationBackend.current().dictionary_construction_initial_operand(self.node)
+        return super().earliest_application(source, evaluation) if operand is None else source.evaluation_operand_entry(evaluation, operand)
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
         NativeCreationBackend.current().require_dictionary_construction(self.node)

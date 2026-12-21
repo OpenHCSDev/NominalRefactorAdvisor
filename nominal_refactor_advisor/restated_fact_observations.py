@@ -437,18 +437,10 @@ class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
     @classmethod
     def is_erased_record(cls, node: ast.ClassDef) -> bool:
-        if not node.name.startswith(cls.PRIVATE_PREFIX):
+        if not node.name.startswith(cls.PRIVATE_PREFIX) or not any((cls.is_dataclass_decorator(decorator) for decorator in node.decorator_list)):
             return False
-        if not any(cls.is_dataclass_decorator(decorator) for decorator in node.decorator_list):
-            return False
-        annotations = tuple(
-            statement.annotation
-            for statement in node.body
-            if isinstance(statement, ast.AnnAssign)
-        )
-        return bool(annotations) and all(
-            cls.is_erased(annotation) for annotation in annotations
-        )
+        annotations = tuple((statement.annotation for statement in node.body if isinstance(statement, ast.AnnAssign)))
+        return bool(annotations) and all((cls.is_erased(annotation) for annotation in annotations))
 
     @classmethod
     def is_dataclass_decorator(cls, decorator: ast.expr) -> bool:
@@ -471,18 +463,15 @@ class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def read_keys(cls, call: ast.Call) -> tuple[str, ...] | None:
         """The keys the construction reads off one mapping, or None unless every
-        argument is a keyword whose value is such a read."""
-
+            argument is a keyword whose value is such a read."""
         keywords = CallKeywords.of(call.keywords)
-        if call.args or keywords.splats or not keywords.named:
+        if call.args or keywords.splats or (not keywords.named):
             return None
-        reads = tuple(cls.mapping_read(value) for value in keywords.by_name.values())
+        reads = tuple((cls.mapping_read(value) for value in keywords.by_name.values()))
         if None in reads:
             return None
         subjects = {subject for subject, _key in reads}
-        if len(subjects) != 1:
-            return None
-        return tuple(sorted(key for _subject, key in reads))
+        return None if len(subjects) != 1 else tuple(sorted((key for _subject, key in reads)))
 
     @classmethod
     def mapping_read(cls, value: ast.expr) -> tuple[str, str] | None:
@@ -529,11 +518,8 @@ class AttributeProbeSyntax:
     @cached_property
     def function(self) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         """The function the call runs in, or None at module or class level."""
-
         position = self.index.scopes[self.index.scope_ids[self.node_index]].executable_function_index
-        if position < 0:
-            return None
-        return self.index.depth_first_nodes[position]
+        return None if position < 0 else self.index.depth_first_nodes[position]
 
     @property
     def scope(self) -> ast.AST:
@@ -553,16 +539,7 @@ class AttributeProbeSyntax:
 
     def receiver_iterated_from(self) -> tuple[ast.expr, ...]:
         """What a comprehension around the call iterates when its target is the receiver name."""
-
-        if not isinstance(self.receiver, ast.Name):
-            return ()
-        return tuple(
-            generator.iter
-            for ancestor in self.ancestors
-            if isinstance(ancestor, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp)
-            for generator in ancestor.generators
-            if isinstance(generator.target, ast.Name) and generator.target.id == self.receiver.id
-        )
+        return () if not isinstance(self.receiver, ast.Name) else tuple((generator.iter for ancestor in self.ancestors if isinstance(ancestor, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) for generator in ancestor.generators if isinstance(generator.target, ast.Name) and generator.target.id == self.receiver.id))
 
     def receiver_is_argument_of(self, callees: frozenset[str]) -> bool:
         """Whether the call's scope passes the receiver, first, to a callee of these names."""
@@ -657,9 +634,7 @@ class CallableMetadataProbe(AttributeProbeExemption):
 
     @classmethod
     def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        if probe.name in cls.RUNTIME_NAMES:
-            return True
-        return probe.name in cls.PARTIAL_NAMES and probe.receiver_is_argument_of(cls.INSPECTIONS)
+        return True if probe.name in cls.RUNTIME_NAMES else probe.name in cls.PARTIAL_NAMES and probe.receiver_is_argument_of(cls.INSPECTIONS)
 
 
 class StdlibObjectProbe(AttributeProbeExemption):
@@ -1114,19 +1089,10 @@ class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
     )
 
     @classmethod
-    def _namespace_get_probe(
-        cls,
-        call: ast.Call,
-        constants: dict[str, str],
-        imported: dict[str, str],
-    ) -> tuple[str, ast.expr, str] | None:
+    def _namespace_get_probe(cls, call: ast.Call, constants: dict[str, str], imported: dict[str, str]) -> tuple[str, ast.expr, str] | None:
         """Recognise `vars(obj).get('attr', ...)` and foreign `obj.__dict__.get('attr', ...)`."""
-
         match call:
-            case ast.Call(
-                func=ast.Attribute(value=namespace, attr="get"),
-                args=[key_arg, *_],
-            ):
+            case ast.Call(func=ast.Attribute(value=namespace, attr='get'), args=[key_arg, *_]):
                 pass
             case _:
                 return None
@@ -1134,17 +1100,10 @@ class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
         if spelled is None or is_dunder(spelled):
             return None
         match namespace:
-            case ast.Call(func=ast.Name(id="vars"), args=[receiver], keywords=[]):
-                if isinstance(receiver, ast.Name) and receiver.id in imported:
-                    return None
-                return ("vars().get", receiver, spelled)
-            case ast.Attribute(value=receiver, attr="__dict__"):
-                if isinstance(receiver, ast.Name) and (
-                    receiver.id in imported
-                    or receiver.id in cls._CLASS_LOCAL_DICT_RECEIVERS
-                ):
-                    return None
-                return ("__dict__.get", receiver, spelled)
+            case ast.Call(func=ast.Name(id='vars'), args=[receiver], keywords=[]):
+                return None if isinstance(receiver, ast.Name) and receiver.id in imported else ('vars().get', receiver, spelled)
+            case ast.Attribute(value=receiver, attr='__dict__'):
+                return None if isinstance(receiver, ast.Name) and (receiver.id in imported or receiver.id in cls._CLASS_LOCAL_DICT_RECEIVERS) else ('__dict__.get', receiver, spelled)
         return None
 
     @staticmethod
@@ -1213,9 +1172,7 @@ def mapping_of(node: ast.expr) -> tuple[ast.expr, bool] | None:
 
 def literal_keys(node: ast.expr) -> tuple[str, ...] | None:
     keys = _literal_strings(node)
-    if keys is None or len(set(keys)) < EXACT_KEY_SET_MIN_KEYS:
-        return None
-    return tuple(sorted(set(keys)))
+    return None if keys is None or len(set(keys)) < EXACT_KEY_SET_MIN_KEYS else tuple(sorted(set(keys)))
 
 
 class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -1624,11 +1581,8 @@ class LegacyWord(StrEnum):
     @classmethod
     def in_identifier(cls, identifier: str) -> bool:
         """Whether a snake_case or CamelCase identifier has one of these as a word."""
-
         lowered = identifier.lower()
-        if not any(word in lowered for word in _LEGACY_WORD_SPELLINGS):
-            return False
-        return any(word in _LEGACY_WORD_SPELLINGS for word in cls.words(identifier))
+        return False if not any((word in lowered for word in _LEGACY_WORD_SPELLINGS)) else any((word in _LEGACY_WORD_SPELLINGS for word in cls.words(identifier)))
 
     @classmethod
     def stem(cls, identifier: str) -> str:
@@ -1642,24 +1596,13 @@ class LegacyWord(StrEnum):
     def in_prose(cls, text: str) -> bool:
         """Whether summary prose marks the declared path itself as an old fallback.
 
-        Unambiguous markers (`deprecated`, `compat`, `backcompat`, `shim`) always
-        count as whole words, along with backward-compatibility phrases. The word
-        `legacy` alone counts only when it characterizes the code construct/path
-        itself (e.g. `legacy function`, `legacy path`, `for legacy callers`), not
-        when prose merely names an upstream algorithm or old input format."""
-
+            Unambiguous markers (`deprecated`, `compat`, `backcompat`, `shim`) always
+            count as whole words, along with backward-compatibility phrases. The word
+            `legacy` alone counts only when it characterizes the code construct/path
+            itself (e.g. `legacy function`, `legacy path`, `for legacy callers`), not
+            when prose merely names an upstream algorithm or old input format."""
         lowered = text.lower()
-        if not any(word in lowered for word in _LEGACY_SOURCE_MARKERS):
-            return False
-        if any(
-            word in _LEGACY_PROSE_UNAMBIGUOUS_WORDS
-            for word in _LEGACY_PROSE_WORD_RE.findall(lowered)
-        ):
-            return True
-        return bool(
-            _LEGACY_BACKCOMPAT_RE.search(lowered)
-            or _LEGACY_SELF_DECLARATION_RE.search(lowered)
-        )
+        return False if not any((word in lowered for word in _LEGACY_SOURCE_MARKERS)) else True if any((word in _LEGACY_PROSE_UNAMBIGUOUS_WORDS for word in _LEGACY_PROSE_WORD_RE.findall(lowered))) else bool(_LEGACY_BACKCOMPAT_RE.search(lowered) or _LEGACY_SELF_DECLARATION_RE.search(lowered))
 
 
 _LEGACY_WORD_SPELLINGS: frozenset[str] = frozenset(member.value for member in LegacyWord)
@@ -1966,19 +1909,8 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         return any(marker in source for marker in cls.DYNAMIC_IMPORT_MARKERS)
 
     @classmethod
-    def _module_uses_dynamic_import(
-        cls,
-        parsed_module: ParsedModule,
-        referenced: Mapping[str, int],
-    ) -> bool:
-        if any(name in referenced for name in cls.DYNAMIC_IMPORT_NAMES):
-            return True
-        return any(
-            func.name == "__getattr__" and func.col_offset == 0
-            for _i, func in parsed_module.syntax_index.indexed_nodes_of_type(
-                ast.FunctionDef
-            )
-        )
+    def _module_uses_dynamic_import(cls, parsed_module: ParsedModule, referenced: Mapping[str, int]) -> bool:
+        return True if any((name in referenced for name in cls.DYNAMIC_IMPORT_NAMES)) else any((func.name == '__getattr__' and func.col_offset == 0 for _i, func in parsed_module.syntax_index.indexed_nodes_of_type(ast.FunctionDef)))
 
     @classmethod
     def _resolve_relative_module_names(
@@ -2409,10 +2341,7 @@ class ProjectEntryPoints:
 
     def protects(self, module_name: str) -> bool:
         """True when `module_name` is an exact declared entry point or under a declared `public-modules` prefix."""
-
-        if module_name in self.module_names or module_name in self.public_prefixes:
-            return True
-        return any(module_name.startswith(f"{prefix}.") for prefix in self.public_prefixes)
+        return True if module_name in self.module_names or module_name in self.public_prefixes else any((module_name.startswith(f'{prefix}.') for prefix in self.public_prefixes))
 
     def protects_entry_point(self, module_name: str) -> bool:
         """True when `module_name` is an exact declared script/gui/manifest entry point."""
@@ -2534,20 +2463,11 @@ class TestCollection:
     @staticmethod
     def listed(value: object) -> tuple[str, ...]:
         """An ini option is one whitespace-separated string; a pyproject option is a list."""
-
-        if isinstance(value, str):
-            return tuple(value.split())
-        return tuple(str(item) for item in value) if isinstance(value, list) else ()
+        return tuple(value.split()) if isinstance(value, str) else tuple((str(item) for item in value)) if isinstance(value, list) else ()
 
     def collects(self, file_path: str) -> bool:
         path = Path(file_path)
-        if path.name == self.CONFTEST:
-            return True
-        if not any(fnmatch(path.name, pattern) for pattern in self.python_files):
-            return False
-        if self.root is None or not self.testpaths:
-            return True
-        return any(path.is_relative_to(self.root / testpath) for testpath in self.testpaths)
+        return True if path.name == self.CONFTEST else False if not any((fnmatch(path.name, pattern) for pattern in self.python_files)) else True if self.root is None or not self.testpaths else any((path.is_relative_to(self.root / testpath) for testpath in self.testpaths))
 
 
 @dataclass(frozen=True)
@@ -2884,9 +2804,7 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
         return ""
 
     @staticmethod
-    def _enclosing_class_symbol(
-        parsed_module: ParsedModule, function_index: int
-    ) -> str:
+    def _enclosing_class_symbol(parsed_module: ParsedModule, function_index: int) -> str:
         index = parsed_module.syntax_index
         nodes = index.depth_first_nodes
         parent_indices = index.parent_indices
@@ -2897,9 +2815,7 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
             if isinstance(node, ast.ClassDef):
                 names.append(node.name)
             current = parent_indices[current]
-        if not names:
-            return ""
-        return f"{parsed_module.module_name}.{'.'.join(reversed(names))}"
+        return '' if not names else f"{parsed_module.module_name}.{'.'.join(reversed(names))}"
 
     @staticmethod
     def _first_param_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:

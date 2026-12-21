@@ -63,27 +63,13 @@ class SiblingOverrideDetector(
 
     supports_focused_report_scope = True
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[SiblingOverrideCandidate, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[SiblingOverrideCandidate, ...]:
         if context.focused_class_symbols is not None:
             if not context.focused_class_symbols:
                 return ()
-            verdicts = context.cached(
-                ClassOverlapVerdicts,
-                lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-            )
-            return focused_sibling_override_candidates(
-                verdicts,
-                context.focused_class_symbols,
-            )
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
+            verdicts = context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
+            return focused_sibling_override_candidates(verdicts, context.focused_class_symbols)
+        verdicts = context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
         return sibling_override_candidates(verdicts)
 
     def detect_focused_report_scope(

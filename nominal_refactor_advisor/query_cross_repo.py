@@ -71,7 +71,7 @@ class ForeignTarget:
         classes = index.find_classes(token)
         if len(classes) == 1:
             return cls.for_class(index, classes[0].fqn)
-        head, sep, member = token.rpartition(".")
+        head, sep, member = token.rpartition('.')
         if sep and head:
             owners = index.find_classes(head)
             if len(owners) == 1:
@@ -79,10 +79,8 @@ class ForeignTarget:
         symbols = index.find_symbols(token)
         if len(symbols) == 1:
             sym_fqn = symbols[0].fqn
-            owner_fqn, sym_sep, sym_member = sym_fqn.rpartition(".")
-            if sym_sep and owner_fqn in index.classes_by_fqn:
-                return cls.for_class(index, owner_fqn, sym_member)
-            return cls(sym_fqn, "")
+            owner_fqn, sym_sep, sym_member = sym_fqn.rpartition('.')
+            return cls.for_class(index, owner_fqn, sym_member) if sym_sep and owner_fqn in index.classes_by_fqn else cls(sym_fqn, '')
         return None
 
     @property
@@ -103,15 +101,7 @@ class ForeignTarget:
 
     def names_family_member(self, foreign_fqn: str) -> bool:
         """Whether `foreign_fqn` names this class or any primary-repo subclass (exact or re-exported)."""
-
-        if foreign_fqn in self.family_fqns or foreign_fqn == self.declaration_fqn:
-            return True
-        if "." not in foreign_fqn:
-            return False
-        return (
-            foreign_fqn.split(".", 1)[0],
-            foreign_fqn.rsplit(".", 1)[-1],
-        ) in self._family_pkg_names
+        return True if foreign_fqn in self.family_fqns or foreign_fqn == self.declaration_fqn else False if '.' not in foreign_fqn else (foreign_fqn.split('.', 1)[0], foreign_fqn.rsplit('.', 1)[-1]) in self._family_pkg_names
 
     def names_target(self, foreign_fqn: str) -> bool:
         if not self.member:

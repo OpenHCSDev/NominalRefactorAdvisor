@@ -156,18 +156,11 @@ class _LatentRosterContainer(
 
     @classmethod
     def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
-        del is_already_tuple
-        return f"{cls.builtin_type().__name__}({tuple_expr})"
+        return f'{cls.builtin_type().__name__}({tuple_expr})'
 
     @classmethod
-    def require_order_soundness(
-        cls,
-        roster_name: str,
-        base: ResolvedClassTarget,
-        concrete: Sequence[CompactIndexedClass],
-        element_symbols: Sequence[str],
-    ) -> None:
-        del roster_name, base, concrete, element_symbols
+    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
+        pass
 
 
 class _OrderedRosterContainer(_LatentRosterContainer):

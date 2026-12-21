@@ -55,25 +55,15 @@ class ModuleImportableNames(ParsedModuleFact):
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleImportableNames:
-        had_ast = "module" in parsed_module.__dict__
-        had_decl_index = (
-            parsed_module.existing_fact(SourceTopLevelDeclarationIndex) is not None
-        )
-        names = frozenset(
-            parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
-        )
-        has_star = "__getattr__" in names or any(
-            alias.name == "*"
-            for statement in ImportFromStatement.within(parsed_module.module.body)
-            for alias in statement.names
-        )
+        had_ast = 'module' in parsed_module.__dict__
+        had_decl_index = parsed_module.existing_fact(SourceTopLevelDeclarationIndex) is not None
+        names = frozenset(parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name)
+        has_star = '__getattr__' in names or any((alias.name == '*' for statement in ImportFromStatement.within(parsed_module.module.body) for alias in statement.names))
         if not had_ast:
             if not had_decl_index:
                 parsed_module._facts.pop(SourceTopLevelDeclarationIndex, None)
             parsed_module.release_transient_ast_caches()
-        if has_star:
-            return EveryNameImportable(names)
-        return cls(names)
+        return EveryNameImportable(names) if has_star else cls(names)
 
 
 EveryNameImportable = declare_record('EveryNameImportable', _bases=(ModuleImportableNames,), namespace={'binds': lambda self, name: True})
@@ -128,9 +118,7 @@ class ModuleTree:
 
     @cached_property
     def _dead_deleted_modules(self) -> frozenset[str]:
-        if not self.deleted_modules:
-            return frozenset()
-        return self.deleted_modules - self._surviving_package_prefixes
+        return frozenset() if not self.deleted_modules else self.deleted_modules - self._surviving_package_prefixes
 
     def _deleted_module_ancestor(self, module_name: str) -> str | None:
         dead = self._dead_deleted_modules
@@ -147,14 +135,11 @@ class ModuleTree:
 
     def binds(self, module_name: str, name: str) -> bool:
         """Whether importing `name` from `module_name` succeeds in this tree. A module
-        outside the tree (and not deleted by this batch) is not this tree's to answer."""
-
-        if f"{module_name}.{name}" in self.by_name:
+            outside the tree (and not deleted by this batch) is not this tree's to answer."""
+        if f'{module_name}.{name}' in self.by_name:
             return True
         module = self.by_name.get(module_name)
-        if module is None:
-            return module_name not in self.deleted_modules
-        return module.fact(ModuleImportableNames).binds(name)
+        return module_name not in self.deleted_modules if module is None else module.fact(ModuleImportableNames).binds(name)
 
     def unresolved(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
         """Every import of `module` this tree leaves unbound."""
@@ -269,87 +254,22 @@ class ModuleTree:
                     yield DeletedModuleImport(deleted, "", module.file_path, node.lineno)
 
 
-def composed_import_report(
-    before: tuple[ParsedModule, ...],
-    after: tuple[ParsedModule, ...],
-    touched_file_paths: frozenset[str],
-    recipe_ids: tuple[str, ...],
-) -> CodemodOperationPreflightReport | None:
+def composed_import_report(before: tuple[ParsedModule, ...], after: tuple[ParsedModule, ...], touched_file_paths: frozenset[str], recipe_ids: tuple[str, ...]) -> CodemodOperationPreflightReport | None:
     """A failed report naming every import the batch breaks, or None when it breaks none."""
-
-    untouched_after = tuple(
-        module for module in after if module.file_path not in touched_file_paths
-    )
+    untouched_after = tuple((module for module in after if module.file_path not in touched_file_paths))
     if untouched_after:
-        CollectedFamilyCacheContext.preload_family_batches(
-            untouched_after, ModuleReferenceFamily
-        )
-    deleted_modules = frozenset(module.module_name for module in before).difference(
-        module.module_name for module in after
-    )
+        CollectedFamilyCacheContext.preload_family_batches(untouched_after, ModuleReferenceFamily)
+    deleted_modules = frozenset((module.module_name for module in before)).difference((module.module_name for module in after))
     after_tree = ModuleTree(after, deleted_modules=deleted_modules)
-    deleted_parents = frozenset(
-        parent
-        for deleted in deleted_modules
-        for parent, sep, _ in (deleted.rpartition("."),)
-        if sep
-    )
-    touched = frozenset(
-        (
-            *(
-                module.module_name
-                for module in (*before, *after)
-                if module.file_path in touched_file_paths
-            ),
-            *deleted_modules,
-            *deleted_parents,
-        )
-    )
-    stems = tuple(dict.fromkeys(target.rsplit(".", 1)[-1] for target in touched))
-    prefixes = tuple(f"{target}." for target in touched)
-    after_unresolved = tuple(
-        found
-        for module in after
-        for found in after_tree.unresolved_for(
-            module,
-            touched_file_paths,
-            touched,
-            stems=stems,
-            prefixes=prefixes,
-        )
-    )
+    deleted_parents = frozenset((parent for deleted in deleted_modules for parent, sep, _ in (deleted.rpartition('.'),) if sep))
+    touched = frozenset((*(module.module_name for module in (*before, *after) if module.file_path in touched_file_paths), *deleted_modules, *deleted_parents))
+    stems = tuple(dict.fromkeys((target.rsplit('.', 1)[-1] for target in touched)))
+    prefixes = tuple((f'{target}.' for target in touched))
+    after_unresolved = tuple((found for module in after for found in after_tree.unresolved_for(module, touched_file_paths, touched, stems=stems, prefixes=prefixes)))
     if not after_unresolved:
         return None
     before_tree = ModuleTree(before)
-    suspect_paths = frozenset(found.file_path for found in after_unresolved)
-    broken_before = {
-        (found.file_path, found.module, found.name)
-        for module in before
-        if module.file_path in suspect_paths
-        for found in before_tree.unresolved_for(
-            module,
-            touched_file_paths,
-            touched,
-            stems=stems,
-            prefixes=prefixes,
-        )
-    }
-    unresolved = tuple(
-        found
-        for found in after_unresolved
-        if (found.file_path, found.module, found.name) not in broken_before
-    )
-    if not unresolved:
-        return None
-    return CodemodOperationPreflightReport(
-        operation="composed_imports",
-        status=CodemodPreflightStatus.FAILED,
-        message=(
-            f"applying {', '.join(recipe_ids)} together leaves "
-            + "; ".join(found.sentence for found in unresolved)
-            + ": once every edit is applied, that module no longer binds the name. "
-            "Drop one of the recipes that disagree, or apply them in separate runs"
-        ),
-        detail=ComposedImports(unresolved),
-        needs=(NeededInput.SOURCE_CHANGE,),
-    )
+    suspect_paths = frozenset((found.file_path for found in after_unresolved))
+    broken_before = {(found.file_path, found.module, found.name) for module in before if module.file_path in suspect_paths for found in before_tree.unresolved_for(module, touched_file_paths, touched, stems=stems, prefixes=prefixes)}
+    unresolved = tuple((found for found in after_unresolved if (found.file_path, found.module, found.name) not in broken_before))
+    return None if not unresolved else CodemodOperationPreflightReport(operation='composed_imports', status=CodemodPreflightStatus.FAILED, message=f"applying {', '.join(recipe_ids)} together leaves " + '; '.join((found.sentence for found in unresolved)) + ': once every edit is applied, that module no longer binds the name. Drop one of the recipes that disagree, or apply them in separate runs', detail=ComposedImports(unresolved), needs=(NeededInput.SOURCE_CHANGE,))

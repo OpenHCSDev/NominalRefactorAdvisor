@@ -79,36 +79,28 @@ def _is_string_literal_probe(node: ast.AST):
 def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
     match node:
         case ast.Mod():
-            del node
             _result = ''
             if _is_string_literal_probe(left):
                 _result = '%-format'
             return _result
         case ast.Add():
-            del node
             _result = ''
             left_lit = _is_string_literal_probe(left)
             right_lit = _is_string_literal_probe(right)
             if left_lit and right_lit:
                 return _result
-            if left_lit or right_lit:
-                _result = 'str-concat'
-                return _result
-            if _string_assembly_probe(left, frozenset()):
-                _result = 'str-concat'
-                return _result
+            if left_lit or right_lit or _string_assembly_probe(left, frozenset()):
+                return 'str-concat'
             if _string_assembly_probe(right, frozenset()):
                 _result = 'str-concat'
             return _result
         case _:
-            del node, left, right
             return ''
 
 
 def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
     match node:
         case ast.JoinedStr():
-            del node
             return 'f-string'
         case ast.Name():
             _result = ''
@@ -128,14 +120,12 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
             if not assembly_label:
                 return _result
             if _is_string_literal_probe(receiver):
-                _result = assembly_label
-                return _result
+                return assembly_label
             if attr_probe.attr == 'join':
                 if _string_assembly_probe(receiver, assembled_locals):
                     _result = assembly_label
             return _result
         case _:
-            del node, assembled_locals
             return ''
 
 
@@ -382,16 +372,8 @@ class FormatThenParseDetector(
                 )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         class_index = CompactClassFamilyIndex.require(context)
         site_modules = FormatThenParseProjectionFamily.modules_in(projections_by_family)
         return self._findings_from_sites(site_modules, class_projections, class_index)

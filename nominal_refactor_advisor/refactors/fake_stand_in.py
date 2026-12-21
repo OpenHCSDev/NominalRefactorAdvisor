@@ -45,22 +45,8 @@ class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImpo
         header_edit = self._class_header_edit(snapshot, source_path, node)
         return (*import_edits, header_edit)
 
-    def _import_edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        source_path: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        if source_path == self.contract_file_path:
-            return ()
-        return self.declared_name_import_edits(
-            snapshot,
-            source_path,
-            self.contract_name,
-            self.scanned_import_source(
-                snapshot, source_path, self.contract_file_path, self.contract_name
-            ),
-            self.rationale_text(f"Import declared contract `{self.contract_name}`."),
-        )
+    def _import_edits(self, snapshot: CodemodSourceSnapshot, source_path: str) -> tuple[ModuleImportMutation, ...]:
+        return () if source_path == self.contract_file_path else self.declared_name_import_edits(snapshot, source_path, self.contract_name, self.scanned_import_source(snapshot, source_path, self.contract_file_path, self.contract_name), self.rationale_text(f'Import declared contract `{self.contract_name}`.'))
 
     def _class_header_edit(
         self,

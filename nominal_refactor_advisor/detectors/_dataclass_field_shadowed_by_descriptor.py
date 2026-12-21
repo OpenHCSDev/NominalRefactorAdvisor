@@ -278,19 +278,10 @@ class DataclassFieldShadowedByDescriptorDetector(CompactClassIndexMultiProjectio
             (site.field.location, site.descriptor.location),
         )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         binding_modules = ClassBindingProjectionFamily.modules_in(projections_by_family)
-        return [
-            self._finding_for_shadowed_site(site)
-            for site in _shadowed_fields(class_index, binding_modules)
-        ]
+        return [self._finding_for_shadowed_site(site) for site in _shadowed_fields(class_index, binding_modules)]
 
 
 __all__ = (

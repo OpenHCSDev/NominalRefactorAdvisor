@@ -348,10 +348,7 @@ def _type_checking_test_visitor_fn(_target: ast.AST):
 
 
 def _is_type_checking_guard(stmt: ast.If) -> bool:
-    if stmt.orelse:
-        return False
-    _visitor_matched = _type_checking_test_visitor_fn(stmt.test)
-    return _visitor_matched
+    return False if stmt.orelse else _type_checking_test_visitor_fn(stmt.test)
 
 
 class _AllExportVisitor(ast.NodeVisitor):
@@ -546,7 +543,6 @@ class _TopLevelStatementClassifier(FunctionDefVisitorMixin, ast.NodeVisitor):
         del node
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self.side_effect_lines.append(self._current_lineno)
 
 
@@ -1921,15 +1917,8 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
             scopes[name] = scope
         return owners, destination_names, scopes
 
-    def _source_prune_edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        source_path: str,
-        retargeted_scopes: dict[str, ModuleImportScope],
-    ) -> list[NominalSourceEdit]:
-        if not self.prune_source or not retargeted_scopes:
-            return []
-        if is_package_entry_path(source_path) and not self.candidate_names:
+    def _source_prune_edits(self, snapshot: CodemodSourceSnapshot, source_path: str, retargeted_scopes: dict[str, ModuleImportScope]) -> list[NominalSourceEdit]:
+        if not self.prune_source or not retargeted_scopes or (is_package_entry_path(source_path) and (not self.candidate_names)):
             return []
         parsed = snapshot.parsed_module_for_source_path(source_path)
         used = _referenced_names_outside_imports(parsed.module)
@@ -1949,17 +1938,7 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
             if name in preserved:
                 continue
             by_scope.setdefault(scope, []).append(name)
-        return [
-            ModuleImportMutation.remove_bound_names(
-                file_path=source_path,
-                names=tuple(names),
-                scope=scope,
-                rationale=self.rationale_text(
-                    f"Prune retargeted unused re-export(s) {', '.join(names)}."
-                ),
-            )
-            for scope, names in by_scope.items()
-        ]
+        return [ModuleImportMutation.remove_bound_names(file_path=source_path, names=tuple(names), scope=scope, rationale=self.rationale_text(f"Prune retargeted unused re-export(s) {', '.join(names)}.")) for scope, names in by_scope.items()]
 
     def source_edits_from_snapshot(
         self,

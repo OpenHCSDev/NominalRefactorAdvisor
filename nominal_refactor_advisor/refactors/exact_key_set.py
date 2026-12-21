@@ -125,12 +125,8 @@ def _has_declared_family_ancestor(
     return False
 
 
-def _extract_set_literal_node(
-    scope_nodes: Iterable[ast.AST],
-    site_line: int,
-) -> tuple[ast.expr, str, frozenset[str]] | None:
+def _extract_set_literal_node(scope_nodes: Iterable[ast.AST], site_line: int) -> tuple[ast.expr, str, frozenset[str]] | None:
     """Return `(literal_node, container_kind, keys)` for an exact-key-set literal at `site_line`."""
-
     matches: list[tuple[ast.expr, str, frozenset[str]]] = []
     seen_ids: set[int] = set()
 
@@ -141,19 +137,14 @@ def _extract_set_literal_node(
             keys = _string_constants(expr.elts)
             if keys is not None:
                 seen_ids.add(id(expr))
-                matches.append((expr, "set", keys))
+                matches.append((expr, 'set', keys))
         elif isinstance(expr, ast.Call):
             match expr:
-                case ast.Call(
-                    func=ast.Name(id="frozenset" | "set" as fn_name),
-                    args=[ast.Set(elts=elts) | ast.Tuple(elts=elts) | ast.List(elts=elts)],
-                    keywords=[],
-                ):
+                case ast.Call(func=ast.Name(id='frozenset' | 'set' as fn_name), args=[ast.Set(elts=elts) | ast.Tuple(elts=elts) | ast.List(elts=elts)], keywords=[]):
                     keys = _string_constants(elts)
                     if keys is not None:
                         seen_ids.add(id(expr))
                         matches.append((expr, fn_name, keys))
-
     for node in scope_nodes:
         if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)):
             continue
@@ -172,10 +163,7 @@ def _extract_set_literal_node(
         elif isinstance(node, ast.GeneratorExp):
             for gen in node.generators:
                 _inspect_candidate(gen.iter)
-
-    if len(matches) != 1:
-        return None
-    return matches[0]
+    return None if len(matches) != 1 else matches[0]
 
 
 def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
@@ -188,9 +176,7 @@ def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
         else:
             return None
     unique = frozenset(values)
-    if len(unique) < 2:
-        return None
-    return unique
+    return None if len(unique) < 2 else unique
 
 
 def matching_dataclass_authorities(

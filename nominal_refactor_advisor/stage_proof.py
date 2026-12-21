@@ -50,15 +50,8 @@ class StageProof(ABC):
         raise NotImplementedError
 
     @classmethod
-    def reprove_complete_branch(
-        cls,
-        scans: TrajectoryScans[ScanT],
-        unproved: Callable[[], ScanT],
-        projected: Callable[[], ScanT],
-    ) -> ScanT:
+    def reprove_complete_branch(cls, scans: TrajectoryScans[ScanT], unproved: Callable[[], ScanT], projected: Callable[[], ScanT]) -> ScanT:
         """Re-prove a lone branch whose plan covers every current target."""
-
-        del scans, unproved
         return projected()
 
     @classmethod

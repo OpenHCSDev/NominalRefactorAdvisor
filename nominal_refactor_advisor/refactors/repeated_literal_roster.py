@@ -104,14 +104,9 @@ _READ_ONLY_SET_COMPARE_OPS = (
 )
 
 
-def _canonical_literal_container(
-    node: ast.AST,
-) -> tuple[str, tuple[str, ...]] | None:
+def _canonical_literal_container(node: ast.AST) -> tuple[str, tuple[str, ...]] | None:
     """Return `(kind, canonical_literals)` for a string literal container of 3+ elements and 2+ distinct strings."""
-
-    if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES):
-        return None
-    if len(node.elts) < 3:
+    if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or len(node.elts) < 3:
         return None
     values: list[str] = []
     for elt in node.elts:
@@ -127,7 +122,7 @@ def _canonical_literal_container(
         if len(distinct) != len(literals):
             return None
         literals = tuple(sorted(literals))
-    return type(node).__name__, literals
+    return (type(node).__name__, literals)
 
 
 def _literal_subscript_slice_probe(node: ast.AST, target: ast.AST) -> bool:
@@ -135,14 +130,9 @@ def _literal_subscript_slice_probe(node: ast.AST, target: ast.AST) -> bool:
     return False if node is None else (node.slice is target and ExpressionReference.decoded(node.value).terminal_name == 'Literal')
 
 
-def _is_literal_type_subscript_slice(
-    node: ast.AST,
-    parents: dict[int, ast.AST],
-) -> bool:
+def _is_literal_type_subscript_slice(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
     parent = parents.get(id(node))
-    if parent is None:
-        return False
-    return _literal_subscript_slice_probe(parent, node)
+    return False if parent is None else _literal_subscript_slice_probe(parent, node)
 
 
 def _grouped_literal_containers(
@@ -353,30 +343,13 @@ def _existing_top_level_constant_owner(
     return name, owner_stmt, owner_node
 
 
-def _builtin_name_is_shadowed(
-    module_node: ast.Module,
-    occurrences: Sequence[ast.AST],
-    parents: dict[int, ast.AST],
-    builtin_name: str,
-) -> bool:
-    if _top_level_binding_count(module_node, builtin_name) > 0:
-        return True
-    return any(
-        builtin_name in _enclosing_scope_bound_names(occ, parents)
-        for occ in occurrences
-    )
+def _builtin_name_is_shadowed(module_node: ast.Module, occurrences: Sequence[ast.AST], parents: dict[int, ast.AST], builtin_name: str) -> bool:
+    return True if _top_level_binding_count(module_node, builtin_name) > 0 else any((builtin_name in _enclosing_scope_bound_names(occ, parents) for occ in occurrences))
 
 
-def _is_read_only_set_compare_operand(
-    occ: ast.Set,
-    parents: dict[int, ast.AST],
-) -> bool:
+def _is_read_only_set_compare_operand(occ: ast.Set, parents: dict[int, ast.AST]) -> bool:
     parent = parents.get(id(occ))
-    if not isinstance(parent, ast.Compare):
-        return False
-    if not all(isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops):
-        return False
-    return parent.left is occ or any(comp is occ for comp in parent.comparators)
+    return False if not isinstance(parent, ast.Compare) or not all((isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops)) else parent.left is occ or any((comp is occ for comp in parent.comparators))
 
 
 def _base_roster_constant_name(
@@ -704,63 +677,25 @@ class _TupleLiteralRosterKind(_LiteralRosterContainerKind):
         return ast.Tuple
 
     @classmethod
-    def existing_constant_name(
-        cls,
-        module_node: ast.Module,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        parents: dict[int, ast.AST],
-        literals: tuple[str, ...],
-    ) -> str | None:
-        del literals
+    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
         existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
         return existing[0] if existing is not None else None
 
     @classmethod
-    def prepare_extraction(
-        cls,
-        site_file_path: str,
-        module_node: ast.Module,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        parents: dict[int, ast.AST],
-        groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]],
-        canonical_literals: tuple[str, ...],
-        constant_name: str,
-    ) -> tuple[
-        tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None,
-        list[ast.Tuple],
-    ]:
-        del groups, canonical_literals
+    def prepare_extraction(cls, site_file_path: str, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]], canonical_literals: tuple[str, ...], constant_name: str) -> tuple[tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None, list[ast.Tuple]]:
         for occ in occurrences:
             if not isinstance(occ, ast.Tuple) or not isinstance(occ.ctx, ast.Load):
-                raise NeedsInput(
-                    f"tuple occurrence at {site_file_path}:{occ.lineno} is not in Load context",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'tuple occurrence at {site_file_path}:{occ.lineno} is not in Load context', NeededInput.SOURCE_CHANGE)
         existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
         if existing is not None:
             existing_name, _owner_stmt, owner_node = existing
             if existing_name != constant_name:
-                raise NeedsInput(
-                    f"existing top-level constant is `{existing_name}`, not `{constant_name}`",
-                    NeededInput.PROOF,
-                )
-            return (
-                tuple(
-                    (occ, existing_name) for occ in occurrences if occ is not owner_node
-                ),
-                [],
-            )
-        return None, []
+                raise NeedsInput(f'existing top-level constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
+            return (tuple(((occ, existing_name) for occ in occurrences if occ is not owner_node)), [])
+        return (None, [])
 
     @classmethod
-    def hoisted_replacements(
-        cls,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        folded_tuples: Sequence[ast.Tuple],
-        parents: dict[int, ast.AST],
-        constant_name: str,
-    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
-        del folded_tuples, parents
+    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
         return [(occ, constant_name) for occ in occurrences]
 
 
@@ -848,18 +783,8 @@ class _ListLiteralRosterKind(_LiteralRosterContainerKind):
         return None, folded
 
     @classmethod
-    def hoisted_replacements(
-        cls,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        folded_tuples: Sequence[ast.Tuple],
-        parents: dict[int, ast.AST],
-        constant_name: str,
-    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
-        del parents
-        return [
-            *((occ, f"list({constant_name})") for occ in occurrences),
-            *((tup, constant_name) for tup in folded_tuples),
-        ]
+    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
+        return [*((occ, f'list({constant_name})') for occ in occurrences), *((tup, constant_name) for tup in folded_tuples)]
 
 
 class _SetLiteralRosterKind(_LiteralRosterContainerKind):
@@ -878,102 +803,33 @@ class _SetLiteralRosterKind(_LiteralRosterContainerKind):
         return f"{constant_name}: frozenset[str] = frozenset({canonical_literals!r})"
 
     @classmethod
-    def existing_constant_name(
-        cls,
-        module_node: ast.Module,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        parents: dict[int, ast.AST],
-        literals: tuple[str, ...],
-    ) -> str | None:
-        del literals
-        if not all(
-            isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents)
-            for occ in occurrences
-        ):
+    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
+        if not all((isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) for occ in occurrences)):
             return None
         existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
         return existing[0] if existing is not None else None
 
     @classmethod
-    def prepare_extraction(
-        cls,
-        site_file_path: str,
-        module_node: ast.Module,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        parents: dict[int, ast.AST],
-        groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]],
-        canonical_literals: tuple[str, ...],
-        constant_name: str,
-    ) -> tuple[
-        tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None,
-        list[ast.Tuple],
-    ]:
-        del groups, canonical_literals
-        all_read_only_compare = all(
-            isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents)
-            for occ in occurrences
-        )
+    def prepare_extraction(cls, site_file_path: str, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]], canonical_literals: tuple[str, ...], constant_name: str) -> tuple[tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None, list[ast.Tuple]]:
+        all_read_only_compare = all((isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) for occ in occurrences))
         if all_read_only_compare:
-            existing = _existing_top_level_constant_owner(
-                module_node, occurrences, parents
-            )
+            existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
             if existing is not None:
                 existing_name, _owner_stmt, owner_node = existing
                 if existing_name != constant_name:
-                    raise NeedsInput(
-                        f"existing top-level constant is `{existing_name}`, not `{constant_name}`",
-                        NeededInput.PROOF,
-                    )
-                return (
-                    tuple(
-                        (occ, existing_name)
-                        for occ in occurrences
-                        if occ is not owner_node
-                    ),
-                    [],
-                )
+                    raise NeedsInput(f'existing top-level constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
+                return (tuple(((occ, existing_name) for occ in occurrences if occ is not owner_node)), [])
         else:
-            non_compare_occs = [
-                occ
-                for occ in occurrences
-                if not (
-                    isinstance(occ, ast.Set)
-                    and _is_read_only_set_compare_operand(occ, parents)
-                )
-            ]
-            if _builtin_name_is_shadowed(
-                module_node, non_compare_occs, parents, "set"
-            ):
-                raise NeedsInput(
-                    f"builtin `set` is shadowed in {site_file_path}; cannot safely construct fresh sets from a shared frozenset constant",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        if _top_level_binding_count(module_node, "frozenset") > 0:
-            raise NeedsInput(
-                f"builtin `frozenset` is shadowed at module level in {site_file_path}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        return None, []
+            non_compare_occs = [occ for occ in occurrences if not (isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents))]
+            if _builtin_name_is_shadowed(module_node, non_compare_occs, parents, 'set'):
+                raise NeedsInput(f'builtin `set` is shadowed in {site_file_path}; cannot safely construct fresh sets from a shared frozenset constant', NeededInput.SOURCE_CHANGE)
+        if _top_level_binding_count(module_node, 'frozenset') > 0:
+            raise NeedsInput(f'builtin `frozenset` is shadowed at module level in {site_file_path}', NeededInput.SOURCE_CHANGE)
+        return (None, [])
 
     @classmethod
-    def hoisted_replacements(
-        cls,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        folded_tuples: Sequence[ast.Tuple],
-        parents: dict[int, ast.AST],
-        constant_name: str,
-    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
-        del folded_tuples
-        return [
-            (
-                occ,
-                constant_name
-                if isinstance(occ, ast.Set)
-                and _is_read_only_set_compare_operand(occ, parents)
-                else f"set({constant_name})",
-            )
-            for occ in occurrences
-        ]
+    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
+        return [(occ, constant_name if isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) else f'set({constant_name})') for occ in occurrences]
 
 
 @dataclass(frozen=True)
@@ -1090,15 +946,7 @@ class ExtractRepeatedLiteralRosterProof:
         )
 
     def rationale(self) -> str:
-        if self.insertion_line is None:
-            return (
-                f"Reuse existing module constant `{self.constant_name}` in place of "
-                f"repeated {self.container_kind} literal {self.literals!r}."
-            )
-        return (
-            f"Hoist repeated {self.container_kind} literal {self.literals!r} "
-            f"into immutable module constant `{self.constant_name}`."
-        )
+        return f'Reuse existing module constant `{self.constant_name}` in place of repeated {self.container_kind} literal {self.literals!r}.' if self.insertion_line is None else f'Hoist repeated {self.container_kind} literal {self.literals!r} into immutable module constant `{self.constant_name}`.'
 
     def edits(
         self,

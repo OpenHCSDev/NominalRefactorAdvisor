@@ -239,37 +239,17 @@ class OwnerDefaultLiteralOverrideDetector(
         (ObservationTag.METHOD_ROLE,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         class_index = CompactClassFamilyIndex.require(context)
-        class_resolver = CompactClassReferenceResolver.from_index(
-            class_projections, class_index
-        )
-        proj_modules = OwnerDefaultLiteralOverrideProjectionFamily.modules_in(
-            projections_by_family
-        )
-
+        class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
+        proj_modules = OwnerDefaultLiteralOverrideProjectionFamily.modules_in(projections_by_family)
         defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
         for mod in proj_modules:
             for proj in mod.sites:
                 for default in proj.owner_defaults:
-                    defaults_by_symbol.setdefault(default.owner_symbol, {})[
-                        default.param_name
-                    ] = default
-
-        if not defaults_by_symbol:
-            return []
-        return self._findings_from_defaults_and_modules(
-            defaults_by_symbol, proj_modules, class_resolver
-        )
+                    defaults_by_symbol.setdefault(default.owner_symbol, {})[default.param_name] = default
+        return [] if not defaults_by_symbol else self._findings_from_defaults_and_modules(defaults_by_symbol, proj_modules, class_resolver)
 
     def _findings_from_defaults_and_modules(
         self,

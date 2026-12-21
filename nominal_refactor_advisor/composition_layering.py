@@ -82,15 +82,9 @@ class QualifiedClassReference(CompactClassReference):
     bound: str
     attr: str
 
-    def owner(
-        self,
-        bindings: ModuleBindings,
-        module: str,
-    ) -> tuple[str, str | None] | None:
+    def owner(self, bindings: ModuleBindings, module: str) -> tuple[str, str | None] | None:
         target = bindings.imported.get(module, {}).get(self.bound)
-        if target is None or target[1] is not None:
-            return None
-        return bindings.owner(target[0], self.attr)
+        return None if target is None or target[1] is not None else bindings.owner(target[0], self.attr)
 
 
 @dataclass(frozen=True)
@@ -225,9 +219,7 @@ class CompactMethodSpec:
         )
 
     def returned(self, module, methods, pending, owner):
-        if self.returned_call is None:
-            return None
-        return owner.built(module, self.returned_call, methods, pending)
+        return None if self.returned_call is None else owner.built(module, self.returned_call, methods, pending)
 
 
 @dataclass(frozen=True)
@@ -593,16 +585,9 @@ class CompositionRoot:
 
     def higher(self, lower: str, loaded: str) -> str | None:
         """The smallest service built on `lower` that needs `loaded` loaded, or the
-        root itself when `loaded` is the root's module."""
-
-        above = [
-            service.name
-            for service in self.services
-            if lower in self.built_on[service.name] and loaded in self.closures[service.name]
-        ]
-        if above:
-            return min(above, key=lambda name: len(self.closures[name]))
-        return self.qualname if loaded == self.module else None
+            root itself when `loaded` is the root's module."""
+        above = [service.name for service in self.services if lower in self.built_on[service.name] and loaded in self.closures[service.name]]
+        return min(above, key=lambda name: len(self.closures[name])) if above else self.qualname if loaded == self.module else None
 
     def placement(self, reader: str, loaded: str) -> tuple[str, str] | None:
         """(lower, higher) when code `reader` belongs to reads `loaded` above its layer."""
@@ -939,32 +924,12 @@ class ServiceReading:
                         position += 1
         yield from found.values()
 
-    def built(
-        self,
-        module: str,
-        call: CompactCallSpec,
-        methods: Mapping[str, tuple[str, CompactMethodSpec]],
-        pending: frozenset[str],
-    ) -> tuple[str, str, tuple[str, ...]] | None:
+    def built(self, module: str, call: CompactCallSpec, methods: Mapping[str, tuple[str, CompactMethodSpec]], pending: frozenset[str]) -> tuple[str, str, tuple[str, ...]] | None:
         """(module, class, services taken) when `call` constructs a project class."""
-
         if call.self_method in methods and call.self_method not in pending:
-            return self.returned(
-                *methods[call.self_method],
-                methods,
-                pending | {call.self_method},
-            )
-        resolved = next(
-            (
-                found
-                for reference in call.target_refs
-                if (found := self.resolve(module, reference)) is not None
-            ),
-            None,
-        )
-        if resolved is None:
-            return None
-        return (resolved[0], resolved[1].name, call.takes)
+            return self.returned(*methods[call.self_method], methods, pending | {call.self_method})
+        resolved = next((found for reference in call.target_refs if (found := self.resolve(module, reference)) is not None), None)
+        return None if resolved is None else (resolved[0], resolved[1].name, call.takes)
 
     def returned(
         self,

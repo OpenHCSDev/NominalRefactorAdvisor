@@ -141,15 +141,12 @@ class _UnparseLineBoundCounter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.visit(stmt)
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self.count += 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
         self.count = self._limit
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
         self.count = self._limit
 
     def _visit_loop_or_if(
@@ -270,8 +267,7 @@ class _TemplateTextRenderer(ShallowAstNodeProbe):
             self._parts.append(text)
 
     def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
-        del node
-        self._parts.append("<_>")
+        self._parts.append('<_>')
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         for value in node.values:
@@ -296,15 +292,11 @@ class _TemplateModuleCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.sibling_methods: list[SiblingMethodBodyRecord] = []
 
     def _current_class_symbol(self) -> str:
-        if not self._class_stack:
-            return ""
-        return f"{self._module.module_name}.{'.'.join(self._class_stack)}"
+        return '' if not self._class_stack else f"{self._module.module_name}.{'.'.join(self._class_stack)}"
 
     def _current_symbol(self) -> str:
         parts = (*self._class_stack, *self._func_stack)
-        if not parts:
-            return self._module.module_name
-        return f"{self._module.module_name}.{'.'.join(parts)}"
+        return self._module.module_name if not parts else f"{self._module.module_name}.{'.'.join(parts)}"
 
     def _mark_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body and _is_docstring_stmt(body[0]):
@@ -388,23 +380,12 @@ class NearDuplicateTemplateModuleFamily(
     item_type = NearDuplicateTemplateModuleProjection
 
     @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[NearDuplicateTemplateModuleProjection]:
+    def collect(cls, parsed_module: ParsedModule) -> list[NearDuplicateTemplateModuleProjection]:
         if is_test_module_path(parsed_module.file_path):
             return []
         collector = _TemplateModuleCollector(parsed_module)
         collector.visit(parsed_module.module)
-        if not collector.template_blocks and not collector.sibling_methods:
-            return []
-        return [
-            NearDuplicateTemplateModuleProjection(
-                file_path=parsed_module.file_path,
-                module_name=parsed_module.module_name,
-                template_blocks=tuple(collector.template_blocks),
-                sibling_methods=tuple(collector.sibling_methods),
-            )
-        ]
+        return [] if not collector.template_blocks and (not collector.sibling_methods) else [NearDuplicateTemplateModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, template_blocks=tuple(collector.template_blocks), sibling_methods=tuple(collector.sibling_methods))]
 
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:
@@ -603,82 +584,36 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
             for summary, evidence in (*template_matches, *sibling_matches)
         ]
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         projections = NearDuplicateTemplateModuleFamily.modules_in(projections_by_family)
         return self._build_all(class_index, projections, frozenset())
 
     @classmethod
-    def focused_prewarm_plan(
-        cls,
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-    ) -> tuple[ParsedModuleSet, tuple[type[NearDuplicateTemplateModuleFamily], ...]] | None:
-        in_scope = tuple(
-            module
-            for module in modules.modules
-            if includes_path(module.path) and not is_test_module_path(module.file_path)
-        )
-        if not in_scope:
-            return None
-        return (ParsedModuleSet.of(in_scope), (NearDuplicateTemplateModuleFamily,))
+    def focused_prewarm_plan(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> tuple[ParsedModuleSet, tuple[type[NearDuplicateTemplateModuleFamily], ...]] | None:
+        in_scope = tuple((module for module in modules.modules if includes_path(module.path) and (not is_test_module_path(module.file_path))))
+        return None if not in_scope else (ParsedModuleSet.of(in_scope), (NearDuplicateTemplateModuleFamily,))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_modules = tuple(
-            module
-            for module in modules.modules
-            if includes_path(module.path) and not is_test_module_path(module.file_path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        in_scope_modules = tuple((module for module in modules.modules if includes_path(module.path) and (not is_test_module_path(module.file_path))))
         if not in_scope_modules:
             return []
-        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            in_scope_modules,
-            NearDuplicateTemplateModuleFamily,
-        )
-        in_scope_projections = tuple(
-            projection
-            for module in in_scope_modules
-            for projection in collect_family_items(
-                module, NearDuplicateTemplateModuleFamily
-            )
-        )
-        has_in_scope_blocks = any(
-            projection.template_blocks for projection in in_scope_projections
-        )
-        in_scope_methods = tuple(
-            method
-            for projection in in_scope_projections
-            for method in projection.sibling_methods
-        )
-        if not has_in_scope_blocks and not in_scope_methods:
+        in_scope_paths = frozenset((module.file_path for module in in_scope_modules))
+        CollectedFamilyCacheContext.preload_family_batches(in_scope_modules, NearDuplicateTemplateModuleFamily)
+        in_scope_projections = tuple((projection for module in in_scope_modules for projection in collect_family_items(module, NearDuplicateTemplateModuleFamily)))
+        has_in_scope_blocks = any((projection.template_blocks for projection in in_scope_projections))
+        in_scope_methods = tuple((method for projection in in_scope_projections for method in projection.sibling_methods))
+        if not has_in_scope_blocks and (not in_scope_methods):
             return []
-
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         needed_peer_paths: set[str] = set()
         if has_in_scope_blocks:
             for module in modules.modules:
-                if (
-                    module.file_path in in_scope_paths
-                    or is_test_module_path(module.file_path)
-                ):
+                if module.file_path in in_scope_paths or is_test_module_path(module.file_path):
                     continue
                 src = module.source
                 if len(src) >= _MIN_TEMPLATE_RAW_LEN and ('"' in src or "'" in src):
                     needed_peer_paths.add(module.file_path)
-
         if in_scope_methods:
             wanted_methods_by_anc: dict[str, set[str]] = defaultdict(set)
             for rec in in_scope_methods:
@@ -699,24 +634,10 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
                     if not wanted_methods.isdisjoint(desc_cls.method_names):
                         needed_peer_paths.add(peer_path)
                         visited_peer_paths.add(peer_path)
-
-        peer_modules = tuple(
-            module
-            for module in modules.modules
-            if module.file_path in needed_peer_paths
-        )
+        peer_modules = tuple((module for module in modules.modules if module.file_path in needed_peer_paths))
         if peer_modules:
-            CollectedFamilyCacheContext.preload_family_batches(
-                peer_modules,
-                NearDuplicateTemplateModuleFamily,
-            )
-            peer_projections = tuple(
-                projection
-                for module in peer_modules
-                for projection in collect_family_items(
-                    module, NearDuplicateTemplateModuleFamily
-                )
-            )
+            CollectedFamilyCacheContext.preload_family_batches(peer_modules, NearDuplicateTemplateModuleFamily)
+            peer_projections = tuple((projection for module in peer_modules for projection in collect_family_items(module, NearDuplicateTemplateModuleFamily)))
             all_projections = (*in_scope_projections, *peer_projections)
         else:
             all_projections = in_scope_projections

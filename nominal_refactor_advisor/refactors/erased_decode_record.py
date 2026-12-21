@@ -97,9 +97,7 @@ class _CoercedFieldPlan:
     or_default_source: str = ""
 
     def wrap_raw_expression(self, raw_source: str) -> str:
-        if self.or_default_source:
-            return f"{self.decoder_name}({raw_source} or {self.or_default_source})"
-        return f"{self.decoder_name}({raw_source})"
+        return f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'
 
 
 class _RecordVariableAudit(AsyncCompoundStatementVisitor):

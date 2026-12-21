@@ -50,30 +50,15 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
 
     @classmethod
     def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
-        del args
         return False
 
     fast_absent_precheck: ClassVar[FastAbsentPrecheck | None] = None
 
     @classmethod
-    def fast_absent_result(
-        cls,
-        root_path: Path,
-        args: argparse.Namespace,
-        *,
-        include_tests: bool,
-    ) -> tuple[QueryResult, str] | None:
+    def fast_absent_result(cls, root_path: Path, args: argparse.Namespace, *, include_tests: bool) -> tuple[QueryResult, str] | None:
         """Optionally prove all targets absent from raw sources without compiling modules."""
         precheck = cls.fast_absent_precheck
-        if precheck is None:
-            return None
-        return run_fast_absent_precheck(
-            precheck,
-            root_path,
-            cls.target_tokens(args),
-            subtrees=cls.scoped_subtrees(args),
-            include_tests=include_tests,
-        )
+        return None if precheck is None else run_fast_absent_precheck(precheck, root_path, cls.target_tokens(args), subtrees=cls.scoped_subtrees(args), include_tests=include_tests)
 
     @classmethod
     def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -96,7 +81,6 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     @classmethod
     def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
         """The declarations this query names, for `--with ROOT` sibling-use lookup."""
-        del args
         return ()
 
     @classmethod
@@ -110,25 +94,13 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
         `--in`; a verb without it declares why, so no verb is unscoped by omission."""
 
     @classmethod
-    def execute_for_siblings(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-        siblings: Sequence[RepositoryQueryIndex],
-    ) -> QueryResult | None:
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult | None:
         """Override in verbs that consume `--with` sibling indexes directly instead of appending generic sibling uses."""
-        del index, args, siblings
         return None
 
     @classmethod
-    def enrich_result(
-        cls,
-        index: RepositoryQueryIndex,
-        result: QueryResult,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult:
         """Optional post-hook for verbs that attach cross-family overlays to a result."""
-        del index, args
         return result
 
     @classmethod
@@ -174,7 +146,6 @@ class UnscopedQueryVerb(QueryVerb):
 
     @classmethod
     def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        del args
         return ()
 
 
@@ -326,7 +297,6 @@ class _RootOnlyQueryVerb(QueryVerb):
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
-        del targets
         return [cls.verb_name, root]
 
 
@@ -335,12 +305,8 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
 
     @classmethod
     def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
-        raw_target = str(args.target or "").strip()
-        if has_root(args.root, args.root_override):
-            return raw_target, resolve(args.root, args.root_override)
-        if raw_target and ExecutionWorkingDirectory.resolve(raw_target).is_dir():
-            return "", resolve(raw_target, None)
-        return raw_target, resolve(None, None)
+        raw_target = str(args.target or '').strip()
+        return (raw_target, resolve(args.root, args.root_override)) if has_root(args.root, args.root_override) else ('', resolve(raw_target, None)) if raw_target and ExecutionWorkingDirectory.resolve(raw_target).is_dir() else (raw_target, resolve(None, None))
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
@@ -391,14 +357,12 @@ class IndexRepoMap:
         return len(self.roots) >= 2
 
     def source_for_location(self, location: str) -> Path:
-        rel = location.partition(":")[0]
+        rel = location.partition(':')[0]
         cached = self.source_by_rel.get(rel)
         if cached is not None:
             return cached
         candidate = Path(rel)
-        if candidate.is_absolute():
-            return candidate
-        return (self.primary_root / rel).resolve()
+        return candidate if candidate.is_absolute() else (self.primary_root / rel).resolve()
 
     def repo_of_source(self, source_path: Path) -> Path:
         for root in self.roots:
@@ -411,9 +375,7 @@ class IndexRepoMap:
 
     def repo_of_class(self, class_fqn: str) -> Path | None:
         src = self.source_by_class_fqn.get(class_fqn)
-        if src is None:
-            return None
-        return self.repo_of_source(src)
+        return None if src is None else self.repo_of_source(src)
 
     def spans_multiple_repos(self, locations: Iterable[str]) -> bool:
         if not self.is_multi_repo:

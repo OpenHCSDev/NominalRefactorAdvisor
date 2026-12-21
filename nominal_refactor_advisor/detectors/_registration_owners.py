@@ -104,42 +104,17 @@ class HandRolledRegistrationDetector(
         (ObservationTag.MANUAL_REGISTRATION, ObservationTag.CLASS_FAMILY),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[HandRolledRegistration, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[HandRolledRegistration, ...]:
         candidates: list[HandRolledRegistration] = []
-        for indexed_class in sorted(
-            context.class_index.classes_by_symbol.values(),
-            key=lambda item: item.symbol,
-        ):
+        for indexed_class in sorted(context.class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
             facts = indexed_class.registry_facts
-            roles = RegistrationRole.played(
-                facts.stores_created_class, facts.stores_subclass
-            )
+            roles = RegistrationRole.played(facts.stores_created_class, facts.stores_subclass)
             if not roles:
                 continue
-            scope = context.cached(
-                (
-                    RegistrationOwners,
-                    indexed_class.module_name.split(".")[0],
-                    DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path)),
-                ),
-                lambda: RegistrationOwners.for_package(
-                    context.projections,
-                    indexed_class.module_name,
-                    Path(indexed_class.file_path),
-                ),
-            )
-            owners = ranked(
-                scope.candidates(frozenset({indexed_class.symbol}), roles, 0)
-            )
+            scope = context.cached((RegistrationOwners, indexed_class.module_name.split('.')[0], DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path))), lambda: RegistrationOwners.for_package(context.projections, indexed_class.module_name, Path(indexed_class.file_path)))
+            owners = ranked(scope.candidates(frozenset({indexed_class.symbol}), roles, 0))
             if owners:
-                candidates.append(
-                    HandRolledRegistration(indexed_class, roles[0], owners, scope)
-                )
+                candidates.append(HandRolledRegistration(indexed_class, roles[0], owners, scope))
         return tuple(candidates)
 
     def _finding_for_candidate(self, candidate: HandRolledRegistration) -> RefactorFinding:

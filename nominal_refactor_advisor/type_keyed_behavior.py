@@ -129,73 +129,30 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
             key=lambda component: component.projection_root.symbol,
         )
 
-    def component_for_projection_root(
-        self,
-        projection_root_symbol: str,
-    ) -> TypeKeyedBehaviorProjectionComponent | None:
+    def component_for_projection_root(self, projection_root_symbol: str) -> TypeKeyedBehaviorProjectionComponent | None:
         projection_root = self.class_index.class_for(projection_root_symbol)
-        if projection_root is None or not projection_root.declares_autoregister_meta:
-            return None
-        return self._component_for_root(projection_root)
+        return None if projection_root is None or not projection_root.declares_autoregister_meta else self._component_for_root(projection_root)
 
-    def _component_for_root(
-        self,
-        projection_root: CompactIndexedClass,
-    ) -> TypeKeyedBehaviorProjectionComponent | None:
+    def _component_for_root(self, projection_root: CompactIndexedClass) -> TypeKeyedBehaviorProjectionComponent | None:
         key_attribute_name = projection_root.autoregister_registry_key_attr_name
         if key_attribute_name is None:
             return None
-        projection_leaves = tuple(
-            descendant
-            for symbol in self.class_index.descendant_symbols(projection_root.symbol)
-            if (descendant := self.class_index.class_for(symbol)) is not None
-            if descendant.assignments_by_name.get(key_attribute_name) is not None
-        )
+        projection_leaves = tuple((descendant for symbol in self.class_index.descendant_symbols(projection_root.symbol) if (descendant := self.class_index.class_for(symbol)) is not None if descendant.assignments_by_name.get(key_attribute_name) is not None))
         if len(projection_leaves) < 2:
             return None
-        bindings = self._resolved_bindings(
-            projection_leaves,
-            key_attribute_name=key_attribute_name,
-        )
+        bindings = self._resolved_bindings(projection_leaves, key_attribute_name=key_attribute_name)
         if bindings is None:
             return None
-        target_root = self._declared_target_root(
-            projection_root,
-            key_attribute_name=key_attribute_name,
-        )
+        target_root = self._declared_target_root(projection_root, key_attribute_name=key_attribute_name)
         if target_root is None or target_root.symbol == projection_root.symbol:
             return None
-        target_symbols = frozenset(binding.target_class.symbol for binding in bindings)
-        if target_root.symbol not in target_symbols:
+        target_symbols = frozenset((binding.target_class.symbol for binding in bindings))
+        if target_root.symbol not in target_symbols or any((binding.target_class.symbol != target_root.symbol and target_root.symbol not in self.class_index.ancestor_symbols(binding.target_class.symbol) and binding.target_class.base_resolution_is_complete for binding in bindings)):
             return None
-        if any(
-            binding.target_class.symbol != target_root.symbol
-            and target_root.symbol
-            not in self.class_index.ancestor_symbols(binding.target_class.symbol)
-            and binding.target_class.base_resolution_is_complete
-            for binding in bindings
-        ):
-            return None
-        behavior_method_names = self._behavior_method_names(
-            projection_root,
-            bindings,
-        )
-        if not behavior_method_names:
-            return None
-        return TypeKeyedBehaviorProjectionComponent(
-            projection_root=projection_root,
-            target_root=target_root,
-            key_attribute_name=key_attribute_name,
-            behavior_method_names=behavior_method_names,
-            bindings=bindings,
-        )
+        behavior_method_names = self._behavior_method_names(projection_root, bindings)
+        return None if not behavior_method_names else TypeKeyedBehaviorProjectionComponent(projection_root=projection_root, target_root=target_root, key_attribute_name=key_attribute_name, behavior_method_names=behavior_method_names, bindings=bindings)
 
-    def _resolved_bindings(
-        self,
-        projection_leaves: tuple[CompactIndexedClass, ...],
-        *,
-        key_attribute_name: str,
-    ) -> tuple[TypeKeyedBehaviorBinding, ...] | None:
+    def _resolved_bindings(self, projection_leaves: tuple[CompactIndexedClass, ...], *, key_attribute_name: str) -> tuple[TypeKeyedBehaviorBinding, ...] | None:
         bindings: list[TypeKeyedBehaviorBinding] = []
         for projection_leaf in projection_leaves:
             expression = projection_leaf.assignments_by_name[key_attribute_name]
@@ -204,22 +161,14 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
             reference_parts = self._reference_parts(expression)
             if reference_parts is None:
                 return None
-            target_symbol = self.class_reference_resolver.symbol_for(
-                module_name=projection_leaf.module_name,
-                reference_parts=reference_parts,
-            )
+            target_symbol = self.class_reference_resolver.symbol_for(module_name=projection_leaf.module_name, reference_parts=reference_parts)
             if target_symbol is None:
                 return None
             target_class = self.class_index.class_for(target_symbol)
             if target_class is None:
                 return None
             bindings.append(TypeKeyedBehaviorBinding(projection_leaf, target_class))
-        if len({binding.target_class.symbol for binding in bindings}) != len(bindings):
-            return None
-        return sorted_tuple(
-            bindings,
-            key=lambda binding: binding.projection_class.symbol,
-        )
+        return None if len({binding.target_class.symbol for binding in bindings}) != len(bindings) else sorted_tuple(bindings, key=lambda binding: binding.projection_class.symbol)
 
     @staticmethod
     def _reference_parts(expression: str) -> tuple[str, ...] | None:
@@ -254,29 +203,19 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
         )
 
     @staticmethod
-    def _type_class_reference_parts(
-        annotation_expression: str,
-    ) -> tuple[str, ...] | None:
+    def _type_class_reference_parts(annotation_expression: str) -> tuple[str, ...] | None:
         try:
-            annotation = ast.parse(annotation_expression, mode="eval").body
+            annotation = ast.parse(annotation_expression, mode='eval').body
         except SyntaxError:
             return None
         if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
             try:
-                annotation = ast.parse(annotation.value, mode="eval").body
+                annotation = ast.parse(annotation.value, mode='eval').body
             except SyntaxError:
                 return None
-        if isinstance(
-            annotation, ast.Subscript
-        ) and CLASSVAR_ANNOTATION_AUTHORITY.matches(annotation):
+        if isinstance(annotation, ast.Subscript) and CLASSVAR_ANNOTATION_AUTHORITY.matches(annotation):
             annotation = annotation.slice
-        if not (
-            isinstance(annotation, ast.Subscript)
-            and (parts := ExpressionReference.decoded(annotation.value).attribute_chain)
-            and parts[-1] == "type"
-        ):
-            return None
-        return ExpressionReference.decoded(annotation.slice).attribute_chain
+        return None if not (isinstance(annotation, ast.Subscript) and (parts := ExpressionReference.decoded(annotation.value).attribute_chain) and (parts[-1] == 'type')) else ExpressionReference.decoded(annotation.slice).attribute_chain
 
     @staticmethod
     def _behavior_method_names(

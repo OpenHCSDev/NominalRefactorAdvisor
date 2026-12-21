@@ -89,11 +89,7 @@ class SourcePathCandidateSet:
     paths: tuple[str, ...]
 
     @classmethod
-    def from_paths(
-        cls,
-        candidate_paths: tuple[str, ...],
-    ) -> SourcePathCandidateSet:
-        del cls
+    def from_paths(cls, candidate_paths: tuple[str, ...]) -> SourcePathCandidateSet:
         return _source_path_candidate_set(candidate_paths)
 
     @cached_property
@@ -126,9 +122,7 @@ class SourcePathResolutionAuthority(SourcePathCandidateAuthority):
 
     def optional_path(self) -> str | None:
         matches = self.matching_paths()
-        if matches[1:]:
-            return None
-        return (matches + (None,))[0]
+        return None if matches[1:] else (matches + (None,))[0]
 
     def required_path(self) -> str:
         matches = self.matching_paths()

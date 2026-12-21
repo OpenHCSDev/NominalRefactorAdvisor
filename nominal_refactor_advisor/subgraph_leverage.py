@@ -36,12 +36,8 @@ _SEAM_BASE_NAMES = frozenset({"Protocol", "ABC", "ABCMeta"})
 _SEAM_SUFFIXES = ("Adapter", "Hook", "Bridge", "Port", "Protocol", "Proxy", "Shim", "Wrapper")
 
 
-def _package_of_module(mod_name: str, rel_path: str = "") -> str:
-    if rel_path.endswith("/__init__.py") or rel_path == "__init__.py":
-        return mod_name
-    if "." not in mod_name:
-        return mod_name
-    return mod_name.rsplit(".", 1)[0]
+def _package_of_module(mod_name: str, rel_path: str='') -> str:
+    return mod_name if rel_path.endswith('/__init__.py') or rel_path == '__init__.py' else mod_name if '.' not in mod_name else mod_name.rsplit('.', 1)[0]
 
 
 def _graph_maps(
@@ -400,9 +396,7 @@ def _single_forwarding_call(body: Sequence[ast.stmt]) -> tuple[ast.Call, ...]:
         if chk.is_docstring:
             continue
         non_doc.append(chk)
-    if len(non_doc) != 1:
-        return ()
-    return tuple(non_doc[0].call_nodes)
+    return () if len(non_doc) != 1 else tuple(non_doc[0].call_nodes)
 
 
 def _is_owner_state_projection(
@@ -761,9 +755,7 @@ class LayerImportEdge:
     via_path: tuple[str, ...]
 
     def render_edge_line(self) -> str:
-        if len(self.via_path) <= 2:
-            return f"{self.source_module} -> {self.target_module}"
-        return " -> ".join(self.via_path)
+        return f'{self.source_module} -> {self.target_module}' if len(self.via_path) <= 2 else ' -> '.join(self.via_path)
 
 
 def _reverse_adjacency(
@@ -894,33 +886,12 @@ class TransitiveTaintReport(DataclassJsonReport):
     def render_taint_summary(self) -> str:
         tainted_n = len(self.tainted_sources)
         hub_n = len(self.hubs)
-        cleared_total = sum(h.exclusive_clear_count for h in self.hubs)
-        if hub_n == 0 or tainted_n == 0:
-            return (
-                f"TRANSITIVE TAINT: 0 files in `{self.from_label}` transitively depend on "
-                f"`{self.to_label}` (out of {self.total_from_modules})."
-            )
-        if cleared_total >= tainted_n:
-            return (
-                f"TRANSITIVE TAINT: These {hub_n} hub(s) are the ONLY reason {tainted_n} "
-                f"file(s) in `{self.from_label}` transitively depend on `{self.to_label}` "
-                f"— fix those {hub_n} instead of touching `{self.from_label}`."
-            )
-        return (
-            f"TRANSITIVE TAINT: Top {hub_n} hub(s) clear {cleared_total}/{tainted_n} "
-            f"tainted file(s) in `{self.from_label}` that transitively depend on `{self.to_label}`."
-        )
+        cleared_total = sum((h.exclusive_clear_count for h in self.hubs))
+        return f'TRANSITIVE TAINT: 0 files in `{self.from_label}` transitively depend on `{self.to_label}` (out of {self.total_from_modules}).' if hub_n == 0 or tainted_n == 0 else f'TRANSITIVE TAINT: These {hub_n} hub(s) are the ONLY reason {tainted_n} file(s) in `{self.from_label}` transitively depend on `{self.to_label}` — fix those {hub_n} instead of touching `{self.from_label}`.' if cleared_total >= tainted_n else f'TRANSITIVE TAINT: Top {hub_n} hub(s) clear {cleared_total}/{tainted_n} tainted file(s) in `{self.from_label}` that transitively depend on `{self.to_label}`.'
 
 
-def _beats_best_hub(
-    score: tuple[int, int, int],
-    cand: str,
-    best_score: tuple[int, int, int],
-    best_node: str,
-) -> bool:
-    if score != best_score:
-        return score > best_score
-    return cand < best_node
+def _beats_best_hub(score: tuple[int, int, int], cand: str, best_score: tuple[int, int, int], best_node: str) -> bool:
+    return score > best_score if score != best_score else cand < best_node
 
 
 def compute_transitive_taint(

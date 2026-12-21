@@ -76,20 +76,12 @@ def _root_package(module_name: str) -> str:
 
 def _is_schema_key(text: str) -> bool:
     """True for wire/dict/variant schema identifiers (excluding routes, flags, dunders, ENV)."""
-    if len(text) < _MIN_KEY_LENGTH:
-        return False
-    if not _SCHEMA_KEY_RE.fullmatch(text):
-        return False
-    if text.startswith("__") and text.endswith("__"):
-        return False
-    return not text.isupper()
+    return False if len(text) < _MIN_KEY_LENGTH or not _SCHEMA_KEY_RE.fullmatch(text) else False if text.startswith('__') and text.endswith('__') else not text.isupper()
 
 
 def _extract_str_key(node: ast.AST) -> str:
     text = _string_constant(node)
-    if text is None or not _is_schema_key(text):
-        return ""
-    return text
+    return '' if text is None or not _is_schema_key(text) else text
 
 
 def _bare_identifier(node: ast.AST) -> str:
@@ -136,11 +128,7 @@ class _FallbackCallProbe(ShallowAstNodeProbe):
     default_expr: ast.expr | None = None
 
     def chains_to(self, other: _FallbackCallProbe) -> bool:
-        if not self.matched or not other.matched:
-            return False
-        if self.receiver_text != other.receiver_text:
-            return False
-        return self.key_name != other.key_name
+        return False if not self.matched or not other.matched or self.receiver_text != other.receiver_text else self.key_name != other.key_name
 
     @classmethod
     def decode(cls, node: ast.AST) -> _FallbackCallProbe:
@@ -220,7 +208,6 @@ class _OrOpProbe(ShallowAstNodeProbe):
     matched: bool = False
 
     def visit_Or(self, node: ast.Or) -> None:
-        del node
         self.matched = True
 
 
@@ -229,19 +216,15 @@ class _CompareOpKindProbe(ShallowAstNodeProbe):
     is_in: bool = False
 
     def visit_Eq(self, node: ast.Eq) -> None:
-        del node
         self.is_eq = True
 
     def visit_NotEq(self, node: ast.NotEq) -> None:
-        del node
         self.is_eq = True
 
     def visit_In(self, node: ast.In) -> None:
-        del node
         self.is_in = True
 
     def visit_NotIn(self, node: ast.NotIn) -> None:
-        del node
         self.is_in = True
 
 
@@ -282,15 +265,13 @@ class _ImportStmtCollector(ShallowAstNodeProbe):
         self.names: list[str] = []
 
     def _resolve_from_module(self, node: ast.ImportFrom) -> str:
-        base = node.module or ""
+        base = node.module or ''
         if node.level == 0:
             return base
-        parts = self._current_module.split(".")
+        parts = self._current_module.split('.')
         keep = max(0, len(parts) - node.level)
-        prefix = ".".join(parts[:keep])
-        if prefix and base:
-            return f"{prefix}.{base}"
-        return prefix or base
+        prefix = '.'.join(parts[:keep])
+        return f'{prefix}.{base}' if prefix and base else prefix or base
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         mod = self._resolve_from_module(node)
@@ -350,7 +331,6 @@ class _StubModuleClassifier(ShallowAstNodeProbe):
         self.has_non_stub_stmt = True
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self.has_non_stub_stmt = True
 
 
@@ -398,7 +378,6 @@ def _class_field_probe(node: ast.AST) -> str:
                 _result = _bare_identifier(node.targets[0])
             return _result
         case _:
-            del node
             return ''
 
 
@@ -444,11 +423,7 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         return not self._is_test and bool(self._func_stack)
 
     def _current_symbol(self) -> str:
-        if self._func_stack:
-            return self._func_stack[-1].symbol
-        if self._class_stack:
-            return f"{self._module.module_name}.{'.'.join(self._class_stack)}"
-        return self._module.module_name
+        return self._func_stack[-1].symbol if self._func_stack else f"{self._module.module_name}.{'.'.join(self._class_stack)}" if self._class_stack else self._module.module_name
 
     def _qualname(self, name: str) -> str:
         prefix = ".".join((*self._class_stack, name)) if self._class_stack else name
@@ -763,21 +738,12 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 
 def _detect_reexport_stub(parsed_module: ParsedModule) -> ReexportStubRecord | None:
-    if is_test_module_path(parsed_module.file_path):
-        return None
-    if parsed_module.path.name in _STUB_SKIP_FILENAMES or not parsed_module.module.body:
+    if is_test_module_path(parsed_module.file_path) or parsed_module.path.name in _STUB_SKIP_FILENAMES or (not parsed_module.module.body):
         return None
     classifier = _StubModuleClassifier(parsed_module.module_name)
     for stmt in parsed_module.module.body:
         classifier.visit(stmt)
-    if classifier.has_non_stub_stmt or not classifier.target_modules:
-        return None
-    return ReexportStubRecord(
-        location=SourceLocation(parsed_module.file_path, 1, parsed_module.module_name),
-        module_name=parsed_module.module_name,
-        target_modules=tuple(dict.fromkeys(classifier.target_modules)),
-        exported_count=classifier.exported_count,
-    )
+    return None if classifier.has_non_stub_stmt or not classifier.target_modules else ReexportStubRecord(location=SourceLocation(parsed_module.file_path, 1, parsed_module.module_name), module_name=parsed_module.module_name, target_modules=tuple(dict.fromkeys(classifier.target_modules)), exported_count=classifier.exported_count)
 
 
 class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjection]):
@@ -827,9 +793,7 @@ def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:
 
 def _has_peer_proof(written_peers: Sequence[str], test_only: Sequence[str]) -> bool:
     """Require either >= 2 prod-written sibling peers or a test-only writer beside >= 1 prod peer."""
-    if len(written_peers) >= 2:
-        return True
-    return len(written_peers) >= 1 and bool(test_only)
+    return True if len(written_peers) >= 2 else len(written_peers) >= 1 and bool(test_only)
 
 
 def _derived_class_variant_names(class_index: CompactClassFamilyIndex) -> frozenset[str]:

@@ -56,19 +56,8 @@ class _MemberNamedCallSite:
     enclosing_func: str
     param_index: int
 
-    def candidate_key_exprs(
-        self,
-        forward_sites: Sequence[_HelperForwardSite],
-    ) -> list[_DirectKeyExpr]:
-        if self.direct_keys:
-            return list(self.direct_keys)
-        if not self.enclosing_func:
-            return []
-        return [
-            fwd.key_expr
-            for fwd in forward_sites
-            if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index
-        ]
+    def candidate_key_exprs(self, forward_sites: Sequence[_HelperForwardSite]) -> list[_DirectKeyExpr]:
+        return list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]
 
 
 CompanionFamilyJoinEntry = declare_record('CompanionFamilyJoinEntry', [('source_fqn', 'str'), ('source_short', 'str'), ('resolved_key', 'str'), ('target_fqn', 'str'), ('target_location', 'str'), ('expected_module', 'str')], namespace={'is_missing': property(lambda self: not self.target_fqn), 'to_payload': lambda self: {'source_fqn': self.source_fqn, 'key': self.resolved_key, 'matched': not self.is_missing, 'target_fqn': self.target_fqn or None, 'target_location': self.target_location or None, 'expected_module': self.expected_module or None}})
@@ -209,8 +198,7 @@ def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]:
 
 
 def _bare_name(expr: ast.AST) -> str:
-    probe = _name_probe(expr)
-    return probe
+    return _name_probe(expr)
 
 
 def _callee_simple_name(func_expr: ast.AST) -> str:
@@ -255,11 +243,9 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def _resolve_enclosing_param(self, arg_name: str) -> tuple[str, int]:
         if not arg_name or not self._func_stack:
-            return "", -1
+            return ('', -1)
         fn_name, fn_params = self._func_stack[-1]
-        if arg_name in fn_params:
-            return fn_name, fn_params.index(arg_name)
-        return "", -1
+        return (fn_name, fn_params.index(arg_name)) if arg_name in fn_params else ('', -1)
 
     def _maybe_record_lookup_site(self, node: ast.Call, attr_probe: _AttrProbe) -> None:
         if not attr_probe.base_name or attr_probe.attr_name not in _LOOKUP_METHODS:

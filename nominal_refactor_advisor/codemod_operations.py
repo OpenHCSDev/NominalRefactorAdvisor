@@ -71,12 +71,8 @@ class RefactorRecipeOperation(
         CodemodSourceDependencyScope.EXPLICIT_TARGETS
     )
 
-    def resolve_for_context(
-        self,
-        context: CodemodSelectorContext,
-    ) -> RefactorRecipeOperation:
+    def resolve_for_context(self, context: CodemodSelectorContext) -> RefactorRecipeOperation:
         """Bind automatic choices to this stage's source state before planning edits."""
-        del context
         return self
 
     def simulation_reports(
@@ -123,34 +119,17 @@ class RefactorRecipeOperation(
             ) from error
         return tuple(edit.with_origin(origin) for edit in edits)
 
-    def preflight_reports(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        del context
+    def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         return ()
 
-    def source_file_creations(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileCreation, ...]:
-        del context
+    def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         return ()
 
-    def source_file_deletions(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileDeletion, ...]:
-        del context
+    def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
         return ()
 
-    def text_file_changes(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[TextFileChange, ...]:
+    def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
         """Edits of files outside the Python source index this operation keeps true."""
-
-        del context
         return ()
 
     def created_source_paths(
@@ -161,22 +140,12 @@ class RefactorRecipeOperation(
             creation.file_path for creation in self.source_file_creations(context)
         )
 
-    def declared_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
+    def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         """Derive authority claims established by this operation."""
-
-        del context
         return ()
 
-    def declared_architecture_guard_rules(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ArchitectureGuardRule, ...]:
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
         """Derive post-refactor invariants established by this operation."""
-
-        del context
         return ()
 
     def required_source_path(

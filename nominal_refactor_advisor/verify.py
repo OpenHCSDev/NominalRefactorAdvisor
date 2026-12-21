@@ -222,11 +222,7 @@ class BaseTree:
 
 def probe_command(probe: str, command: Sequence[str]) -> list[str]:
     """The command one probe runs: a pytest node, a Python file, or an explicit command."""
-    if command:
-        return list(command)
-    if "::" in probe:
-        return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", probe]
-    return [sys.executable, probe]
+    return list(command) if command else [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', probe] if '::' in probe else [sys.executable, probe]
 
 
 def run_verify_argv(argv: Sequence[str]) -> int:

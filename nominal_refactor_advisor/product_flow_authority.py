@@ -150,15 +150,11 @@ class ClosedWorldPremise:
 
     @classmethod
     @cache
-    def read(
-        cls, pyproject: Path, modified_ns: int, size: int
-    ) -> ClosedWorldPremise | None:
+    def read(cls, pyproject: Path, modified_ns: int, size: int) -> ClosedWorldPremise | None:
         """The premise in one version of the file; a rewrite is read again."""
-
-        del modified_ns, size
         content = pyproject.read_bytes()
         match tomllib.loads(content.decode()):
-            case {"tool": {"nominal-refactor-advisor": {"closed-world": True}}}:
+            case {'tool': {'nominal-refactor-advisor': {'closed-world': True}}}:
                 return cls(str(pyproject), hashlib.sha256(content).hexdigest())
         return None
 
@@ -335,21 +331,10 @@ class ResolvedCompactClassTarget(CompactCallTargetResolution):
             raise ValueError("Class-call capture differs from its selected declaration")
         return authority
 
-    def resolve_construction(
-        self,
-        repository: ProductFlowRepository,
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-    ) -> CompactResolvedProductConstruction | None:
+    def resolve_construction(self, repository: ProductFlowRepository, context: CompactFlowContext, call: CompactFunctionCall) -> CompactResolvedProductConstruction | None:
         construction = call.product_construction()
-        authority = repository.product_authorities_by_symbol.get(
-            self.resolved_declaration.symbol
-        )
-        if construction is None or authority is None:
-            return None
-        return CompactResolvedProductConstruction(
-            context, call, construction, authority
-        )
+        authority = repository.product_authorities_by_symbol.get(self.resolved_declaration.symbol)
+        return None if construction is None or authority is None else CompactResolvedProductConstruction(context, call, construction, authority)
 
 
 @dataclass(frozen=True)
@@ -436,17 +421,8 @@ class ResolvedCompactFunctionTarget(CompactCallTargetResolution):
             access=self.descriptor_access,
         )
 
-    def through_alias(
-        self, alias: CompactExactValueAlias, context: CompactFlowContext
-    ) -> CompactCallTargetResolution:
-        if self.resolved_declaration.preserves_alias_call_binding(
-            alias, context.flow.owner, context.module_name
-        ):
-            return self
-        return OpenCompactFunctionTarget(
-            self.possible_symbols,
-            CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-        )
+    def through_alias(self, alias: CompactExactValueAlias, context: CompactFlowContext) -> CompactCallTargetResolution:
+        return self if self.resolved_declaration.preserves_alias_call_binding(alias, context.flow.owner, context.module_name) else OpenCompactFunctionTarget(self.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
 
 
 OpenCompactFunctionTarget = declare_record('OpenCompactFunctionTarget', [('candidate_symbols', 'tuple[str, ...]'), ('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(CompactCallTargetResolution,), namespace={'possible_symbols': AliasProperty[tuple[str, ...]]('candidate_symbols'), 'through_alias': lambda self, alias, context: replace(self, candidate_symbols=tuple(dict.fromkeys((f'{context.owner_symbol}.{alias.target.root_name}', *self.possible_symbols))))})
@@ -853,9 +829,7 @@ class CompactProductRuntimeFailureIndex(
                     yield observation
 
     def __contains__(self, symbol: object) -> bool:
-        if symbol not in self.authority_candidates:
-            return False
-        return next(self._failures_for(cast(str, symbol)), None) is not None
+        return False if symbol not in self.authority_candidates else next(self._failures_for(cast(str, symbol)), None) is not None
 
     def __getitem__(self, symbol: str) -> tuple[CompactProductRuntimeFailure, ...]:
         failures = tuple(self._failures_for(symbol))
@@ -1068,19 +1042,13 @@ class ProductFlowRepository(
     def class_projections(self) -> Sequence[CompactModuleClassHeader]:
         raise NotImplementedError
 
-    def _definition_body_context(
-        self,
-        context: CompactFlowContext,
-        binding: CompactMutation[CompactDefinitionTarget],
-    ) -> CompactFlowContext | None:
+    def _definition_body_context(self, context: CompactFlowContext, binding: CompactMutation[CompactDefinitionTarget]) -> CompactFlowContext | None:
         """Select a body only through its unique retained parent definition event."""
         projection = self.product_projection_for_module(context.module_name)
         if projection is None or projection.file_path != context.file_path:
             return None
         source = projection.definition_sources_by_owner.get(binding.target.owner)
-        if source is None or source[0] is not context or source[1] is not binding:
-            return None
-        return projection.flow_contexts_by_owner[binding.target.owner]
+        return None if source is None or source[0] is not context or source[1] is not binding else projection.flow_contexts_by_owner[binding.target.owner]
 
     @cached_property
     def product_projections_by_module_name(
@@ -1090,27 +1058,11 @@ class ProductFlowRepository(
             self.product_projections, lambda projection: projection.module_name
         )
 
-    def _imported_name_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CompactCallTargetResolution:
+    def _imported_name_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CompactCallTargetResolution:
         origin = binding.imported_origin
         assert origin is not None
         qualified_name = origin.qualified_name
-        if qualified_name is None:
-            return self._possible_binding_resolution(
-                context,
-                reference,
-                CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-                pending,
-            )
-        return self._function_resolution_for_symbol(
-            ".".join((qualified_name, *reference.attribute_path)),
-            pending,
-        )
+        return self._possible_binding_resolution(context, reference, CompactFunctionTargetResolutionViolation.MISSING_DECLARATION, pending) if qualified_name is None else self._function_resolution_for_symbol('.'.join((qualified_name, *reference.attribute_path)), pending)
 
     def _installed_alias_resolution(
         self,
@@ -1218,70 +1170,31 @@ class ProductFlowRepository(
             CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
         )
 
-    def _annotation_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation[CompactVariableAnnotationTarget],
-    ) -> CompactCallTargetResolution:
+    def _annotation_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation[CompactVariableAnnotationTarget]) -> CompactCallTargetResolution:
         """Exclude only a proved compiler-owned annotation namespace write."""
+        return self._non_definition_resolution() if context.flow.entry_annotation_namespace_is_active(mutation) else super()._annotation_mutation_resolution(context, mutation)
 
-        if context.flow.entry_annotation_namespace_is_active(mutation):
-            return self._non_definition_resolution()
-        return super()._annotation_mutation_resolution(context, mutation)
-
-    def _binding_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation,
-        name: str,
-    ) -> CompactCallTargetResolution:
+    def _binding_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation, name: str) -> CompactCallTargetResolution:
         """A namespace write affects its declared name, not the previous object's contents."""
-        declaration = self._class_for_reference(
-            context,
-            LexicalValueReference(name),
-            line=mutation.line,
-        )
-        if declaration is None:
-            return OpenCompactFunctionTarget(
-                (),
-                CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-            )
-        return ResolvedCompactClassTarget(declaration)
+        declaration = self._class_for_reference(context, LexicalValueReference(name), line=mutation.line)
+        return OpenCompactFunctionTarget((), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION) if declaration is None else ResolvedCompactClassTarget(declaration)
 
-    def _through_attribute_suffix(
-        self,
-        resolution: CompactCallTargetResolution,
-        attribute_path: tuple[str, ...],
-    ) -> CompactCallTargetResolution:
-        if not attribute_path:
-            return resolution
-        return self.attribute_target(
-            attribute_path[-1],
-            (),
-            CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-        )
+    def _through_attribute_suffix(self, resolution: CompactCallTargetResolution, attribute_path: tuple[str, ...]) -> CompactCallTargetResolution:
+        return resolution if not attribute_path else self.attribute_target(attribute_path[-1], (), CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
 
     SELF_TYPES: ClassVar[frozenset[str]] = frozenset(
         ("Self", "typing.Self", "typing_extensions.Self")
     )
 
-    def _returned_receiver_attribute_resolution(
-        self,
-        context: CompactFlowContext,
-        target: ReceiverAttributeCallTargetReference,
-    ) -> CompactCallTargetResolution:
+    def _returned_receiver_attribute_resolution(self, context: CompactFlowContext, target: ReceiverAttributeCallTargetReference) -> CompactCallTargetResolution:
         """An attribute of a call's result, resolved on the class the call proves it returns.
 
-        `Cls.make(...)` returns an instance of exactly `Cls` when `make`, found
-        first in `Cls`'s MRO, is a classmethod declared `-> Self`: `cls` is
-        `Cls` there. The attribute is then looked up on `Cls` as an instance
-        attribute. Anything less certain leaves the receiver unknown.
-        """
-
-        unknown = self._through_attribute_suffix(
-            self._local_function_target_resolution(context, target),
-            (target.attribute_name,),
-        )
+            `Cls.make(...)` returns an instance of exactly `Cls` when `make`, found
+            first in `Cls`'s MRO, is a classmethod declared `-> Self`: `cls` is
+            `Cls` there. The attribute is then looked up on `Cls` as an instance
+            attribute. Anything less certain leaves the receiver unknown.
+            """
+        unknown = self._through_attribute_suffix(self._local_function_target_resolution(context, target), (target.attribute_name,))
         receiver_call = target.receiver_call
         if receiver_call is None:
             return unknown
@@ -1289,11 +1202,7 @@ class ProductFlowRepository(
         if reference is None:
             return unknown
         owner = self._self_returning_receiver(context, reference, line=target.receiver_line)
-        if owner is None:
-            return unknown
-        return self._class_method_resolution(
-            owner, target.attribute_name
-        ).instance_access_or(unknown)
+        return unknown if owner is None else self._class_method_resolution(owner, target.attribute_name).instance_access_or(unknown)
 
     def _self_returning_receiver(
         self,
@@ -1345,31 +1254,14 @@ class ProductFlowRepository(
 
         return attribute_name in INDIRECT_ATTRIBUTES
 
-    def attribute_target(
-        self,
-        attribute_name: str,
-        candidate_symbols: tuple[str, ...],
-        violation: CompactFunctionTargetResolutionViolation,
-    ) -> CompactCallTargetResolution:
+    def attribute_target(self, attribute_name: str, candidate_symbols: tuple[str, ...], violation: CompactFunctionTargetResolutionViolation) -> CompactCallTargetResolution:
         """An access to `attribute_name` on an unproved receiver, bounded by that name when sound."""
+        return UnboundedCompactFunctionTarget(candidate_symbols, violation) if self.dynamic_attribute_owners or self.is_protocol_attribute(attribute_name) else NamedAttributeCompactFunctionTarget(candidate_symbols, violation, attribute_name)
 
-        if self.dynamic_attribute_owners or self.is_protocol_attribute(attribute_name):
-            return UnboundedCompactFunctionTarget(candidate_symbols, violation)
-        return NamedAttributeCompactFunctionTarget(
-            candidate_symbols, violation, attribute_name
-        )
-
-    def _through_receiver_binding(
-        self,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-        resolution: CompactCallTargetResolution,
-    ) -> CompactCallTargetResolution:
+    def _through_receiver_binding(self, context: CompactFlowContext, position: CompactFlowPosition, resolution: CompactCallTargetResolution) -> CompactCallTargetResolution:
         declaration = context.declaration
-        names = {symbol.rpartition(".")[2] for symbol in resolution.possible_symbols}
-        if declaration is None:
-            return self._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
-        return declaration.for_declaration_through_receiver_binding(names, self, resolution, position, context)
+        names = {symbol.rpartition('.')[2] for symbol in resolution.possible_symbols}
+        return self._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER) if declaration is None else declaration.for_declaration_through_receiver_binding(names, self, resolution, position, context)
 
     def _receiver_attribute_target(
         self,
@@ -1382,40 +1274,14 @@ class ProductFlowRepository(
         (name,) = names
         return self.attribute_target(name, candidate_symbols, violation)
 
-    def _selected_class_resolution(
-        self, symbol: str, binding: CompactMutation
-    ) -> CompactCallTargetResolution:
+    def _selected_class_resolution(self, symbol: str, binding: CompactMutation) -> CompactCallTargetResolution:
         declaration = self.class_index.class_for(symbol)
-        if declaration is None:
-            return OpenCompactFunctionTarget(
-                (symbol,), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION
-            )
-        if declaration.line != binding.line:
-            return OpenCompactFunctionTarget(
-                (symbol,), CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING
-            )
-        return ResolvedCompactClassTarget(declaration)
+        return OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION) if declaration is None else OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if declaration.line != binding.line else ResolvedCompactClassTarget(declaration)
 
-    def _local_function_target_resolution(
-        self,
-        context: CompactFlowContext,
-        target: CompactCallTargetReference,
-    ) -> CompactCallTargetResolution:
+    def _local_function_target_resolution(self, context: CompactFlowContext, target: CompactCallTargetReference) -> CompactCallTargetResolution:
         """Resolve source-local candidates without rediscovering target syntax."""
         candidates = context.flow.local_candidate_symbols(target, context.module_name)
-        if not candidates:
-            return OpenCompactFunctionTarget(
-                (),
-                CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-            )
-        if len(candidates) != 1:
-            return OpenCompactFunctionTarget(
-                candidates,
-                CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION,
-            )
-        return self._function_resolution_for_symbol(candidates[0]).through_descriptor(
-            target.receiver_access(context.declaration)
-        )
+        return OpenCompactFunctionTarget((), CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER) if not candidates else OpenCompactFunctionTarget(candidates, CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION) if len(candidates) != 1 else self._function_resolution_for_symbol(candidates[0]).through_descriptor(target.receiver_access(context.declaration))
 
     @classmethod
     def require(cls, context: object | None) -> Self:
@@ -1658,33 +1524,16 @@ class ProductFlowRepository(
             and not self._lexical_binding_exists(context, reference, use.position)
         )
 
-    def _scope_namespace_owners(
-        self, context: CompactFlowContext, name: str
-    ) -> frozenset[str] | None:
-        if name == BuiltinCallName.GLOBALS:
-            return frozenset((context.module_name,))
-        if name == BuiltinCallName.LOCALS:
-            return frozenset((context.owner_symbol,))
-        return None
+    def _scope_namespace_owners(self, context: CompactFlowContext, name: str) -> frozenset[str] | None:
+        return frozenset((context.module_name,)) if name == BuiltinCallName.GLOBALS else frozenset((context.owner_symbol,)) if name == BuiltinCallName.LOCALS else None
 
-    def _computed_fetch_arguments(
-        self, context: CompactFlowContext, call: CompactFunctionCall, name: str | None,
-    ) -> tuple[CompactCallArgument[CompactValueUse], ...]:
+    def _computed_fetch_arguments(self, context: CompactFlowContext, call: CompactFunctionCall, name: str | None) -> tuple[CompactCallArgument[CompactValueUse], ...]:
         """Select the actual operands after contextual builtin admission.
 
-        `name` is the caller's already evaluated terminal name. Shape/name
-        refusal precedes lexical lookup; lookup precedes argument inspection.
-        """
-        if (
-            not isinstance(call.target, BareCallTargetReference)
-            or name not in self.COMPUTED_FETCH_BUILTINS
-        ):
-            return ()
-        if self._lexical_binding_exists(
-            context, LexicalValueReference(name), call.position,
-        ):
-            return ()
-        return call.arguments.positional
+            `name` is the caller's already evaluated terminal name. Shape/name
+            refusal precedes lexical lookup; lookup precedes argument inspection.
+            """
+        return () if not isinstance(call.target, BareCallTargetReference) or name not in self.COMPUTED_FETCH_BUILTINS or self._lexical_binding_exists(context, LexicalValueReference(name), call.position) else call.arguments.positional
 
     def _dynamic_fetch_call(
         self,
@@ -1731,35 +1580,23 @@ class ProductFlowRepository(
             attribute_name = None
         return CompactDynamicFetch(context, call.line, attribute_name, receiver_classes)
 
-    def _receiver_classes(
-        self,
-        context: CompactFlowContext,
-        receiver: LexicalValueReference,
-        line: int,
-        position: CompactFlowPosition,
-    ) -> frozenset[str] | None:
+    def _receiver_classes(self, context: CompactFlowContext, receiver: LexicalValueReference, line: int, position: CompactFlowPosition) -> frozenset[str] | None:
         """The classes whose functions a fetched receiver can hold, or None when unproved.
 
-        A name still holding its entry value is typed by its declaration: the
-        method's own receiver (`self`, `cls`) by its class, a parameter by its
-        annotation (`X`, `type[X]`, `X | None`, `Optional[X]`). Either can be
-        an instance or class object of a subclass, so it holds the functions of
-        the class family: the classes, their ancestors and descendants, and the
-        descendants' ancestors. The method's own `self.x` is typed by the
-        annotation its class declares for `x`, the same way. A local bound to
-        one call's unchanged result is typed by the class the call constructs
-        or its callee's declared return class, each as its family. A
-        class object reference holds its class's and ancestors' functions.
-        Anything else is unproved.
-        """
-
+            A name still holding its entry value is typed by its declaration: the
+            method's own receiver (`self`, `cls`) by its class, a parameter by its
+            annotation (`X`, `type[X]`, `X | None`, `Optional[X]`). Either can be
+            an instance or class object of a subclass, so it holds the functions of
+            the class family: the classes, their ancestors and descendants, and the
+            descendants' ancestors. The method's own `self.x` is typed by the
+            annotation its class declares for `x`, the same way. A local bound to
+            one call's unchanged result is typed by the class the call constructs
+            or its callee's declared return class, each as its family. A
+            class object reference holds its class's and ancestors' functions.
+            Anything else is unproved.
+            """
         declaration = context.declaration
-        if (
-            declaration is not None
-            and not receiver.attribute_path
-            and context.flow.value_origin_for(receiver, position).exact_origin
-            == receiver
-        ):
+        if declaration is not None and (not receiver.attribute_path) and (context.flow.value_origin_for(receiver, position).exact_origin == receiver):
             declared = self._declared_receiver_classes(context, receiver.root_name)
             if declared is not None:
                 return self._class_families(declared)
@@ -1771,46 +1608,19 @@ class ProductFlowRepository(
             if produced is not None:
                 return produced
         found = self._class_for_reference(context, receiver, line=line)
-        if found is None:
-            return None
-        return frozenset(
-            (found.symbol, *self.class_index.ancestor_symbols(found.symbol))
-        )
+        return None if found is None else frozenset((found.symbol, *self.class_index.ancestor_symbols(found.symbol)))
 
-    def _own_member_classes(
-        self, context: CompactFlowContext, receiver: LexicalValueReference
-    ) -> tuple[str, ...] | None:
+    def _own_member_classes(self, context: CompactFlowContext, receiver: LexicalValueReference) -> tuple[str, ...] | None:
         """`self.x`: the classes the method's class declares `x`'s annotation to admit."""
-
         declaration = context.declaration
-        if (
-            declaration is None
-            or receiver.root_name != declaration.nominal_receiver_name
-            or len(receiver.attribute_path) != 1
-        ):
+        if declaration is None or receiver.root_name != declaration.nominal_receiver_name or len(receiver.attribute_path) != 1:
             return None
-        # Only a method has a nominal receiver, so the owner class is present here.
-        owner = self.class_index.symbol_for(
-            file_path=context.file_path,
-            qualname=declaration.owner_class.require_qualname(),
-        )
-        if owner is None:
-            return None
-        return self._member_declarations_in_mro(
-            owner, receiver.attribute_path[0]
-        ).annotation_classes_in(self)
+        owner = self.class_index.symbol_for(file_path=context.file_path, qualname=declaration.owner_class.require_qualname())
+        return None if owner is None else self._member_declarations_in_mro(owner, receiver.attribute_path[0]).annotation_classes_in(self)
 
-    def _member_annotation_classes(
-        self,
-        declaring_class: CompactIndexedClass,
-        member: CompactClassMemberDeclaration,
-    ) -> frozenset[str] | None:
+    def _member_annotation_classes(self, declaring_class: CompactIndexedClass, member: CompactClassMemberDeclaration) -> frozenset[str] | None:
         parts = member.annotation_reference_parts
-        if parts is None:
-            return None
-        return self._annotated_classes(
-            declaring_class.module_name, ast.parse(".".join(parts), mode="eval").body
-        )
+        return None if parts is None else self._annotated_classes(declaring_class.module_name, ast.parse('.'.join(parts), mode='eval').body)
 
     def _bound_result_classes(
         self,
@@ -1904,27 +1714,17 @@ class ProductFlowRepository(
     def _foreign_class(self, module_name: str, parts: tuple[str, ...]) -> str | None:
         """The qualified name of a class outside the scan the reference names, or None.
 
-        The reference's root must be imported from a module outside the scan,
-        or be an unbound builtin name.
-        """
-
+            The reference's root must be imported from a module outside the scan,
+            or be an unbound builtin name.
+            """
         root, *rest = parts
-        imported = self.class_resolver.import_aliases_by_module_name.get(
-            module_name, {}
-        ).get(root)
+        imported = self.class_resolver.import_aliases_by_module_name.get(module_name, {}).get(root)
         if imported is not None:
-            qualified = ".".join((imported, *rest))
-            return (
-                None if qualified.partition(".")[0] in self.scanned_roots else qualified
-            )
-        if not rest and hasattr(builtins, root) and root not in self.scanned_roots:
+            qualified = '.'.join((imported, *rest))
+            return None if qualified.partition('.')[0] in self.scanned_roots else qualified
+        if not rest and hasattr(builtins, root) and (root not in self.scanned_roots):
             module_bindings = self.module_flow_context_for_name(module_name)
-            if (
-                module_bindings is None
-                or root in module_bindings.flow.mutations_by_root_name
-            ):
-                return None
-            return f"{builtins.__name__}.{root}"
+            return None if module_bindings is None or root in module_bindings.flow.mutations_by_root_name else f'{builtins.__name__}.{root}'
         return None
 
     @cached_property
@@ -1967,21 +1767,8 @@ class ProductFlowRepository(
         )
 
     @cached_property
-    def resolved_product_constructions(
-        self,
-    ) -> tuple[CompactResolvedProductConstruction, ...]:
-        if not self.product_authorities_by_symbol:
-            return ()
-        return tuple(
-            resolved
-            for call in self.function_call_resolutions
-            if (
-                resolved := call.target_resolution.resolve_construction(
-                    self, call.context, call.call
-                )
-            )
-            is not None
-        )
+    def resolved_product_constructions(self) -> tuple[CompactResolvedProductConstruction, ...]:
+        return () if not self.product_authorities_by_symbol else tuple((resolved for call in self.function_call_resolutions if (resolved := call.target_resolution.resolve_construction(self, call.context, call.call)) is not None))
 
     def resolve_function_call(
         self,
@@ -2004,79 +1791,24 @@ class ProductFlowRepository(
         """Resolve through the target declaration rather than its concrete class."""
         return target.resolve(self, context, position)
 
-    def local_source_binding_for(
-        self, context: CompactFlowContext, name: str, position: CompactFlowPosition
-    ) -> CompactMutation | None:
+    def local_source_binding_for(self, context: CompactFlowContext, name: str, position: CompactFlowPosition) -> CompactMutation | None:
         """Select a function-local source without an independently writable capture."""
-        if (context.owner_symbol, name) in self._cross_scope_binding_writes.known:
-            return None
-        return context.flow.owner.local_binding_source_for(context.flow, name, position)
+        return None if (context.owner_symbol, name) in self._cross_scope_binding_writes.known else context.flow.owner.local_binding_source_for(context.flow, name, position)
 
-    def _runtime_class_member_method_resolution(
-        self,
-        context: CompactFlowContext,
-        target: RuntimeClassMemberMethodReference,
-        position: CompactFlowPosition,
-    ) -> CompactCallTargetResolution:
-        if self._lexical_binding_exists(context, LexicalValueReference("type"), position):
-            return UnboundedCompactFunctionTarget(
-                target.local_candidate_symbols(context.module_name, ()),
-                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
-            )
-        return self._class_member_method_resolution(context, target, position)
+    def _runtime_class_member_method_resolution(self, context: CompactFlowContext, target: RuntimeClassMemberMethodReference, position: CompactFlowPosition) -> CompactCallTargetResolution:
+        return UnboundedCompactFunctionTarget(target.local_candidate_symbols(context.module_name, ()), CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if self._lexical_binding_exists(context, LexicalValueReference('type'), position) else self._class_member_method_resolution(context, target, position)
 
-    def _class_member_method_resolution(
-        self,
-        context: CompactFlowContext,
-        target: CurrentClassMemberMethodReference,
-        position: CompactFlowPosition,
-    ) -> CompactCallTargetResolution:
+    def _class_member_method_resolution(self, context: CompactFlowContext, target: CurrentClassMemberMethodReference, position: CompactFlowPosition) -> CompactCallTargetResolution:
         candidate_symbols = target.local_candidate_symbols(context.module_name, ())
-        # Until the member's class is proved, `self.member.method` is attribute
-        # `method` of an unproved object, not the current class's own method.
-        owner_symbol = self.class_index.symbol_for(
-            file_path=context.file_path,
-            qualname=target.owner_class_qualname,
-        )
-        if owner_symbol is None:
-            return self.attribute_target(
-                target.method_name,
-                candidate_symbols,
-                CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-            )
-        return self._member_declarations_in_mro(
-            owner_symbol,
-            target.member_name,
-        ).method_target_in(self, target, candidate_symbols)
+        owner_symbol = self.class_index.symbol_for(file_path=context.file_path, qualname=target.owner_class_qualname)
+        return self.attribute_target(target.method_name, candidate_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER) if owner_symbol is None else self._member_declarations_in_mro(owner_symbol, target.member_name).method_target_in(self, target, candidate_symbols)
 
-    def _member_method_target(
-        self,
-        target: CurrentClassMemberMethodReference,
-        candidate_symbols: tuple[str, ...],
-        declaring_class: CompactIndexedClass,
-        member_declaration: CompactClassMemberDeclaration,
-    ) -> CompactCallTargetResolution:
+    def _member_method_target(self, target: CurrentClassMemberMethodReference, candidate_symbols: tuple[str, ...], declaring_class: CompactIndexedClass, member_declaration: CompactClassMemberDeclaration) -> CompactCallTargetResolution:
         reference_parts = member_declaration.annotation_reference_parts
         if reference_parts is None:
-            return self.attribute_target(
-                target.method_name,
-                candidate_symbols,
-                CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-            )
-        member_type_symbol = self.class_resolver.symbol_for(
-            module_name=declaring_class.module_name,
-            reference_parts=reference_parts,
-            allow_unique_unqualified=False,
-        )
-        if member_type_symbol is None:
-            return self.attribute_target(
-                target.method_name,
-                candidate_symbols,
-                CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-            )
-        return self._function_resolution_for_symbol(
-            f"{member_type_symbol}.{target.method_name}"
-        ).through_descriptor(CompactDescriptorAccess.INSTANCE)
+            return self.attribute_target(target.method_name, candidate_symbols, CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
+        member_type_symbol = self.class_resolver.symbol_for(module_name=declaring_class.module_name, reference_parts=reference_parts, allow_unique_unqualified=False)
+        return self.attribute_target(target.method_name, candidate_symbols, CompactFunctionTargetResolutionViolation.MISSING_DECLARATION) if member_type_symbol is None else self._function_resolution_for_symbol(f'{member_type_symbol}.{target.method_name}').through_descriptor(CompactDescriptorAccess.INSTANCE)
 
     def _member_declarations_in_mro(
         self,
@@ -2141,20 +1873,10 @@ class ProductFlowRepository(
     ) -> tuple[CompactResolvedFunctionCall, ...]:
         return self.incoming_calls_by_symbol.get(function_symbol, ())
 
-    def declared_return_class_symbol_for(
-        self,
-        call: CompactResolvedFunctionCall,
-    ) -> str | None:
+    def declared_return_class_symbol_for(self, call: CompactResolvedFunctionCall) -> str | None:
         """Resolve one callee-owned nominal return annotation as a class."""
-
         reference_parts = call.callee.return_annotation_reference_parts
-        if reference_parts is None:
-            return None
-        return self.class_resolver.symbol_for(
-            module_name=call.callee.identity.module_name,
-            reference_parts=reference_parts,
-            allow_unique_unqualified=False,
-        )
+        return None if reference_parts is None else self.class_resolver.symbol_for(module_name=call.callee.identity.module_name, reference_parts=reference_parts, allow_unique_unqualified=False)
 
     def declared_bound_value_class_symbol(
         self,
@@ -2201,17 +1923,10 @@ class ProductFlowRepository(
     ) -> CompactPublicNameExposure:
         return declaration.owner_class.boundary_exposure_in(self, declaration)
 
-    def free_function_boundary_exposure(
-        self, declaration: CompactFunctionDeclaration
-    ) -> CompactPublicNameExposure:
+    def free_function_boundary_exposure(self, declaration: CompactFunctionDeclaration) -> CompactPublicNameExposure:
         """A module-level function is exposed by its own name; a nested one is private."""
-
         qualname = declaration.identity.qualname
-        if "." in qualname:
-            return CompactPublicNameExposure.PRIVATE
-        return self.public_exposure_index.exposure_for(
-            declaration.identity.module_name, qualname
-        )
+        return CompactPublicNameExposure.PRIVATE if '.' in qualname else self.public_exposure_index.exposure_for(declaration.identity.module_name, qualname)
 
     def callable_component_authority_proof(
         self,
@@ -2319,55 +2034,18 @@ class ProductFlowRepository(
             CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
         )
 
-    def _scope_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        use_position: CompactFlowPosition | None,
-        pending_bindings: frozenset[
-            CompactBindingVisit[CompactFlowContext]
-        ] = frozenset(),
-    ) -> CompactCallTargetResolution | None:
+    def _scope_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution | None:
         root_name = reference.root_name
         writes = self._cross_scope_binding_writes
         writes.require_nonlocal_owner(context, root_name)
         if (context.owner_symbol, root_name) in writes.known:
-            return OpenCompactFunctionTarget(
-                (".".join((context.owner_symbol, *reference.parts)),),
-                CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION,
-            )
+            return OpenCompactFunctionTarget(('.'.join((context.owner_symbol, *reference.parts)),), CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
         origins = self.star_import_origins_for(context.module_name)
-        if (
-            context.flow.owner.kind.is_module_scope
-            and origins
-            and not self.public_exposure_index.star_imports_exclude(
-                context.module_name,
-                root_name,
-            )
-        ):
-            star_import_symbols = tuple(_item for origin in origins for _item in origin.for_origin_scope_binding_resolution(root_name, reference))
-            return OpenCompactFunctionTarget(
-                tuple(
-                    dict.fromkeys(
-                        (
-                            *star_import_symbols,
-                            ".".join((context.owner_symbol, *reference.parts)),
-                        )
-                    )
-                ),
-                CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION,
-            )
-
+        if context.flow.owner.kind.is_module_scope and origins and (not self.public_exposure_index.star_imports_exclude(context.module_name, root_name)):
+            star_import_symbols = tuple((_item for origin in origins for _item in origin.for_origin_scope_binding_resolution(root_name, reference)))
+            return OpenCompactFunctionTarget(tuple(dict.fromkeys((*star_import_symbols, '.'.join((context.owner_symbol, *reference.parts))))), CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
         selection = context.flow.binding_resolution_for(root_name, use_position)
-        if selection is None:
-            return None
-        return selection.resolve_binding(
-            self,
-            context,
-            reference,
-            use_position,
-            pending_bindings,
-        )
+        return None if selection is None else selection.resolve_binding(self, context, reference, use_position, pending_bindings)
 
     def _possible_binding_resolution(
         self,
@@ -2421,120 +2099,44 @@ class ProductFlowRepository(
             violation,
         )
 
-    def _function_resolution_for_symbol(
-        self,
-        symbol: str,
-        pending_bindings: frozenset[
-            CompactBindingVisit[CompactFlowContext]
-        ] = frozenset(),
-    ) -> CompactCallTargetResolution:
-        parts = symbol.split(".")
+    def _function_resolution_for_symbol(self, symbol: str, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution:
+        parts = symbol.split('.')
         for prefix_length in range(len(parts) - 1, 0, -1):
-            context = self.module_flow_context_for_name(".".join(parts[:prefix_length]))
+            context = self.module_flow_context_for_name('.'.join(parts[:prefix_length]))
             if context is None:
                 continue
-            resolution = self._scope_binding_resolution(
-                context,
-                LexicalValueReference(
-                    parts[prefix_length], tuple(parts[prefix_length + 1 :])
-                ),
-                None,
-                pending_bindings,
-            )
-            if resolution is not None:
-                return resolution
-            return OpenCompactFunctionTarget(
-                (symbol,),
-                CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-            )
-        return OpenCompactFunctionTarget(
-            (symbol,),
-            CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-        )
+            resolution = self._scope_binding_resolution(context, LexicalValueReference(parts[prefix_length], tuple(parts[prefix_length + 1:])), None, pending_bindings)
+            return resolution if resolution is not None else OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
+        return OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
 
-    def _declared_function_resolution(
-        self,
-        symbol: str,
-    ) -> CompactCallTargetResolution:
+    def _declared_function_resolution(self, symbol: str) -> CompactCallTargetResolution:
         multiplicity = self.function_declaration_multiplicity_for_symbol(symbol)
         declaration = multiplicity.unambiguous_declarations_by_handle.get(symbol)
-        if declaration is not None:
-            return ResolvedCompactFunctionTarget(declaration)
-        if symbol in multiplicity.ambiguous_handles:
-            return OpenCompactFunctionTarget(
-                (symbol,),
-                CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION,
-            )
-        return OpenCompactFunctionTarget(
-            (symbol,),
-            CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-        )
+        return ResolvedCompactFunctionTarget(declaration) if declaration is not None else OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION) if symbol in multiplicity.ambiguous_handles else OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
 
-    def _selected_function_resolution(
-        self,
-        symbol: str,
-        binding: CompactMutation,
-    ) -> CompactCallTargetResolution:
+    def _selected_function_resolution(self, symbol: str, binding: CompactMutation) -> CompactCallTargetResolution:
         """A selected definition must identify this function's source declaration."""
-
         resolution = self._declared_function_resolution(symbol)
-        if resolution.declared_off_line(binding.line):
-            return OpenCompactFunctionTarget(
-                (symbol,),
-                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
-            )
-        return resolution
+        return OpenCompactFunctionTarget((symbol,), CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if resolution.declared_off_line(binding.line) else resolution
 
-    def _class_method_resolution(
-        self,
-        owner: CompactIndexedClass,
-        member_name: str,
-        pending_bindings: frozenset[
-            CompactBindingVisit[CompactFlowContext]
-        ] = frozenset(),
-    ) -> CompactCallTargetResolution:
-        possible_symbols = [
-            f"{class_symbol}.{member_name}"
-            for class_symbol in (
-                owner.symbol,
-                *self.class_index.ancestor_symbols(owner.symbol),
-            )
-        ]
+    def _class_method_resolution(self, owner: CompactIndexedClass, member_name: str, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution:
+        possible_symbols = [f'{class_symbol}.{member_name}' for class_symbol in (owner.symbol, *self.class_index.ancestor_symbols(owner.symbol))]
         owners = (owner,)
         context = self.flow_context_for_symbol(owner.symbol)
         if context is None or member_name not in context.flow.mutations_by_root_name:
             mro = self.class_index.mro_authority.resolve(owner.symbol).mro_type
             if mro is None:
-                return OpenCompactFunctionTarget(
-                    tuple(possible_symbols),
-                    CompactFunctionTargetResolutionViolation.INCOMPLETE_RECEIVER_FAMILY,
-                )
+                return OpenCompactFunctionTarget(tuple(possible_symbols), CompactFunctionTargetResolutionViolation.INCOMPLETE_RECEIVER_FAMILY)
             owners = mro.declarations
         for current in owners:
             context = self.flow_context_for_symbol(current.symbol)
             if context is None:
-                return OpenCompactFunctionTarget(
-                    tuple(possible_symbols),
-                    CompactFunctionTargetResolutionViolation.INCOMPLETE_RECEIVER_FAMILY,
-                )
-            resolution = self._scope_binding_resolution(
-                context,
-                LexicalValueReference(member_name),
-                None,
-                pending_bindings,
-            )
+                return OpenCompactFunctionTarget(tuple(possible_symbols), CompactFunctionTargetResolutionViolation.INCOMPLETE_RECEIVER_FAMILY)
+            resolution = self._scope_binding_resolution(context, LexicalValueReference(member_name), None, pending_bindings)
             if resolution is None:
                 continue
-            if resolution.declared_outside(current.module_name, current.qualname):
-                return OpenCompactFunctionTarget(
-                    resolution.possible_symbols,
-                    CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-                )
-            return resolution.through_descriptor(CompactDescriptorAccess.CLASS)
-        return OpenCompactFunctionTarget(
-            tuple(possible_symbols),
-            CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-        )
+            return OpenCompactFunctionTarget(resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER) if resolution.declared_outside(current.module_name, current.qualname) else resolution.through_descriptor(CompactDescriptorAccess.CLASS)
+        return OpenCompactFunctionTarget(tuple(possible_symbols), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
 
 
 _PRIVATE_CALL_OR_DEF_RE = re.compile(r"(?<![A-Za-z0-9_])_[A-Za-z0-9_]+\s*\(")
@@ -2760,23 +2362,9 @@ class CompactProductFlowRepository(ProductFlowRepository):
         return result
 
     @classmethod
-    def focused_module_names(
-        cls,
-        *,
-        class_index: CompactClassFamilyIndex,
-        bindings_by_mod: Mapping[
-            str, tuple[frozenset[str], Mapping[str, frozenset[str]]]
-        ],
-        sources_by_mod: Mapping[str, str],
-        target_names: frozenset[str],
-        include_return_factories: bool,
-        parsed_by_mod: Mapping[str, ParsedModule] | None = None,
-        returns_by_mod: Mapping[str, tuple[CompactAnnotatedFunctionReturn, ...]]
-        | None = None,
-    ) -> frozenset[str]:
+    def focused_module_names(cls, *, class_index: CompactClassFamilyIndex, bindings_by_mod: Mapping[str, tuple[frozenset[str], Mapping[str, frozenset[str]]]], sources_by_mod: Mapping[str, str], target_names: frozenset[str], include_return_factories: bool, parsed_by_mod: Mapping[str, ParsedModule] | None=None, returns_by_mod: Mapping[str, tuple[CompactAnnotatedFunctionReturn, ...]] | None=None) -> frozenset[str]:
         """Derive the exact closed module subset that can participate in any
-        report-scoped carrier-collapse finding touching `target_names`."""
-
+            report-scoped carrier-collapse finding touching `target_names`."""
         if not target_names:
             return frozenset()
         auth_names_by_mod: dict[str, set[str]] = defaultdict(set)
@@ -2784,25 +2372,20 @@ class CompactProductFlowRepository(ProductFlowRepository):
             indexed = class_index.classes_by_symbol.get(symbol)
             if indexed is not None:
                 auth_names_by_mod[indexed.module_name].add(indexed.simple_name)
-
-        all_auth_simple_names = frozenset(
-            name for names in auth_names_by_mod.values() for name in names
-        )
-        del parsed_by_mod
+        all_auth_simple_names = frozenset((name for names in auth_names_by_mod.values() for name in names))
         priv_cache: dict[str, frozenset[str]] = {}
 
         def _priv_names(mod_name: str) -> frozenset[str]:
             cached = priv_cache.get(mod_name)
             if cached is not None:
                 return cached
-            src = sources_by_mod.get(mod_name, "")
-            if "def _" not in src:
+            src = sources_by_mod.get(mod_name, '')
+            if 'def _' not in src:
                 result: frozenset[str] = frozenset()
             else:
                 result = _private_multi_param_names_from_source(src)
             priv_cache[mod_name] = result
             return result
-
         factory_cache: dict[str, frozenset[str]] = {}
 
         def _factory_names(mod_name: str) -> frozenset[str]:
@@ -2811,13 +2394,13 @@ class CompactProductFlowRepository(ProductFlowRepository):
             cached = factory_cache.get(mod_name)
             if cached is not None:
                 return cached
-            mod_source = sources_by_mod.get(mod_name, "")
-            if "->" not in mod_source or "def " not in mod_source:
+            mod_source = sources_by_mod.get(mod_name, '')
+            if '->' not in mod_source or 'def ' not in mod_source:
                 factory_cache[mod_name] = frozenset()
                 return frozenset()
             has_return_hit = False
-            for part in mod_source.split("->")[1:]:
-                ret_head = part.split(":", 1)[0]
+            for part in mod_source.split('->')[1:]:
+                ret_head = part.split(':', 1)[0]
                 if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret_head)):
                     has_return_hit = True
                     break
@@ -2825,34 +2408,17 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 factory_cache[mod_name] = frozenset()
                 return frozenset()
             if returns_by_mod is not None:
-                found_projected = frozenset(
-                    ret.name
-                    for ret in returns_by_mod.get(mod_name, ())
-                    if not all_auth_simple_names.isdisjoint(
-                        _IDENT_RE.findall(ret.return_annotation_expression)
-                    )
-                )
+                found_projected = frozenset((ret.name for ret in returns_by_mod.get(mod_name, ()) if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret.return_annotation_expression))))
                 factory_cache[mod_name] = found_projected
                 return found_projected
             ret_tokens = _top_level_return_tokens_from_source(mod_source)
-            result = frozenset(
-                fn_name
-                for fn_name, tokens in ret_tokens.items()
-                if not all_auth_simple_names.isdisjoint(tokens)
-            )
+            result = frozenset((fn_name for fn_name, tokens in ret_tokens.items() if not all_auth_simple_names.isdisjoint(tokens)))
             factory_cache[mod_name] = result
             return result
+        empty_bindings: tuple[frozenset[str], Mapping[str, frozenset[str]]] = (frozenset(), {})
 
-        empty_bindings: tuple[frozenset[str], Mapping[str, frozenset[str]]] = (
-            frozenset(),
-            {},
-        )
-
-        def direct_import_bindings(
-            mod_name: str,
-        ) -> tuple[frozenset[str], Mapping[str, frozenset[str]]]:
+        def direct_import_bindings(mod_name: str) -> tuple[frozenset[str], Mapping[str, frozenset[str]]]:
             return bindings_by_mod.get(mod_name, empty_bindings)
-
         selected_names: set[str] = set(target_names)
         target_dep_names: set[str] = set()
         for mod_name in target_names:
@@ -2860,14 +2426,9 @@ class CompactProductFlowRepository(ProductFlowRepository):
             for dep in down_mods:
                 if dep in selected_names:
                     continue
-                if (
-                    auth_names_by_mod.get(dep)
-                    or _factory_names(dep)
-                    or _priv_names(dep)
-                ):
+                if auth_names_by_mod.get(dep) or _factory_names(dep) or _priv_names(dep):
                     selected_names.add(dep)
                     target_dep_names.add(dep)
-
         priv_callers: set[str] = set()
         auth_only_callers: set[str] = set()
         for mod_name, mod_source in sources_by_mod.items():
@@ -2882,21 +2443,17 @@ class CompactProductFlowRepository(ProductFlowRepository):
             hit_auth = False
             for target_mod in touched_targets:
                 t_privs = _priv_names(target_mod)
-                t_auths = auth_names_by_mod.get(
-                    target_mod, set()
-                ) | _factory_names(target_mod)
-                if not t_privs and not t_auths:
+                t_auths = auth_names_by_mod.get(target_mod, set()) | _factory_names(target_mod)
+                if not t_privs and (not t_auths):
                     continue
                 names = imported_names.get(target_mod, frozenset())
-                if "*" in names:
-                    if any(sym in mod_source for sym in t_privs):
+                if '*' in names:
+                    if any((sym in mod_source for sym in t_privs)):
                         hit_priv = True
                         break
-                    if any(sym in mod_source for sym in t_auths):
+                    if any((sym in mod_source for sym in t_auths)):
                         if has_priv_syntax is None:
-                            has_priv_syntax = bool(
-                                _PRIVATE_CALL_OR_DEF_RE.search(mod_source)
-                            )
+                            has_priv_syntax = bool(_PRIVATE_CALL_OR_DEF_RE.search(mod_source))
                         if has_priv_syntax:
                             hit_auth = True
                 else:
@@ -2905,9 +2462,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
                         break
                     if names & t_auths:
                         if has_priv_syntax is None:
-                            has_priv_syntax = bool(
-                                _PRIVATE_CALL_OR_DEF_RE.search(mod_source)
-                            )
+                            has_priv_syntax = bool(_PRIVATE_CALL_OR_DEF_RE.search(mod_source))
                         if has_priv_syntax:
                             hit_auth = True
             if hit_priv:
@@ -2916,40 +2471,19 @@ class CompactProductFlowRepository(ProductFlowRepository):
             elif hit_auth:
                 selected_names.add(mod_name)
                 auth_only_callers.add(mod_name)
-
-        # Target deps and callers of target private conveyors may pair a target
-        # conveyor with an authority or factory from their own imports, so they
-        # need both dep_privs and dep_auths. Callers that only import a target
-        # authority/factory can only emit a report-scope finding via that target
-        # authority (plus any private conveyor they call in a dependency), never
-        # via an unrelated product authority from another dependency.
         for caller_name in tuple(target_dep_names | priv_callers):
-            caller_source = sources_by_mod.get(caller_name, "")
+            caller_source = sources_by_mod.get(caller_name, '')
             dep_mods, dep_names = direct_import_bindings(caller_name)
             for dep in dep_mods:
                 if dep in selected_names:
                     continue
                 dep_privs = _priv_names(dep)
-                dep_auths = auth_names_by_mod.get(
-                    dep, set()
-                ) | _factory_names(dep)
+                dep_auths = auth_names_by_mod.get(dep, set()) | _factory_names(dep)
                 names = dep_names.get(dep, frozenset())
-                if (
-                    (names & dep_privs)
-                    or (
-                        "*" in names
-                        and any(sym in caller_source for sym in dep_privs)
-                    )
-                    or (names & dep_auths)
-                    or (
-                        "*" in names
-                        and any(sym in caller_source for sym in dep_auths)
-                    )
-                ):
+                if names & dep_privs or ('*' in names and any((sym in caller_source for sym in dep_privs))) or names & dep_auths or ('*' in names and any((sym in caller_source for sym in dep_auths))):
                     selected_names.add(dep)
-
         for caller_name in tuple(auth_only_callers):
-            caller_source = sources_by_mod.get(caller_name, "")
+            caller_source = sources_by_mod.get(caller_name, '')
             dep_mods, dep_names = direct_import_bindings(caller_name)
             for dep in dep_mods:
                 if dep in selected_names:
@@ -2958,17 +2492,9 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 if not dep_privs:
                     continue
                 names = dep_names.get(dep, frozenset())
-                if (names & dep_privs) or (
-                    "*" in names
-                    and any(sym in caller_source for sym in dep_privs)
-                ):
+                if names & dep_privs or ('*' in names and any((sym in caller_source for sym in dep_privs))):
                     selected_names.add(dep)
-
-        extra_priv_by_mod = {
-            mod_name: privs
-            for mod_name in selected_names - target_names
-            if (privs := _priv_names(mod_name))
-        }
+        extra_priv_by_mod = {mod_name: privs for mod_name in selected_names - target_names if (privs := _priv_names(mod_name))}
         if extra_priv_by_mod:
             extra_mod_names = frozenset(extra_priv_by_mod)
             for mod_name, mod_source in sources_by_mod.items():
@@ -2978,12 +2504,9 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 for extra_mod in imported_mods & extra_mod_names:
                     privs = extra_priv_by_mod[extra_mod]
                     names = imported_names.get(extra_mod, frozenset())
-                    if (names & privs) or (
-                        "*" in names and any(sym in mod_source for sym in privs)
-                    ):
+                    if names & privs or ('*' in names and any((sym in mod_source for sym in privs))):
                         selected_names.add(mod_name)
                         break
-
         return frozenset(selected_names)
 
     @classmethod
@@ -3260,9 +2783,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         )
         return None if witness is None else witness.qualified_name == "builtins.bool"
 
-    def _parameter_bindings(
-        self, symbol: str, reference: ast.Name
-    ) -> tuple[CompactFlowContext, FunctionNominalParameterBindingAuthority] | None:
+    def _parameter_bindings(self, symbol: str, reference: ast.Name) -> tuple[CompactFlowContext, FunctionNominalParameterBindingAuthority] | None:
         """Admit a reference in the exact captured function body, including nested defs."""
         context = self.flow_context_for_symbol(symbol)
         if context is None or not self.contains_module(context.module_name):
@@ -3270,14 +2791,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         declaration = context.declaration
         if declaration is None:
             return None
-        module = next(
-            (
-                module
-                for module in self.modules
-                if module.module_name == context.module_name
-            ),
-            None,
-        )
+        module = next((module for module in self.modules if module.module_name == context.module_name), None)
         if module is None:
             return None
         syntax = module.syntax_index
@@ -3292,17 +2806,9 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             if isinstance(parent, (ast.Lambda, ast.ClassDef)):
                 return None
             current = parent
-        if current not in function.body:
-            return None
-        if SourceByteSpan.require_node(function) != declaration.source_span:
-            return None
-        return context, FunctionNominalParameterBindingAuthority(
-            ModuleNominalBindingAuthority(module), function
-        )
+        return None if current not in function.body or SourceByteSpan.require_node(function) != declaration.source_span else (context, FunctionNominalParameterBindingAuthority(ModuleNominalBindingAuthority(module), function))
 
-    def function_parameter_type_name(
-        self, symbol: str, reference: ast.Name
-    ) -> str | None:
+    def function_parameter_type_name(self, symbol: str, reference: ast.Name) -> str | None:
         """Join a stable parameter or implicit receiver to its nominal owner."""
         admitted = self._parameter_bindings(symbol, reference)
         if admitted is None:
@@ -3315,19 +2821,9 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         if bindings.comprehension_owner_for_reference(reference) is not None:
             return None
         declared_type = bindings.type_name_for_reference(name)
-        if declared_type is not None:
-            return declared_type
-        # Call-signature promotion safety is not nominal receiver ownership:
-        # a property getter still receives its declared owning instance.
-        if name != declaration.nominal_receiver_name:
-            return None
-        if name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(function.body):
-            return None
-        return f"{context.module_name}.{declaration.owner_class.require_qualname()}"
+        return declared_type if declared_type is not None else None if name != declaration.nominal_receiver_name or name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(function.body) else f'{context.module_name}.{declaration.owner_class.require_qualname()}'
 
-    def function_class_parameter_type_name(
-        self, symbol: str, reference: ast.Name
-    ) -> str | None:
+    def function_class_parameter_type_name(self, symbol: str, reference: ast.Name) -> str | None:
         """Keep class objects distinct when selecting class versus instance members."""
         admitted = self._parameter_bindings(symbol, reference)
         if admitted is None:
@@ -3340,14 +2836,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             return declared_type
         declaration = context.declaration
         assert declaration is not None
-        if (
-            declaration.binding_kind.receiver_access
-            is not CompactDescriptorAccess.CLASS
-        ):
-            return None
-        if reference.id != declaration.nominal_receiver_name:
-            return None
-        return self.function_parameter_type_name(symbol, reference)
+        return None if declaration.binding_kind.receiver_access is not CompactDescriptorAccess.CLASS or reference.id != declaration.nominal_receiver_name else self.function_parameter_type_name(symbol, reference)
 
     def _comprehension_class_type_name(
         self,
@@ -3525,19 +3014,14 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
     def public_boolean_property(self, symbol: str, name: str) -> bool | None:
         """True for a bound public property -> bool; None means unresolved lookup.
 
-        Raw fields/private attributes return False. No inspected code is run.
-        """
-        if name.startswith("_"):
+            Raw fields/private attributes return False. No inspected code is run.
+            """
+        if name.startswith('_'):
             return False
         for owner, module, node in self._class_sources_for_lookup(symbol):
             if name in owner.direct_declared_member_names:
                 return False
-            methods = [
-                method
-                for method in node.body
-                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and method.name == name
-            ]
+            methods = [method for method in node.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name == name]
             if not methods:
                 continue
             if len(methods) != 1:
@@ -3546,19 +3030,8 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             if len(method.decorator_list) != 1:
                 return False
             class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-            descriptor = self.reference_or_builtin_witness_at(
-                module,
-                method.decorator_list[0],
-                line=method.lineno,
-                preceding_class_bound_names=class_names,
-            )
-            if descriptor is None:
-                return None
-            if descriptor.qualified_name != "builtins.property":
-                return False
-            return self._boolean_annotation(
-                module, method.returns, line=method.lineno, class_names=class_names
-            )
+            descriptor = self.reference_or_builtin_witness_at(module, method.decorator_list[0], line=method.lineno, preceding_class_bound_names=class_names)
+            return None if descriptor is None else False if descriptor.qualified_name != 'builtins.property' else self._boolean_annotation(module, method.returns, line=method.lineno, class_names=class_names)
         return None
 
     def require_native_source_dependency(self, declaration: NativeDeclaration) -> None:

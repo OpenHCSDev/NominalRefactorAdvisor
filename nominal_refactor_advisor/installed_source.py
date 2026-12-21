@@ -101,9 +101,7 @@ class InstalledModule:
 
     @classmethod
     def current_family_cache_dir(cls) -> Path | None:
-        if cls._family_cache_dir_explicit.get():
-            return cls._family_cache_dir.get()
-        return cls._default_family_cache_dir()
+        return cls._family_cache_dir.get() if cls._family_cache_dir_explicit.get() else cls._default_family_cache_dir()
 
     @classmethod
     @contextmanager
@@ -204,23 +202,20 @@ class InstalledModule:
     @staticmethod
     def _loaded_module_source_path(module_name: str) -> Path | None:
         """The `.py` or `.pyi` file of a module already loaded in `sys.modules`
-        (e.g. stdlib aliases like `collections.abc` -> `_collections_abc.py` and
-        `os.path` -> `posixpath.py` that have no file at their dotted path).
-        Never imports or executes any module."""
-
+            (e.g. stdlib aliases like `collections.abc` -> `_collections_abc.py` and
+            `os.path` -> `posixpath.py` that have no file at their dotted path).
+            Never imports or executes any module."""
         loaded = sys.modules.get(module_name)
         if loaded is None:
             return None
-        raw = getattr(loaded, "__file__", None)
+        raw = getattr(loaded, '__file__', None)
         if not isinstance(raw, str):
             return None
         path = Path(raw)
-        if path.suffix in (".py", STUB_SUFFIX) and path.is_file():
+        if path.suffix in ('.py', STUB_SUFFIX) and path.is_file():
             return path
         sibling_stub = path.with_name(f"{module_name.rpartition('.')[2]}{STUB_SUFFIX}")
-        if sibling_stub.is_file():
-            return sibling_stub
-        return None
+        return sibling_stub if sibling_stub.is_file() else None
 
     @staticmethod
     @lru_cache(maxsize=32)

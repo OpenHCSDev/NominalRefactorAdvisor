@@ -824,7 +824,6 @@ class RenamedDataclassField(RenamedMember):
         del receiver, unbounded
 
     def _skip_field_walk(self, walk: FieldWalk) -> bool:
-        del walk
         return True
 
     def followed_field_enumerations(self) -> tuple[str, ...]:
@@ -867,7 +866,6 @@ def declares(statement: ast.stmt, name: str) -> TypeGuard[_Declaration]:
 def class_scope_nodes(body: ast.ClassDef) -> Iterator[ast.AST]:
     """The nodes evaluated in the class's own scope: its statements, and of a nested def or
     class only the decorators, defaults and bases; not function bodies or comprehensions."""
-
     pending: list[ast.AST] = list(body.body)
     while pending:
         node = pending.pop()
@@ -875,12 +873,12 @@ def class_scope_nodes(body: ast.ClassDef) -> Iterator[ast.AST]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             pending.extend(node.decorator_list)
             pending.extend(node.args.defaults)
-            pending.extend(default for default in node.args.kw_defaults if default is not None)
+            pending.extend((default for default in node.args.kw_defaults if default is not None))
         elif isinstance(node, ast.ClassDef):
             pending.extend((*node.decorator_list, *node.bases, *node.keywords))
-        elif isinstance(node, (ast.Lambda, *_COMPREHENSIONS)):
-            continue
         else:
+            if isinstance(node, (ast.Lambda, *_COMPREHENSIONS)):
+                continue
             pending.extend(ast.iter_child_nodes(node))
 
 
@@ -1035,22 +1033,8 @@ class AnnotatedRenamePayloadMixin:
             ) from error
         return stripped
 
-    def import_mutations(
-        self,
-        file_paths: Iterable[str],
-        *,
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        if self.add_import is None:
-            return ()
-        return tuple(
-            ModuleImportMutation.from_source(
-                file_path=file_path,
-                import_source=self.add_import,
-                rationale=rationale,
-            )
-            for file_path in sorted(dict.fromkeys(file_paths))
-        )
+    def import_mutations(self, file_paths: Iterable[str], *, rationale: str) -> tuple[ModuleImportMutation, ...]:
+        return () if self.add_import is None else tuple((ModuleImportMutation.from_source(file_path=file_path, import_source=self.add_import, rationale=rationale) for file_path in sorted(dict.fromkeys(file_paths))))
 
 
 def _ann_assign_field_probe(_roots: Iterable[ast.AST], member_name: str):

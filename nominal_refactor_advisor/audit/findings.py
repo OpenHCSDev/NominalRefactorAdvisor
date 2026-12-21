@@ -446,11 +446,7 @@ class RawShape(PerFunctionFinding):
     def model_for(keys: frozenset[str], facts: FunctionFacts, package: Package) -> ShapeModel:
         fields = package.class_fields
         best = max(fields, key=lambda name: len(fields[name] & keys), default=None)
-        if best is None or len(fields[best] & keys) < min(3, 0.6 * len(keys)):
-            return Unmodeled()
-        if best.rpartition("::")[2] in facts.constructed:
-            return HandMapped(best)
-        return ModeledBy(best)
+        return Unmodeled() if best is None or len(fields[best] & keys) < min(3, 0.6 * len(keys)) else HandMapped(best) if best.rpartition('::')[2] in facts.constructed else ModeledBy(best)
 
     def rank(self) -> int:
         return len(self.keys)

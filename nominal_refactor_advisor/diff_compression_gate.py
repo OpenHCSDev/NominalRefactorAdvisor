@@ -497,11 +497,9 @@ class CrossRepoProdNetLoc(DataclassJsonReport, LineReport):
 
 
 def _is_test_relpath(relpath: str) -> bool:
-    parts = relpath.replace("\\", "/").split("/")
+    parts = relpath.replace('\\', '/').split('/')
     filename = parts[-1]
-    if "tests" in parts or "test" in parts:
-        return True
-    return filename.startswith("test_") or filename.endswith("_test.py")
+    return True if 'tests' in parts or 'test' in parts else filename.startswith('test_') or filename.endswith('_test.py')
 
 
 def _parse_git_numstat_prod_py(stdout: str) -> tuple[int, int]:
@@ -523,18 +521,10 @@ def _parse_git_numstat_prod_py(stdout: str) -> tuple[int, int]:
 
 def _git_numstat(root: Path, args: tuple[str, ...]) -> tuple[int, int] | None:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "diff", "--numstat", *args, "--", "*.py"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        proc = subprocess.run(['git', '-C', str(root), 'diff', '--numstat', *args, '--', '*.py'], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    if proc.returncode != 0:
-        return None
-    return _parse_git_numstat_prod_py(proc.stdout)
+    return None if proc.returncode != 0 else _parse_git_numstat_prod_py(proc.stdout)
 
 
 def _git_toplevel(path: Path) -> Path | None:
@@ -639,11 +629,7 @@ class CompressionGateVerdict(DataclassJsonReport, LineReport):
         return tuple(lines)
 
 
-def certify_nominal_composition_compression(
-    *,
-    base_modules: Sequence[ParsedModule],
-    head_modules: Sequence[ParsedModule],
-) -> CompressionCertificate | None:
+def certify_nominal_composition_compression(*, base_modules: Sequence[ParsedModule], head_modules: Sequence[ParsedModule]) -> CompressionCertificate | None:
     """Certify achieved direct-base factoring, not a future recipe's potential.
 
     The measured projection is nominal ancestry wiring. Generic arguments and
@@ -665,11 +651,7 @@ def certify_nominal_composition_compression(
     expansions: dict[str, tuple[str, ...]] = {}
     for symbol in added:
         declaration = current[symbol]
-        if declaration.direct_member_declarations or declaration.body_declarations:
-            return None
-        if not declaration.base_references_are_complete:
-            return None
-        if not declaration.class_decorators_are_promotion_safe:
+        if declaration.direct_member_declarations or declaration.body_declarations or (not declaration.base_references_are_complete) or (not declaration.class_decorators_are_promotion_safe):
             return None
         bases = declaration.resolved_base_symbols
         if len(bases) < 2 or added.intersection(bases):
@@ -678,32 +660,23 @@ def certify_nominal_composition_compression(
     consumers: Counter[str] = Counter()
     changed: list[str] = []
     before_edges = 0
-    after_edges = sum(len(bases) for bases in expansions.values())
+    after_edges = sum((len(bases) for bases in expansions.values()))
     for symbol, previous in original.items():
         following = current[symbol]
         if previous.resolved_base_symbols == following.resolved_base_symbols:
             continue
         if not previous.base_references_are_complete or not following.base_references_are_complete:
             return None
-        expanded = tuple(
-            parent
-            for reference in following.resolved_base_symbols
-            for parent in expansions.get(reference, (reference,))
-        )
+        expanded = tuple((parent for reference in following.resolved_base_symbols for parent in expansions.get(reference, (reference,))))
         if expanded != previous.resolved_base_symbols:
             return None
-        consumers.update(reference for reference in following.resolved_base_symbols if reference in added)
+        consumers.update((reference for reference in following.resolved_base_symbols if reference in added))
         changed.append(symbol)
         before_edges += len(previous.resolved_base_symbols)
         after_edges += len(following.resolved_base_symbols)
-    if any(consumers[symbol] < 2 for symbol in added):
+    if any((consumers[symbol] < 2 for symbol in added)):
         return None
-    certificate = CompressionCertificate.from_wiring_compression(
-        before_wiring_objects=before_edges,
-        after_wiring_objects=after_edges,
-        grammar_objects=len(added),
-        semantic_axes=changed,
-    )
+    certificate = CompressionCertificate.from_wiring_compression(before_wiring_objects=before_edges, after_wiring_objects=after_edges, grammar_objects=len(added), semantic_axes=changed)
     return certificate if certificate.pays_rent else None
 
 
@@ -804,9 +777,7 @@ RepoCompressionDefaults = declare_record('RepoCompressionDefaults', [('require_c
 
 
 def _parse_nonneg_int_setting(raw: object) -> int:
-    if raw in (True, False) or raw is None:
-        return 0
-    return max(int(str(raw)), 0)
+    return 0 if raw in (True, False) or raw is None else max(int(str(raw)), 0)
 
 
 def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
@@ -910,9 +881,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
     remaining_autofix_files: tuple[str, ...] = ()
 
     def coverage_percent(self) -> float:
-        if self.total_autofix_count <= 0:
-            return 100.0
-        return round((100.0 * self.gone_autofix_count) / self.total_autofix_count, 1)
+        return 100.0 if self.total_autofix_count <= 0 else round(100.0 * self.gone_autofix_count / self.total_autofix_count, 1)
 
     def bulk_plan_command(self) -> str:
         targets = (
@@ -1208,18 +1177,10 @@ class _ClassShape:
     non_trivial_method_count: int = 0
     is_abc: bool = False
 
-    def is_unsubclassed_candidate_sibling(
-        self,
-        *,
-        added_keys: frozenset[tuple[str, str]],
-        subclassed_names: set[str],
-        needed_bases: frozenset[str],
-    ) -> bool:
+    def is_unsubclassed_candidate_sibling(self, *, added_keys: frozenset[tuple[str, str]], subclassed_names: set[str], needed_bases: frozenset[str]) -> bool:
         loc = self.location
         sym = loc.symbol
-        if (loc.file_path, sym) in added_keys or sym in subclassed_names:
-            return False
-        return any(base in needed_bases for base in self.non_excluded_bases)
+        return False if (loc.file_path, sym) in added_keys or sym in subclassed_names else any((base in needed_bases for base in self.non_excluded_bases))
 
     @property
     def is_behavioral(self) -> bool:

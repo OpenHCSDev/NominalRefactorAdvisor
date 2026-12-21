@@ -542,26 +542,13 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
     """Build the declared-base recipe for a roster whose finding carries a picked base."""
 
     @classmethod
-    def for_finding(
-        cls,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> Self | None:
-        if cls._base_pick_for(finding) is None:
-            return None
-        return cls._from_context(finding, context)
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
+        return None if cls._base_pick_for(finding) is None else cls._from_context(finding, context)
 
     @cached_property
     def base_operation(self) -> DeclareSubsetFamilyBaseOperation | None:
         pick = self.base_pick
-        if self.targets is None or pick is None:
-            return None
-        return DeclareSubsetFamilyBaseOperation(
-            target=SourceRewriteTarget(target_id=self.targets.authority.target_id),
-            projection_target=SourceRewriteTarget(target_id=self.projection_target_id),
-            base_name=pick.name,
-            docstring=pick.judgement,
-        )
+        return None if self.targets is None or pick is None else DeclareSubsetFamilyBaseOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.projection_target_id), base_name=pick.name, docstring=pick.judgement)
 
     @cached_property
     def refusal(self) -> ValueError | None:
@@ -579,21 +566,7 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
 
     def recipe(self) -> RefactorRecipe | None:
         operation = self.base_operation
-        if operation is None or self.targets is None or self.refusal is not None:
-            return None
-        return (
-            RefactorRecipe(
-                recipe_id=f"{self.finding.stable_id}-declare-subset-family-base",
-                reason="Declare the roster's members as a base of their own.",
-            )
-            .with_authority_claim(
-                ast_target_authority_claim_from_target(
-                    self.targets.authority,
-                    authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-                )
-            )
-            .with_operation(operation)
-        )
+        return None if operation is None or self.targets is None or self.refusal is not None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-declare-subset-family-base', reason="Declare the roster's members as a base of their own.").with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
 
     def rejection_reason(self) -> str:
         return "subset family base is available" if self.refusal is None else str(self.refusal)

@@ -241,12 +241,8 @@ class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
         """Whether the site is one of this kind, whatever the target."""
 
     @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool:
         """Whether a site of this kind could reach `view`'s target."""
-
-        del src_path, site, view, probe
         return True
 
 
@@ -270,15 +266,10 @@ class _CallableValueOpen(_OpenEdgeKind):
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
         leaf, dotted, _line, scope, _loop, _expr = site
         callees = probe.callees(src_path, site)
-        if callees:
-            return all(probe.names_a_value(callee) for callee in callees)
-        return "." not in dotted and not probe.declares_bare_name(scope, leaf)
+        return all((probe.names_a_value(callee) for callee in callees)) if callees else '.' not in dotted and (not probe.declares_bare_name(scope, leaf))
 
     @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
-        del src_path, site, probe
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool:
         return bool(view.escapes)
 
 
@@ -294,10 +285,7 @@ class _UntypedReceiverOpen(_OpenEdgeKind):
         return "." in dotted and not probe.callees(src_path, site)
 
     @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
-        del src_path, probe
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool:
         return site[0] in view.reacher_leaves
 
 

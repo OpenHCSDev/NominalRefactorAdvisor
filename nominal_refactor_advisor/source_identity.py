@@ -156,28 +156,10 @@ class PythonSourcePathPolicy(SemanticRecord):
     include_tests: bool = True
 
     def allows_directory_name(self, directory_name: str) -> bool:
-        # Hidden descendants are repository metadata, caches, or source-history
-        # snapshots rather than members of the active Python import surface.
-        # A hidden directory can still be scanned when it is itself passed as
-        # the root; this boundary only prunes it from a broader tree walk.
-        if directory_name.startswith("."):
-            return False
-        if directory_name in _IGNORED_PYTHON_TREE_DIRS:
-            return False
-        if directory_name.endswith((".egg-info", ".dist-info")):
-            return False
-        if not self.include_tests and self.is_test_directory_name(directory_name):
-            return False
-        return True
+        return not (directory_name.startswith('.') or directory_name in _IGNORED_PYTHON_TREE_DIRS or directory_name.endswith(('.egg-info', '.dist-info')) or (not self.include_tests and self.is_test_directory_name(directory_name)))
 
     def allows_file_path(self, path: Path) -> bool:
-        if path.suffix != ".py":
-            return False
-        if path.name.startswith("."):
-            return False
-        if self.include_tests:
-            return True
-        return not self.is_test_path(path)
+        return False if path.suffix != '.py' or path.name.startswith('.') else True if self.include_tests else not self.is_test_path(path)
 
     @staticmethod
     def is_test_directory_name(directory_name: str) -> bool:
@@ -239,11 +221,7 @@ class PythonSourcePathDiscovery:
     )
 
     def paths(self) -> tuple[Path, ...]:
-        if self.root.is_file():
-            if self.source_policy.allows_file_path(self.root):
-                return (self.root,)
-            return ()
-        return SourceListing.of(self.root).paths(self)
+        return ((self.root,) if self.source_policy.allows_file_path(self.root) else ()) if self.root.is_file() else SourceListing.of(self.root).paths(self)
 
     def walked_paths(self) -> tuple[Path, ...]:
         """The tree's Python files by walking it, pruning what is not source by name."""

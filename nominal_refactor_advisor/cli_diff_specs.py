@@ -349,13 +349,7 @@ class DiffRequestInvocation(ParsedAnalysisInvocation):
 
     @property
     def configured_parse_cache_dir(self) -> Path | None:
-        if not self.args.use_parse_cache:
-            return None
-        return (
-            self.args.cache_dir
-            if self.args.cache_dir is not None
-            else default_parse_cache_dir()
-        )
+        return None if not self.args.use_parse_cache else self.args.cache_dir if self.args.cache_dir is not None else default_parse_cache_dir()
 
     @cached_property
     def source_policy(self) -> PythonSourcePathPolicy:
@@ -413,11 +407,7 @@ def _build_thin_diff_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def try_submit_thin_diff_base(
-    argv: tuple[str, ...],
-    *,
-    fallback: Callable[[], int],
-) -> int | None:
+def try_submit_thin_diff_base(argv: tuple[str, ...], *, fallback: Callable[[], int]) -> int | None:
     """Submit a standard `--diff-base` CLI invocation via `HeavyRunClient` without importing `cli.py`.
 
     Returns `None` when any unrecognized option, missing path, or in-process heavy-run lock
@@ -430,11 +420,7 @@ def try_submit_thin_diff_base(
         args, unknown = parser.parse_known_args(argv)
     except (argparse.ArgumentError, SystemExit):
         return None
-    if unknown or args.diff_base is None:
-        return None
-    if args.json_payload not in {"agent", "full", "summary", "loop"}:
+    if unknown or args.diff_base is None or args.json_payload not in {'agent', 'full', 'summary', 'loop'}:
         return None
     invocation = DiffRequestInvocation(args=args, argv=argv)
-    if any(not path.exists() for path in invocation.requested_paths):
-        return None
-    return HeavyRunClient.outcome(invocation.heavy_request).result(fallback)
+    return None if any((not path.exists() for path in invocation.requested_paths)) else HeavyRunClient.outcome(invocation.heavy_request).result(fallback)

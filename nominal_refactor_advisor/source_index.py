@@ -244,9 +244,7 @@ class TupleIndex(
         return self.items_by_key.values()
 
     def tuple_for_key(self, key: IndexKeyT) -> tuple[IndexValueT, ...]:
-        if key not in self.items_by_key:
-            return ()
-        return self.items_by_key[key]
+        return () if key not in self.items_by_key else self.items_by_key[key]
 
 @dataclass(frozen=True)
 class EvidenceTargetRelation:
@@ -298,29 +296,10 @@ class TargetsByFileIndex:
     def contains_file(self, file_path: str) -> bool:
         return file_path in self.targets_by_file_path
 
-    def smallest_enclosing_target(
-        self,
-        file_path: str,
-        start_line: int,
-        end_line: int,
-    ) -> AstTargetDigest | None:
+    def smallest_enclosing_target(self, file_path: str, start_line: int, end_line: int) -> AstTargetDigest | None:
         """Return the narrowest indexed declaration containing one source span."""
-
-        candidates = tuple(
-            target
-            for target in self.targets_by_file_path.tuple_for_key(file_path)
-            if target.contains_span(start_line, end_line)
-        )
-        if not candidates:
-            return None
-        return min(
-            candidates,
-            key=lambda target: (
-                target.end_line - target.line,
-                target.line,
-                target.qualname,
-            ),
-        )
+        candidates = tuple((target for target in self.targets_by_file_path.tuple_for_key(file_path) if target.contains_span(start_line, end_line)))
+        return None if not candidates else min(candidates, key=lambda target: (target.end_line - target.line, target.line, target.qualname))
 
 def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentityIndexAuthority[
         str, SourceLocation, SourceLocation
@@ -355,9 +334,7 @@ def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAut
 
 
 def _optional_file_id(file_path: str, file_ids_by_path: dict[str, str]) -> str | None:
-    if file_path not in file_ids_by_path:
-        return None
-    return file_ids_by_path[file_path]
+    return None if file_path not in file_ids_by_path else file_ids_by_path[file_path]
 
 
 @dataclass
@@ -444,10 +421,7 @@ class SourceIndex(DataclassJsonReport):
 
     def symbol_for_target(self, target: AstTargetDigest) -> str:
         """Derive a target's repository symbol from its owning source file."""
-
-        if target.node_kind.is_module:
-            return target.qualname
-        return f"{self.file_by_id[target.file_id].module_name}.{target.qualname}"
+        return target.qualname if target.node_kind.is_module else f'{self.file_by_id[target.file_id].module_name}.{target.qualname}'
 
     def with_findings(self, findings: Iterable[RefactorFinding]) -> SourceIndex:
         """This index's sources with evidence rows for `findings`, and only
@@ -524,9 +498,7 @@ class SourceIndex(DataclassJsonReport):
         return sorted_tuple(target_ids)
 
     def finding_ids_for_target_id(self, target_id: str) -> tuple[str, ...]:
-        if target_id not in self.finding_ids_by_target_id:
-            return ()
-        return self.finding_ids_by_target_id[target_id]
+        return () if target_id not in self.finding_ids_by_target_id else self.finding_ids_by_target_id[target_id]
 
     def source_target_keys_for_finding(
         self, finding: RefactorFinding
@@ -814,9 +786,7 @@ class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
         self.traverse_statements(node.body)
 
     def _function_node_kind(self) -> AstTargetNodeKind:
-        if self.class_stack:
-            return AstTargetNodeKind.METHOD
-        return AstTargetNodeKind.FUNCTION
+        return AstTargetNodeKind.METHOD if self.class_stack else AstTargetNodeKind.FUNCTION
 
     def _append_target(
         self,
@@ -974,18 +944,10 @@ class EvidenceTargetResolver:
                 module_matches.append(target)
             else:
                 non_module_matches.append(target)
-        if symbol_matches:
-            return self._target_ids(symbol_matches)
-        if non_module_matches:
-            return self._target_ids(non_module_matches)
-        if module_matches:
-            return self._target_ids(module_matches)
-        return self._target_ids(line_matches)
+        return self._target_ids(symbol_matches) if symbol_matches else self._target_ids(non_module_matches) if non_module_matches else self._target_ids(module_matches) if module_matches else self._target_ids(line_matches)
 
     def _targets_in_file(self, file_path: str) -> tuple[AstTargetDigest, ...]:
-        if file_path not in self.targets_by_file:
-            return ()
-        return self.targets_by_file[file_path]
+        return () if file_path not in self.targets_by_file else self.targets_by_file[file_path]
 
     @staticmethod
     def _target_ids(targets: Iterable[AstTargetDigest]) -> tuple[str, ...]:

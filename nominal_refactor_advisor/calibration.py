@@ -116,9 +116,7 @@ def _non_negative_int(value: object, context: str) -> int:
 
 
 def _optional_non_negative_int(value: object | None, context: str) -> int | None:
-    if value is None:
-        return None
-    return _non_negative_int(value, context)
+    return None if value is None else _non_negative_int(value, context)
 
 
 @dataclass(frozen=True)
@@ -146,16 +144,10 @@ class DetectorExpectation(SemanticRecord):
         )
 
     def underflow_reason(self, observed_count: int) -> str | None:
-        if observed_count == 0 and self.min_count > 0:
-            return f"missing_detector:{self.detector_id}"
-        if observed_count < self.min_count:
-            return f"under_min:{self.detector_id}:{observed_count}<{self.min_count}"
-        return None
+        return f'missing_detector:{self.detector_id}' if observed_count == 0 and self.min_count > 0 else f'under_min:{self.detector_id}:{observed_count}<{self.min_count}' if observed_count < self.min_count else None
 
     def overflow_reason(self, observed_count: int) -> str | None:
-        if self.max_count is not None and observed_count > self.max_count:
-            return f"over_max:{self.detector_id}:{observed_count}>{self.max_count}"
-        return None
+        return f'over_max:{self.detector_id}:{observed_count}>{self.max_count}' if self.max_count is not None and observed_count > self.max_count else None
 
 
 def _manifest_path(value: object, context: str, manifest_dir: Path) -> str:

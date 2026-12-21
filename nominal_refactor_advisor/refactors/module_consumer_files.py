@@ -22,9 +22,7 @@ class _LiteralMatches(ABC):
 
     @classmethod
     def of(cls, literals: frozenset[str]) -> _LiteralMatches:
-        if len(literals) == 1:
-            return _SingleLiteral(next(iter(literals)))
-        return _MultipleLiterals(literals)
+        return _SingleLiteral(next(iter(literals))) if len(literals) == 1 else _MultipleLiterals(literals)
 
 
 _SingleLiteral = declare_record('_SingleLiteral', [('literal', 'str')], _bases=(_LiteralMatches,), namespace={'matching': lambda self, text: frozenset((self.literal,)) if self.literal in text else frozenset()})

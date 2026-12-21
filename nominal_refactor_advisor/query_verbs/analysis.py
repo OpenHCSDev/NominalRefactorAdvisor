@@ -230,7 +230,6 @@ class _ConvergenceRelation(ABC, metaclass=AutoRegisterMeta):
 
     @classmethod
     def included_under(cls, *, convergent_only: bool) -> bool:
-        del convergent_only
         return True
 
 
@@ -322,9 +321,7 @@ class _MotifClusterRow(_ClusterRow):
     @property
     def estimated_removable_loc(self) -> int:
         fallback = max(len(self.shared_ops), 1) * max(self.member_count - 1, 1)
-        if self.region_match:
-            return max(self.region_match.removable_loc, fallback)
-        return fallback
+        return max(self.region_match.removable_loc, fallback) if self.region_match else fallback
 
     @property
     def blast_radius_score(self) -> int:
@@ -332,40 +329,18 @@ class _MotifClusterRow(_ClusterRow):
 
     def downstream_note(self, reach: SinkReach) -> str:
         """Phase 2 by effect metadata + common statement-region verification (Thm 4.7 / 4.8)."""
-
-        effects = {
-            scope_fqn: reach.categories(scope_fqn) for scope_fqn, _loc, _callers in self.members
-        }
+        effects = {scope_fqn: reach.categories(scope_fqn) for scope_fqn, _loc, _callers in self.members}
         distinct = set(effects.values())
-        has_proved_region = (
-            bool(self.region_match)
-            and self.region_match.matched_statements >= 3
-            and self.region_match.shared_loc >= 6
-        )
+        has_proved_region = bool(self.region_match) and self.region_match.matched_statements >= 3 and (self.region_match.shared_loc >= 6)
         if len(distinct) == 1:
             reached = next(iter(distinct))
-            eff_label = ", ".join(sorted(reached)) if reached else "none"
+            eff_label = ', '.join(sorted(reached)) if reached else 'none'
             if has_proved_region:
-                spans_preview = ", ".join(self.region_match.member_spans[:3])
-                return (
-                    f"downstream effects=[{eff_label}]; candidate shared statement region ({spans_preview}): "
-                    "region match alone does not prove net deletion — verify parent/hooks/state diff "
-                    "and measured net LOC before unifying (Thm 4.7)"
-                )
-            if not reached:
-                return (
-                    "downstream effects=[none] (effect metadata only — no proved shared statement region; "
-                    "verify matching bindings before unifying, Thm 4.8)"
-                )
-            return (
-                f"downstream effects=[{eff_label}] (effect metadata only — touching {eff_label} "
-                "without a shared statement region does not prove one role, Thm 4.8)"
-            )
-        detail = "; ".join(
-            f"{'.'.join(scope_fqn.split('.')[-2:])} -> {', '.join(sorted(reached)) or 'none'}"
-            for scope_fqn, reached in effects.items()
-        )
-        return f"downstream differs ({detail}): check whether these are distinct identities (Thm 4.8)"
+                spans_preview = ', '.join(self.region_match.member_spans[:3])
+                return f'downstream effects=[{eff_label}]; candidate shared statement region ({spans_preview}): region match alone does not prove net deletion — verify parent/hooks/state diff and measured net LOC before unifying (Thm 4.7)'
+            return 'downstream effects=[none] (effect metadata only — no proved shared statement region; verify matching bindings before unifying, Thm 4.8)' if not reached else f'downstream effects=[{eff_label}] (effect metadata only — touching {eff_label} without a shared statement region does not prove one role, Thm 4.8)'
+        detail = '; '.join((f"{'.'.join(scope_fqn.split('.')[-2:])} -> {', '.join(sorted(reached)) or 'none'}" for scope_fqn, reached in effects.items()))
+        return f'downstream differs ({detail}): check whether these are distinct identities (Thm 4.8)'
 
 
 _MotifEdge = declare_record('_MotifEdge', [('score', 'float'), ('shared_count', 'int'), ('idx_a', 'int'), ('idx_b', 'int'), ('crosses_modules', 'bool'), ('sole_loop_kernel', 'str', '')], namespace={'seed_order': lambda self: (not self.sole_loop_kernel, -self.score, -self.shared_count, self.idx_a, self.idx_b)})
@@ -588,24 +563,11 @@ def parallel_methods_input_digest(
     ).hexdigest()
 
 
-def _find_parallel_method_contracts(
-    index: RepositoryQueryIndex,
-    subtrees: Sequence[str],
-    *,
-    target_filter: str,
-    min_cluster: int,
-    siblings: Sequence[RepositoryQueryIndex] = (),
-    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
-) -> list[_ParallelMethodCluster]:
+def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_cluster: int, siblings: Sequence[RepositoryQueryIndex]=(), locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> list[_ParallelMethodCluster]:
     """Track A: concrete non-dunder methods with identical signatures across disjoint MRO families."""
-
     effective_min = 2 if target_filter else max(min_cluster, 3)
-    target_leaf = target_filter.rsplit(".", 1)[-1] if target_filter else ""
-
+    target_leaf = target_filter.rsplit('.', 1)[-1] if target_filter else ''
     groups: dict[tuple[str, tuple[str, ...]], list[tuple[QueryClassRecord, ClassMemberTuple, str]]] = defaultdict(list)
-    # Every class declaring each name, abstract declarations included and outside `subtrees`
-    # too: an override of `Check.passes`, abstract at `practice/check.py:227`, implements one
-    # rooted contract, however different its body is (pm-nra-zero 30373).
     declarers: dict[str, set[str]] = defaultdict(set)
     for mod in index.modules:
         for cls_rec in mod.classes:
@@ -613,7 +575,7 @@ def _find_parallel_method_contracts(
                 declarers[member[0]].add(cls_rec.fqn)
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and not matches_subtrees(rel_file, subtrees):
+        if subtrees and (not matches_subtrees(rel_file, subtrees)):
             continue
         for cls_rec in mod.classes:
             for member in cls_rec.members:
@@ -625,128 +587,78 @@ def _find_parallel_method_contracts(
                 if target_leaf and m_name != target_leaf:
                     continue
                 params = _parse_signature_param_names(m_sig)
-                if not params and not target_leaf:
+                if not params and (not target_leaf):
                     continue
-                groups[(m_name, params)].append((cls_rec, member, rel_file))
-
+                groups[m_name, params].append((cls_rec, member, rel_file))
     scope_ops: dict[str, set[str]] = defaultdict(set)
     for sites in index.call_sites_by_path.values():
         for site in sites:
             op = site[0]
             if op and op not in _PLUMBING_CALL_OPS:
                 scope_ops[site[3]].add(op)
-
     clusters: list[_ParallelMethodCluster] = []
     shared_locators = locator_cache if locator_cache is not None else {}
     for (m_name, params), entries in groups.items():
         if len(entries) < effective_min:
             continue
-
-        # Collapse overrides that already share an MRO ancestor declaring `m_name`.
         declaring_fqns = declarers[m_name]
         root_entries: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         for cls_rec, member, rel_file in sorted(entries, key=lambda item: item[0].fqn):
             mro = index.c3_mro(cls_rec.fqn)
-            has_declaring_ancestor = any(anc in declaring_fqns for anc in mro[1:])
+            has_declaring_ancestor = any((anc in declaring_fqns for anc in mro[1:]))
             if not has_declaring_ancestor:
                 root_entries.append((cls_rec, member, rel_file))
-
         if len(root_entries) < effective_min:
             continue
-
         distinct_modules = {cls_rec.owner_module for cls_rec, _m, _f in root_entries}
-        if len(distinct_modules) < 2 and not target_leaf:
+        if len(distinct_modules) < 2 and (not target_leaf):
             continue
-
-        # Also collapse overrides rooted in an installed/upstream external base class
-        # (e.g. vendored `external/*/src`, site-packages, or `--with` sibling repos).
-        # Checked after the cheap local threshold so repositories without candidate
-        # clusters never load external module sources.
         sibling_declarers: set[str] = set()
         sibling_pkg_declarers: set[tuple[str, str]] = set()
         for sibling in siblings:
             for sib_fqn, sib_cls in sibling.classes_by_fqn.items():
                 if sib_cls.member_named(m_name) is not None:
                     sibling_declarers.add(sib_fqn)
-                    sibling_pkg_declarers.add(
-                        (sib_fqn.split(".", 1)[0], sib_fqn.rsplit(".", 1)[-1])
-                    )
+                    sibling_pkg_declarers.add((sib_fqn.split('.', 1)[0], sib_fqn.rsplit('.', 1)[-1]))
 
         def _has_sibling_declaring_ancestor(cls_rec: QueryClassRecord) -> bool:
-            if not sibling_declarers:
-                return False
-            return any(
-                anc in sibling_declarers
-                or (
-                    "." in anc
-                    and (anc.split(".", 1)[0], anc.rsplit(".", 1)[-1]) in sibling_pkg_declarers
-                )
-                for anc in index.c3_mro(cls_rec.fqn)[1:]
-            )
-
-        root_entries = [
-            entry
-            for entry in root_entries
-            if index.resolve_external_mro_member(entry[0], m_name) is None
-            and not _has_sibling_declaring_ancestor(entry[0])
-        ]
+            return False if not sibling_declarers else any((anc in sibling_declarers or ('.' in anc and (anc.split('.', 1)[0], anc.rsplit('.', 1)[-1]) in sibling_pkg_declarers) for anc in index.c3_mro(cls_rec.fqn)[1:]))
+        root_entries = [entry for entry in root_entries if index.resolve_external_mro_member(entry[0], m_name) is None and (not _has_sibling_declaring_ancestor(entry[0]))]
         if len(root_entries) < effective_min:
             continue
-        if (
-            not target_leaf
-            and len({cls_rec.owner_module for cls_rec, _m, _f in root_entries}) < 2
-        ):
+        if not target_leaf and len({cls_rec.owner_module for cls_rec, _m, _f in root_entries}) < 2:
             continue
-
         non_literal_entries = []
         for cls_rec, member_tup, rel_f in root_entries:
             src_p = index.module_source_path(cls_rec.owner_module)
             cached_loc = shared_locators.get(src_p) if src_p else None
             loc_obj: _CallableLocator | None
             if cached_loc is None and src_p:
-                loc_obj = _CallableLocator.from_parsed_module(
-                    index.module_parsed_source(cls_rec.owner_module)
-                )
+                loc_obj = _CallableLocator.from_parsed_module(index.module_parsed_source(cls_rec.owner_module))
                 _store_locator_cache_entry(shared_locators, src_p, (rel_f, loc_obj))
             else:
                 loc_obj = cached_loc[1] if cached_loc is not None else None
-            fn_ast = loc_obj.by_qualname.get(f"{cls_rec.local_qualname}.{m_name}") if loc_obj is not None else None
+            fn_ast = loc_obj.by_qualname.get(f'{cls_rec.local_qualname}.{m_name}') if loc_obj is not None else None
             if fn_ast is not None and is_pure_literal_data_callable(fn_ast):
                 continue
             non_literal_entries.append((cls_rec, member_tup, rel_f))
         root_entries = non_literal_entries
         if len(root_entries) < effective_min:
             continue
-
         distinct_modules = {cls_rec.owner_module for cls_rec, _m, _f in root_entries}
-        if len(distinct_modules) < 2 and not target_leaf:
+        if len(distinct_modules) < 2 and (not target_leaf):
             continue
-
-        # External consumer callers invoking `.m_name(...)` across the repo.
         root_fqns = {cls_rec.fqn for cls_rec, _m, _f in root_entries}
         consumer_counts: Counter[str] = Counter()
-        for (
-            src_path,
-            _lineno,
-            caller_scope,
-            mode,
-            owner_hint,
-            _loop_depth,
-            _recv_type,
-        ) in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and not matches_subtrees(index.relpath(src_path), subtrees):
+        for src_path, _lineno, caller_scope, mode, owner_hint, _loop_depth, _recv_type in index.accesses_by_name(UseAccess).get(m_name, ()):
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)):
                 continue
             caller_cls = index.enclosing_class(caller_scope)
-            if caller_cls in root_fqns and owner_hint in {"self", "cls"}:
+            if caller_cls in root_fqns and owner_hint in {'self', 'cls'}:
                 continue
             consumer_counts[caller_scope] += 1
-
-        # Average pairwise body-op Jaccard across disjoint roots.
         empty_ops: set[str] = set()
-        op_sets: list[set[str]] = [
-            scope_ops.get(f"{cls_rec.fqn}.{m_name}", empty_ops)
-            for cls_rec, _m, _f in root_entries
-        ]
+        op_sets: list[set[str]] = [scope_ops.get(f'{cls_rec.fqn}.{m_name}', empty_ops) for cls_rec, _m, _f in root_entries]
         non_empty = [ops for ops in op_sets if ops]
         avg_sim = 0.0
         if len(non_empty) >= 2:
@@ -758,52 +670,15 @@ def _find_parallel_method_contracts(
                     if union_len:
                         sims.append(len(sample[idx_a] & sample[idx_b]) / union_len)
             avg_sim = sum(sims) / len(sims) if sims else 0.0
-
-        # Require real evidence: either shared external consumer callers or high body similarity.
-        if not target_leaf and not consumer_counts:
+        if not target_leaf and (not consumer_counts):
             if avg_sim < 0.35:
                 continue
-
-        top_consumers = tuple(
-            f"{scope} ({count})"
-            for scope, count in consumer_counts.most_common(4)
-        )
-        member_locs = tuple(
-            (cls_rec.fqn, f"{rel_file}:{member[2]}")
-            for cls_rec, member, rel_file in root_entries
-        )
-        sample_targets = tuple(
-            f"{index.module_source_path(cls_rec.owner_module)}:{cls_rec.local_qualname}"
-            for cls_rec, _m, rel_file in root_entries[:4]
-        )
-        codemod_hint = AdoptMixinArguments.example_command(
-            targets=sample_targets, drop_methods=m_name, root=str(index.root),
-        )
-        clusters.append(
-            _ParallelMethodCluster(
-                location=member_locs[0][1],
-                method=m_name,
-                params=params,
-                member_count=len(root_entries),
-                module_count=len(distinct_modules),
-                members=member_locs,
-                shared_consumers=top_consumers,
-                avg_body_similarity=round(avg_sim, 2),
-                codemod_hint=codemod_hint,
-            )
-        )
-
-    clusters.sort(
-        key=lambda row: (
-            -int(row.avg_body_similarity >= 0.35),
-            -round(row.avg_body_similarity * max(row.member_count - 1, 1), 2),
-            -int(bool(row.shared_consumers)),
-            -row.avg_body_similarity,
-            -row.module_count,
-            -row.member_count,
-            row.method,
-        )
-    )
+        top_consumers = tuple((f'{scope} ({count})' for scope, count in consumer_counts.most_common(4)))
+        member_locs = tuple(((cls_rec.fqn, f'{rel_file}:{member[2]}') for cls_rec, member, rel_file in root_entries))
+        sample_targets = tuple((f'{index.module_source_path(cls_rec.owner_module)}:{cls_rec.local_qualname}' for cls_rec, _m, rel_file in root_entries[:4]))
+        codemod_hint = AdoptMixinArguments.example_command(targets=sample_targets, drop_methods=m_name, root=str(index.root))
+        clusters.append(_ParallelMethodCluster(location=member_locs[0][1], method=m_name, params=params, member_count=len(root_entries), module_count=len(distinct_modules), members=member_locs, shared_consumers=top_consumers, avg_body_similarity=round(avg_sim, 2), codemod_hint=codemod_hint))
+    clusters.sort(key=lambda row: (-int(row.avg_body_similarity >= 0.35), -round(row.avg_body_similarity * max(row.member_count - 1, 1), 2), -int(bool(row.shared_consumers)), -row.avg_body_similarity, -row.module_count, -row.member_count, row.method))
     return clusters
 
 
@@ -872,14 +747,8 @@ def _disambiguate_cluster_convergence(
     return _DisjointRelation, "disjoint caller graphs & packages (verify distinct identity)"
 
 
-def _are_mro_related_overrides(
-    index: RepositoryQueryIndex,
-    prof_a: _ScopeMotifProfile,
-    prof_b: _ScopeMotifProfile,
-) -> bool:
-    if not prof_a.enclosing_cls or not prof_b.enclosing_cls:
-        return False
-    if prof_a.method_name != prof_b.method_name:
+def _are_mro_related_overrides(index: RepositoryQueryIndex, prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile) -> bool:
+    if not prof_a.enclosing_cls or not prof_b.enclosing_cls or prof_a.method_name != prof_b.method_name:
         return False
     if prof_a.enclosing_cls == prof_b.enclosing_cls:
         return True
@@ -957,21 +826,16 @@ def _candidate_joins_seed_cluster(
     )
 
 
-def _summarize_cluster_holes(
-    member_profs: Sequence[_ScopeMotifProfile],
-    shared_ops: Sequence[str],
-) -> tuple[str, ...]:
+def _summarize_cluster_holes(member_profs: Sequence[_ScopeMotifProfile], shared_ops: Sequence[str]) -> tuple[str, ...]:
     """Summarize exact per-member differing ops (anti-unification holes) vs shared_ops."""
     shared_set = set(shared_ops)
     holes: list[str] = []
     for prof in member_profs[:5]:
         extras = sorted(prof.op_set - shared_set)
         if extras:
-            short = prof.scope_fqn.rsplit(".", 1)[-1]
+            short = prof.scope_fqn.rsplit('.', 1)[-1]
             holes.append(f"{short}: +{', +'.join(extras[:4])}")
-    if not holes:
-        return ("identical op-set (parameter/literal-only variation)",)
-    return tuple(holes)
+    return ('identical op-set (parameter/literal-only variation)',) if not holes else tuple(holes)
 
 
 def _find_parallel_motif_clusters(

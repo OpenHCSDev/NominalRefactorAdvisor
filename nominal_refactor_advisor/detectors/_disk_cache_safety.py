@@ -198,11 +198,8 @@ class _MethodCacheBodyScanner(ast.NodeVisitor):
             )
 
     def _record_sql_delete(self, node: ast.Call, chain: tuple[str, ...]) -> None:
-        del chain
-        if node.args and "delete from" in ast.unparse(node.args[0]).lower():
-            self.delete_ops.append(
-                CacheDeleteOperation(self._method_name, node.lineno, "SQL DELETE FROM")
-            )
+        if node.args and 'delete from' in ast.unparse(node.args[0]).lower():
+            self.delete_ops.append(CacheDeleteOperation(self._method_name, node.lineno, 'SQL DELETE FROM'))
 
     def visit_Call(self, node: ast.Call) -> None:
         match node.func:
@@ -385,46 +382,20 @@ class _RepoDiskCacheHierarchy:
     def inherits_cache_base(self, symbol: str) -> bool:
         classes = self.class_index.classes_by_symbol
         indexed = classes.get(symbol)
-        if indexed is None:
-            return False
-        if any(
-            _has_cache_class_suffix(base.rsplit(".", 1)[-1])
-            for base in indexed.declared_base_names
-        ):
-            return True
-        return any(
-            _has_cache_class_suffix(classes[anc].simple_name)
-            for anc in self.class_index.ancestor_symbols(symbol)
-            if anc in classes
-        )
+        return False if indexed is None else True if any((_has_cache_class_suffix(base.rsplit('.', 1)[-1]) for base in indexed.declared_base_names)) else any((_has_cache_class_suffix(classes[anc].simple_name) for anc in self.class_index.ancestor_symbols(symbol) if anc in classes))
 
     def is_concrete_leaf(self, symbol: str) -> bool:
         indexed = self.class_index.classes_by_symbol.get(symbol)
-        if indexed is None or indexed.is_abstract:
-            return False
-        return not self.concrete_subclasses_by_base.get(symbol)
+        return False if indexed is None or indexed.is_abstract else not self.concrete_subclasses_by_base.get(symbol)
 
 
-def _is_disk_persistence_root(
-    indexed: CompactIndexedClass,
-    fact: ClassCacheFactSite | None,
-    concrete_subs: Sequence[str],
-    facts_by_symbol: dict[str, ClassCacheFactSite],
-) -> bool:
-    if not indexed.simple_name.endswith("Cache"):
+def _is_disk_persistence_root(indexed: CompactIndexedClass, fact: ClassCacheFactSite | None, concrete_subs: Sequence[str], facts_by_symbol: dict[str, ClassCacheFactSite]) -> bool:
+    if not indexed.simple_name.endswith('Cache'):
         return False
-    declared_methods = frozenset(indexed.method_names) | frozenset(
-        indexed.abstract_method_names
-    )
-    if declared_methods & _DISK_CACHE_PROTOCOL_METHODS:
+    declared_methods = frozenset(indexed.method_names) | frozenset(indexed.abstract_method_names)
+    if declared_methods & _DISK_CACHE_PROTOCOL_METHODS or (fact and (fact.disk_io_ops or fact.delete_ops)):
         return True
-    if fact and (fact.disk_io_ops or fact.delete_ops):
-        return True
-    io_sub_count = sum(
-        1
-        for sub in concrete_subs
-        if (sub_fact := facts_by_symbol.get(sub)) and sub_fact.disk_io_ops
-    )
+    io_sub_count = sum((1 for sub in concrete_subs if (sub_fact := facts_by_symbol.get(sub)) and sub_fact.disk_io_ops))
     return io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES and bool(declared_methods)
 
 
@@ -461,18 +432,8 @@ class _DiskCacheSafetyDetectorBase(
         return None
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple(
-            site
-            for item in scope_context.target_items_by_family.get(
-                DiskCacheSafetyProjectionFamily, ()
-            )
-            if isinstance(item, DiskCacheSafetyModule)
-            for site in item.sites
-        )
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple((site for item in scope_context.target_items_by_family.get(DiskCacheSafetyProjectionFamily, ()) if isinstance(item, DiskCacheSafetyModule) for site in item.sites))
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         concrete_subs: dict[str, list[str]] = defaultdict(list)
@@ -482,7 +443,6 @@ class _DiskCacheSafetyDetectorBase(
             for ancestor in class_index.ancestor_symbols(symbol):
                 if ancestor in classes:
                     concrete_subs[ancestor].append(symbol)
-
         candidate_roots_list: list[str] = []
         orphan_candidate_roots_list: list[str] = []
         root_probe_mods: set[str] = set()
@@ -490,64 +450,27 @@ class _DiskCacheSafetyDetectorBase(
             if len(subs) < _MIN_EVICTION_ROOT_SUBCLASSES:
                 continue
             indexed = classes[base]
-            if not indexed.simple_name.endswith("Cache"):
+            if not indexed.simple_name.endswith('Cache'):
                 continue
             candidate_roots_list.append(base)
             if len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES:
                 orphan_candidate_roots_list.append(base)
-            declared_methods = frozenset(indexed.method_names) | frozenset(
-                indexed.abstract_method_names
-            )
+            declared_methods = frozenset(indexed.method_names) | frozenset(indexed.abstract_method_names)
             if declared_methods & _DISK_CACHE_PROTOCOL_METHODS:
                 continue
             root_probe_mods.add(indexed.module_name)
             if declared_methods and len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES:
                 for sub in subs:
                     root_probe_mods.add(classes[sub].module_name)
+        req_mods = cls._focused_disk_cache_modules(scope_context, target_sites, tuple(candidate_roots_list), tuple(orphan_candidate_roots_list), frozenset(root_probe_mods), concrete_subs)
+        return {} if req_mods is None else {DiskCacheSafetyProjectionFamily: req_mods}
 
-        req_mods = cls._focused_disk_cache_modules(
-            scope_context,
-            target_sites,
-            tuple(candidate_roots_list),
-            tuple(orphan_candidate_roots_list),
-            frozenset(root_probe_mods),
-            concrete_subs,
-        )
-        if req_mods is None:
-            return {}
-        return {DiskCacheSafetyProjectionFamily: req_mods}
-
-    def _needs_repo_wide_orphan_leaf_facts(
-        self,
-        hierarchy: _RepoDiskCacheHierarchy,
-        includes_path: Callable[[Path], bool],
-    ) -> bool:
-        del hierarchy, includes_path
+    def _needs_repo_wide_orphan_leaf_facts(self, hierarchy: _RepoDiskCacheHierarchy, includes_path: Callable[[Path], bool]) -> bool:
         return False
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         hierarchy = _RepoDiskCacheHierarchy.from_groups(projections_by_family, context)
-        return [
-            self.build_finding(
-                summary,
-                evidence,
-                FindingBuildContext(
-                    metrics=HierarchyCandidateMetrics(
-                        duplicate_group_count=1,
-                        class_count=class_count,
-                    ),
-                ),
-            )
-            for summary, evidence, class_count in self._finding_specs_from_cache_hierarchy(
-                hierarchy
-            )
-        ]
+        return [self.build_finding(summary, evidence, FindingBuildContext(metrics=HierarchyCandidateMetrics(duplicate_group_count=1, class_count=class_count))) for summary, evidence, class_count in self._finding_specs_from_cache_hierarchy(hierarchy)]
 
     def _finding_specs_from_cache_hierarchy(
         self, hierarchy: _RepoDiskCacheHierarchy
@@ -571,19 +494,8 @@ class SecondaryCacheEvictionDetector(_DiskCacheSafetyDetectorBase):
     """Concrete cache class performs filesystem/SQL deletion outside the eviction owner."""
 
     @classmethod
-    def _focused_disk_cache_modules(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-        target_sites: tuple[ClassCacheFactSite, ...],
-        candidate_roots: tuple[str, ...],
-        orphan_candidate_roots: tuple[str, ...],
-        root_probe_mods: frozenset[str],
-        concrete_subs: Mapping[str, list[str]],
-    ) -> frozenset[str] | None:
-        del orphan_candidate_roots, concrete_subs
-        if not candidate_roots or not any(site.delete_ops for site in target_sites):
-            return None
-        return frozenset(scope_context.target_module_names | root_probe_mods)
+    def _focused_disk_cache_modules(cls, scope_context: FocusedCompactScopeContext, target_sites: tuple[ClassCacheFactSite, ...], candidate_roots: tuple[str, ...], orphan_candidate_roots: tuple[str, ...], root_probe_mods: frozenset[str], concrete_subs: Mapping[str, list[str]]) -> frozenset[str] | None:
+        return None if not candidate_roots or not any((site.delete_ops for site in target_sites)) else frozenset(scope_context.target_module_names | root_probe_mods)
 
     finding_spec = finding_spec_template(
         PatternId.SECONDARY_CACHE_EVICTION,
@@ -647,40 +559,19 @@ class OrphanDiskCacheDetector(_DiskCacheSafetyDetectorBase):
     """Concrete `*Cache`/`*CachePolicy`/`*CacheStore` doing disk I/O without inheriting the disk-cache root."""
 
     @classmethod
-    def _focused_disk_cache_modules(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-        target_sites: tuple[ClassCacheFactSite, ...],
-        candidate_roots: tuple[str, ...],
-        orphan_candidate_roots: tuple[str, ...],
-        root_probe_mods: frozenset[str],
-        concrete_subs: Mapping[str, list[str]],
-    ) -> frozenset[str] | None:
-        del candidate_roots
+    def _focused_disk_cache_modules(cls, scope_context: FocusedCompactScopeContext, target_sites: tuple[ClassCacheFactSite, ...], candidate_roots: tuple[str, ...], orphan_candidate_roots: tuple[str, ...], root_probe_mods: frozenset[str], concrete_subs: Mapping[str, list[str]]) -> frozenset[str] | None:
         if not orphan_candidate_roots:
             return None
         classes = scope_context.class_index.classes_by_symbol
         target_paths = scope_context.target_file_paths
-        root_in_target = any(
-            classes[root].file_path in target_paths for root in orphan_candidate_roots
-        )
+        root_in_target = any((classes[root].file_path in target_paths for root in orphan_candidate_roots))
         if root_in_target:
             req_mods = set(scope_context.target_module_names | root_probe_mods)
             for symbol, indexed in classes.items():
-                if (
-                    not indexed.is_abstract
-                    and not is_test_module_path(indexed.file_path)
-                    and _has_cache_class_suffix(indexed.simple_name)
-                    and not concrete_subs.get(symbol)
-                ):
+                if not indexed.is_abstract and (not is_test_module_path(indexed.file_path)) and _has_cache_class_suffix(indexed.simple_name) and (not concrete_subs.get(symbol)):
                     req_mods.add(indexed.module_name)
             return frozenset(req_mods)
-        if not any(
-            site.disk_io_ops and _has_cache_class_suffix(site.simple_name)
-            for site in target_sites
-        ):
-            return None
-        return frozenset(scope_context.target_module_names | root_probe_mods)
+        return None if not any((site.disk_io_ops and _has_cache_class_suffix(site.simple_name) for site in target_sites)) else frozenset(scope_context.target_module_names | root_probe_mods)
 
     def _needs_repo_wide_orphan_leaf_facts(
         self,
@@ -741,19 +632,8 @@ class CacheKeyInputDriftDetector(_DiskCacheSafetyDetectorBase):
     """Cache key method omits build inputs or hand-maintains a multi-kwarg bespoke fingerprint."""
 
     @classmethod
-    def _focused_disk_cache_modules(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-        target_sites: tuple[ClassCacheFactSite, ...],
-        candidate_roots: tuple[str, ...],
-        orphan_candidate_roots: tuple[str, ...],
-        root_probe_mods: frozenset[str],
-        concrete_subs: Mapping[str, list[str]],
-    ) -> frozenset[str] | None:
-        del candidate_roots, orphan_candidate_roots, concrete_subs
-        if not any(site.key_methods for site in target_sites):
-            return None
-        return frozenset(scope_context.target_module_names | root_probe_mods)
+    def _focused_disk_cache_modules(cls, scope_context: FocusedCompactScopeContext, target_sites: tuple[ClassCacheFactSite, ...], candidate_roots: tuple[str, ...], orphan_candidate_roots: tuple[str, ...], root_probe_mods: frozenset[str], concrete_subs: Mapping[str, list[str]]) -> frozenset[str] | None:
+        return None if not any((site.key_methods for site in target_sites)) else frozenset(scope_context.target_module_names | root_probe_mods)
 
     finding_spec = finding_spec_template(
         PatternId.CACHE_KEY_INPUT_DRIFT,

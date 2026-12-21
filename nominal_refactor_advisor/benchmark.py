@@ -165,18 +165,13 @@ class FocusedScanBenchmark:
             pass
 
     @staticmethod
-    def _payload(
-        stdout_text: str,
-        stderr_text: str,
-    ) -> tuple[dict[str, Any], str | None]:
+    def _payload(stdout_text: str, stderr_text: str) -> tuple[dict[str, Any], str | None]:
         try:
             payload = json.loads(stdout_text)
         except json.JSONDecodeError as error:
             diagnostic = stderr_text.strip() or stdout_text.strip() or str(error)
-            return {}, diagnostic[-2000:]
-        if not isinstance(payload, dict):
-            return {}, "benchmark subprocess emitted a non-object JSON payload"
-        return payload, None
+            return ({}, diagnostic[-2000:])
+        return ({}, 'benchmark subprocess emitted a non-object JSON payload') if not isinstance(payload, dict) else (payload, None)
 
     @staticmethod
     def _optional_int(payload: object, key: str) -> int | None:
@@ -229,36 +224,12 @@ def _argument_parser() -> argparse.ArgumentParser:
 
 
 def _exceeds(value: float | None, maximum: float | None) -> bool:
-    if maximum is None:
-        return False
-    return value is None or value > maximum
+    return False if maximum is None else value is None or value > maximum
 
 
-def _report_failed(
-    report: FocusedScanBenchmarkReport,
-    args: argparse.Namespace,
-) -> bool:
+def _report_failed(report: FocusedScanBenchmarkReport, args: argparse.Namespace) -> bool:
     runs = (report.cold, report.warm)
-    if any(
-        run.return_code != 0
-        or run.timed_out
-        or run.payload_error is not None
-        or run.scan_mode != "focused_local_partial"
-        or run.scan_complete is not False
-        or run.finding_count is None
-        for run in runs
-    ):
-        return True
-    if report.cold.finding_count != report.warm.finding_count:
-        return True
-    return any(
-        (
-            _exceeds(report.cold.wall_seconds, args.max_cold_seconds),
-            _exceeds(report.cold.peak_rss_mb, args.max_cold_rss_mb),
-            _exceeds(report.warm.wall_seconds, args.max_warm_seconds),
-            _exceeds(report.warm.peak_rss_mb, args.max_warm_rss_mb),
-        )
-    )
+    return True if any((run.return_code != 0 or run.timed_out or run.payload_error is not None or (run.scan_mode != 'focused_local_partial') or (run.scan_complete is not False) or (run.finding_count is None) for run in runs)) or report.cold.finding_count != report.warm.finding_count else any((_exceeds(report.cold.wall_seconds, args.max_cold_seconds), _exceeds(report.cold.peak_rss_mb, args.max_cold_rss_mb), _exceeds(report.warm.wall_seconds, args.max_warm_seconds), _exceeds(report.warm.peak_rss_mb, args.max_warm_rss_mb)))
 
 
 def main(argv: list[str] | None = None) -> int:

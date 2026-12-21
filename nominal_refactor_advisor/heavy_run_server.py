@@ -484,10 +484,7 @@ class _ZygoteTarget(_WorkerTarget):
     def on_job_completed(self, execution_id: str) -> None:
         return None
 
-    def on_backend_died(
-        self, backend: _WorkerBackend, dead_proc: _WorkerProcess
-    ) -> None:
-        del backend, dead_proc
+    def on_backend_died(self, backend: _WorkerBackend, dead_proc: _WorkerProcess) -> None:
         return None
 
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
@@ -515,9 +512,7 @@ class _ResidentSlot:
     execution_timeout_seconds: float | None = None
 
     def current_pss_kib(self) -> int:
-        if self.backend.dead:
-            return 0
-        return ProcessTreeMemory.read(self.backend.pid).proportional_kib
+        return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
 
     def record_completed_peak(self) -> None:
         if self.active_memory_cost is None:
@@ -582,21 +577,7 @@ class _ResidentSlot:
         return self._active_job_id
 
     def holder(self) -> ResidentSlotHolder | None:
-        if self._active_job_id:
-            return ResidentSlotHolder(
-                execution_id=self._active_job_id,
-                worker_pid=self.backend.pid,
-                repository=self.last_repository,
-                reclaiming=False,
-            )
-        if self._reclaiming_job_id:
-            return ResidentSlotHolder(
-                execution_id=self._reclaiming_job_id,
-                worker_pid=self.backend.pid,
-                repository=self.last_repository,
-                reclaiming=True,
-            )
-        return None
+        return ResidentSlotHolder(execution_id=self._active_job_id, worker_pid=self.backend.pid, repository=self.last_repository, reclaiming=False) if self._active_job_id else ResidentSlotHolder(execution_id=self._reclaiming_job_id, worker_pid=self.backend.pid, repository=self.last_repository, reclaiming=True) if self._reclaiming_job_id else None
 
     def caller_is_dead(self) -> bool:
         return self.caller is not None and self.caller.is_alive() is False
@@ -661,79 +642,40 @@ class _ResidentPool(_WorkerTarget):
             if (holder := slot.holder()) is not None
         )
 
-    def _memory_admission_block(
-        self,
-        job: RunJob[HeavyRequest, HeavyAnswer],
-        slot: _ResidentSlot,
-        *,
-        active_count: int,
-    ) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
+    def _memory_admission_block(self, job: RunJob[HeavyRequest, HeavyAnswer], slot: _ResidentSlot, *, active_count: int) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         try:
             memory = HostMemory.read()
             reservations = HostMemoryReservations.here().snapshot()
         except OSError as error:
-            return ResidentAdmissionUnavailableBlocker(error=repr(error)), ()
+            return (ResidentAdmissionUnavailableBlocker(error=repr(error)), ())
         lane = job.admission_lane
-        if active_count >= 1 and not lane.permits_second_slot(
-            memory.available_kib, self.second_slot_min_available_kib
-        ):
-            return (
-                ResidentSecondSlotMemoryBlocker(
-                    available_kib=memory.available_kib,
-                    min_available_kib=self.second_slot_min_available_kib,
-                ),
-                (),
-            )
+        if active_count >= 1 and (not lane.permits_second_slot(memory.available_kib, self.second_slot_min_available_kib)):
+            return (ResidentSecondSlotMemoryBlocker(available_kib=memory.available_kib, min_available_kib=self.second_slot_min_available_kib), ())
         forecast_kib = job.memory_cost.forecast_kib(0)
         current_pss_kib = slot.current_pss_kib()
         expected_growth_kib = max(0, forecast_kib - current_pss_kib)
         if expected_growth_kib == 0 and current_pss_kib > 0:
             reserve_kib = lane.effective_reserve_kib(memory)
-            if memory.available_kib < reserve_kib:
-                return (
-                    ResidentReserveMemoryBlocker(
-                        available_kib=memory.available_kib,
-                        reserve_kib=reserve_kib,
-                        slot_pss_kib=current_pss_kib,
-                    ),
-                    (),
-                )
-            return None, ()
+            return (ResidentReserveMemoryBlocker(available_kib=memory.available_kib, reserve_kib=reserve_kib, slot_pss_kib=current_pss_kib), ()) if memory.available_kib < reserve_kib else (None, ())
         host_budget_kib = lane.budget_kib(memory)
         reserved_growth_kib = lane.reserved_growth_kib(reservations)
         if host_budget_kib - reserved_growth_kib < expected_growth_kib:
-            reservation_holders = tuple(
-                ResidentSlotHolder(
-                    execution_id=reservation.execution_id,
-                    worker_pid=reservation.owner.pid,
-                    repository=reservation.repository or reservation.directory,
-                )
-                for reservation in reservations
-            )
-            return (
-                ResidentBudgetMemoryBlocker(
-                    expected_growth_kib=expected_growth_kib,
-                    host_budget_kib=host_budget_kib,
-                    reserved_growth_kib=reserved_growth_kib,
-                ),
-                reservation_holders,
-            )
-        return None, ()
+            reservation_holders = tuple((ResidentSlotHolder(execution_id=reservation.execution_id, worker_pid=reservation.owner.pid, repository=reservation.repository or reservation.directory) for reservation in reservations))
+            return (ResidentBudgetMemoryBlocker(expected_growth_kib=expected_growth_kib, host_budget_kib=host_budget_kib, reserved_growth_kib=reserved_growth_kib), reservation_holders)
+        return (None, ())
 
     @staticmethod
     def _affinity_key(job: RunJob[HeavyRequest, HeavyAnswer]) -> str:
         return job.memory_workload_identity or job.directory
 
-    def _select_slot_or_blocker(
-        self, job: RunJob[HeavyRequest, HeavyAnswer]
-    ) -> tuple[_ResidentSlot | None, ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
+    def _select_slot_or_blocker(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> tuple[_ResidentSlot | None, ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         idle = [slot for slot in self._slots if slot.is_idle]
         if not idle:
-            return None, ResidentSlotsBusyBlocker(), ()
+            return (None, ResidentSlotsBusyBlocker(), ())
         affinity_key = self._affinity_key(job)
         chosen = idle[0]
         for slot in idle:
-            if slot.last_repository == affinity_key and not slot.backend.dead:
+            if slot.last_repository == affinity_key and (not slot.backend.dead):
                 chosen = slot
                 break
         else:
@@ -741,12 +683,8 @@ class _ResidentPool(_WorkerTarget):
                 if not slot.backend.dead:
                     chosen = slot
                     break
-        blocker, reservation_holders = self._memory_admission_block(
-            job, chosen, active_count=self._active_count()
-        )
-        if blocker is not None:
-            return None, blocker, reservation_holders
-        return chosen, None, ()
+        blocker, reservation_holders = self._memory_admission_block(job, chosen, active_count=self._active_count())
+        return (None, blocker, reservation_holders) if blocker is not None else (chosen, None, ())
 
     def _pick_idle_slot(
         self, job: RunJob[HeavyRequest, HeavyAnswer]

@@ -361,104 +361,46 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                 f"keys ({moved}), a migration this move does not carry", NeededInput.OPERATION
             )
 
-    def resolve_carrier_and_import(
-        self,
-        context: CodemodSourceSnapshot,
-        field: AnsweredField,
-        file_path: str,
-        target_symbol: str,
-        rationale: str,
-    ) -> tuple[str | None, ModuleImportMutation | None]:
+    def resolve_carrier_and_import(self, context: CodemodSourceSnapshot, field: AnsweredField, file_path: str, target_symbol: str, rationale: str) -> tuple[str | None, ModuleImportMutation | None]:
         """Resolve the declared carrier annotation in `file_path`, emit a cross-module
-        import when needed and acyclic, and prove the carrier class is concrete."""
-
+            import when needed and acyclic, and prove the carrier class is concrete."""
         declaration = self.carrier_field.parsed_field_statement
         assert isinstance(declaration, ast.AnnAssign)
         annotation = declaration.annotation
         if not isinstance(annotation, ast.Name):
-            return None, None
+            return (None, None)
         carrier_name = annotation.id
-        binding = field.named_class(
-            file_path, carrier_name, (context.module_nodes_by_file_path[file_path],)
-        )
+        binding = field.named_class(file_path, carrier_name, (context.module_nodes_by_file_path[file_path],))
         import_edit: ModuleImportMutation | None = None
         if binding is not None:
             carrier_symbol = binding.symbol
-        elif hasattr(builtins, carrier_name):
-            return None, None
         else:
+            if hasattr(builtins, carrier_name):
+                return (None, None)
             candidates = context.compact_class_index.symbols_by_simple_name.get(carrier_name, ())
             if len(candidates) != 1:
-                raise NeedsInput(
-                    f"carrier type `{carrier_name}` is not bound in `{file_path}` and does not "
-                    "resolve to one unique scanned class",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'carrier type `{carrier_name}` is not bound in `{file_path}` and does not resolve to one unique scanned class', NeededInput.SOURCE_CHANGE)
             carrier_symbol = candidates[0]
             carrier_cls = context.compact_class_index.classes_by_symbol[carrier_symbol]
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                carrier_cls.file_path, file_path
-            ):
-                raise NeedsInput(
-                    f"test-module carrier `{carrier_name}` cannot be imported into production "
-                    f"module `{file_path}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            if context.module_import_graph.import_would_create_cycle(
-                importing_file_path=file_path,
-                imported_file_path=carrier_cls.file_path,
-            ):
-                raise NeedsInput(
-                    f"importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into "
-                    f"`{file_path}` would create a module import cycle",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            introduced = context.module_import_graph.introduced_external_roots(
-                importing_file_path=file_path,
-                imported_file_path=carrier_cls.file_path,
-            )
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(carrier_cls.file_path, file_path):
+                raise NeedsInput(f'test-module carrier `{carrier_name}` cannot be imported into production module `{file_path}`', NeededInput.SOURCE_CHANGE)
+            if context.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=carrier_cls.file_path):
+                raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would create a module import cycle', NeededInput.SOURCE_CHANGE)
+            introduced = context.module_import_graph.introduced_external_roots(importing_file_path=file_path, imported_file_path=carrier_cls.file_path)
             if introduced:
-                raise NeedsInput(
-                    f"importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into "
-                    f"`{file_path}` would introduce third-party dependency {introduced!r}",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-                context.parsed_module_for_source_path(file_path).module.body
-            )
+                raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
+            bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.parsed_module_for_source_path(file_path).module.body)
             if carrier_name in bound:
-                raise NeedsInput(
-                    f"carrier name `{carrier_name}` is already bound to another declaration "
-                    f"in `{file_path}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            import_edit = ModuleImportMutation.from_source(
-                file_path=file_path,
-                import_source=context.module_import_graph.required_import_source(
-                    importing_file_path=file_path,
-                    imported_file_path=carrier_cls.file_path,
-                    imported_name=carrier_name,
-                ),
-                rationale=rationale,
-            )
-
+                raise NeedsInput(f'carrier name `{carrier_name}` is already bound to another declaration in `{file_path}`', NeededInput.SOURCE_CHANGE)
+            import_edit = ModuleImportMutation.from_source(file_path=file_path, import_source=context.module_import_graph.required_import_source(importing_file_path=file_path, imported_file_path=carrier_cls.file_path, imported_name=carrier_name), rationale=rationale)
         if carrier_symbol == target_symbol:
-            raise NeedsInput(
-                f"carrier type `{carrier_name}` resolves to target class `{target_symbol}` itself "
-                "(self-referential carrier or same-name cross-module collision)",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'carrier type `{carrier_name}` resolves to target class `{target_symbol}` itself (self-referential carrier or same-name cross-module collision)', NeededInput.SOURCE_CHANGE)
         compact = context.compact_class_index
         carrier = compact.classes_by_symbol.get(carrier_symbol)
         members = compact.descendant_symbols(carrier_symbol)
         if carrier is not None and carrier.is_abstract and members:
-            raise NeedsInput(
-                f"`{carrier_name}` is abstract with members {sorted(members)!r}: NRA needs "
-                "a proof that a record holding it decodes back to the member it held",
-                NeededInput.PROOF,
-            )
-        return carrier_symbol, import_edit
+            raise NeedsInput(f'`{carrier_name}` is abstract with members {sorted(members)!r}: NRA needs a proof that a record holding it decodes back to the member it held', NeededInput.PROOF)
+        return (carrier_symbol, import_edit)
 
     @staticmethod
     def require_carrier_receivers_typed(
@@ -632,11 +574,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             replacement_source=f"({', '.join(parts)})",
         )
 
-    def projected_keyword_carrier_source(
-        self,
-        projected_keywords: tuple[ast.keyword, ...],
-        geometry: SourceTextGeometry,
-    ) -> str | None:
+    def projected_keyword_carrier_source(self, projected_keywords: tuple[ast.keyword, ...], geometry: SourceTextGeometry) -> str | None:
         carrier_sources: set[str] = set()
         projection_map = self.field_projection_map
         keywords = CallKeywords.of(projected_keywords)
@@ -645,17 +583,13 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         for keyword in keywords.named:
             expected_attribute = projection_map[keyword.name]
             value = keyword.value
-            if not isinstance(value, ast.Attribute):
-                return None
-            if value.attr != expected_attribute:
+            if not isinstance(value, ast.Attribute) or value.attr != expected_attribute:
                 return None
             carrier_source = geometry.segment_for_node(value.value)
             if carrier_source is None:
                 return None
             carrier_sources.add(carrier_source)
-        if len(carrier_sources) != 1:
-            return None
-        return next(iter(carrier_sources))
+        return None if len(carrier_sources) != 1 else next(iter(carrier_sources))
 
     @staticmethod
     def _keyword_line_is_self_contained(
@@ -680,11 +614,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
 
     @staticmethod
     def field_name_for_statement(statement: ast.stmt) -> str | None:
-        if not isinstance(statement, ast.AnnAssign):
-            return None
-        if not isinstance(statement.target, ast.Name):
-            return None
-        return statement.target.id
+        return None if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name) else statement.target.id
 
     @staticmethod
     def line_span_replacement(

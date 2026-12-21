@@ -53,7 +53,6 @@ def _type_checking_test_probe(node: ast.AST):
                 _result = True
             return _result
         case _:
-            del node
             return False
 
 
@@ -68,11 +67,7 @@ class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._depth = 0
 
     def _current_kind(self) -> str:
-        if self._in_type_checking:
-            return "TYPE_CHECKING"
-        if self._depth > 0:
-            return "local"
-        return "top-level"
+        return 'TYPE_CHECKING' if self._in_type_checking else 'local' if self._depth > 0 else 'top-level'
 
     def visit_If(self, node: ast.If) -> None:
         if _type_checking_test_probe(node.test):
@@ -209,27 +204,12 @@ class StratumBoundaryViolationDetector(IssueDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _collect_findings(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return self._scan_modules(modules, target_modules=frozenset(m.module_name for m in modules.modules))
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._scan_modules(modules, target_modules=frozenset((m.module_name for m in modules.modules)))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = frozenset(
-            module.module_name for module in modules if includes_path(module.path)
-        )
-        if not target_modules:
-            return []
-        return self._scan_modules(modules, target_modules=target_modules)
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = frozenset((module.module_name for module in modules if includes_path(module.path)))
+        return [] if not target_modules else self._scan_modules(modules, target_modules=target_modules)
 
     def _scan_modules(
         self,

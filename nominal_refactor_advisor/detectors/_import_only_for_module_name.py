@@ -311,15 +311,9 @@ class ImportOnlyForModuleNameDetector(
     ) -> bool:
         return site.is_direct_import or site.target_module in context
 
-    def describe(
-        self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]
-    ) -> str:
-        del context
-        listed = _listed(f"`{site.symbol}` -> `{site.target_module}`" for site in sites)
-        return (
-            f"{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: "
-            f"{listed}."
-        )
+    def describe(self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]) -> str:
+        listed = _listed((f'`{site.symbol}` -> `{site.target_module}`' for site in sites))
+        return f'{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: {listed}.'
 
 
 __all__ = (

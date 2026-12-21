@@ -72,15 +72,11 @@ class ClassMethodStubSite(RestatingSite):
 
     def is_shadowing_base_default(self) -> bool:
         """Return True when this method is a no-op, refusal raise, or falsy/empty default return."""
-        if self.is_noop_stub or self.is_raise_only:
-            return True
-        return self.is_default_literal_return
+        return True if self.is_noop_stub or self.is_raise_only else self.is_default_literal_return
 
     def is_shadowed_by_base_default(self, winner: ClassMethodStubSite) -> bool:
         """Return True when base default `winner` silently disables sibling mixin method `self`."""
-        if winner.is_raise_only:
-            return not self.is_raise_only
-        return not self.is_shadowing_base_default()
+        return not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()
 
 
 ClassMethodStubModule = declare_record('ClassMethodStubModule', [('sites', 'tuple[ClassMethodStubSite, ...]')], _bases=(RestatingSiteModule,))
@@ -465,10 +461,7 @@ class BaseMethodShadowsSiblingMixinDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         in_scope_paths = scope_context.target_file_paths
@@ -477,26 +470,14 @@ class BaseMethodShadowsSiblingMixinDetector(
         for sym, indexed in classes.items():
             if len(indexed.resolved_base_symbols) < 2:
                 continue
-            if indexed.file_path not in in_scope_paths and not any(
-                anc in classes and classes[anc].file_path in in_scope_paths
-                for anc in class_index.ancestor_symbols(sym)
-            ):
+            if indexed.file_path not in in_scope_paths and (not any((anc in classes and classes[anc].file_path in in_scope_paths for anc in class_index.ancestor_symbols(sym)))):
                 continue
-            mro_syms = tuple(decl.symbol for decl in authority.lookup_prefix(sym)) or (sym,)
+            mro_syms = tuple((decl.symbol for decl in authority.lookup_prefix(sym))) or (sym,)
             if len(mro_syms) < 3:
                 continue
-            if any(
-                anc in classes and classes[anc].file_path in in_scope_paths
-                for anc in mro_syms
-            ):
+            if any((anc in classes and classes[anc].file_path in in_scope_paths for anc in mro_syms)):
                 needed_symbols.update(mro_syms)
-        if not needed_symbols:
-            return {}
-        return {
-            ClassMethodStubProjectionFamily: scope_context.module_names_for_symbols(
-                needed_symbols
-            )
-        }
+        return {} if not needed_symbols else {ClassMethodStubProjectionFamily: scope_context.module_names_for_symbols(needed_symbols)}
     module_projection_families = (
         ClassMethodStubProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -544,18 +525,10 @@ class BaseMethodShadowsSiblingMixinDetector(
             )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         stub_modules = ClassMethodStubProjectionFamily.modules_in(projections_by_family)
-        return self._findings_from_sites(
-            _find_shadowed_sites_from_compact(class_index, stub_modules)
-        )
+        return self._findings_from_sites(_find_shadowed_sites_from_compact(class_index, stub_modules))
 
 
 __all__ = (

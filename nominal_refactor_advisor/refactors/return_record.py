@@ -90,9 +90,7 @@ def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
             if base_name is None or base_name.casefold() != tuple.__name__:
                 return None
             elts = _tuple_elements(node.slice)
-            if elts is None:
-                return (ast.unparse(node.slice),)
-            return tuple((ast.unparse(elt) for elt in elts))
+            return (ast.unparse(node.slice),) if elts is None else tuple((ast.unparse(elt) for elt in elts))
     return None
 
 
@@ -102,7 +100,6 @@ def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.Func
             for stmt in node.body:
                 _collect_func_defs(stmt, prefix, out, enclosing_cls)
         case ast.ClassDef():
-            del enclosing_cls
             next_prefix = f'{prefix}.{node.name}' if prefix else node.name
             for stmt in node.body:
                 _collect_func_defs(stmt, next_prefix, out, node)
@@ -157,9 +154,7 @@ def _param_names(args: ast.arguments) -> set[str]:
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
     match node:
         case ast.Call():
-            if _call_target_name(node.func) == target_fn_name:
-                return node
-            return None
+            return node if _call_target_name(node.func) == target_fn_name else None
     return None
 
 
@@ -287,14 +282,11 @@ def _rewrite_caller_scope(
 
 def _annotation_is_nullable(annotation_text: str) -> bool:
     """Return True when a field type annotation admits ``None``."""
-
     normalized = annotation_text.strip()
-    if normalized == "None":
+    if normalized == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')):
         return True
-    if normalized.startswith(("Optional[", "typing.Optional[")):
-        return True
-    parts = [part.strip() for part in normalized.split("|")]
-    return len(parts) > 1 and "None" in parts
+    parts = [part.strip() for part in normalized.split('|')]
+    return len(parts) > 1 and 'None' in parts
 
 
 def _nullable_field_names(

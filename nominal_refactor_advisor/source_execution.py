@@ -833,16 +833,9 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
         function = self.callee
         return function.declaration.signature
 
-    def argument_values(
-        self, parameter_name: str
-    ) -> tuple[CapturedReferenceResolution, ...] | None:
+    def argument_values(self, parameter_name: str) -> tuple[CapturedReferenceResolution, ...] | None:
         argument = self.bound_arguments.argument_for(parameter_name)
-        if argument is None:
-            return None
-        return tuple(
-            self.environment.kernel._read_use(value, self.context, frozenset())
-            for value in argument.values
-        )
+        return None if argument is None else tuple((self.environment.kernel._read_use(value, self.context, frozenset()) for value in argument.values))
 
     def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
@@ -941,11 +934,8 @@ class SourceDefinitionDecoratorApplicationABC(
     def function_activation(self) -> SourceFunctionActivationABC:
         return self.callee.definition_application_activation(self)
 
-    def native_definition_application_authority(
-        self, callee: CapturedNativeObject
-    ) -> NativeDefinitionApplicationAuthorityABC:
-        del callee
-        raise ValueError("Native definition application semantics remain unproved")
+    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC:
+        raise ValueError('Native definition application semantics remain unproved')
 
     def require_native_installation(
         self, prefix: AdmittedExecutionPrefixABC
@@ -1346,9 +1336,7 @@ class SourceObjectConstruction(DefaultObjectConstruction):
 
     def result(self) -> CapturedReferenceResolution:
         self.require_closed()
-        if self.source_initializer is None:
-            return self
-        return self.initializer_activation.receiver
+        return self if self.source_initializer is None else self.initializer_activation.receiver
 
     @cached_property
     def initializer_activation(self) -> SourceInitializerActivation:
@@ -1537,22 +1525,13 @@ class SourceInitializerActivation(SourceFunctionActivationABC):
             raise ValueError("Initializer entry requires its original fresh callee frame")
         child.require_fresh_body_interval()
 
-    def argument_values(
-        self, parameter_name: str,
-    ) -> tuple[CapturedReferenceResolution, ...] | None:
+    def argument_values(self, parameter_name: str) -> tuple[CapturedReferenceResolution, ...] | None:
         self.require_original_entry()
         receiver = self.signature_call.receiver_parameter
         if parameter_name == receiver.name:
             return (self.receiver,)
         argument = self.signature_call.bound_arguments.argument_for(parameter_name)
-        if argument is None:
-            return None
-        return tuple(
-            self.environment.kernel._read_use(
-                value, self.construction.context, frozenset(),
-            )
-            for value in argument.values
-        )
+        return None if argument is None else tuple((self.environment.kernel._read_use(value, self.construction.context, frozenset()) for value in argument.values))
 
     def callee_prefix(
         self, child: AdmittedExecutionPrefixABC,
@@ -2026,9 +2005,7 @@ class SourceModuleEntryContents(InitialNamespaceContents):
 
     def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         value = super().member(key)
-        if value is None and self.setup is not None and key == self.setup.binding.name:
-            return self.annotation_namespace
-        return value
+        return self.annotation_namespace if value is None and self.setup is not None and (key == self.setup.binding.name) else value
 
 
 @dataclass(frozen=True, eq=False)
@@ -3023,28 +3000,18 @@ class SourceExecutionKernel(
             )
         return result
 
-    def _forwarded_result_value_resolution(
-        self,
-        value: ForwardedResultValue,
-        context: ValueQuery,
-    ) -> CapturedReferenceResolution:
+    def _forwarded_result_value_resolution(self, value: ForwardedResultValue, context: ValueQuery) -> CapturedReferenceResolution:
         read, pending = context
         self.effects.source_operation(read.context, read.use)
         if not isinstance(read.use, CompactValueUse) or read.use.value is not value:
-            raise ValueError("Forwarded value does not belong to its original read")
+            raise ValueError('Forwarded value does not belong to its original read')
         result = value.result
         self.effects.source_operation(read.context, result)
-        if (
-            result.value_use is None
-            or not result.value_use.position.dominates(result.position)
-            or not result.position.dominates(read.use.position)
-        ):
+        if result.value_use is None or not result.value_use.position.dominates(result.position) or (not result.position.dominates(read.use.position)):
             return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
         self.effects.source_operation(read.context, result.value_use)
         prefix = self._admitted_prefix(read.context, read.use.position)
-        if isinstance(prefix, OpenCapturedReference):
-            return prefix
-        return self._read_use(result.value_use, read.context, pending)
+        return prefix if isinstance(prefix, OpenCapturedReference) else self._read_use(result.value_use, read.context, pending)
 
     def _empty_dictionary_resolution(
         self,
@@ -3186,31 +3153,15 @@ class SourceExecutionKernel(
             self, binding.target.bound_name, binding
         )
 
-    def _initial_parameter_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: InitialCompactParameterBinding,
-        use_position: CompactFlowPosition | None,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
-        del pending_bindings
+    def _initial_parameter_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: InitialCompactParameterBinding, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         prefix = self._admitted_prefix(context, use_position)
         if isinstance(prefix, OpenCapturedReference):
             return prefix
         endpoint = prefix.endpoint
-        if (
-            endpoint.context is not context
-            or reference.attribute_path
-            or binding.parameter.name != reference.root_name
-        ):
+        if endpoint.context is not context or reference.attribute_path or binding.parameter.name != reference.root_name:
             return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
-        value = prefix.entry_contents(self, endpoint.frame.locals).member(
-            reference.root_name
-        )
-        return value or OpenCapturedReference(
-            CapturedReferenceViolation.UNPROVED_BINDING
-        )
+        value = prefix.entry_contents(self, endpoint.frame.locals).member(reference.root_name)
+        return value or OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
     def _selected_class_resolution(
         self, symbol: str, binding: CompactMutation

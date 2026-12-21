@@ -325,11 +325,8 @@ def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) ->
     return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
 
 
-def resolve_module_expr(
-    snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str
-) -> tuple[ast.expr, ParsedModule] | None:
+def resolve_module_expr(snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str) -> tuple[ast.expr, ParsedModule] | None:
     """Resolve a module-level or top-level imported single-assigned expression in `module`."""
-
     bindings_fact = module.fact(_ModuleSingleBindingsFact)
     direct = bindings_fact.assigned_exprs.get(name)
     if direct is not None:
@@ -339,17 +336,11 @@ def resolve_module_expr(
         return None
     target_mod, target_attr = imported_from
     source_file = snapshot.module_import_graph.unique_source_file_for_module_name(target_mod)
-    parsed = (
-        snapshot.parsed_module_for_source_path(source_file.file_path)
-        if source_file is not None
-        else InstalledModule.parsed(target_mod)
-    )
+    parsed = snapshot.parsed_module_for_source_path(source_file.file_path) if source_file is not None else InstalledModule.parsed(target_mod)
     if parsed is None:
         return None
     resolved = single_assigned_module_expr(parsed, target_attr)
-    if resolved is None:
-        return None
-    return (resolved, parsed)
+    return None if resolved is None else (resolved, parsed)
 
 
 def resolve_module_constant_str(
@@ -730,16 +721,7 @@ class FunctionReference:
 
 def declared_names(statement: ast.stmt) -> frozenset[str]:
     """The class-scope names one declaration statement binds."""
-
-    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return frozenset((statement.name,))
-    if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
-        return frozenset((statement.target.id,))
-    if isinstance(statement, ast.Assign):
-        return frozenset(
-            target.id for target in statement.targets if isinstance(target, ast.Name)
-        )
-    return frozenset()
+    return frozenset((statement.name,)) if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) else frozenset((statement.target.id,)) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) else frozenset((target.id for target in statement.targets if isinstance(target, ast.Name))) if isinstance(statement, ast.Assign) else frozenset()
 
 
 def installed_class_node(
@@ -905,16 +887,7 @@ class ReplacementDirectSubclassEffect(DirectSubclassEffect):
 
     def preserves_truth(self, proof: ClassCreationProof) -> bool:
         changed = proof.changed_direct_bases_for_membership()
-        if changed is None or self.replacement.symbol == proof.composer.symbol:
-            return False
-        if proof.class_index.class_for(self.replacement.symbol) is None:
-            return False
-        if (
-            self.replacement.file_path == proof.composer.file_path
-            and proof.class_node(self.replacement).lineno > proof.class_node(proof.composer).lineno
-        ):
-            return False
-        return changed <= frozenset(self.replacement.resolved_base_symbols)
+        return False if changed is None or self.replacement.symbol == proof.composer.symbol or proof.class_index.class_for(self.replacement.symbol) is None else False if self.replacement.file_path == proof.composer.file_path and proof.class_node(self.replacement).lineno > proof.class_node(proof.composer).lineno else changed <= frozenset(self.replacement.resolved_base_symbols)
 
 
 @dataclass(frozen=True)
@@ -964,38 +937,19 @@ class ClassCreationProof:
 
     def require_unchanged(self) -> None:
         reserved = sorted(self.moved & REGISTRY_NAMES)
-        autoregister_protocol_only = (
-            any(
-                indexed.declares_autoregister_meta
-                for indexed in (self.composer, *self.ancestry)
-            )
-            and "__registry__" not in self.moved
-            and frozenset(reserved) <= AUTO_REGISTER_PROTOCOL_NAMES
-        )
-        if reserved and not autoregister_protocol_only:
-            raise NeedsInput(
-                f"`{self.owner_name}` would take {reserved}, which `{self.composer.qualname}`'s "
-                "creation reads to register it",
-                NeededInput.PROOF,
-            )
+        autoregister_protocol_only = any((indexed.declares_autoregister_meta for indexed in (self.composer, *self.ancestry))) and '__registry__' not in self.moved and (frozenset(reserved) <= AUTO_REGISTER_PROTOCOL_NAMES)
+        if reserved and (not autoregister_protocol_only):
+            raise NeedsInput(f"`{self.owner_name}` would take {reserved}, which `{self.composer.qualname}`'s creation reads to register it", NeededInput.PROOF)
         if self.abstract_moved:
-            raise NeedsInput(
-                f"`{self.owner_name}` would take abstract {sorted(self.abstract_moved)}, which "
-                f"`{self.composer.qualname}`'s creation reads",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f"`{self.owner_name}` would take abstract {sorted(self.abstract_moved)}, which `{self.composer.qualname}`'s creation reads", NeededInput.PROOF)
         if not self.bases_unchanged():
             self.require_no_ancestor_direct_subclass_reads()
         for code, roles in self.creation_code():
             if code.owner is not None and code.owner.symbol == PYDANTIC_MODEL_METACLASS:
                 self.require_pydantic_model_metaclass_unchanged(code)
-            elif (
-                code.owner is not None
-                and code.owner.symbol == "metaclass_registry.declared_family.FamilyMeta"
-                and self._family_meta_drop_unchanged(code)
-            ):
-                continue
             else:
+                if code.owner is not None and code.owner.symbol == 'metaclass_registry.declared_family.FamilyMeta' and self._family_meta_drop_unchanged(code):
+                    continue
                 self.reads(code, roles).require()
 
     def _family_meta_drop_unchanged(self, code: CreationCode) -> bool:
@@ -1068,40 +1022,25 @@ class ClassCreationProof:
                 )
             pending.extend(".".join(reference.resolved_parts) for reference in declaration.base_references)
 
-    def _subclass_read_unchanged(
-        self, module: ParsedModule, read: ast.Attribute
-    ) -> bool:
+    def _subclass_read_unchanged(self, module: ParsedModule, read: ast.Attribute) -> bool:
         readers = ClassAttributeReaders(self.snapshot)
-        family = (
-            readers.classmethod_receiver_family(module, read, read.value)
-            or readers.annotated_family(module, read, read.value)
-            or readers.subclass_family(module, read, read.value)
-            or readers.annotated_iterable_family(module, read, read.value)
-            or readers.popped_list_family(module, read, read.value)
-            or readers.named(module, read.value)
-        )
+        family = readers.classmethod_receiver_family(module, read, read.value) or readers.annotated_family(module, read, read.value) or readers.subclass_family(module, read, read.value) or readers.annotated_iterable_family(module, read, read.value) or readers.popped_list_family(module, read, read.value) or readers.named(module, read.value)
         if family is None or self.class_index.class_for(family) is None:
             return False
-        self.require_unmodified_metaclass_lookup(frozenset({"__subclasses__"}))
+        self.require_unmodified_metaclass_lookup(frozenset({'__subclasses__'}))
         verdicts = self.snapshot.class_overlap_verdicts
         for symbol in verdicts.linearized(family):
             if NativeMroBase.for_qualified_name(symbol) is not None:
                 continue
             declaration = verdicts.ancestor(symbol)
-            if declaration is None or "__subclasses__" in declaration.member_binding_names:
+            if declaration is None or '__subclasses__' in declaration.member_binding_names:
                 return False
         reads = self.snapshot.module_set.fact(DirectSubclassAttributeReads)
         for symbol in reads.custom_owners:
             if self.class_index.class_for(symbol) is None or family in verdicts.linearized(symbol):
                 return False
         changed = self.changed_direct_bases_for_membership()
-        if changed is not None and all(
-            family not in verdicts.linearized(symbol) for symbol in changed
-        ):
-            return True
-        if not self.direct_subclass_effect.preserves_truth(self):
-            return False
-        return (module.file_path, read.lineno, read.col_offset) in reads.truth_sites
+        return True if changed is not None and all((family not in verdicts.linearized(symbol) for symbol in changed)) else False if not self.direct_subclass_effect.preserves_truth(self) else (module.file_path, read.lineno, read.col_offset) in reads.truth_sites
 
     def _require_ancestor_body_no_subclasses_reads(
         self,
@@ -1526,19 +1465,11 @@ class ClassCreationProof:
                 f"visits `{filter_symbol}` subclasses {list(before)}, and {list(after)} once composed,",
             )
 
-    def _statement_is_plain_callable(
-        self, indexed: CompactIndexedClass, statement: ast.stmt
-    ) -> bool:
+    def _statement_is_plain_callable(self, indexed: CompactIndexedClass, statement: ast.stmt) -> bool:
         """Whether `statement` binds a plain Python function or modelled decorator
-        from `FUNCTION_DECORATORS`, which cannot be an instance of a user-defined
-        non-builtin class."""
-
-        if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
-            return False
-        return all(
-            self.resolved(indexed, decorator, decorator.lineno) in FUNCTION_DECORATORS
-            for decorator in statement.decorator_list
-        )
+            from `FUNCTION_DECORATORS`, which cannot be an instance of a user-defined
+            non-builtin class."""
+        return False if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) else all((self.resolved(indexed, decorator, decorator.lineno) in FUNCTION_DECORATORS for decorator in statement.decorator_list))
 
     def _binding_may_match_type(
         self, indexed: CompactIndexedClass, statement: ast.stmt, filter_symbol: str
@@ -2033,13 +1964,7 @@ class ClassCreationProof:
 
     def class_node(self, indexed: CompactIndexedClass) -> ast.ClassDef:
         """Its declaration: the scan's, or else the installed module's source."""
-
-        if self.class_index.class_for(indexed.symbol) is None:
-            return installed_class_node(indexed)
-        return ResolvedClassTarget.from_rewrite_target(
-            self.snapshot,
-            SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
-        ).node
+        return installed_class_node(indexed) if self.class_index.class_for(indexed.symbol) is None else ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node
 
     def module(self, indexed: CompactIndexedClass) -> ParsedModule:
         """Its module: the scan's, or else the installed module's source, read and
@@ -2067,32 +1992,22 @@ class ClassCreationProof:
 
     def module_constant_str(self, owner: CompactIndexedClass, expr: ast.Name) -> str | None:
         """The string literal a module-level or imported constant holds when its defining
-        module binds it once at top level to a string literal and never rebinds or deletes it."""
-
+            module binds it once at top level to a string literal and never rebinds or deletes it."""
         qualified = self.resolved(owner, expr, self.module_end(owner))
-        if qualified is None or "." not in qualified:
+        if qualified is None or '.' not in qualified:
             return None
-        module_name, _, attr_name = qualified.rpartition(".")
+        module_name, _, attr_name = qualified.rpartition('.')
         parsed = self.module_by_name(module_name)
-        if parsed is None:
-            return None
-        if any(
-            isinstance(node, ast.Global) and attr_name in node.names
-            for node in ast.walk(parsed.module)
-        ):
+        if parsed is None or any((isinstance(node, ast.Global) and attr_name in node.names for node in ast.walk(parsed.module))):
             return None
         found: str | None = None
         for statement in parsed.module.body:
             match statement:
-                case ast.Assign(targets=[ast.Name(id=target)], value=ast.Constant(value=str() as text)) if (
-                    target == attr_name
-                ):
+                case ast.Assign(targets=[ast.Name(id=target)], value=ast.Constant(value=str() as text)) if target == attr_name:
                     if found is not None:
                         return None
                     found = text
-                case ast.AnnAssign(target=ast.Name(id=target), value=ast.Constant(value=str() as text)) if (
-                    target == attr_name
-                ):
+                case ast.AnnAssign(target=ast.Name(id=target), value=ast.Constant(value=str() as text)) if target == attr_name:
                     if found is not None:
                         return None
                     found = text
@@ -2100,19 +2015,12 @@ class ClassCreationProof:
                     for child in ast.walk(statement):
                         match child:
                             case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == attr_name:
-                                if isinstance(
-                                    statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                                ):
+                                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                                     break
                                 return None
-                            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
-                                name=name
-                            ) if name == attr_name and child is statement:
+                            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) if name == attr_name and child is statement:
                                 return None
-                            case ast.alias(name=imported, asname=renamed) if (
-                                (renamed or imported.partition(".")[0]) == attr_name
-                                and isinstance(statement, (ast.Import, ast.ImportFrom))
-                            ):
+                            case ast.alias(name=imported, asname=renamed) if (renamed or imported.partition('.')[0]) == attr_name and isinstance(statement, (ast.Import, ast.ImportFrom)):
                                 return None
         return found
 
@@ -2368,11 +2276,8 @@ class CreationReads:
                 skipped.update(ast.walk(node))
         return frozenset(skipped)
 
-    def _constant_kwarg_entry(
-        self, expr: ast.expr, module: ParsedModule
-    ) -> tuple[str | None, bool, bool] | None:
+    def _constant_kwarg_entry(self, expr: ast.expr, module: ParsedModule) -> tuple[str | None, bool, bool] | None:
         """Return `(str_value_or_None, is_none_literal, truthy)` for a constant kwarg expression."""
-
         text = resolve_constant_str_expr(self.proof.snapshot, module, expr)
         if text is not None:
             return (text, False, bool(text))
@@ -2380,13 +2285,7 @@ class CreationReads:
             value = ast.literal_eval(expr)
         except (ValueError, TypeError, SyntaxError):
             return None
-        if value is None:
-            return (None, True, False)
-        if value is True:
-            return (None, False, True)
-        if value is False:
-            return (None, False, False)
-        return None
+        return (None, True, False) if value is None else (None, False, True) if value is True else (None, False, False) if value is False else None
 
     def _init_subclass_kwarg_constants(self) -> dict[str, tuple[str | None, bool, bool]]:
         """Constant keyword arguments bound for `self.proof.composer` when `self.code`
@@ -2487,8 +2386,7 @@ class CreationReads:
 
     def _ancestry_class_constant_str(self, attr: str) -> str | None:
         """Resolve `cls.<attr>` across `(composer, *ancestry)` in MRO order when the
-        winning concrete binding is a single constant string and `<attr>` is unmoved."""
-
+            winning concrete binding is a single constant string and `<attr>` is unmoved."""
         if attr in self.proof.moved:
             return None
         for indexed in (self.proof.composer, *self.proof.ancestry):
@@ -2500,25 +2398,18 @@ class CreationReads:
             for stmt in class_node.body:
                 assignment = AssignmentStatement.decoded(stmt)
                 if assignment is not None and assignment.values:
-                    if any(t.id == attr for t in NameExpression.within(assignment.targets)):
+                    if any((t.id == attr for t in NameExpression.within(assignment.targets))):
                         return None
-            if any(defn.name == attr for defn in FunctionDefinition.within(class_node.body)):
-                return None
-            if any(defn.name == attr for defn in ClassDefinition.within(class_node.body)):
+            if any((defn.name == attr for defn in FunctionDefinition.within(class_node.body))) or any((defn.name == attr for defn in ClassDefinition.within(class_node.body))):
                 return None
         return None
 
     def _in_own_function_scope(self, node: ast.AST) -> bool:
         """Whether a `Store`/`Del` of a name at `node` binds `self.code.node`'s own
-        scope rather than a nested function, class, lambda, or comprehension target."""
-
+            scope rather than a nested function, class, lambda, or comprehension target."""
         current = self.parents.get(node)
         while current is not None and current is not self.code.node:
-            if isinstance(current, NestedScope.members):
-                return False
-            if isinstance(current, ast.comprehension) and any(
-                bound is node for bound in ast.walk(current.target)
-            ):
+            if isinstance(current, NestedScope.members) or (isinstance(current, ast.comprehension) and any((bound is node for bound in ast.walk(current.target)))):
                 return False
             current = self.parents.get(current)
         return current is self.code.node
@@ -2581,25 +2472,16 @@ class CreationReads:
                     if found is not None:
                         return found
         match expr:
-            case ast.Attribute(value=ast.Name(id=param), attr=attr) if (
-                self.code.is_method
-                and param == ClassCreationProof.first_parameter(self.code.node)
-            ):
+            case ast.Attribute(value=ast.Name(id=param), attr=attr) if self.code.is_method and param == ClassCreationProof.first_parameter(self.code.node):
                 if self.code.owner is not None:
                     owner_mod = self.proof.module(self.code.owner)
-                    found = single_assigned_class_constant_str(
-                        owner_mod, self.code.owner.qualname, attr
-                    )
+                    found = single_assigned_class_constant_str(owner_mod, self.code.owner.qualname, attr)
                     if found is not None:
                         return found
                 elif self.code.parsed_module is not None:
-                    enclosing_cls = self.code.parsed_module.syntax_index.parent_index.get(
-                        self.code.node
-                    )
+                    enclosing_cls = self.code.parsed_module.syntax_index.parent_index.get(self.code.node)
                     if isinstance(enclosing_cls, ast.ClassDef):
-                        found = single_assigned_class_constant_str(
-                            self.code.parsed_module, enclosing_cls.name, attr
-                        )
+                        found = single_assigned_class_constant_str(self.code.parsed_module, enclosing_cls.name, attr)
                         if found is not None:
                             return found
         if not isinstance(expr, ast.Name):
@@ -2612,26 +2494,12 @@ class CreationReads:
             return bound.value
         if self.code.owner is None:
             return None
-        params = {
-            arg.arg
-            for arg in (
-                *self.code.node.args.posonlyargs,
-                *self.code.node.args.args,
-                *self.code.node.args.kwonlyargs,
-            )
-        }
+        params = {arg.arg for arg in (*self.code.node.args.posonlyargs, *self.code.node.args.args, *self.code.node.args.kwonlyargs)}
         if self.code.node.args.vararg is not None:
             params.add(self.code.node.args.vararg.arg)
         if self.code.node.args.kwarg is not None:
             params.add(self.code.node.args.kwarg.arg)
-        if expr.id in params or any(
-            isinstance(node, ast.Name)
-            and node.id == expr.id
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            for node in ast.walk(self.code.node)
-        ):
-            return None
-        return self.proof.module_constant_str(self.code.owner, expr)
+        return None if expr.id in params or any((isinstance(node, ast.Name) and node.id == expr.id and isinstance(node.ctx, (ast.Store, ast.Del)) for node in ast.walk(self.code.node))) else self.proof.module_constant_str(self.code.owner, expr)
 
     def _namespace_mutated_outside(self, ns_name: str, inside: frozenset[ast.AST]) -> bool:
         """Whether `ns_name` is mutated (subscript write, update, setdefault) or passed to
@@ -2659,19 +2527,15 @@ class CreationReads:
             return False
         match loop.iter:
             case ast.Name(id=ns) if self.roles.get(ns) is NAMESPACE:
-                view = "keys"
-            case ast.Call(
-                func=ast.Attribute(value=ast.Name(id=ns), attr=("items" | "keys") as view),
-                args=[],
-                keywords=[],
-            ) if self.roles.get(ns) is NAMESPACE:
+                view = 'keys'
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=ns), attr='items' | 'keys' as view), args=[], keywords=[]) if self.roles.get(ns) is NAMESPACE:
                 pass
             case _:
                 return False
-        match view, loop.target:
-            case "items", ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=value)]):
+        match (view, loop.target):
+            case ['items', ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=value)])]:
                 bound_vars = (key, value)
-            case "keys", ast.Name(id=key):
+            case ['keys', ast.Name(id=key)]:
                 bound_vars = (key,)
             case _:
                 return False
@@ -2681,39 +2545,18 @@ class CreationReads:
             case _:
                 return False
         inside = frozenset(ast.walk(loop))
-        if any(
-            isinstance(node, ast.Name) and node.id in bound_vars and node not in inside
-            for node in ast.walk(self.code.node)
-        ):
+        if any((isinstance(node, ast.Name) and node.id in bound_vars and (node not in inside) for node in ast.walk(self.code.node))):
             return False
-        first = (
-            guard.values[0]
-            if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And)
-            else guard
-        )
+        first = guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard
         match first:
-            case ast.Call(
-                func=ast.Attribute(value=ast.Name(id=tested), attr="startswith"),
-                args=[prefix_expr],
-                keywords=[],
-            ) if tested == key:
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=tested), attr='startswith'), args=[prefix_expr], keywords=[]) if tested == key:
                 prefix = self._resolved_constant_str(prefix_expr)
             case _:
                 return False
-        if not prefix:
-            return False
-        if any(auto.startswith(prefix) for auto in AUTO_CLASS_NAMESPACE_KEYS):
-            return False
-        if self._namespace_mutated_outside(ns, inside):
-            return False
-        if any(name.startswith(prefix) for name in self.proof.moved):
+        if not prefix or any((auto.startswith(prefix) for auto in AUTO_CLASS_NAMESPACE_KEYS)) or self._namespace_mutated_outside(ns, inside) or any((name.startswith(prefix) for name in self.proof.moved)):
             return False
         composer = self.proof.composer.symbol
-        if any(name.startswith(prefix) for name, _ in self.proof.own_bindings(composer, False)):
-            return False
-        if any(name.startswith(prefix) for name, _ in self.proof.own_bindings(composer, True)):
-            return False
-        return True
+        return not (any((name.startswith(prefix) for name, _ in self.proof.own_bindings(composer, False))) or any((name.startswith(prefix) for name, _ in self.proof.own_bindings(composer, True))))
 
     def refuse(self, node: ast.AST, what: str) -> NoReturn:
         span = ast_line_span(node)
@@ -2815,13 +2658,12 @@ class CreationReads:
 
     def _is_type_filtered_namespace_loop(self, loop: ast.For | ast.comprehension, view: str) -> bool:
         """Whether a walk of `ns.values()` / `ns.items()` guards every use behind
-        `isinstance(value, T)` for a plain non-builtin class `T` whose matching
-        bindings along the MRO are unchanged by the move."""
-
-        match view, loop.target:
-            case "items", ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=value)]):
+            `isinstance(value, T)` for a plain non-builtin class `T` whose matching
+            bindings along the MRO are unchanged by the move."""
+        match (view, loop.target):
+            case ['items', ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=value)])]:
                 bound_vars: tuple[str, ...] = (key, value)
-            case "values", ast.Name(id=value):
+            case ['values', ast.Name(id=value)]:
                 bound_vars = (value,)
             case _:
                 return False
@@ -2842,15 +2684,9 @@ class CreationReads:
         if owner is None:
             return False
         match first:
-            case ast.Call(func=ast.Name() as inst_fn, args=[ast.Name(id=tested), filter_expr], keywords=[]) if (
-                tested == value
-                and self.is_builtin(inst_fn, "builtins.isinstance")
-                and self.plain_class(filter_expr)
-            ):
+            case ast.Call(func=ast.Name() as inst_fn, args=[ast.Name(id=tested), filter_expr], keywords=[]) if tested == value and self.is_builtin(inst_fn, 'builtins.isinstance') and self.plain_class(filter_expr):
                 filter_symbol = self.proof.resolved(owner, filter_expr, self.proof.module_end(owner))
-                if filter_symbol is None:
-                    return False
-                return self.proof.type_filtered_bindings_unchanged(filter_symbol)
+                return False if filter_symbol is None else self.proof.type_filtered_bindings_unchanged(filter_symbol)
         return False
 
     def require_namespace(self, node: ast.AST, parent: ast.AST | None) -> None:
@@ -3087,7 +2923,6 @@ class CreationReads:
 
     def is_plain_module_dict(self, expr: ast.expr) -> bool:
         """Whether `expr` names a module-level plain `dict` never rebound to another type."""
-
         match expr:
             case ast.Name(id=name):
                 pass
@@ -3096,42 +2931,19 @@ class CreationReads:
         if self.code.owner is None:
             return False
         arguments = self.code.node.args
-        if any(
-            arg.arg == name
-            for arg in (
-                *arguments.posonlyargs,
-                *arguments.args,
-                *arguments.kwonlyargs,
-                *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
-            )
-        ):
-            return False
-        if any(
-            isinstance(inner, ast.Name)
-            and inner.id == name
-            and isinstance(inner.ctx, (ast.Store, ast.Del))
-            and self._in_own_function_scope(inner)
-            for inner in ast.walk(self.code.node)
-        ):
+        if any((arg.arg == name for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None)))) or any((isinstance(inner, ast.Name) and inner.id == name and isinstance(inner.ctx, (ast.Store, ast.Del)) and self._in_own_function_scope(inner) for inner in ast.walk(self.code.node))):
             return False
         parsed = self.proof.module(self.code.owner)
-        if any(
-            isinstance(node, ast.Global) and name in node.names
-            for node in ast.walk(parsed.module)
-        ):
+        if any((isinstance(node, ast.Global) and name in node.names for node in ast.walk(parsed.module))):
             return False
         found_dict_binding = False
         for stmt in parsed.module.body:
             match stmt:
-                case ast.Assign(targets=[ast.Name(id=target_name)], value=value) if (
-                    target_name == name
-                ):
+                case ast.Assign(targets=[ast.Name(id=target_name)], value=value) if target_name == name:
                     if not self._is_plain_dict_value(value):
                         return False
                     found_dict_binding = True
-                case ast.AnnAssign(target=ast.Name(id=target_name), value=value) if (
-                    target_name == name
-                ):
+                case ast.AnnAssign(target=ast.Name(id=target_name), value=value) if target_name == name:
                     if value is not None:
                         if not self._is_plain_dict_value(value):
                             return False
@@ -3139,14 +2951,7 @@ class CreationReads:
                 case _:
                     collector = ScopeBindingCollector()
                     collector.visit(stmt)
-                    if name in collector.binding_nodes:
-                        return False
-                    if any(
-                        isinstance(target, ast.Name) and target.id == name
-                        for inner in ast.walk(stmt)
-                        if isinstance(inner, ast.Delete)
-                        for target in inner.targets
-                    ):
+                    if name in collector.binding_nodes or any((isinstance(target, ast.Name) and target.id == name for inner in ast.walk(stmt) if isinstance(inner, ast.Delete) for target in inner.targets)):
                         return False
         return found_dict_binding
 
@@ -3447,9 +3252,7 @@ class CreationReads:
         if keywords or len(args) != 2:
             return None
         fn_name = _AstReadShapeVisitor.name_node_of(check_fn)
-        if fn_name is None or _AstReadShapeVisitor.name_of(args[0]) != visited:
-            return None
-        return args[1] if self.is_builtin(fn_name, "builtins.issubclass") else None
+        return None if fn_name is None or _AstReadShapeVisitor.name_of(args[0]) != visited else args[1] if self.is_builtin(fn_name, 'builtins.issubclass') else None
 
     def _extract_subclass_filter_exprs(
         self,
@@ -3474,14 +3277,9 @@ class CreationReads:
             extra.append(conjunct)
         return (filter_expr, tuple(extra))
 
-    def _extract_subclass_loop_body(
-        self,
-        body: Sequence[ast.stmt],
-        visited: str,
-    ) -> tuple[ast.expr | None, tuple[ast.expr, ...], Sequence[ast.stmt]] | None:
+    def _extract_subclass_loop_body(self, body: Sequence[ast.stmt], visited: str) -> tuple[ast.expr | None, tuple[ast.expr, ...], Sequence[ast.stmt]] | None:
         """Recognize either `if issubclass(c, Target) [and ...]: ...` or
-        leading `if not issubclass(c, Target): continue` / `if not <role>: continue` guards."""
-
+            leading `if not issubclass(c, Target): continue` / `if not <role>: continue` guards."""
         extra_guards: list[ast.expr] = []
         filter_expr: ast.expr | None = None
         for index, stmt in enumerate(body):
@@ -3511,21 +3309,17 @@ class CreationReads:
                     extra_guards.append(test)
                     return (filter_expr, tuple(extra_guards), if_body)
             break
-        if filter_expr is not None:
-            return (filter_expr, tuple(extra_guards), body)
-        return None
+        return (filter_expr, tuple(extra_guards), body) if filter_expr is not None else None
 
     def _is_vars_call_on(self, node_parent: ast.AST, target_node: ast.AST) -> bool:
         call_parts = _AstReadShapeVisitor.call_of(node_parent)
         if call_parts is None:
             return False
         fn, args, kw = call_parts
-        if kw or len(args) != 1:
-            return False
-        if args[0] is not target_node:
+        if kw or len(args) != 1 or args[0] is not target_node:
             return False
         fn_name = _AstReadShapeVisitor.name_node_of(fn)
-        return fn_name is not None and self.is_builtin(fn_name, "builtins.vars")
+        return fn_name is not None and self.is_builtin(fn_name, 'builtins.vars')
 
     def _collect_visited_attrs(
         self,
@@ -3755,79 +3549,28 @@ class CreationReads:
 
     def mro_original_bases_walk(self, attribute: ast.Attribute) -> bool:
         """`(elt for owner in cls.__mro__ for base in get_original_bases(owner)
-        if get_origin(base) is Target)` visits only subscripted `Target[...]` bases
-        along the MRO; adding or dropping unsubscripted bases that preserve existing
-        MRO order leaves every yielded match and its order unchanged."""
-
+            if get_origin(base) is Target)` visits only subscripted `Target[...]` bases
+            along the MRO; adding or dropping unsubscripted bases that preserve existing
+            MRO order leaves every yielded match and its order unchanged."""
         first_gen = self.parents.get(attribute)
         comprehension = self.parents.get(first_gen) if first_gen is not None else None
-        match first_gen, comprehension:
-            case (
-                ast.comprehension(
-                    target=ast.Name(id=owner_var),
-                    iter=iterated,
-                    ifs=[],
-                    is_async=0,
-                ),
-                ast.GeneratorExp(elt=elt, generators=[gen0, gen1])
-                | ast.ListComp(elt=elt, generators=[gen0, gen1])
-                | ast.SetComp(elt=elt, generators=[gen0, gen1]),
-            ) if iterated is attribute and gen0 is first_gen:
+        match (first_gen, comprehension):
+            case [ast.comprehension(target=ast.Name(id=owner_var), iter=iterated, ifs=[], is_async=0), ast.GeneratorExp(elt=elt, generators=[gen0, gen1]) | ast.ListComp(elt=elt, generators=[gen0, gen1]) | ast.SetComp(elt=elt, generators=[gen0, gen1])] if iterated is attribute and gen0 is first_gen:
                 pass
             case _:
                 return False
         match gen1:
-            case ast.comprehension(
-                target=ast.Name(id=base_var),
-                iter=ast.Call(
-                    func=ast.Name() | ast.Attribute() as orig_bases_fn,
-                    args=[ast.Name(id=owner_arg)],
-                    keywords=[],
-                ),
-                ifs=[filter_test],
-                is_async=0,
-            ) if (
-                owner_arg == owner_var
-                and self.is_builtin(orig_bases_fn, "types.get_original_bases")
-            ):
+            case ast.comprehension(target=ast.Name(id=base_var), iter=ast.Call(func=ast.Name() | ast.Attribute() as orig_bases_fn, args=[ast.Name(id=owner_arg)], keywords=[]), ifs=[filter_test], is_async=0) if owner_arg == owner_var and self.is_builtin(orig_bases_fn, 'types.get_original_bases'):
                 pass
             case _:
                 return False
         target_expr: ast.expr | None = None
         match filter_test:
-            case ast.Compare(
-                left=ast.Call(
-                    func=ast.Name() | ast.Attribute() as origin_fn,
-                    args=[ast.Name(id=tested_base)],
-                    keywords=[],
-                ),
-                ops=[ast.Is() | ast.Eq()],
-                comparators=[rhs],
-            ) if tested_base == base_var and self.is_builtin(origin_fn, "typing.get_origin"):
+            case ast.Compare(left=ast.Call(func=ast.Name() | ast.Attribute() as origin_fn, args=[ast.Name(id=tested_base)], keywords=[]), ops=[ast.Is() | ast.Eq()], comparators=[rhs]) if tested_base == base_var and self.is_builtin(origin_fn, 'typing.get_origin'):
                 target_expr = rhs
-            case ast.Call(
-                func=ast.Name() as issub_fn,
-                args=[
-                    ast.Call(
-                        func=ast.Name() | ast.Attribute() as origin_fn,
-                        args=[ast.Name(id=tested_base)],
-                        keywords=[],
-                    ),
-                    rhs,
-                ],
-                keywords=[],
-            ) if (
-                tested_base == base_var
-                and self.is_builtin(issub_fn, "builtins.issubclass")
-                and self.is_builtin(origin_fn, "typing.get_origin")
-            ):
+            case ast.Call(func=ast.Name() as issub_fn, args=[ast.Call(func=ast.Name() | ast.Attribute() as origin_fn, args=[ast.Name(id=tested_base)], keywords=[]), rhs], keywords=[]) if tested_base == base_var and self.is_builtin(issub_fn, 'builtins.issubclass') and self.is_builtin(origin_fn, 'typing.get_origin'):
                 target_expr = rhs
-        if target_expr is None:
-            return False
-        if any(
-            isinstance(node, ast.Name) and node.id == owner_var and isinstance(node.ctx, ast.Load)
-            for node in ast.walk(elt)
-        ):
+        if target_expr is None or any((isinstance(node, ast.Name) and node.id == owner_var and isinstance(node.ctx, ast.Load) for node in ast.walk(elt))):
             return False
         owner = self.code.owner
         if owner is None:
@@ -3836,12 +3579,12 @@ class CreationReads:
         if target_symbol is None:
             return False
         before_set = frozenset(self.proof.walk.before)
-        if tuple(sym for sym in self.proof.walk.after if sym in before_set) != self.proof.walk.before:
+        if tuple((sym for sym in self.proof.walk.after if sym in before_set)) != self.proof.walk.before:
             return False
         added = frozenset(self.proof.walk.after) - before_set
         for sym in added:
             indexed = self.proof.walked(sym)
-            if any(isinstance(b, ast.Subscript) for b in self.proof.class_node(indexed).bases):
+            if any((isinstance(b, ast.Subscript) for b in self.proof.class_node(indexed).bases)):
                 return False
         self.proof.require_generic_origin_bases_walk_kept(target_symbol, attribute, self)
         return True
@@ -4068,16 +3811,8 @@ class CreationReads:
 
     def text(self, node: ast.AST | None) -> str | None:
         """The one text `node` holds: a constant, or a parameter the call that reached
-        this function handed a constant and the function never rebinds."""
-
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        if isinstance(node, ast.Name) and node.id in self.texts and not any(
-            isinstance(other, ast.Name) and other.id == node.id and isinstance(other.ctx, (ast.Store, ast.Del))
-            for other in ast.walk(self.code.node)
-        ):
-            return self.texts[node.id]
-        return None
+            this function handed a constant and the function never rebinds."""
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else self.texts[node.id] if isinstance(node, ast.Name) and node.id in self.texts and (not any((isinstance(other, ast.Name) and other.id == node.id and isinstance(other.ctx, (ast.Store, ast.Del)) for other in ast.walk(self.code.node)))) else None
 
     def stored_by_reference(self, call: ast.Call, node: ast.Name) -> bool:
         """`container.add(value)` on a container proved a builtin one: the call keeps
@@ -4103,14 +3838,11 @@ class CreationReads:
                 if self.proof.method(indexed, "__hash__") or self.proof.method(indexed, "__eq__"):
                     self.refuse(call, f"hashes the class with `{indexed.qualname}`'s own `__hash__` or `__eq__`")
 
-    def builtin_container(
-        self, expr: ast.expr, owner: CompactIndexedClass, line: int
-    ) -> BuiltinContainer | None:
+    def builtin_container(self, expr: ast.expr, owner: CompactIndexedClass, line: int) -> BuiltinContainer | None:
         """The builtin container `expr` evaluates to, read where `owner`'s module
-        binds its names at `line`: an empty display or builtin call, a class
-        attribute declared with a builtin container type and value, or the value
-        `setdefault` returns from such a mapping. None when NRA cannot prove it."""
-
+            binds its names at `line`: an empty display or builtin call, a class
+            attribute declared with a builtin container type and value, or the value
+            `setdefault` returns from such a mapping. None when NRA cannot prove it."""
         match expr:
             case ast.Name(id=local) if (stored := self.local_container(local)) is not None:
                 return self.builtin_container(stored, owner, line)
@@ -4124,15 +3856,13 @@ class CreationReads:
             case ast.Attribute(value=ast.Name() as holder, attr=attr):
                 indexed = self.proof.snapshot.class_overlap_verdicts.ancestor(self.proof.qualified(owner, holder, line))
                 return self.declared_container(indexed, attr) if indexed is not None else None
-            case ast.Call(func=ast.Attribute(value=receiver, attr="setdefault"), args=[_, default], keywords=[]):
+            case ast.Call(func=ast.Attribute(value=receiver, attr='setdefault'), args=[_, default], keywords=[]):
                 mapping = self.builtin_container(receiver, owner, line)
                 if mapping is None or mapping.kind is not dict or len(mapping.arguments) != 2:
                     return None
                 value = self.annotated_container(mapping.arguments[1], mapping.owner, mapping.line)
                 stored = self.builtin_container(default, owner, line)
-                if value is None or stored is None or stored.kind is not value.kind:
-                    return None
-                return value
+                return None if value is None or stored is None or stored.kind is not value.kind else value
         return None
 
     def local_container(self, name: str) -> ast.expr | None:
@@ -4144,19 +3874,14 @@ class CreationReads:
 
     def declared_container(self, indexed: CompactIndexedClass, attr: str) -> BuiltinContainer | None:
         """A class attribute whose declared type and declared value are the same
-        builtin container. The declared type is the proof of what later
-        bindings hold, as a type checker enforces it."""
-
+            builtin container. The declared type is the proof of what later
+            bindings hold, as a type checker enforces it."""
         for statement in self.proof.class_node(indexed).body:
             match statement:
-                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value) if (
-                    name == attr and value is not None
-                ):
+                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value) if name == attr and value is not None:
                     declared = self.annotated_container(annotation, indexed, statement.lineno)
                     stored = self.builtin_container(value, indexed, statement.lineno)
-                    if declared is None or stored is None or stored.kind is not declared.kind:
-                        return None
-                    return declared
+                    return None if declared is None or stored is None or stored.kind is not declared.kind else declared
         return None
 
     def annotated_container(
@@ -4180,24 +3905,20 @@ class CreationReads:
         return BuiltinContainer(kind, tuple(arguments), owner, line) if kind is not None else None
 
     @staticmethod
-    def _single_module_function(
-        parsed: ParsedModule, func_name: str
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    def _single_module_function(parsed: ParsedModule, func_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         found: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         for stmt in parsed.module.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == func_name:
                 if found is not None:
                     return None
                 found = stmt
-            elif isinstance(stmt, ast.ClassDef) and stmt.name == func_name:
-                return None
             else:
+                if isinstance(stmt, ast.ClassDef) and stmt.name == func_name:
+                    return None
                 for child in ast.walk(stmt):
                     match child:
                         case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == func_name:
-                            if isinstance(
-                                stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                            ):
+                            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                                 break
                             return None
         return found
@@ -4220,93 +3941,43 @@ class CreationReads:
 
     def callee(self, func: ast.expr) -> CreationCode | bool | None:
         """The function a call reaches, in the scan or an installed module's source,
-        or True for a modelled one."""
-
+            or True for a modelled one."""
         match func:
             case ast.Name(id=func_name):
-                parsed = self.code.parsed_module or (
-                    self.proof.module(self.code.owner)
-                    if self.code.owner is not None
-                    else None
-                )
+                parsed = self.code.parsed_module or (self.proof.module(self.code.owner) if self.code.owner is not None else None)
                 if parsed is None:
                     return None
-                local_bound = {
-                    arg.arg
-                    for arg in (
-                        *self.code.node.args.posonlyargs,
-                        *self.code.node.args.args,
-                        *self.code.node.args.kwonlyargs,
-                    )
-                }
+                local_bound = {arg.arg for arg in (*self.code.node.args.posonlyargs, *self.code.node.args.args, *self.code.node.args.kwonlyargs)}
                 if self.code.node.args.vararg is not None:
                     local_bound.add(self.code.node.args.vararg.arg)
                 if self.code.node.args.kwarg is not None:
                     local_bound.add(self.code.node.args.kwarg.arg)
-                if func_name in local_bound:
-                    return None
-                if any(
-                    isinstance(child, ast.Name)
-                    and child.id == func_name
-                    and isinstance(child.ctx, (ast.Store, ast.Del))
-                    for child in ast.walk(self.code.node)
-                ):
+                if func_name in local_bound or any((isinstance(child, ast.Name) and child.id == func_name and isinstance(child.ctx, (ast.Store, ast.Del)) for child in ast.walk(self.code.node))):
                     return None
                 same_mod_fn = self._single_module_function(parsed, func_name)
                 if same_mod_fn is not None:
-                    return self._creation_code(
-                        same_mod_fn, parsed, self.code.owner, is_method=False
-                    )
+                    return self._creation_code(same_mod_fn, parsed, self.code.owner, is_method=False)
                 same_mod_ctor = module_callees(parsed.module.body).get(func_name)
                 if same_mod_ctor is not None and same_mod_ctor.binds_receiver:
-                    return self._creation_code(
-                        same_mod_ctor.function, parsed, self.code.owner, is_method=True
-                    )
-                end_line = (
-                    parsed.module.body[-1].end_lineno
-                    or parsed.module.body[-1].lineno
-                    if parsed.module.body
-                    else func.lineno
-                )
-                witness = self.proof.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-                    parsed, func, line=end_line
-                )
+                    return self._creation_code(same_mod_ctor.function, parsed, self.code.owner, is_method=True)
+                end_line = parsed.module.body[-1].end_lineno or parsed.module.body[-1].lineno if parsed.module.body else func.lineno
+                witness = self.proof.snapshot.module_binding_proof.reference_or_builtin_witness_at(parsed, func, line=end_line)
                 if witness is None:
                     return None
-                mod_name, _, attr = witness.qualified_name.rpartition(".")
+                mod_name, _, attr = witness.qualified_name.rpartition('.')
                 if not mod_name or not attr:
                     return None
-                target_parsed = next(
-                    (
-                        scanned
-                        for scanned in self.proof.snapshot.parsed_modules
-                        if scanned.module_name == mod_name
-                    ),
-                    None,
-                ) or InstalledModule.parsed(mod_name)
+                target_parsed = next((scanned for scanned in self.proof.snapshot.parsed_modules if scanned.module_name == mod_name), None) or InstalledModule.parsed(mod_name)
                 if target_parsed is None:
                     return None
                 target_fn = self._single_module_function(target_parsed, attr)
-                if target_fn is None:
-                    return None
-                return self._creation_code(
-                    target_fn,
-                    target_parsed,
-                    self.code.owner if target_parsed.file_path == parsed.file_path else None,
-                    is_method=False,
-                )
+                return None if target_fn is None else self._creation_code(target_fn, target_parsed, self.code.owner if target_parsed.file_path == parsed.file_path else None, is_method=False)
             case ast.Attribute(value=ast.Name(id=receiver), attr=attr):
-                if (
-                    receiver in ("cls", "mcs", "self")
-                    and self.code.is_method
-                    and self.code.owner is not None
-                ):
+                if receiver in ('cls', 'mcs', 'self') and self.code.is_method and (self.code.owner is not None):
                     return self.proof.method(self.code.owner, attr)
                 owner = self.code.owner
                 if owner is None:
                     return None
-                # A function body looks a global up when it runs: the module's final binding.
-                # A receiver the module does not bind is the function's own local.
                 qualified = self.proof.resolved(owner, func.value, self.proof.module_end(owner))
                 if qualified is None:
                     return None
@@ -4349,9 +4020,7 @@ class BaseDropCreationProof(ClassCreationProof):
         return BaseDropReads(self, code, roles)
 
     def _family_meta_drop_unchanged(self, code: CreationCode) -> bool:
-        if code.node.name != "__new__":
-            return False
-        return "metaclass_registry.declared_family.DeclaredFamily" not in self.dropped
+        return False if code.node.name != '__new__' else 'metaclass_registry.declared_family.DeclaredFamily' not in self.dropped
 
     def require_pydantic_model_metaclass_unchanged(self, code: CreationCode) -> None:
         """Dropping a redundant non-`BaseModel`, non-`Generic` base that binds no
@@ -4510,42 +4179,34 @@ class OrderPreservingReads(CreationReads):
 
     def walked_by(self, order: ast.Attribute) -> ast.For | ast.comprehension | None:
         """The loop that walks `<new class>.__mro__` one class at a time: straight,
-        `reversed`, or as one arm of a conditional that walks other classes otherwise."""
-
+            `reversed`, or as one arm of a conditional that walks other classes otherwise."""
         if self.proof.walk.before != self.proof.walk.after:
             return None
         walked: ast.AST = order
         around = self.parents.get(walked)
         while True:
             match around:
-                case ast.Call(func=ast.Name(id="reversed"), args=[only], keywords=[]) if only is walked:
+                case ast.Call(func=ast.Name(id='reversed'), args=[only], keywords=[]) if only is walked:
                     pass
                 case ast.IfExp(body=body, orelse=orelse) if walked is body or walked is orelse:
                     pass
                 case _:
                     break
-            walked, around = around, self.parents.get(around)
-        if isinstance(around, _ITERATING_LOOP_NODES) and around.iter is walked and isinstance(
-            around.target, ast.Name
-        ):
-            return around
-        return None
+            walked, around = (around, self.parents.get(around))
+        return around if isinstance(around, _ITERATING_LOOP_NODES) and around.iter is walked and isinstance(around.target, ast.Name) else None
 
     def walked(self, iterable: ast.expr) -> Role | None:
         """A class of the new class's order, which may be the new class itself,
-        unless a specialized MRO walk already proves the whole loop directly."""
-
+            unless a specialized MRO walk already proves the whole loop directly."""
         if self.proof.walk.before != self.proof.walk.after:
             return None
         match iterable:
-            case ast.Call(func=ast.Name(id="reversed"), args=[inner], keywords=[]):
+            case ast.Call(func=ast.Name(id='reversed'), args=[inner], keywords=[]):
                 return self.walked(inner)
             case ast.IfExp(body=body, orelse=orelse):
                 return self.walked(body) or self.walked(orelse)
-            case ast.Attribute(value=ast.Name(id=name), attr="__mro__") if self.roles.get(name) is NEW_CLASS:
-                if self._is_specialized_mro_walk(iterable):
-                    return None
-                return NEW_CLASS
+            case ast.Attribute(value=ast.Name(id=name), attr='__mro__') if self.roles.get(name) is NEW_CLASS:
+                return None if self._is_specialized_mro_walk(iterable) else NEW_CLASS
         return None
 
 
@@ -4817,45 +4478,39 @@ class BaseDropReads(OrderPreservingReads):
 
     def namespace_key(self, name: str) -> bool:
         """Whether `name` holds only names some class of the order binds in its own
-        namespace: the one variable of a loop over `vars(c)` or `c.__dict__`, their
-        keys or the names of their items, for a class `c` of the order. A namespace
-        holds the header's bases as `__orig_bases__` alone, and without a subscripted
-        base that attribute is an ancestor's, which the drop leaves as it is."""
-
-        stores = [
-            node for node in ast.walk(self.code.node)
-            if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
-        ]
+            namespace: the one variable of a loop over `vars(c)` or `c.__dict__`, their
+            keys or the names of their items, for a class `c` of the order. A namespace
+            holds the header's bases as `__orig_bases__` alone, and without a subscripted
+            base that attribute is an ancestor's, which the drop leaves as it is."""
+        stores = [node for node in ast.walk(self.code.node) if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)]
         if len(stores) != 1:
             return False
         target: ast.AST = stores[0]
         loop = self.parents.get(target)
-        if isinstance(loop, ast.Tuple) and loop.elts and loop.elts[0] is target and len(loop.elts) == 2:
-            target, loop, items = loop, self.parents.get(loop), True
+        if isinstance(loop, ast.Tuple) and loop.elts and (loop.elts[0] is target) and (len(loop.elts) == 2):
+            target, loop, items = (loop, self.parents.get(loop), True)
         else:
             items = False
         if not isinstance(loop, _ITERATING_LOOP_NODES) or loop.target is not target:
             return False
         walked = loop.iter
         match walked:
-            case ast.Call(func=ast.Attribute(value=namespace, attr="items"), args=[], keywords=[]) if items:
+            case ast.Call(func=ast.Attribute(value=namespace, attr='items'), args=[], keywords=[]) if items:
                 pass
-            case ast.Call(func=ast.Attribute(value=namespace, attr="keys"), args=[], keywords=[]) if not items:
+            case ast.Call(func=ast.Attribute(value=namespace, attr='keys'), args=[], keywords=[]) if not items:
                 pass
             case namespace if not items:
                 pass
             case _:
                 return False
         match namespace:
-            case ast.Call(func=ast.Name(id="vars"), args=[ast.Name(id=owner)], keywords=[]):
+            case ast.Call(func=ast.Name(id='vars'), args=[ast.Name(id=owner)], keywords=[]):
                 pass
-            case ast.Attribute(value=ast.Name(id=owner), attr="__dict__"):
+            case ast.Attribute(value=ast.Name(id=owner), attr='__dict__'):
                 pass
             case _:
                 return False
-        if self.roles.get(owner) is not NEW_CLASS:
-            return False
-        return not self.proof.header_is_subscripted or self.skips_header_bases(loop, "items" if items else "keys")
+        return False if self.roles.get(owner) is not NEW_CLASS else not self.proof.header_is_subscripted or self.skips_header_bases(loop, 'items' if items else 'keys')
 
     def local_container(self, name: str) -> ast.expr | None:
         """The value the creation function binds its own local `name` to, when it
@@ -4875,11 +4530,7 @@ class BaseDropReads(OrderPreservingReads):
         super().require_namespace(node, parent)
 
     def iterated(self, loop: ast.For | ast.comprehension, role: Role) -> Role | None:
-        if role is NAMESPACE and (
-            not self.proof.header_is_subscripted or self.skips_header_bases(loop, "keys")
-        ):
-            return None
-        return super().iterated(loop, role)
+        return None if role is NAMESPACE and (not self.proof.header_is_subscripted or self.skips_header_bases(loop, 'keys')) else super().iterated(loop, role)
 
     def asks_no_header_bases(self, namespace: ast.AST) -> bool:
         """Whether this read of a class namespace is the same whatever its
@@ -5086,13 +4737,8 @@ class BaseDropReads(OrderPreservingReads):
 
     def metaclass_mro_of(self, symbol: str) -> tuple[str, ...] | None:
         """Ordered metaclass MRO of `symbol` from its most-derived metaclass to `builtins.type`."""
-
         if (native := native_root_type(symbol)) is not None:
-            return tuple(
-                f"{ancestor.__module__}.{ancestor.__qualname__}"
-                for ancestor in inspect.getmro(type(native))
-                if ancestor is not object
-            )
+            return tuple((f'{ancestor.__module__}.{ancestor.__qualname__}' for ancestor in inspect.getmro(type(native)) if ancestor is not object))
         verdicts = self.proof.snapshot.class_overlap_verdicts
         try:
             order = verdicts.linearized(symbol)
@@ -5101,27 +4747,17 @@ class BaseDropReads(OrderPreservingReads):
         meta_mros: list[tuple[str, ...]] = []
         for current_symbol in order:
             if (native := native_root_type(current_symbol)) is not None:
-                mro = tuple(
-                    f"{ancestor.__module__}.{ancestor.__qualname__}"
-                    for ancestor in inspect.getmro(type(native))
-                    if ancestor is not object
-                )
-                if mro != ("builtins.type",):
+                mro = tuple((f'{ancestor.__module__}.{ancestor.__qualname__}' for ancestor in inspect.getmro(type(native)) if ancestor is not object))
+                if mro != ('builtins.type',):
                     meta_mros.append(mro)
                 continue
             indexed = verdicts.ancestor(current_symbol)
             if indexed is None:
                 return None
             for ref in indexed.registry_facts.metaclass_references:
-                meta_symbol = self.proof.canonical(".".join(ref.resolved_parts))
+                meta_symbol = self.proof.canonical('.'.join(ref.resolved_parts))
                 if (native_meta := native_root_type(meta_symbol)) is not None:
-                    meta_mros.append(
-                        tuple(
-                            f"{ancestor.__module__}.{ancestor.__qualname__}"
-                            for ancestor in inspect.getmro(native_meta)
-                            if ancestor is not object
-                        )
-                    )
+                    meta_mros.append(tuple((f'{ancestor.__module__}.{ancestor.__qualname__}' for ancestor in inspect.getmro(native_meta) if ancestor is not object)))
                     continue
                 try:
                     mro = verdicts.linearized(meta_symbol)
@@ -5135,29 +4771,27 @@ class BaseDropReads(OrderPreservingReads):
                         if meta_cls.symbol not in ordered:
                             ordered.append(meta_cls.symbol)
                         for base_ref in meta_cls.base_references:
-                            base_sym = ".".join(base_ref.resolved_parts)
+                            base_sym = '.'.join(base_ref.resolved_parts)
                             if (native_base := native_root_type(base_sym)) is not None:
                                 for anc in inspect.getmro(native_base):
                                     if anc is not object:
-                                        name = f"{anc.__module__}.{anc.__qualname__}"
+                                        name = f'{anc.__module__}.{anc.__qualname__}'
                                         if name not in ordered:
                                             ordered.append(name)
                             elif base_sym not in ordered:
                                 ordered.append(base_sym)
-                    if "builtins.type" not in ordered:
-                        ordered.append("builtins.type")
+                    if 'builtins.type' not in ordered:
+                        ordered.append('builtins.type')
                     mro = tuple(ordered)
                 else:
-                    if "builtins.type" not in mro:
-                        mro = (*mro, "builtins.type")
+                    if 'builtins.type' not in mro:
+                        mro = (*mro, 'builtins.type')
                 meta_mros.append(mro)
         if not meta_mros:
-            return ("builtins.type",)
+            return ('builtins.type',)
         most_derived = max(meta_mros, key=len)
         most_derived_set = frozenset(most_derived)
-        if not all(mro[0] in most_derived_set for mro in meta_mros):
-            return None
-        return most_derived
+        return None if not all((mro[0] in most_derived_set for mro in meta_mros)) else most_derived
 
     def dropped_reach_empty_plain_answer(self, table: ast.ClassDef) -> bool:
         empty_values: tuple[object, ...] = ((), [], None, frozenset(), set())

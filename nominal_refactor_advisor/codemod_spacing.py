@@ -59,32 +59,18 @@ class SourceInsertionBoundary(AttributedStrEnum):
         return self._blank_line_count
 
     @classmethod
-    def from_declaration_line(cls, source_line: str) -> "SourceInsertionBoundary":
+    def from_declaration_line(cls, source_line: str) -> 'SourceInsertionBoundary':
         """Derive module-level versus nested spacing from declaration geometry."""
+        indentation = source_line[:len(source_line) - len(source_line.lstrip())]
+        return cls.ONE_BLANK_LINE if indentation else cls.TWO_BLANK_LINES
 
-        indentation = source_line[: len(source_line) - len(source_line.lstrip())]
-        if indentation:
-            return cls.ONE_BLANK_LINE
-        return cls.TWO_BLANK_LINES
-
-    def coalesce_lines(
-        self,
-        preceding_lines: tuple[str, ...],
-        inserted_lines: tuple[str, ...],
-    ) -> tuple[str, ...]:
+    def coalesce_lines(self, preceding_lines: tuple[str, ...], inserted_lines: tuple[str, ...]) -> tuple[str, ...]:
         """Join same-anchor insertions through this insertion's boundary."""
-
         if self is SourceInsertionBoundary.PRESERVE:
             return (*preceding_lines, *inserted_lines)
         preceding_content = _without_trailing_blank_lines(preceding_lines)
         inserted_content = _without_leading_blank_lines(inserted_lines)
-        if not preceding_content or not inserted_content:
-            return (*preceding_content, *inserted_content)
-        return (
-            *preceding_content,
-            *("\n" for _ in range(self.required_blank_line_count)),
-            *inserted_content,
-        )
+        return (*preceding_content, *inserted_content) if not preceding_content or not inserted_content else (*preceding_content, *('\n' for _ in range(self.required_blank_line_count)), *inserted_content)
 
 
 def _without_leading_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
@@ -96,13 +82,8 @@ def _without_leading_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _without_trailing_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
-    trailing_blank_line_count = next(
-        (index for index, line in enumerate(reversed(lines)) if line.strip()),
-        len(lines),
-    )
-    if trailing_blank_line_count == 0:
-        return lines
-    return lines[:-trailing_blank_line_count]
+    trailing_blank_line_count = next((index for index, line in enumerate(reversed(lines)) if line.strip()), len(lines))
+    return lines if trailing_blank_line_count == 0 else lines[:-trailing_blank_line_count]
 
 
 @dataclass(frozen=True)
@@ -160,24 +141,14 @@ class DestinationInsertionSpacing:
 
     @property
     def leading_separator(self) -> str:
-        if not self.has_preceding_content:
-            return ""
-        return "\n" * max(
-            0,
-            self.boundary.required_blank_line_count - self.preceding_blank_line_count,
-        )
+        return '' if not self.has_preceding_content else '\n' * max(0, self.boundary.required_blank_line_count - self.preceding_blank_line_count)
 
     @property
     def trailing_separator(self) -> str:
-        missing_blank_lines = max(
-            0,
-            self.boundary.required_blank_line_count - self.following_blank_line_count,
-        )
+        missing_blank_lines = max(0, self.boundary.required_blank_line_count - self.following_blank_line_count)
         if self.inserted_source_is_import_block:
             if not self.has_following_content:
-                return ""
+                return ''
             required = 2 if self.following_content_is_definition else 1
-            return "\n" * max(0, required - self.following_blank_line_count)
-        if not self.has_following_content:
-            return "\n"
-        return "\n" * (1 + missing_blank_lines)
+            return '\n' * max(0, required - self.following_blank_line_count)
+        return '\n' if not self.has_following_content else '\n' * (1 + missing_blank_lines)

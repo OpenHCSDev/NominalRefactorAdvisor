@@ -104,17 +104,11 @@ class _MethodKindInfo:
     receiver_name: str
 
     @classmethod
-    def from_method(
-        cls, method: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> _MethodKindInfo:
+    def from_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> _MethodKindInfo:
         decorators = _decorator_simple_names(method.decorator_list)
         all_pos = [*method.args.posonlyargs, *method.args.args]
-        first_arg = all_pos[0].arg if all_pos else ""
-        if "staticmethod" in decorators:
-            return cls(kind=_STATIC_HELPER, receiver_name="")
-        if "classmethod" in decorators:
-            return cls(kind=_CLASSMETHOD_HELPER, receiver_name=first_arg or "cls")
-        return cls(kind=_INSTANCE_HELPER, receiver_name=first_arg or "self")
+        first_arg = all_pos[0].arg if all_pos else ''
+        return cls(kind=_STATIC_HELPER, receiver_name='') if 'staticmethod' in decorators else cls(kind=_CLASSMETHOD_HELPER, receiver_name=first_arg or 'cls') if 'classmethod' in decorators else cls(kind=_INSTANCE_HELPER, receiver_name=first_arg or 'self')
 
     def call_prefix(self, cls_name: str) -> str:
         return self.receiver_name or cls_name
@@ -467,9 +461,7 @@ def _expr_char_span(
 
 
 def _method_start_line(method: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
-    if method.decorator_list:
-        return min(dec.lineno for dec in method.decorator_list)
-    return method.lineno
+    return min((dec.lineno for dec in method.decorator_list)) if method.decorator_list else method.lineno
 
 
 def _shared_param_annotations(
@@ -747,9 +739,7 @@ def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
             return (node.id,)
         case ast.Attribute():
             base = _dotted_expr_parts(node.value)
-            if base is None:
-                return None
-            return (*base, node.attr)
+            return None if base is None else (*base, node.attr)
         case ast.Constant():
             text = _as_str(node.value)
             if text is None:
@@ -835,11 +825,9 @@ class _ModuleTypeResolver:
         self._module_aliases = bindings.module_aliases
         self._local_classes = bindings.local_classes
 
-    def resolve_expr(self, expr: ast.expr, *, _hops: int = 0) -> tuple[str, str] | None:
+    def resolve_expr(self, expr: ast.expr, *, _hops: int=0) -> tuple[str, str] | None:
         parts = _dotted_expr_parts(expr)
-        if parts is None:
-            return None
-        return self._resolve_parts(parts, hops=_hops)
+        return None if parts is None else self._resolve_parts(parts, hops=_hops)
 
     def _resolve_parts(
         self, parts: tuple[str, ...], *, hops: int
@@ -999,22 +987,11 @@ class _ReplaceReceiverTransformer(ast.NodeTransformer):
         self._receiver = receiver_name
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
-        if node.id == self._receiver and _is_load_ctx(node.ctx):
-            return ast.copy_location(ast.Name(id="self", ctx=ast.Load()), node)
-        return node
+        return ast.copy_location(ast.Name(id='self', ctx=ast.Load()), node) if node.id == self._receiver and _is_load_ctx(node.ctx) else node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-        arg_names = {
-            a.arg
-            for a in (
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-            )
-        }
-        if self._receiver in arg_names:
-            return node
-        return self.generic_visit(node)
+        arg_names = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
+        return node if self._receiver in arg_names else self.generic_visit(node)
 
     def _comprehension_shadows_receiver(
         self, generators: list[ast.comprehension]
@@ -1026,24 +1003,16 @@ class _ReplaceReceiverTransformer(ast.NodeTransformer):
         )
 
     def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
-        if self._comprehension_shadows_receiver(node.generators):
-            return node
-        return self.generic_visit(node)
+        return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
 
     def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
-        if self._comprehension_shadows_receiver(node.generators):
-            return node
-        return self.generic_visit(node)
+        return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
 
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
-        if self._comprehension_shadows_receiver(node.generators):
-            return node
-        return self.generic_visit(node)
+        return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
 
     def visit_DictComp(self, node: ast.DictComp) -> ast.AST:
-        if self._comprehension_shadows_receiver(node.generators):
-            return node
-        return self.generic_visit(node)
+        return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
 
 
 def _resolve_owner_class(

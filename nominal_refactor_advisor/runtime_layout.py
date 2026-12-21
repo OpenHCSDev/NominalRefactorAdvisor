@@ -158,12 +158,8 @@ class _HomePath:
         self, instance: RuntimeLayout, owner: type[RuntimeLayout] | None = None,
     ) -> Path: ...
 
-    def __get__(
-        self, instance: RuntimeLayout | None, owner: type[RuntimeLayout] | None = None,
-    ) -> Path | _HomePath:
-        if instance is None:
-            return self
-        return instance.home / self.name
+    def __get__(self, instance: RuntimeLayout | None, owner: type[RuntimeLayout] | None=None) -> Path | _HomePath:
+        return self if instance is None else instance.home / self.name
 
 
 @dataclass(frozen=True)

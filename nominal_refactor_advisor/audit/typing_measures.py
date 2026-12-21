@@ -108,11 +108,7 @@ class TypingImports(MroDispatch):
         imports = cls(set(tree.body))
         for node in ast.walk(tree):
             imports.dispatch_sync(node)
-        if "*" in imports.values:
-            return {}  # A star import can replace any otherwise known binding.
-        return {
-            name: value for name, value in imports.values.items() if name not in imports.shadowed
-        }
+        return {} if '*' in imports.values else {name: value for name, value in imports.values.items() if name not in imports.shadowed}
 
     @classmethod
     def at_any_depth(cls, tree: ast.Module) -> dict[str, object]:

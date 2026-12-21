@@ -114,7 +114,6 @@ def _caught_names_probe(node: ast.AST) -> list[str]:
                     _result.append(name)
             return _result
         case _:
-            del node
             return []
 
 
@@ -221,9 +220,7 @@ class NonExceptionExceptHandlerSiteFamily(
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts:
-        if "class " not in parsed_module.source:
-            return ClassBaseHierarchyFacts(())
-        return ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
+        return ClassBaseHierarchyFacts(()) if 'class ' not in parsed_module.source else ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -345,17 +342,9 @@ class NonExceptionExceptHandlerDetector(
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: frozenset[str],
-    ) -> str:
-        del context
-        names = _listed(f"`{site.group}`" for site in sites)
-        return (
-            f"{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {names} — "
-            "guaranteed `TypeError` crash the first time the `try` block raises."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
+        names = _listed((f'`{site.group}`' for site in sites))
+        return f'{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {names} — guaranteed `TypeError` crash the first time the `try` block raises.'
 
 
 __all__ = [

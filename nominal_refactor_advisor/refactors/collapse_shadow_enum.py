@@ -210,9 +210,7 @@ class _LookupMethodSpec:
     attr_suffix: str = ""
 
     def matches_keyword(self, keyword_name: str) -> bool:
-        if not self.param_name:
-            return True
-        return keyword_name == self.param_name
+        return True if not self.param_name else keyword_name == self.param_name
 
 
 _FoldedShadowEnumPlan = declare_record('_FoldedShadowEnumPlan', [('source_path', 'str'), ('source_module', 'str'), ('base_record', '_ClassRecord'), ('enum_record', '_ClassRecord'), ('key_attribute', 'str'), ('intermediate_records', 'tuple[_ClassRecord, ...]'), ('leaf_records', 'tuple[tuple[_ClassRecord, str], ...]'), ('deleted_line_spans', 'tuple[tuple[int, int], ...]'), ('folded_methods_source', 'str'), ('source_char_edits', 'tuple[_CharSpanEdit, ...]'), ('other_file_replacements', 'Mapping[str, str]')])
@@ -275,9 +273,7 @@ def _node_dotted_tail(node: ast.expr) -> str | None:
     if attr_node is not None:
         return attr_node.attr
     sub_node = as_ast(node, ast.Subscript)
-    if sub_node is not None:
-        return _node_dotted_tail(sub_node.value)
-    return None
+    return _node_dotted_tail(sub_node.value) if sub_node is not None else None
 
 
 def _node_qual_chain(node: ast.expr) -> tuple[str, ...] | None:
@@ -305,9 +301,7 @@ def _is_enum_class_def(cls_node: ast.ClassDef) -> bool:
 
 def _is_docstring_stmt(stmt: ast.stmt) -> str | None:
     expr_stmt = as_ast(stmt, ast.Expr)
-    if expr_stmt is None:
-        return None
-    return _string_constant(expr_stmt.value)
+    return None if expr_stmt is None else _string_constant(expr_stmt.value)
 
 
 def _is_ellipsis_stmt(stmt: ast.stmt) -> bool:
@@ -315,23 +309,15 @@ def _is_ellipsis_stmt(stmt: ast.stmt) -> bool:
     if expr_stmt is None:
         return False
     const_node = as_ast(expr_stmt.value, ast.Constant)
-    if const_node is None:
-        return False
-    return const_node.value is Ellipsis
+    return False if const_node is None else const_node.value is Ellipsis
 
 
 def _extract_docstring(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
-    if not node.body:
-        return None
-    return _is_docstring_stmt(node.body[0])
+    return None if not node.body else _is_docstring_stmt(node.body[0])
 
 
 def _statements_without_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
-    if not body:
-        return ()
-    if _is_docstring_stmt(body[0]) is not None:
-        return tuple(body[1:])
-    return tuple(body)
+    return () if not body else tuple(body[1:]) if _is_docstring_stmt(body[0]) is not None else tuple(body)
 
 
 def _is_placeholder_body(body: Sequence[ast.stmt]) -> bool:
@@ -341,11 +327,7 @@ def _is_placeholder_body(body: Sequence[ast.stmt]) -> bool:
     if len(stmts) != 1:
         return False
     first = stmts[0]
-    if is_ast(first, ast.Pass):
-        return True
-    if _is_ellipsis_stmt(first):
-        return True
-    return is_ast(first, ast.Raise)
+    return True if is_ast(first, ast.Pass) or _is_ellipsis_stmt(first) else is_ast(first, ast.Raise)
 
 
 def _method_binding_kind(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> MethodBindingKind | None:
@@ -379,15 +361,9 @@ def _single_target_assign_name(stmt: ast.stmt) -> str | None:
     assign_node = as_ast(stmt, ast.Assign)
     if assign_node is not None:
         targets = assign_node.targets
-        if len(targets) != 1:
-            return None
-        return _COLLAPSE_PROBE.name_id(targets[0])
+        return None if len(targets) != 1 else _COLLAPSE_PROBE.name_id(targets[0])
     ann_node = as_ast(stmt, ast.AnnAssign)
-    if ann_node is not None:
-        if not optional_values(ann_node):
-            return None
-        return _COLLAPSE_PROBE.name_id(ann_node.target)
-    return None
+    return (None if not optional_values(ann_node) else _COLLAPSE_PROBE.name_id(ann_node.target)) if ann_node is not None else None
 
 
 def _single_target_assign_pair(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
@@ -397,37 +373,28 @@ def _single_target_assign_pair(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
         if len(targets) != 1:
             return None
         name = _COLLAPSE_PROBE.name_id(targets[0])
-        if name is None:
-            return None
-        return name, assign_node.value
+        return None if name is None else (name, assign_node.value)
     ann_node = as_ast(stmt, ast.AnnAssign)
     if ann_node is not None:
         vals = optional_values(ann_node)
         if not vals:
             return None
         name = _COLLAPSE_PROBE.name_id(ann_node.target)
-        if name is None:
-            return None
-        return name, vals[0]
+        return None if name is None else (name, vals[0])
     return None
 
 
-def _enum_ref_from_expr(
-    expr: ast.expr,
-    enum_lookup_by_ref: Mapping[str, str],
-) -> tuple[str, str] | None:
+def _enum_ref_from_expr(expr: ast.expr, enum_lookup_by_ref: Mapping[str, str]) -> tuple[str, str] | None:
     """Resolve `Enum.MEMBER` or `Enum.MEMBER.value` to `(enum_qualname, member_name)`."""
     chain = _node_qual_chain(expr)
     if chain is None or len(chain) < 2:
         return None
     if len(chain) >= 3 and chain[-1] in _ENUM_VALUE_ATTR_NAMES:
         chain = chain[:-1]
-    enum_ref = ".".join(chain[:-1])
+    enum_ref = '.'.join(chain[:-1])
     member_name = chain[-1]
     enum_qualname = enum_lookup_by_ref.get(enum_ref)
-    if enum_qualname is None:
-        return None
-    return enum_qualname, member_name
+    return None if enum_qualname is None else (enum_qualname, member_name)
 
 
 def extract_enum_key_bindings_from_class_node(
@@ -478,11 +445,7 @@ def _collect_module_classes(
 
 def _is_param_or_param_value(expr: ast.expr, param_name: str) -> bool:
     chain = _node_qual_chain(expr)
-    if chain is None:
-        return False
-    if chain == (param_name,):
-        return True
-    return len(chain) == 2 and chain[0] == param_name and chain[1] in _ENUM_VALUE_ATTR_NAMES
+    return False if chain is None else True if chain == (param_name,) else len(chain) == 2 and chain[0] == param_name and (chain[1] in _ENUM_VALUE_ATTR_NAMES)
 
 
 def _module_all_exported_names(tree: ast.Module) -> frozenset[str]:
@@ -518,20 +481,13 @@ def _registry_key_attr_name(cls_node: ast.ClassDef) -> str | None:
     return None
 
 
-def _is_single_positional_lookup_param(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    binding: MethodBindingKind,
-) -> ast.arg | None:
+def _is_single_positional_lookup_param(fn: ast.FunctionDef | ast.AsyncFunctionDef, binding: MethodBindingKind) -> ast.arg | None:
     args = fn.args
-    if args.kwonlyargs:
-        return None
-    if vararg_parameters(args) or kwarg_parameters(args):
+    if args.kwonlyargs or vararg_parameters(args) or kwarg_parameters(args):
         return None
     pos_args = args.posonlyargs + args.args
     expected_count = 2 if binding is _CLASSMETHOD_BINDING else 1
-    if len(pos_args) != expected_count:
-        return None
-    return pos_args[-1]
+    return None if len(pos_args) != expected_count else pos_args[-1]
 
 
 def _extract_attr_of_name(expr: ast.expr) -> tuple[str, str] | None:
@@ -539,9 +495,7 @@ def _extract_attr_of_name(expr: ast.expr) -> tuple[str, str] | None:
     if attr is None:
         return None
     recv = _COLLAPSE_PROBE.name_id(attr.value)
-    if recv is None:
-        return None
-    return recv, attr.attr
+    return None if recv is None else (recv, attr.attr)
 
 
 def _is_registry_lookup_expr(
@@ -581,12 +535,7 @@ def _is_registry_lookup_expr(
     return False
 
 
-def _matches_three_stmt_registry_get(
-    stmts: Sequence[ast.stmt],
-    *,
-    param_name: str,
-    base_name: str,
-) -> bool:
+def _matches_three_stmt_registry_get(stmts: Sequence[ast.stmt], *, param_name: str, base_name: str) -> bool:
     if len(stmts) != 3:
         return False
     assign_pair = _single_target_assign_pair(stmts[0])
@@ -597,33 +546,23 @@ def _matches_three_stmt_registry_get(
     if call is None or not _has_exact_pos_args(call, 1):
         return False
     fn_attr = as_ast(call.func, ast.Attribute)
-    if fn_attr is None or fn_attr.attr != "get":
+    if fn_attr is None or fn_attr.attr != 'get':
         return False
     reg_attr = _extract_attr_of_name(fn_attr.value)
     if reg_attr is None:
         return False
     recv, reg_name = reg_attr
-    if recv not in ("cls", base_name) or reg_name != "__registry__":
+    if recv not in ('cls', base_name) or reg_name != '__registry__' or (not _is_param_or_param_value(call.args[0], param_name)):
         return False
-    if not _is_param_or_param_value(call.args[0], param_name):
-        return False
-
     if_node = as_ast(stmts[1], ast.If)
-    if if_node is None or if_node.orelse:
-        return False
-    if len(if_node.body) != 1 or not is_ast(if_node.body[0], ast.Raise):
+    if if_node is None or if_node.orelse or len(if_node.body) != 1 or (not is_ast(if_node.body[0], ast.Raise)):
         return False
     cmp_node = as_ast(if_node.test, ast.Compare)
-    if cmp_node is None or not _is_single_op_compare(cmp_node):
-        return False
-    if _COLLAPSE_PROBE.name_id(cmp_node.left) != var_name:
-        return False
-    if not is_ast(cmp_node.ops[0], ast.Is):
+    if cmp_node is None or not _is_single_op_compare(cmp_node) or _COLLAPSE_PROBE.name_id(cmp_node.left) != var_name or (not is_ast(cmp_node.ops[0], ast.Is)):
         return False
     right_const = as_ast(cmp_node.comparators[0], ast.Constant)
     if right_const is None or right_const.value is not None:
         return False
-
     ret_node = as_ast(stmts[2], ast.Return)
     if ret_node is None:
         return False
@@ -631,19 +570,10 @@ def _matches_three_stmt_registry_get(
     if not ret_vals:
         return False
     ret_call = as_ast(ret_vals[0], ast.Call)
-    if ret_call is None or not _has_exact_pos_args(ret_call, 0):
-        return False
-    return _COLLAPSE_PROBE.name_id(ret_call.func) == var_name
+    return False if ret_call is None or not _has_exact_pos_args(ret_call, 0) else _COLLAPSE_PROBE.name_id(ret_call.func) == var_name
 
 
-def _detect_lookup_method(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    base_name: str,
-    enum_names: frozenset[str],
-    aux_map_names: frozenset[str],
-    aux_class_map_names: frozenset[str] = frozenset(),
-) -> tuple[str, _LookupMethodSpec] | None:
+def _detect_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_name: str, enum_names: frozenset[str], aux_map_names: frozenset[str], aux_class_map_names: frozenset[str]=frozenset()) -> tuple[str, _LookupMethodSpec] | None:
     """Return `(method_name, spec)` if `fn` is a pure enum->strategy lookup factory."""
     if is_ast(fn, ast.AsyncFunctionDef):
         return None
@@ -655,7 +585,7 @@ def _detect_lookup_method(
         return None
     for ann in declared_annotations(param):
         ann_chain = _node_qual_chain(ann)
-        ann_str = ".".join(ann_chain) if ann_chain is not None else None
+        ann_str = '.'.join(ann_chain) if ann_chain is not None else None
         if ann_str not in enum_names:
             return None
     real_body = _statements_without_docstring(fn.body)
@@ -664,26 +594,13 @@ def _detect_lookup_method(
         if ret_node is None:
             return None
         for ret_expr in optional_values(ret_node):
-            if _is_registry_lookup_expr(
-                ret_expr,
-                param_name=param.arg,
-                base_name=base_name,
-                aux_map_names=aux_map_names,
-                aux_class_map_names=aux_class_map_names,
-            ):
-                return fn.name, _LookupMethodSpec(param_name=param.arg)
+            if _is_registry_lookup_expr(ret_expr, param_name=param.arg, base_name=base_name, aux_map_names=aux_map_names, aux_class_map_names=aux_class_map_names):
+                return (fn.name, _LookupMethodSpec(param_name=param.arg))
         return None
-    if _matches_three_stmt_registry_get(real_body, param_name=param.arg, base_name=base_name):
-        return fn.name, _LookupMethodSpec(param_name=param.arg)
-    return None
+    return (fn.name, _LookupMethodSpec(param_name=param.arg)) if _matches_three_stmt_registry_get(real_body, param_name=param.arg, base_name=base_name) else None
 
 
-def _detect_projected_lookup_method(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    base_name: str,
-    known_lookup_names: frozenset[str],
-) -> tuple[str, _LookupMethodSpec] | None:
+def _detect_projected_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_name: str, known_lookup_names: frozenset[str]) -> tuple[str, _LookupMethodSpec] | None:
     """Return `(method_name, spec)` if `fn` is `return cls.<lookup>(param.<attr_chain>)`."""
     if is_ast(fn, ast.AsyncFunctionDef):
         return None
@@ -709,34 +626,21 @@ def _detect_projected_lookup_method(
     if fn_attr is None:
         return None
     recv, target_method = fn_attr
-    if recv not in ("cls", base_name) or target_method not in known_lookup_names:
+    if recv not in ('cls', base_name) or target_method not in known_lookup_names:
         return None
     chain = _node_qual_chain(call.args[0])
-    if chain is None or len(chain) < 2:
+    if chain is None or len(chain) < 2 or chain[0] != param.arg:
         return None
-    if chain[0] != param.arg:
-        return None
-    suffix = "." + ".".join(chain[1:])
-    return fn.name, _LookupMethodSpec(param_name=param.arg, attr_suffix=suffix)
+    suffix = '.' + '.'.join(chain[1:])
+    return (fn.name, _LookupMethodSpec(param_name=param.arg, attr_suffix=suffix))
 
 
 def _unwrap_mapping_proxy(expr: ast.expr) -> ast.expr:
     call = as_ast(expr, ast.Call)
-    if call is None or not _has_exact_pos_args(call, 1):
-        return expr
-    if _COLLAPSE_PROBE.name_id(call.func) == "MappingProxyType":
-        return call.args[0]
-    return expr
+    return expr if call is None or not _has_exact_pos_args(call, 1) else call.args[0] if _COLLAPSE_PROBE.name_id(call.func) == 'MappingProxyType' else expr
 
 
-def _classify_dict_literal_map(
-    dict_node: ast.Dict,
-    *,
-    hierarchy_names: frozenset[str],
-    enum_lookup_by_ref: Mapping[str, str],
-    enum_qualname: str,
-    member_set: frozenset[str],
-) -> bool | None:
+def _classify_dict_literal_map(dict_node: ast.Dict, *, hierarchy_names: frozenset[str], enum_lookup_by_ref: Mapping[str, str], enum_qualname: str, member_set: frozenset[str]) -> bool | None:
     """Return `is_class_map` (`True`/`False`) for an explicit Enum->Leaf dict literal, else `None`."""
     if not dict_node.keys:
         return None
@@ -746,15 +650,11 @@ def _classify_dict_literal_map(
         if k_expr is None:
             return None
         resolved = _enum_ref_from_expr(k_expr, enum_lookup_by_ref)
-        if resolved is None:
-            return None
-        if resolved[0] != enum_qualname or resolved[1] not in member_set:
+        if resolved is None or resolved[0] != enum_qualname or resolved[1] not in member_set:
             return None
         v_call = as_ast(v_expr, ast.Call)
         if v_call is not None:
-            if not _has_exact_pos_args(v_call, 0):
-                return None
-            if _COLLAPSE_PROBE.name_id(v_call.func) not in hierarchy_names:
+            if not _has_exact_pos_args(v_call, 0) or _COLLAPSE_PROBE.name_id(v_call.func) not in hierarchy_names:
                 return None
             seen_call = True
             continue
@@ -765,11 +665,7 @@ def _classify_dict_literal_map(
             seen_bare = True
             continue
         return None
-    if seen_call and not seen_bare:
-        return False
-    if seen_bare and not seen_call:
-        return True
-    return None
+    return False if seen_call and (not seen_bare) else True if seen_bare and (not seen_call) else None
 
 
 def _is_aux_registry_map_stmt(
@@ -818,29 +714,16 @@ def _is_aux_registry_map_stmt(
 
 def _extract_set_call_arg(expr: ast.expr) -> ast.expr | None:
     call = as_ast(expr, ast.Call)
-    if call is None or not _has_exact_pos_args(call, 1):
-        return None
-    if _COLLAPSE_PROBE.name_id(call.func) not in _EXHAUSTIVE_CMP_NAMES:
-        return None
-    return call.args[0]
+    return None if call is None or not _has_exact_pos_args(call, 1) or _COLLAPSE_PROBE.name_id(call.func) not in _EXHAUSTIVE_CMP_NAMES else call.args[0]
 
 
-def _is_aux_map_exhaustiveness_guard(
-    stmt: ast.stmt,
-    *,
-    aux_map_names: frozenset[str],
-    enum_names: frozenset[str],
-) -> bool:
+def _is_aux_map_exhaustiveness_guard(stmt: ast.stmt, *, aux_map_names: frozenset[str], enum_names: frozenset[str]) -> bool:
     """True when `stmt` is `if set(_MAP) != set(Enum): ... raise ...`."""
     if_node = as_ast(stmt, ast.If)
-    if if_node is None or if_node.orelse:
-        return False
-    if not if_node.body or not is_ast(if_node.body[-1], ast.Raise):
+    if if_node is None or if_node.orelse or (not if_node.body) or (not is_ast(if_node.body[-1], ast.Raise)):
         return False
     cmp_node = as_ast(if_node.test, ast.Compare)
-    if cmp_node is None or not _is_single_op_compare(cmp_node):
-        return False
-    if not is_ast(cmp_node.ops[0], ast.NotEq):
+    if cmp_node is None or not _is_single_op_compare(cmp_node) or (not is_ast(cmp_node.ops[0], ast.NotEq)):
         return False
     left_arg = _extract_set_call_arg(cmp_node.left)
     right_arg = _extract_set_call_arg(cmp_node.comparators[0])
@@ -850,10 +733,8 @@ def _is_aux_map_exhaustiveness_guard(
     right_chain = _node_qual_chain(right_arg)
     if left_chain is None or right_chain is None:
         return False
-    left_s, right_s = ".".join(left_chain), ".".join(right_chain)
-    if left_s in aux_map_names and right_s in enum_names:
-        return True
-    return right_s in aux_map_names and left_s in enum_names
+    left_s, right_s = ('.'.join(left_chain), '.'.join(right_chain))
+    return True if left_s in aux_map_names and right_s in enum_names else right_s in aux_map_names and left_s in enum_names
 
 
 class _MethodSafetyProbe(ast.NodeVisitor):
@@ -915,14 +796,7 @@ class _MethodSafetyProbe(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _rewrite_self_key_attr_in_text(
-    method_source: str,
-    *,
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    key_attr: str,
-    full_source: str,
-    line_offsets: Sequence[int],
-) -> str:
+def _rewrite_self_key_attr_in_text(method_source: str, *, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, key_attr: str, full_source: str, line_offsets: Sequence[int]) -> str:
     """Replace `self.<key_attr>` reads inside `fn_node` with `self`."""
     if _method_binding_kind(fn_node) is _STATICMETHOD_BINDING:
         return method_source
@@ -935,13 +809,9 @@ def _rewrite_self_key_attr_in_text(
     if not end_lines:
         return method_source
     end_l = end_lines[0]
-    raw_block = "".join(full_source.splitlines(keepends=True)[start_l - 1 : end_l])
+    raw_block = ''.join(full_source.splitlines(keepends=True)[start_l - 1:end_l])
     block_start = line_offsets[start_l - 1]
-    probe = _MethodSafetyProbe(
-        self_name=self_name,
-        key_attr=key_attr,
-        forbidden_names=frozenset(),
-    )
+    probe = _MethodSafetyProbe(self_name=self_name, key_attr=key_attr, forbidden_names=frozenset())
     for stmt in fn_node.body:
         probe.visit(stmt)
     if not probe.key_attr_nodes:
@@ -955,9 +825,7 @@ def _rewrite_self_key_attr_in_text(
         rel_end = span[1] - block_start
         if 0 <= rel_start < rel_end <= len(raw_block):
             replacements.append(_CharSpanEdit(rel_start, rel_end, self_name))
-    if not replacements:
-        return method_source
-    return textwrap.dedent(_apply_char_edits(raw_block, replacements)).rstrip("\n")
+    return method_source if not replacements else textwrap.dedent(_apply_char_edits(raw_block, replacements)).rstrip('\n')
 
 
 def _extract_method_body_source(
@@ -1038,24 +906,18 @@ def _extract_method_header_source(
     return textwrap.dedent("".join(filtered)).rstrip("\n")
 
 
-def _extract_helper_header_source(
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    helper_name: str,
-    source_lines: Sequence[str],
-) -> str:
+def _extract_helper_header_source(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, helper_name: str, source_lines: Sequence[str]) -> str:
     """Extract decorator-free `def <helper_name>(...):` header matching `fn_node`'s signature."""
     first_body_line = statement_start_line(fn_node.body[0])
     if first_body_line == fn_node.lineno:
         raw_lines = [source_lines[fn_node.lineno - 1]]
         colon_idx = _signature_colon_index(raw_lines[0])
-        raw_lines[0] = raw_lines[0][: colon_idx + 1] + "\n"
+        raw_lines[0] = raw_lines[0][:colon_idx + 1] + '\n'
     else:
-        raw_lines = list(source_lines[fn_node.lineno - 1 : first_body_line - 1])
-    header = textwrap.dedent("".join(raw_lines)).rstrip("\n")
-    prefix = "async def " if is_ast(fn_node, ast.AsyncFunctionDef) else "def "
-    if header.startswith(f"{prefix}{fn_node.name}"):
-        return f"{prefix}{helper_name}{header[len(prefix) + len(fn_node.name) :]}"
-    return header.replace(f"def {fn_node.name}", f"def {helper_name}", 1)
+        raw_lines = list(source_lines[fn_node.lineno - 1:first_body_line - 1])
+    header = textwrap.dedent(''.join(raw_lines)).rstrip('\n')
+    prefix = 'async def ' if is_ast(fn_node, ast.AsyncFunctionDef) else 'def '
+    return f'{prefix}{helper_name}{header[len(prefix) + len(fn_node.name):]}' if header.startswith(f'{prefix}{fn_node.name}') else header.replace(f'def {fn_node.name}', f'def {helper_name}', 1)
 
 
 def _forward_call_args(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -1141,9 +1003,7 @@ def _normalized_body_key(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 
 def _wrap_for_attr_precedence(arg_node: ast.expr, arg_text: str, *, needs_parens: bool) -> str:
-    if not needs_parens or _is_precedence_safe(arg_node):
-        return arg_text
-    return f"({arg_text})"
+    return arg_text if not needs_parens or _is_precedence_safe(arg_node) else f'({arg_text})'
 
 
 class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -1185,9 +1045,7 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def _in_ignored_range(self, node: ast.AST) -> bool:
         lineno = _lineno_of(node)
-        if lineno is None:
-            return False
-        return any(start <= lineno <= end for start, end in self.ignored_line_ranges)
+        return False if lineno is None else any((start <= lineno <= end for start, end in self.ignored_line_ranges))
 
     def _fail(self, node: ast.AST, detail: str) -> None:
         if self._failure is None:
@@ -1195,9 +1053,7 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._failure = f"{self.file_path}:{lineno}: {detail}"
 
     def _parent_needs_parens(self) -> bool:
-        if not self._parent_stack:
-            return False
-        return _needs_parent_parens(self._parent_stack[-1])
+        return False if not self._parent_stack else _needs_parent_parens(self._parent_stack[-1])
 
     def _record_expr_rewrite(
         self,
@@ -1222,12 +1078,8 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.edits.append(_CharSpanEdit(outer_span[0], outer_span[1], replacement))
         return True
 
-    def _extract_lookup_arg(
-        self,
-        call: ast.Call,
-        spec: _LookupMethodSpec,
-    ) -> ast.expr | None:
-        if len(call.args) == 1 and not call.keywords:
+    def _extract_lookup_arg(self, call: ast.Call, spec: _LookupMethodSpec) -> ast.expr | None:
+        if len(call.args) == 1 and (not call.keywords):
             return call.args[0]
         if call.args:
             return None
@@ -1235,9 +1087,7 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
         if kws.splats or len(kws.named) != 1:
             return None
         only_kw = kws.named[0]
-        if not spec.matches_keyword(only_kw.name):
-            return None
-        return only_kw.value
+        return None if not spec.matches_keyword(only_kw.name) else only_kw.value
 
     def visit(self, node: ast.AST) -> None:
         if self._failure is not None or id(node) in self._handled_ids:
@@ -1395,18 +1245,12 @@ def _class_body_existing_names(cls_node: ast.ClassDef) -> set[str]:
 
 def _is_key_attr_value_alias(expr: ast.expr, key_attribute: str) -> bool:
     pair = _extract_attr_of_name(expr)
-    if pair is None:
-        return False
-    return pair[0] == key_attribute and pair[1] in _ENUM_VALUE_ATTR_NAMES
+    return False if pair is None else pair[0] == key_attribute and pair[1] in _ENUM_VALUE_ATTR_NAMES
 
 
 def _extract_classvar_inner_annotation(ann_expr: ast.expr) -> str | None:
     sub = as_ast(ann_expr, ast.Subscript)
-    if sub is None:
-        return None
-    if _COLLAPSE_PROBE.name_id(sub.value) != "ClassVar":
-        return None
-    return ast.unparse(sub.slice)
+    return None if sub is None or _COLLAPSE_PROBE.name_id(sub.value) != 'ClassVar' else ast.unparse(sub.slice)
 
 
 def _methods_of(cls_node: ast.ClassDef) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -1474,78 +1318,41 @@ def _collect_extra_class_attrs(
     return extra_attr_order, extra_attr_values, extra_attr_ann
 
 
-def _build_folded_methods(
-    *,
-    base_record: _ClassRecord,
-    enum_record: _ClassRecord,
-    key_attribute: str,
-    intermediate_records: tuple[_ClassRecord, ...],
-    leaf_records: tuple[tuple[_ClassRecord, str], ...],
-    enum_members: tuple[str, ...],
-    lookup_method_names: frozenset[str],
-    forbidden_names: frozenset[str],
-    source: str,
-    source_lines: Sequence[str],
-    line_offsets: Sequence[int],
-) -> str:
+def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecord, key_attribute: str, intermediate_records: tuple[_ClassRecord, ...], leaf_records: tuple[tuple[_ClassRecord, str], ...], enum_members: tuple[str, ...], lookup_method_names: frozenset[str], forbidden_names: frozenset[str], source: str, source_lines: Sequence[str], line_offsets: Sequence[int]) -> str:
     """Synthesize clean indented method and property blocks to append onto `enum_record`."""
     enum_existing = _class_body_existing_names(enum_record.cls_node) | _ENUM_RESERVED_NAMES
-    method_indent = f"{enum_record.indent_prefix}    "
+    method_indent = f'{enum_record.indent_prefix}    '
     all_records = (base_record, *intermediate_records, *(rec for rec, _ in leaf_records))
-
     base_methods = _methods_of(base_record.cls_node)
     inter_methods_list = [_methods_of(rec.cls_node) for rec in intermediate_records]
-    leaf_methods_by_member: dict[str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {
-        member: _methods_of(rec.cls_node) for rec, member in leaf_records
-    }
+    leaf_methods_by_member: dict[str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {member: _methods_of(rec.cls_node) for rec, member in leaf_records}
     leaf_order_by_member = {member: rec for rec, member in leaf_records}
-
     ordered_names: list[str] = []
     for method_map in (base_methods, *inter_methods_list, *leaf_methods_by_member.values()):
         for name in method_map:
             if name in lookup_method_names:
                 continue
-            if name.startswith("__") and name.endswith("__"):
-                raise ValueError(
-                    f"cannot fold dunder method `{name}` onto Enum `{enum_record.owner_qualname}`"
-                )
+            if name.startswith('__') and name.endswith('__'):
+                raise ValueError(f'cannot fold dunder method `{name}` onto Enum `{enum_record.owner_qualname}`')
             if name not in ordered_names:
                 ordered_names.append(name)
-
     if not ordered_names:
-        raise ValueError(
-            f"shadow-enum strategy `{base_record.owner_qualname}` defines no behavior methods to fold"
-        )
-
+        raise ValueError(f'shadow-enum strategy `{base_record.owner_qualname}` defines no behavior methods to fold')
     for name in ordered_names:
         if name in enum_existing:
-            raise ValueError(
-                f"method `{name}` collides with existing member on Enum `{enum_record.owner_qualname}`"
-            )
-
+            raise ValueError(f'method `{name}` collides with existing member on Enum `{enum_record.owner_qualname}`')
     allowed_attrs = _REGISTRY_METADATA_ATTRS | {key_attribute}
     reg_key_attr = _registry_key_attr_name(base_record.cls_node)
     if reg_key_attr is not None:
         allowed_attrs = allowed_attrs | {reg_key_attr}
-
-    extra_attr_order, extra_attr_values, extra_attr_ann = _collect_extra_class_attrs(
-        all_records,
-        allowed_attrs=allowed_attrs,
-        key_attribute=key_attribute,
-    )
-
+    extra_attr_order, extra_attr_values, extra_attr_ann = _collect_extra_class_attrs(all_records, allowed_attrs=allowed_attrs, key_attribute=key_attribute)
     for attr_name in extra_attr_order:
         if attr_name in enum_existing or attr_name in ordered_names:
-            raise ValueError(
-                f"class attribute `{attr_name}` collides with existing member on Enum `{enum_record.owner_qualname}`"
-            )
+            raise ValueError(f'class attribute `{attr_name}` collides with existing member on Enum `{enum_record.owner_qualname}`')
         for cls_name_key, val_expr in extra_attr_values[attr_name].items():
             for ref_node in _subtree_name_collector_fn(val_expr):
                 if ref_node.id in forbidden_names:
-                    raise ValueError(
-                        f"`{cls_name_key}.{attr_name}` references deleted strategy symbol `{ref_node.id}`"
-                    )
-
+                    raise ValueError(f'`{cls_name_key}.{attr_name}` references deleted strategy symbol `{ref_node.id}`')
     ordered_name_set = frozenset(ordered_names) | frozenset(extra_attr_order)
     if reg_key_attr is not None and reg_key_attr not in ordered_name_set:
         ordered_name_set = ordered_name_set | {reg_key_attr}
@@ -1558,23 +1365,16 @@ def _build_folded_methods(
                 continue
             pos_args = fn.args.posonlyargs + fn.args.args
             is_static = _method_binding_kind(fn) is _STATICMETHOD_BINDING
-            self_name = "" if is_static else (pos_args[0].arg if pos_args else "self")
-            probe = _MethodSafetyProbe(
-                self_name=self_name,
-                key_attr=key_attribute,
-                forbidden_names=forbidden_names,
-            )
+            self_name = '' if is_static else pos_args[0].arg if pos_args else 'self'
+            probe = _MethodSafetyProbe(self_name=self_name, key_attr=key_attribute, forbidden_names=forbidden_names)
             for stmt in fn.body:
                 probe.visit(stmt)
-            probe.require_safe(f"{cls_rec.owner_qualname}.{name}")
+            probe.require_safe(f'{cls_rec.owner_qualname}.{name}')
             if reg_key_attr is not None and reg_key_attr in probe.self_attr_reads:
                 reg_key_read = True
             unknown_attrs = sorted(probe.self_attr_reads - ordered_name_set)
             if unknown_attrs:
-                raise ValueError(
-                    f"`{cls_rec.owner_qualname}.{name}` reads unowned attribute(s): {', '.join(unknown_attrs)}"
-                )
-
+                raise ValueError(f"`{cls_rec.owner_qualname}.{name}` reads unowned attribute(s): {', '.join(unknown_attrs)}")
     records_by_name = {rec.simple_name: rec for rec in all_records}
 
     def _effective_attr_expr_for(cls_rec: _ClassRecord, attr_name: str) -> ast.expr | None:
@@ -1594,10 +1394,7 @@ def _build_folded_methods(
                     queue.append(records_by_name[tail])
         return None
 
-    def _effective_method_for(
-        cls_rec: _ClassRecord,
-        method_name: str,
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    def _effective_method_for(cls_rec: _ClassRecord, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         visited: set[str] = set()
         queue = [cls_rec]
         while queue:
@@ -1606,41 +1403,33 @@ def _build_folded_methods(
                 continue
             visited.add(cur.owner_qualname)
             fn = _methods_of(cur.cls_node).get(method_name)
-            if fn is not None and not (_is_abstract_method_def(fn) and _is_placeholder_body(fn.body)):
+            if fn is not None and (not (_is_abstract_method_def(fn) and _is_placeholder_body(fn.body))):
                 return fn
             for base_expr in cur.cls_node.bases:
                 tail = _node_dotted_tail(base_expr)
                 if tail is not None and tail in records_by_name:
                     queue.append(records_by_name[tail])
         return None
-
     blocks: list[str] = []
     ordered_members_all = [m for m in enum_members if m in leaf_order_by_member]
     enum_ref = enum_record.owner_qualname
     used_member_names = set(enum_existing) | set(ordered_names) | set(extra_attr_order)
     if reg_key_attr is not None:
         used_member_names.add(reg_key_attr)
-
     if reg_key_read and reg_key_attr is not None:
         if reg_key_attr not in enum_existing:
-            prop_text = f"@property\ndef {reg_key_attr}(self):\n    return self.value"
+            prop_text = f'@property\ndef {reg_key_attr}(self):\n    return self.value'
             blocks.append(textwrap.indent(prop_text, method_indent))
 
     def _expr_source(expr_node: ast.expr) -> str:
         span = _ast_span_offsets(expr_node, line_offsets, source)
-        if span is not None:
-            return source[span[0] : span[1]]
-        return ast.unparse(expr_node)
-
+        return source[span[0]:span[1]] if span is not None else ast.unparse(expr_node)
     for attr_name in extra_attr_order:
-        expr_by_member: dict[str, ast.expr | None] = {
-            member: _effective_attr_expr_for(leaf_order_by_member[member], attr_name)
-            for member in ordered_members_all
-        }
+        expr_by_member: dict[str, ast.expr | None] = {member: _effective_attr_expr_for(leaf_order_by_member[member], attr_name) for member in ordered_members_all}
         concrete_exprs = [e for e in expr_by_member.values() if e is not None]
         if not concrete_exprs:
             continue
-        ret_ann = f" -> {extra_attr_ann[attr_name]}" if attr_name in extra_attr_ann else ""
+        ret_ann = f' -> {extra_attr_ann[attr_name]}' if attr_name in extra_attr_ann else ''
         grouped_exprs: list[tuple[list[str], ast.expr]] = []
         expr_key_to_idx: dict[str, int] = {}
         for member in ordered_members_all:
@@ -1654,120 +1443,85 @@ def _build_folded_methods(
             else:
                 expr_key_to_idx[key_s] = len(grouped_exprs)
                 grouped_exprs.append(([member], expr))
-
         if len(grouped_exprs) == 1 and len(concrete_exprs) == len(ordered_members_all):
-            prop_text = (
-                f"@property\n"
-                f"def {attr_name}(self){ret_ann}:\n"
-                f"    return {_expr_source(grouped_exprs[0][1])}"
-            )
+            prop_text = f'@property\ndef {attr_name}(self){ret_ann}:\n    return {_expr_source(grouped_exprs[0][1])}'
             blocks.append(textwrap.indent(prop_text, method_indent))
             continue
-
         base_default_expr = _effective_attr_expr_for(base_record, attr_name)
         has_default = base_default_expr is not None and len(ordered_members_all) < len(enum_members)
         all_covered = len(concrete_exprs) == len(enum_members)
         exprs_to_check = [expr for _, expr in grouped_exprs]
         if has_default and base_default_expr is not None:
             exprs_to_check.append(base_default_expr)
-        pure_values = all(_expr_is_pure(expr) for expr in exprs_to_check)
-
-        prop_lines: list[str] = ["@property", f"def {attr_name}(self){ret_ann}:"]
+        pure_values = all((_expr_is_pure(expr) for expr in exprs_to_check))
+        prop_lines: list[str] = ['@property', f'def {attr_name}(self){ret_ann}:']
         if pure_values:
             if all_covered:
-                prop_lines.append("    return {")
+                prop_lines.append('    return {')
                 for member in ordered_members_all:
                     member_expr = expr_by_member[member]
                     if member_expr is not None:
-                        prop_lines.append(f"        {enum_ref}.{member}: {_expr_source(member_expr)},")
-                prop_lines.append("    }[self]")
+                        prop_lines.append(f'        {enum_ref}.{member}: {_expr_source(member_expr)},')
+                prop_lines.append('    }[self]')
             elif has_default and base_default_expr is not None:
-                prop_lines.append("    return {")
+                prop_lines.append('    return {')
                 for member in ordered_members_all:
                     member_expr = expr_by_member[member]
                     if member_expr is not None:
-                        prop_lines.append(f"        {enum_ref}.{member}: {_expr_source(member_expr)},")
-                prop_lines.append(f"    }}.get(self, {_expr_source(base_default_expr)})")
+                        prop_lines.append(f'        {enum_ref}.{member}: {_expr_source(member_expr)},')
+                prop_lines.append(f'    }}.get(self, {_expr_source(base_default_expr)})')
             else:
-                prop_lines.append("    values = {")
+                prop_lines.append('    values = {')
                 for member in ordered_members_all:
                     member_expr = expr_by_member[member]
                     if member_expr is not None:
-                        prop_lines.append(f"        {enum_ref}.{member}: {_expr_source(member_expr)},")
-                prop_lines.append("    }")
-                prop_lines.append("    if self not in values:")
-                prop_lines.append(
-                    '        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
-                )
-                prop_lines.append("    return values[self]")
+                        prop_lines.append(f'        {enum_ref}.{member}: {_expr_source(member_expr)},')
+                prop_lines.append('    }')
+                prop_lines.append('    if self not in values:')
+                prop_lines.append('        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")')
+                prop_lines.append('    return values[self]')
+        elif all_covered:
+            prop_lines.append('    return {')
+            for member in ordered_members_all:
+                member_expr = expr_by_member[member]
+                if member_expr is not None:
+                    prop_lines.append(f'        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},')
+            prop_lines.append('    }[self]()')
+        elif has_default and base_default_expr is not None:
+            prop_lines.append('    return {')
+            for member in ordered_members_all:
+                member_expr = expr_by_member[member]
+                if member_expr is not None:
+                    prop_lines.append(f'        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},')
+            prop_lines.append(f'    }}.get(self, lambda: {_expr_source(base_default_expr)})()')
         else:
-            if all_covered:
-                prop_lines.append("    return {")
-                for member in ordered_members_all:
-                    member_expr = expr_by_member[member]
-                    if member_expr is not None:
-                        prop_lines.append(
-                            f"        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},"
-                        )
-                prop_lines.append("    }[self]()")
-            elif has_default and base_default_expr is not None:
-                prop_lines.append("    return {")
-                for member in ordered_members_all:
-                    member_expr = expr_by_member[member]
-                    if member_expr is not None:
-                        prop_lines.append(
-                            f"        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},"
-                        )
-                prop_lines.append(f"    }}.get(self, lambda: {_expr_source(base_default_expr)})()")
-            else:
-                prop_lines.append("    factory = {")
-                for member in ordered_members_all:
-                    member_expr = expr_by_member[member]
-                    if member_expr is not None:
-                        prop_lines.append(
-                            f"        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},"
-                        )
-                prop_lines.append("    }.get(self)")
-                prop_lines.append("    if factory is None:")
-                prop_lines.append(
-                    '        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
-                )
-                prop_lines.append("    return factory()")
-        blocks.append(textwrap.indent("\n".join(prop_lines), method_indent))
-
+            prop_lines.append('    factory = {')
+            for member in ordered_members_all:
+                member_expr = expr_by_member[member]
+                if member_expr is not None:
+                    prop_lines.append(f'        {enum_ref}.{member}: lambda: {_expr_source(member_expr)},')
+            prop_lines.append('    }.get(self)')
+            prop_lines.append('    if factory is None:')
+            prop_lines.append('        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")')
+            prop_lines.append('    return factory()')
+        blocks.append(textwrap.indent('\n'.join(prop_lines), method_indent))
     for method_name in ordered_names:
-        impl_by_member: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | None] = {
-            member: _effective_method_for(leaf_order_by_member[member], method_name)
-            for member in ordered_members_all
-        }
+        impl_by_member: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | None] = {member: _effective_method_for(leaf_order_by_member[member], method_name) for member in ordered_members_all}
         concrete_impls = [fn for fn in impl_by_member.values() if fn is not None]
         if not concrete_impls:
             continue
-
         unique_fn_ids = {id(fn) for fn in concrete_impls}
-        is_single_static = (
-            len(unique_fn_ids) == 1
-            and _method_binding_kind(concrete_impls[0]) is _STATICMETHOD_BINDING
-        )
-        if len(unique_fn_ids) == 1 and (
-            len(concrete_impls) == len(ordered_members_all) or is_single_static
-        ):
+        is_single_static = len(unique_fn_ids) == 1 and _method_binding_kind(concrete_impls[0]) is _STATICMETHOD_BINDING
+        if len(unique_fn_ids) == 1 and (len(concrete_impls) == len(ordered_members_all) or is_single_static):
             sole_fn = concrete_impls[0]
             start_l = statement_start_line(sole_fn)
             end_lines = end_line_numbers(sole_fn)
             if not end_lines:
-                raise ValueError(f"missing end line for `{method_name}`")
-            raw_method = textwrap.dedent("".join(source_lines[start_l - 1 : end_lines[0]])).rstrip("\n")
-            raw_method = _rewrite_self_key_attr_in_text(
-                raw_method,
-                fn_node=sole_fn,
-                key_attr=key_attribute,
-                full_source=source,
-                line_offsets=line_offsets,
-            )
+                raise ValueError(f'missing end line for `{method_name}`')
+            raw_method = textwrap.dedent(''.join(source_lines[start_l - 1:end_lines[0]])).rstrip('\n')
+            raw_method = _rewrite_self_key_attr_in_text(raw_method, fn_node=sole_fn, key_attr=key_attribute, full_source=source, line_offsets=line_offsets)
             blocks.append(textwrap.indent(raw_method, method_indent))
             continue
-
         sig_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = base_methods.get(method_name)
         if sig_fn is None:
             for inter_map in inter_methods_list:
@@ -1777,23 +1531,17 @@ def _build_folded_methods(
         if sig_fn is None:
             sig_fn = concrete_impls[0]
         if _method_binding_kind(sig_fn) is not None:
-            raise ValueError(
-                f"dispatched method `{method_name}` must be an instance method or property"
-            )
+            raise ValueError(f'dispatched method `{method_name}` must be an instance method or property')
         expected_shape = _signature_shape(sig_fn)
         for fn in concrete_impls:
             if _signature_shape(fn) != expected_shape:
-                raise ValueError(
-                    f"leaf implementations of `{method_name}` have incompatible signatures"
-                )
-
+                raise ValueError(f'leaf implementations of `{method_name}` have incompatible signatures')
         header = _extract_method_header_source(sig_fn, source_lines)
         doc = _extract_docstring(sig_fn)
         is_async = is_ast(sig_fn, ast.AsyncFunctionDef)
         returns_none = _returns_none_annotation(sig_fn)
         forward_args = _forward_call_args(sig_fn)
         param_names = _param_names_of(sig_fn)
-
         grouped_arms: list[tuple[list[str], ast.FunctionDef | ast.AsyncFunctionDef]] = []
         key_to_group_idx: dict[str, int] = {}
         for member in ordered_members_all:
@@ -1807,98 +1555,56 @@ def _build_folded_methods(
             else:
                 key_to_group_idx[body_key] = len(grouped_arms)
                 grouped_arms.append(([member], member_fn))
-
         base_default_fn = _effective_method_for(base_record, method_name)
         has_default = base_default_fn is not None and len(ordered_members_all) < len(enum_members)
         all_fns_for_yield = [arm_fn for _, arm_fn in grouped_arms]
         if has_default and base_default_fn is not None:
             all_fns_for_yield.append(base_default_fn)
-        has_yield = any(_fn_has_direct_yield(fn) for fn in all_fns_for_yield)
-
+        has_yield = any((_fn_has_direct_yield(fn) for fn in all_fns_for_yield))
         helper_by_member: dict[str, str] = {}
         for arm_members, arm_fn in grouped_arms:
-            helper_name = _allocate_unique_name(
-                f"_{method_name.lstrip('_')}_{arm_members[0].lower()}",
-                used_member_names,
-            )
+            helper_name = _allocate_unique_name(f"_{method_name.lstrip('_')}_{arm_members[0].lower()}", used_member_names)
             helper_header = _extract_helper_header_source(sig_fn, helper_name, source_lines)
-            arm_body = _extract_method_body_source(
-                arm_fn,
-                key_attr=key_attribute,
-                full_source=source,
-                source_lines=source_lines,
-                line_offsets=line_offsets,
-            )
+            arm_body = _extract_method_body_source(arm_fn, key_attr=key_attribute, full_source=source, source_lines=source_lines, line_offsets=line_offsets)
             helper_text = f"{helper_header}\n{textwrap.indent(arm_body, '    ')}"
             blocks.append(textwrap.indent(helper_text, method_indent))
             for m in arm_members:
                 helper_by_member[m] = helper_name
-
-        default_helper_name = ""
+        default_helper_name = ''
         if has_default and base_default_fn is not None:
-            default_helper_name = _allocate_unique_name(
-                f"_{method_name.lstrip('_')}_default",
-                used_member_names,
-            )
+            default_helper_name = _allocate_unique_name(f"_{method_name.lstrip('_')}_default", used_member_names)
             default_header = _extract_helper_header_source(sig_fn, default_helper_name, source_lines)
-            default_body = _extract_method_body_source(
-                base_default_fn,
-                key_attr=key_attribute,
-                full_source=source,
-                source_lines=source_lines,
-                line_offsets=line_offsets,
-            )
+            default_body = _extract_method_body_source(base_default_fn, key_attr=key_attribute, full_source=source, source_lines=source_lines, line_offsets=line_offsets)
             default_text = f"{default_header}\n{textwrap.indent(default_body, '    ')}"
             blocks.append(textwrap.indent(default_text, method_indent))
 
         def _invoke_lines(call_expr: str) -> list[str]:
             if is_async and has_yield:
-                item_var = _allocate_unique_name("_item", set(param_names))
-                return [f"    async for {item_var} in {call_expr}:", f"        yield {item_var}"]
-            if has_yield:
-                return [f"    yield from {call_expr}"]
-            if is_async and returns_none:
-                return [f"    await {call_expr}"]
-            if is_async:
-                return [f"    return await {call_expr}"]
-            if returns_none:
-                return [f"    {call_expr}"]
-            return [f"    return {call_expr}"]
-
+                item_var = _allocate_unique_name('_item', set(param_names))
+                return [f'    async for {item_var} in {call_expr}:', f'        yield {item_var}']
+            return [f'    yield from {call_expr}'] if has_yield else [f'    await {call_expr}'] if is_async and returns_none else [f'    return await {call_expr}'] if is_async else [f'    {call_expr}'] if returns_none else [f'    return {call_expr}']
         body_lines: list[str] = []
         if doc is not None:
             body_lines.append(f'    """{doc}"""')
         all_covered = len(helper_by_member) == len(enum_members)
-        dict_entries = [
-            f"        {enum_ref}.{member}: {enum_ref}.{helper_by_member[member]},"
-            for member in ordered_members_all
-            if member in helper_by_member
-        ]
+        dict_entries = [f'        {enum_ref}.{member}: {enum_ref}.{helper_by_member[member]},' for member in ordered_members_all if member in helper_by_member]
         if all_covered:
-            dispatch_expr = "{\n" + "\n".join(dict_entries) + f"\n    }}[self]({forward_args})"
+            dispatch_expr = '{\n' + '\n'.join(dict_entries) + f'\n    }}[self]({forward_args})'
             body_lines.extend(_invoke_lines(dispatch_expr))
         elif default_helper_name:
-            dispatch_expr = (
-                "{\n"
-                + "\n".join(dict_entries)
-                + f"\n    }}.get(self, {enum_ref}.{default_helper_name})({forward_args})"
-            )
+            dispatch_expr = '{\n' + '\n'.join(dict_entries) + f'\n    }}.get(self, {enum_ref}.{default_helper_name})({forward_args})'
             body_lines.extend(_invoke_lines(dispatch_expr))
         else:
-            handler_var = _allocate_unique_name("_handler", set(param_names))
-            body_lines.append(f"    {handler_var} = {{")
+            handler_var = _allocate_unique_name('_handler', set(param_names))
+            body_lines.append(f'    {handler_var} = {{')
             body_lines.extend(dict_entries)
-            body_lines.append("    }.get(self)")
-            body_lines.append(f"    if {handler_var} is None:")
-            body_lines.append(
-                '        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")'
-            )
-            body_lines.extend(_invoke_lines(f"{handler_var}({forward_args})"))
-
-        method_text = f"{header}\n" + "\n".join(body_lines)
+            body_lines.append('    }.get(self)')
+            body_lines.append(f'    if {handler_var} is None:')
+            body_lines.append('        raise NotImplementedError(f"Unsupported {type(self).__name__}: {self!r}")')
+            body_lines.extend(_invoke_lines(f'{handler_var}({forward_args})'))
+        method_text = f'{header}\n' + '\n'.join(body_lines)
         blocks.append(textwrap.indent(method_text, method_indent))
-
-    return "\n\n".join(blocks)
+    return '\n\n'.join(blocks)
 
 
 def _check_stateless_class_record(rec: _ClassRecord) -> None:

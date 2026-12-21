@@ -61,24 +61,16 @@ class CheckoutRoot:
     def relative_text(self, candidate_posix: str) -> str | None:
         """Fast POSIX prefix match avoiding `Path.relative_to` allocations."""
         if self.is_file:
-            return "." if candidate_posix == self.posix_text else None
+            return '.' if candidate_posix == self.posix_text else None
         prefix = self.posix_prefix
-        if candidate_posix.startswith(prefix):
-            return candidate_posix[len(prefix) :]
-        if candidate_posix == self.posix_text:
-            return "."
-        return None
+        return candidate_posix[len(prefix):] if candidate_posix.startswith(prefix) else '.' if candidate_posix == self.posix_text else None
 
     def resolved_relative_text(self, resolved_candidate_posix: str) -> str | None:
         """Fallback POSIX prefix match after symlink resolution of roots or parent directories."""
         if self.is_file:
-            return "." if resolved_candidate_posix == self.resolved_posix_text else None
+            return '.' if resolved_candidate_posix == self.resolved_posix_text else None
         prefix = self.resolved_posix_prefix
-        if resolved_candidate_posix.startswith(prefix):
-            return resolved_candidate_posix[len(prefix) :]
-        if resolved_candidate_posix == self.resolved_posix_text:
-            return "."
-        return None
+        return resolved_candidate_posix[len(prefix):] if resolved_candidate_posix.startswith(prefix) else '.' if resolved_candidate_posix == self.resolved_posix_text else None
 
 
 def _resolved_candidate_forms(
@@ -123,17 +115,11 @@ _NON_SIMPLE_REL_RE = re.compile(r"//|\\|\.\.|/\./|^\./|/\.$")
 
 
 def _is_canonical_simple_relative(text: str) -> bool:
-    if text[0] == "/" or text[-1] == "/":
-        return False
-    return _NON_SIMPLE_REL_RE.search(text) is None
+    return False if text[0] == '/' or text[-1] == '/' else _NON_SIMPLE_REL_RE.search(text) is None
 
 
 def _is_clean_absolute_posix(raw: str) -> bool:
-    if "\\" in raw or "//" in raw:
-        return False
-    if "/./" in raw or "/../" in raw:
-        return False
-    return not raw.endswith(("/.", "/.."))
+    return False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..'))
 
 
 @ScanCache.cached
@@ -291,21 +277,12 @@ def absolute_checkout_path(
     return str(lexical_path)
 
 
-def rebase_checkout_path(
-    path: Path | str,
-    source_roots: tuple[Path | str, ...],
-    target_roots: tuple[Path | str, ...],
-) -> str:
+def rebase_checkout_path(path: Path | str, source_roots: tuple[Path | str, ...], target_roots: tuple[Path | str, ...]) -> str:
     """Rebase an admitted source path onto equivalent ordered target roots."""
-
     if len(source_roots) != len(target_roots):
-        raise CacheCheckoutPathError(
-            "cached and requested checkout root counts do not match"
-        )
+        raise CacheCheckoutPathError('cached and requested checkout root counts do not match')
     logical_path = checkout_relative_path(path, source_roots)
-    if presentation_root_texts(source_roots) == presentation_root_texts(target_roots):
-        return str(path)
-    return absolute_checkout_path(logical_path, target_roots)
+    return str(path) if presentation_root_texts(source_roots) == presentation_root_texts(target_roots) else absolute_checkout_path(logical_path, target_roots)
 
 
 def _parse_logical_path(logical_path: str) -> tuple[int, str]:
@@ -374,9 +351,7 @@ class CheckoutRelocation:
         return None
 
     def restore_text(self, text: str) -> str:
-        if text.startswith("checkout:"):
-            return f"{self.root_texts[0]}{text[9:]}"
-        return text
+        return f'{self.root_texts[0]}{text[9:]}' if text.startswith('checkout:') else text
 
     def relative_id(self, value: object) -> tuple[object, ...] | None:
         if type(value) is str:
@@ -404,16 +379,13 @@ class CheckoutRelocation:
 
     def portable_dumps(self, value: object) -> tuple[bytes, bool]:
         """The relocated pickle, or the plain one when relocation leaves the root."""
-
         raw = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
-        if not self.is_mentioned_in(raw) and b"pathlib" not in raw:
-            return raw, True
+        if not self.is_mentioned_in(raw) and b'pathlib' not in raw:
+            return (raw, True)
         buffer = io.BytesIO()
         _RelocatingPickler(buffer, self).dump(value)
         data = buffer.getvalue()
-        if not self.is_mentioned_in(data):
-            return data, True
-        return raw, False
+        return (data, True) if not self.is_mentioned_in(data) else (raw, False)
 
     _CHECKOUT_PERSISTENT_TAG: bytes = b"\x8c\x08checkout"
 
@@ -492,9 +464,7 @@ class CheckoutRelocation:
     def load_bytes(self, data: bytes) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
         try:
-            if not self.stream_needs_relocation(data):
-                return pickle.loads(data)
-            return _RelocatingUnpickler(io.BytesIO(data), self).load()
+            return pickle.loads(data) if not self.stream_needs_relocation(data) else _RelocatingUnpickler(io.BytesIO(data), self).load()
         finally:
             _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
 

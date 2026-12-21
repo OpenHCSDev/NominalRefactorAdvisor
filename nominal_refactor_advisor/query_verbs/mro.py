@@ -123,15 +123,8 @@ class _DeclaredTypeParam:
     file: str
     line: int
 
-    def resolve_binding(
-        self,
-        raw_args: tuple[str, ...],
-        idx: int,
-        sub_env: dict[str, tuple[str, str]],
-        sub_file: str,
-        base_line: int,
-    ) -> GenericParamBindingRow:
-        param_loc = f"{self.file}:{self.line}"
+    def resolve_binding(self, raw_args: tuple[str, ...], idx: int, sub_env: dict[str, tuple[str, str]], sub_file: str, base_line: int) -> GenericParamBindingRow:
+        param_loc = f'{self.file}:{self.line}'
         if idx < len(raw_args):
             raw_arg = raw_args[idx]
             forwarded = sub_env.get(raw_arg)
@@ -139,35 +132,9 @@ class _DeclaredTypeParam:
                 eff_val, bound_at = forwarded
             else:
                 eff_val = raw_arg
-                bound_at = f"{sub_file}:{base_line}"
-            return ExplicitGenericParamBinding(
-                location=param_loc,
-                parameter=self.name,
-                value=eff_val,
-                source="explicit",
-                bound_at=bound_at,
-                bound=self.bound,
-                default=self.default,
-            )
-        if self.default is not None:
-            return DefaultedGenericParamBinding(
-                location=param_loc,
-                parameter=self.name,
-                value=self.default,
-                source="default",
-                bound_at=param_loc,
-                bound=self.bound,
-                default=self.default,
-            )
-        return GenericParamBindingRow(
-            location=param_loc,
-            parameter=self.name,
-            value=self.bound or "Any",
-            source="unspecified",
-            bound_at=param_loc,
-            bound=self.bound,
-            default=self.default,
-        )
+                bound_at = f'{sub_file}:{base_line}'
+            return ExplicitGenericParamBinding(location=param_loc, parameter=self.name, value=eff_val, source='explicit', bound_at=bound_at, bound=self.bound, default=self.default)
+        return DefaultedGenericParamBinding(location=param_loc, parameter=self.name, value=self.default, source='default', bound_at=param_loc, bound=self.bound, default=self.default) if self.default is not None else GenericParamBindingRow(location=param_loc, parameter=self.name, value=self.bound or 'Any', source='unspecified', bound_at=param_loc, bound=self.bound, default=self.default)
 
 
 class _ClassDefFinder(ast.NodeVisitor):
@@ -240,12 +207,8 @@ def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
     return specs
 
 
-def _module_typevar_specs(
-    tree: ast.Module,
-    rel_file: str,
-) -> dict[str, _DeclaredTypeParam]:
-    collector = _module_type_var_collector(tree.body, rel_file)
-    return collector
+def _module_typevar_specs(tree: ast.Module, rel_file: str) -> dict[str, _DeclaredTypeParam]:
+    return _module_type_var_collector(tree.body, rel_file)
 
 
 class _TypeParamExtractor(ast.NodeVisitor):
@@ -330,11 +293,7 @@ def _declared_type_params(
     return ()
 
 
-def _supplied_base_args(
-    cls_def: ast.ClassDef,
-    cls_rec: QueryClassRecord,
-    base_rec: QueryClassRecord,
-) -> tuple[tuple[str, ...] | None, int]:
+def _supplied_base_args(cls_def: ast.ClassDef, cls_rec: QueryClassRecord, base_rec: QueryClassRecord) -> tuple[tuple[str, ...] | None, int]:
     resolved_bases = cls_rec.resolved_bases
     for idx, base_expr in enumerate(cls_def.bases):
         sub_base = as_ast(base_expr, ast.Subscript)
@@ -343,15 +302,13 @@ def _supplied_base_args(
             matched = True
         else:
             raw_head = sub_base.value if sub_base is not None else base_expr
-            head_short = ast.unparse(raw_head).rsplit(".", 1)[-1]
+            head_short = ast.unparse(raw_head).rsplit('.', 1)[-1]
             if head_short == base_rec.short_name and base_rec.fqn in resolved_bases:
                 matched = True
         if not matched:
             continue
-        if sub_base is not None:
-            return _SubscriptArgsExtractor.extract(sub_base), sub_base.lineno
-        return (), base_expr.lineno
-    return None, cls_def.lineno
+        return (_SubscriptArgsExtractor.extract(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
+    return (None, cls_def.lineno)
 
 
 def _resolve_mro_generic_bindings(
@@ -479,28 +436,15 @@ def _extract_class_field_owners(
     return result
 
 
-def _has_external_field_conflict(
-    attr_name: str,
-    owners: list[FieldCollisionOwner],
-) -> bool:
+def _has_external_field_conflict(attr_name: str, owners: list[FieldCollisionOwner]) -> bool:
     repo_owners = [o for o in owners if not o.is_external]
     ext_owners = [o for o in owners if o.is_external]
     if not repo_owners or not ext_owners:
         return False
-    if attr_name.startswith("_"):
+    if attr_name.startswith('_') or any((o.method == '@property' for o in ext_owners)):
         return True
-    if any(o.method == "@property" for o in ext_owners):
-        return True
-    repo_meanings = {
-        _normalize_type_meaning(o.type_meaning)
-        for o in repo_owners
-        if o.type_meaning and o.type_meaning != "None"
-    }
-    ext_meanings = {
-        _normalize_type_meaning(o.type_meaning)
-        for o in ext_owners
-        if o.type_meaning and o.type_meaning != "None"
-    }
+    repo_meanings = {_normalize_type_meaning(o.type_meaning) for o in repo_owners if o.type_meaning and o.type_meaning != 'None'}
+    ext_meanings = {_normalize_type_meaning(o.type_meaning) for o in ext_owners if o.type_meaning and o.type_meaning != 'None'}
     return bool(repo_meanings and ext_meanings and repo_meanings.isdisjoint(ext_meanings))
 
 
@@ -904,11 +848,5 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         )
 
     @classmethod
-    def enrich_result(
-        cls,
-        index: RepositoryQueryIndex,
-        result: QueryResult,
-        args: argparse.Namespace,
-    ) -> QueryResult:
-        del args
+    def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult:
         return attach_mro_companion_joins(index, result)

@@ -128,16 +128,8 @@ def _resolved_decorator_name(
     return ".".join((head, *chain[1:]))
 
 
-def _is_jit_kernel_decorator(
-    decorator: ast.expr,
-    import_aliases: Mapping[str, str],
-) -> bool:
-    if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator):
-        return True
-    return (
-        _resolved_decorator_name(decorator, import_aliases)
-        in _QUALIFIED_JIT_KERNEL_DECORATORS
-    )
+def _is_jit_kernel_decorator(decorator: ast.expr, import_aliases: Mapping[str, str]) -> bool:
+    return True if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator) else _resolved_decorator_name(decorator, import_aliases) in _QUALIFIED_JIT_KERNEL_DECORATORS
 
 
 def _jit_kernel_function_indices(
@@ -263,17 +255,9 @@ class RepeatedLiteralRosterLeadDetector(
         return any(stmt in assignments for stmt in body) and all(stmt in allowed for stmt in body)
 
     @staticmethod
-    def _is_single_assignment_data_payload(
-        is_data_doc: bool,
-        entries: list[tuple[SourceLocation, int, bool]],
-    ) -> bool:
+    def _is_single_assignment_data_payload(is_data_doc: bool, entries: list[tuple[SourceLocation, int, bool]]) -> bool:
         """Whether every repeated site is nested inside the same single top-level data assignment."""
-
-        if not is_data_doc:
-            return False
-        if not all(is_nested for _, _, is_nested in entries):
-            return False
-        return len({stmt_idx for _, stmt_idx, _ in entries}) == 1
+        return False if not is_data_doc or not all((is_nested for _, _, is_nested in entries)) else len({stmt_idx for _, stmt_idx, _ in entries}) == 1
 
     @staticmethod
     def _enclosing_top_stmt_index(
@@ -583,40 +567,21 @@ class ForeignTypeSwitchDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del context
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         type_test_modules = TypeTestModuleFamily.modules_in(projections_by_family)
-        class_modules = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
-        scope = DeclaredClassScope(
-            tuple(projection.module_name for projection in class_modules)
-        )
-        repo_roots = {
-            root
-            for projection in type_test_modules
-            for shape in projection.sites[:1]
-            if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path)))
-            is not None
-        }
+        class_modules = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
+        scope = DeclaredClassScope(tuple((projection.module_name for projection in class_modules)))
+        repo_roots = {root for projection in type_test_modules for shape in projection.sites[:1] if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path))) is not None}
         groups: dict[str, list[TypeTestShape]] = defaultdict(list)
         for projection in type_test_modules:
             for shape in projection.sites:
                 if len(shape.owners) == 1 and shape.is_foreign_to(scope):
-                    (owner,) = shape.owners
-                    if owner and not any(
-                        DeclaredRoot.module_file(root, owner) is not None
-                        for root in repo_roots
-                    ):
+                    owner, = shape.owners
+                    if owner and (not any((DeclaredRoot.module_file(root, owner) is not None for root in repo_roots))):
                         groups[owner].append(shape)
         findings: list[RefactorFinding] = []
         for owner, shapes in groups.items():
-            relations = ForeignClassRelations.from_type_sets(shape.type_names for shape in shapes)
+            relations = ForeignClassRelations.from_type_sets((shape.type_names for shape in shapes))
             for cohort in relations.groups(tuple(shapes)):
                 finding = self._finding_from_group(owner, cohort, relations, config)
                 if finding is not None:

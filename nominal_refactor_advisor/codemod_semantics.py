@@ -211,10 +211,7 @@ class FindingRecipeSynthesisStatus(AttributedStrEnum):
         return self._disposition is FindingRecipeSynthesisDisposition.UNCOUNTED
 
 
-def _passed_preflight_needs(
-    needs: tuple[NeededInput, ...],
-) -> tuple[NeededInput, ...]:
-    del needs
+def _passed_preflight_needs(needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]:
     return ()
 
 

@@ -130,33 +130,17 @@ class SourceModuleMappingKeyAuthority(MappingKeyResolverABC[ast.Module]):
         )
 
     @cached_property
-    def enum_declarations_by_name(
-        self,
-    ) -> dict[str, PythonEnumDeclarationAuthority]:
+    def enum_declarations_by_name(self) -> dict[str, PythonEnumDeclarationAuthority]:
         bindings = ModuleNominalBindingAuthority(self.parsed_module)
         declarations: dict[str, PythonEnumDeclarationAuthority] = {}
         for name, node in DirectModuleClassGraph(self.module).classes_by_name.items():
             snapshot = bindings.snapshot_before(node.lineno)
 
-            def qualified_reference(
-                reference: ast.expr,
-                shadowed_names: frozenset[str],
-            ) -> str | None:
+            def qualified_reference(reference: ast.expr, shadowed_names: frozenset[str]) -> str | None:
                 parts = ExpressionReference.decoded(reference).attribute_chain
-                if not parts or parts[0] in shadowed_names:
-                    return None
-                # QualifiedReferenceResolver's str | None protocol.
-                return next(
-                    iter(NominalReferences.of((snapshot.reference_for(parts),)).bound_names),
-                    None,
-                )
-
+                return None if not parts or parts[0] in shadowed_names else next(iter(NominalReferences.of((snapshot.reference_for(parts),)).bound_names), None)
             try:
-                declarations[name] = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(
-                    node,
-                    identity=f"{self.parsed_module.module_name}.{name}",
-                    qualified_reference=qualified_reference,
-                )
+                declarations[name] = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{self.parsed_module.module_name}.{name}', qualified_reference=qualified_reference)
             except ValueError:
                 continue
         return declarations
@@ -457,10 +441,7 @@ class DirectManualRegistryComponent(RegistryEntries):
         return tuple(entries)
 
     @staticmethod
-    def entry_from_subscript_assignment(
-        statement: ast.stmt,
-        class_nodes: dict[str, ast.ClassDef],
-    ) -> DirectManualRegistryEntry | None:
+    def entry_from_subscript_assignment(statement: ast.stmt, class_nodes: dict[str, ast.ClassDef]) -> DirectManualRegistryEntry | None:
         if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
             return None
         target = statement.targets[0]
@@ -468,15 +449,7 @@ class DirectManualRegistryComponent(RegistryEntries):
         if not isinstance(target, ast.Subscript) or class_name not in class_nodes:
             return None
         registry_name = ExpressionReference.decoded(target.value).identifier
-        if registry_name is None:
-            return None
-        return DirectManualRegistryEntry(
-            registry_name=registry_name,
-            class_node=class_nodes[class_name],
-            key_node=target.slice,
-            value_node=statement.value,
-            removal_node=statement,
-        )
+        return None if registry_name is None else DirectManualRegistryEntry(registry_name=registry_name, class_node=class_nodes[class_name], key_node=target.slice, value_node=statement.value, removal_node=statement)
 
     @staticmethod
     def registry_assignments(
@@ -884,14 +857,8 @@ def _relocatable_key_reference_names(node: ast.expr) -> frozenset[str] | None:
     if isinstance(node, ast.Attribute):
         return _relocatable_key_reference_names(node.value)
     if isinstance(node, ast.Tuple):
-        child_names = tuple(
-            _relocatable_key_reference_names(element) for element in node.elts
-        )
-        if any(names is None for names in child_names):
-            return None
-        return frozenset(
-            name for names in child_names if names is not None for name in names
-        )
+        child_names = tuple((_relocatable_key_reference_names(element) for element in node.elts))
+        return None if any((names is None for names in child_names)) else frozenset((name for names in child_names if names is not None for name in names))
     return None
 
 

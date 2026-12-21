@@ -49,7 +49,6 @@ class QualifiedImportNamespaceRedirect(_HistoryModuleRedirect):
                         )
 
     def source_module_name(self, import_graph: SourceModuleImportGraph) -> str:
-        del import_graph
         return self.reference_namespace
 
 

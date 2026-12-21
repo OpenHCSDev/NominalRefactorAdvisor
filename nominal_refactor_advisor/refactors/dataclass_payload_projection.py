@@ -105,76 +105,27 @@ class DataclassPayloadProjectionDerivation(
         )
 
     @classmethod
-    def candidate_from_statement(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        function: ResolvedFunctionProjectionTarget,
-        statement: ast.Return | ast.Assign | ast.AnnAssign,
-        authority_import_source: str | None,
-    ) -> DataclassPayloadProjectionCandidate | None:
-        projection = from_statement_node(
-            function,
-            statement,
-            authority.field_names,
-        )
+    def candidate_from_statement(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, function: ResolvedFunctionProjectionTarget, statement: ast.Return | ast.Assign | ast.AnnAssign, authority_import_source: str | None) -> DataclassPayloadProjectionCandidate | None:
+        projection = from_statement_node(function, statement, authority.field_names)
         if projection is None:
             return None
-        field_run = DataclassInstanceFieldRunProjection.from_targets(
-            authority,
-            projection,
-        )
-        dataclasses_reference = DataclassesModuleReference.from_projection(
-            context,
-            projection,
-        )
-        if (
-            field_run is None
-            or dataclasses_reference is None
-            or not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)
-        ):
+        field_run = DataclassInstanceFieldRunProjection.from_targets(authority, projection)
+        dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
+        if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)):
             return None
-        source_replacement = cls._payload_replacement(
-            context,
-            authority,
-            projection,
-            field_run,
-            dataclasses_reference,
-        )
-        if source_replacement is None:
-            return None
-        return DataclassPayloadProjectionCandidate(
-            projection=projection,
-            field_run=field_run,
-            dataclasses_reference=dataclasses_reference,
-            source_replacement=source_replacement,
-        )
+        source_replacement = cls._payload_replacement(context, authority, projection, field_run, dataclasses_reference)
+        return None if source_replacement is None else DataclassPayloadProjectionCandidate(projection=projection, field_run=field_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
 
     @staticmethod
-    def _payload_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DictProjectionTarget,
-        field_run: DataclassInstanceFieldRunProjection,
-        dataclasses_reference: DataclassesModuleReference,
-    ) -> SourceTextReplacement | None:
+    def _payload_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget, field_run: DataclassInstanceFieldRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         replacement_span = field_run.replacement_span(geometry)
         owner_source = geometry.segment_for_node(field_run.instance.owner_node)
-        if replacement_span is None or owner_source is None:
+        if replacement_span is None or owner_source is None or replacement_span.contains_comment(source):
             return None
-        if replacement_span.contains_comment(source):
-            return None
-        replacement_source = field_run.render_replacement_source(
-            geometry,
-            authority,
-            dataclasses_reference,
-            owner_source,
-        )
-        if replacement_source is None:
-            return None
-        return replacement_span.replacement(source, replacement_source)
+        replacement_source = field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)
+        return None if replacement_source is None else replacement_span.replacement(source, replacement_source)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -208,16 +159,12 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
 
     def rejection_reason(self) -> str:
         if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass payload projection requires mapping metrics"
+            return 'dataclass payload projection requires mapping metrics'
         seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
         if seed is None:
-            return "dataclass payload projection requires projection and authority locations"
+            return 'dataclass payload projection requires projection and authority locations'
         import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
-        if import_boundary is None:
-            return "dataclass payload projection requires source-index-resolved files"
-        if import_boundary.import_would_create_cycle(self):
-            return "dataclass payload projection import would create a module cycle"
-        return super().rejection_reason()
+        return 'dataclass payload projection requires source-index-resolved files' if import_boundary is None else 'dataclass payload projection import would create a module cycle' if import_boundary.import_would_create_cycle(self) else super().rejection_reason()
 
     def projection_shape_is_applicable(
         self,
@@ -245,23 +192,6 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
             and assigned_dict_statement_at_line(function, seed.projection.line) is not None
         )
 
-    def projection_target(
-        self,
-        seed: SemanticMirrorRecipeSeedLocations,
-        source_path: str,
-    ) -> DictProjectionTarget | None:
-        return_target = return_dict_projection_target_authority_from_function_location(
-            self,
-            source_path=source_path,
-            function_qualname=seed.projection.subject_symbol,
-            line=seed.projection.line,
-            field_names=self.finding.metrics.plan_field_names,
-        )
-        if return_target is not None:
-            return return_target
-        return from_assigned_dict_location(
-            self,
-            source_path=source_path,
-            line=seed.projection.line,
-            field_names=self.finding.metrics.plan_field_names,
-        )
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DictProjectionTarget | None:
+        return_target = return_dict_projection_target_authority_from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
+        return return_target if return_target is not None else from_assigned_dict_location(self, source_path=source_path, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)

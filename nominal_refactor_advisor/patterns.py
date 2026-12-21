@@ -2439,6 +2439,4 @@ class PatternId(IntEnum):
         return member
 
     def diff_delta_key(self, finding, primary):
-        if self is PatternId.DEAD_MODULE:
-            return (finding.detector_id, str(finding.pattern_id.value), finding.title, '' if primary is None else primary.file_path)
-        return (finding.detector_id, str(finding.pattern_id.value), finding.title, '' if primary is None else primary.file_path, '' if primary is None else primary.symbol)
+        return (finding.detector_id, str(finding.pattern_id.value), finding.title, '' if primary is None else primary.file_path) if self is PatternId.DEAD_MODULE else (finding.detector_id, str(finding.pattern_id.value), finding.title, '' if primary is None else primary.file_path, '' if primary is None else primary.symbol)

@@ -124,19 +124,8 @@ class FamilyLookupSiteRecord(FastSlottedState):
     target_is_cls: bool
     method_name: str
 
-    def resolved_root_symbols(
-        self,
-        roots_by_member: Mapping[str, Sequence[str]],
-        family_roots_by_simple_name: Mapping[str, Sequence[CompactIndexedClass]],
-    ) -> tuple[str, ...]:
-        if self.target_is_cls:
-            if not self.enclosing_class_symbol:
-                return ()
-            return tuple(roots_by_member.get(self.enclosing_class_symbol, ()))
-        return tuple(
-            root.symbol
-            for root in family_roots_by_simple_name.get(self.target_family_name, ())
-        )
+    def resolved_root_symbols(self, roots_by_member: Mapping[str, Sequence[str]], family_roots_by_simple_name: Mapping[str, Sequence[CompactIndexedClass]]) -> tuple[str, ...]:
+        return (() if not self.enclosing_class_symbol else tuple(roots_by_member.get(self.enclosing_class_symbol, ()))) if self.target_is_cls else tuple((root.symbol for root in family_roots_by_simple_name.get(self.target_family_name, ())))
 
 
 NominalMemberLookupRecord = declare_record('NominalMemberLookupRecord', [('param_name', 'str'), ('param_type_name', 'str'), ('attr_names', 'tuple[str, ...]')], _bases=(FamilyLookupSiteRecord,), slots=True)
@@ -164,18 +153,7 @@ class DeclaredFamilyMetaAnalysis:
 
     @property
     def is_open_extension(self) -> bool:
-        if any(rec.is_open_extension for rec in self.root_records):
-            return True
-        if any(
-            marker in self.family_root.simple_name
-            for marker in _OPEN_EXTENSION_NAME_MARKERS
-        ):
-            return True
-        return any(
-            marker in base
-            for base in self.family_root.declared_base_names
-            for marker in _OPEN_EXTENSION_NAME_MARKERS
-        )
+        return True if any((rec.is_open_extension for rec in self.root_records)) or any((marker in self.family_root.simple_name for marker in _OPEN_EXTENSION_NAME_MARKERS)) else any((marker in base for base in self.family_root.declared_base_names for marker in _OPEN_EXTENSION_NAME_MARKERS))
 
     @property
     def has_sentinel_null_member(self) -> bool:
@@ -223,9 +201,7 @@ def _extract_string_annotation_name(raw_text: str) -> str:
 
 
 def _extract_str_constant(expr: ast.expr) -> str:
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        return expr.value
-    return ""
+    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else ''
 
 
 def _extract_annotated_class_name(annotation: ast.expr) -> str:
@@ -235,54 +211,31 @@ def _extract_annotated_class_name(annotation: ast.expr) -> str:
         return _extract_string_annotation_name(str_ann)
     if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
         left = _extract_annotated_class_name(annotation.left)
-        if left and left != "None":
-            return left
-        return _extract_annotated_class_name(annotation.right)
+        return left if left and left != 'None' else _extract_annotated_class_name(annotation.right)
     if isinstance(annotation, ast.Subscript):
         outer_name = _extract_annotated_class_name(annotation.value)
-        if outer_name in _WRAPPER_ANNOTATION_NAMES:
-            return _extract_annotated_class_name(annotation.slice)
-        return outer_name
-    if isinstance(annotation, ast.Name):
-        return "" if annotation.id == "None" else annotation.id
-    if isinstance(annotation, ast.Attribute):
-        return annotation.attr
-    return ""
+        return _extract_annotated_class_name(annotation.slice) if outer_name in _WRAPPER_ANNOTATION_NAMES else outer_name
+    return ('' if annotation.id == 'None' else annotation.id) if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else ''
 
 
 def _is_wire_frame_boundary(param_type_name: str, attr_names: tuple[str, ...]) -> bool:
     """Return True when a lookup decodes a raw wire/RPC discriminator off a protocol frame."""
-
-    if not attr_names or not all(attr in _WIRE_DISCRIMINATOR_ATTRS for attr in attr_names):
-        return False
-    return any(marker in param_type_name for marker in _WIRE_FRAME_NAME_MARKERS)
+    return False if not attr_names or not all((attr in _WIRE_DISCRIMINATOR_ATTRS for attr in attr_names)) else any((marker in param_type_name for marker in _WIRE_FRAME_NAME_MARKERS))
 
 
-def _param_attr_pair(
-    expr: ast.expr, params: Mapping[str, str]
-) -> tuple[str, str] | None:
+def _param_attr_pair(expr: ast.expr, params: Mapping[str, str]) -> tuple[str, str] | None:
     if not isinstance(expr, ast.Attribute):
         return None
     owner = expr.value
-    if not isinstance(owner, ast.Name):
-        return None
-    if owner.id not in params:
-        return None
-    return (owner.id, expr.attr)
+    return None if not isinstance(owner, ast.Name) or owner.id not in params else (owner.id, expr.attr)
 
 
 def _lookup_receiver(call: ast.Call) -> tuple[str, bool, str] | None:
     func = call.func
-    if not isinstance(func, ast.Attribute):
-        return None
-    if func.attr not in _LOOKUP_METHODS or not call.args:
+    if not isinstance(func, ast.Attribute) or func.attr not in _LOOKUP_METHODS or (not call.args):
         return None
     receiver = func.value
-    if isinstance(receiver, ast.Name):
-        return (receiver.id, receiver.id == "cls", func.attr)
-    if isinstance(receiver, ast.Attribute):
-        return (receiver.attr, False, func.attr)
-    return None
+    return (receiver.id, receiver.id == 'cls', func.attr) if isinstance(receiver, ast.Name) else (receiver.attr, False, func.attr) if isinstance(receiver, ast.Attribute) else None
 
 
 def _keyword_expr(stmt: ast.ClassDef, keyword_name: str) -> ast.expr | None:
@@ -430,88 +383,33 @@ class ShadowDeclaredFamilyModuleFamily(
     focused_report_local_only = False
 
     @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[ShadowDeclaredFamilyModuleProjection]:
-        if is_test_module_path(parsed_module.file_path):
+    def collect(cls, parsed_module: ParsedModule) -> list[ShadowDeclaredFamilyModuleProjection]:
+        if is_test_module_path(parsed_module.file_path) or not _module_has_family_tokens(parsed_module.source):
             return []
-        if not _module_has_family_tokens(parsed_module.source):
-            return []
-
         members: list[DeclaredFamilyMemberRecord] = []
         lookups: list[NominalMemberLookupRecord] = []
         lookup_sites: list[FamilyLookupSiteRecord] = []
 
-        def visit_body(
-            statements: Sequence[ast.stmt], class_stack: tuple[str, ...]
-        ) -> None:
-            enclosing_symbol = (
-                f"{parsed_module.module_name}.{'.'.join(class_stack)}"
-                if class_stack
-                else ""
-            )
+        def visit_body(statements: Sequence[ast.stmt], class_stack: tuple[str, ...]) -> None:
+            enclosing_symbol = f"{parsed_module.module_name}.{'.'.join(class_stack)}" if class_stack else ''
             for stmt in statements:
                 if isinstance(stmt, ast.ClassDef):
                     next_stack = (*class_stack, stmt.name)
                     class_symbol = f"{parsed_module.module_name}.{'.'.join(next_stack)}"
-                    (
-                        declared_name,
-                        declared_name_is_none,
-                        affix,
-                        is_open_extension,
-                    ) = _class_header_family_metadata(stmt)
-                    base_names = tuple(_base_simple_name(base) for base in stmt.bases)
+                    declared_name, declared_name_is_none, affix, is_open_extension = _class_header_family_metadata(stmt)
+                    base_names = tuple((_base_simple_name(base) for base in stmt.bases))
                     is_null_member = _NULL_MEMBER_NAME in base_names
                     is_family_root = _DECLARED_FAMILY_NAME in base_names
-                    has_family_fact = any(
-                        (
-                            declared_name,
-                            declared_name_is_none,
-                            is_null_member,
-                            is_family_root,
-                            affix,
-                            is_open_extension,
-                        )
-                    )
+                    has_family_fact = any((declared_name, declared_name_is_none, is_null_member, is_family_root, affix, is_open_extension))
                     if has_family_fact:
-                        members.append(
-                            DeclaredFamilyMemberRecord(
-                                class_symbol=class_symbol,
-                                simple_name=stmt.name,
-                                location=SourceLocation(
-                                    parsed_module.file_path,
-                                    stmt.lineno,
-                                    stmt.name,
-                                ),
-                                declared_name=declared_name,
-                                declared_name_is_none=declared_name_is_none,
-                                is_null_member=is_null_member,
-                                affix=affix,
-                                is_open_extension=is_open_extension,
-                            )
-                        )
+                        members.append(DeclaredFamilyMemberRecord(class_symbol=class_symbol, simple_name=stmt.name, location=SourceLocation(parsed_module.file_path, stmt.lineno, stmt.name), declared_name=declared_name, declared_name_is_none=declared_name_is_none, is_null_member=is_null_member, affix=affix, is_open_extension=is_open_extension))
                     visit_body(stmt.body, next_stack)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    fn_lookups, fn_sites = _collect_function_lookups(
-                        stmt,
-                        file_path=parsed_module.file_path,
-                        enclosing_class_symbol=enclosing_symbol,
-                    )
+                    fn_lookups, fn_sites = _collect_function_lookups(stmt, file_path=parsed_module.file_path, enclosing_class_symbol=enclosing_symbol)
                     lookups.extend(fn_lookups)
                     lookup_sites.extend(fn_sites)
-
         visit_body(parsed_module.module.body, ())
-        if not any((members, lookups, lookup_sites)):
-            return []
-        return [
-            ShadowDeclaredFamilyModuleProjection(
-                file_path=parsed_module.file_path,
-                module_name=parsed_module.module_name,
-                members=tuple(members),
-                lookups=tuple(lookups),
-                lookup_sites=tuple(lookup_sites),
-            )
-        ]
+        return [] if not any((members, lookups, lookup_sites)) else [ShadowDeclaredFamilyModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, members=tuple(members), lookups=tuple(lookups), lookup_sites=tuple(lookup_sites))]
 
 
 def _matching_foreign_keys(
@@ -723,44 +621,18 @@ class _DeclaredFamilyMetaInvariantDetector(
                 findings.append(self.build_finding(summary, evidence))
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         projections = ShadowDeclaredFamilyModuleFamily.modules_in(projections_by_family)
-        return self._findings_from_analyses(
-            _analyze_declared_families(class_index, projections)
-        )
+        return self._findings_from_analyses(_analyze_declared_families(class_index, projections))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(
-                module, ShadowDeclaredFamilyModuleFamily
-            )
-        )
-        scoped = tuple(
-            analysis
-            for analysis in _analyze_declared_families(class_index, projections)
-            if analysis.touches_scope(in_scope_paths)
-        )
+        projections = tuple((projection for module in modules.modules for projection in collect_family_items(module, ShadowDeclaredFamilyModuleFamily)))
+        scoped = tuple((analysis for analysis in _analyze_declared_families(class_index, projections) if analysis.touches_scope(in_scope_paths)))
         return self._findings_from_analyses(scoped)
 
 

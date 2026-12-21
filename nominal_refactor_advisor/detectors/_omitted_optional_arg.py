@@ -386,17 +386,12 @@ def _iter_shallow_class_defs(
             yield from _iter_shallow_class_defs(child, prefix)
 
 
-def _collect_module_optional_kwarg_methods(
-    parsed_module: ParsedModule,
-) -> list[_OptionalKwargMethod]:
+def _collect_module_optional_kwarg_methods(parsed_module: ParsedModule) -> list[_OptionalKwargMethod]:
     """Fast catalog-only pass collecting `@classmethod`/`@staticmethod` optional-None methods."""
-
     if _is_test_path(parsed_module.file_path):
         return []
     source = parsed_module.source
-    if "classmethod" not in source and "staticmethod" not in source:
-        return []
-    if "None" not in source:
+    if 'classmethod' not in source and 'staticmethod' not in source or 'None' not in source:
         return []
     methods: list[_OptionalKwargMethod] = []
     for qualname_parts, class_node in _iter_shallow_class_defs(parsed_module.module, ()):
@@ -407,19 +402,11 @@ def _collect_module_optional_kwarg_methods(
                 assert isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
                 if not item.decorator_list or not item.args.kwonlyargs:
                     continue
-                if item.name.startswith("_") or not _is_class_or_static_method(item):
+                if item.name.startswith('_') or not _is_class_or_static_method(item):
                     continue
                 kw_names = _optional_none_kwonly_names(item)
                 if kw_names:
-                    methods.append(
-                        _OptionalKwargMethod(
-                            owner_symbol=class_symbol,
-                            owner_file_path=parsed_module.file_path,
-                            owner_line=item.lineno,
-                            method_name=item.name,
-                            optional_kwonly_names=kw_names,
-                        )
-                    )
+                    methods.append(_OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=parsed_module.file_path, owner_line=item.lineno, method_name=item.name, optional_kwonly_names=kw_names))
     return methods
 
 
@@ -665,35 +652,19 @@ class OmittedOptionalCapabilityArgDetector(
                         )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         class_index = CompactClassFamilyIndex.require(context)
-        arg_modules = OmittedOptionalArgProjectionFamily.modules_in(
-            projections_by_family
-        )
+        arg_modules = OmittedOptionalArgProjectionFamily.modules_in(projections_by_family)
         methods_map: dict[tuple[str, str], _OptionalKwargMethod] = {}
         direct_self_map: dict[str, frozenset[str]] = {}
         for mod in arg_modules:
             for proj in mod.sites:
                 for method in proj.methods:
-                    methods_map[(method.owner_symbol, method.method_name)] = method
+                    methods_map[method.owner_symbol, method.method_name] = method
                 for cls_sym, attrs in proj.direct_self_attrs:
                     direct_self_map[cls_sym] = attrs
-        return self._findings_from_calls(
-            caller_modules=arg_modules,
-            methods_map=methods_map,
-            direct_self_map=direct_self_map,
-            class_projections=class_projections,
-            class_index=class_index,
-        )
+        return self._findings_from_calls(caller_modules=arg_modules, methods_map=methods_map, direct_self_map=direct_self_map, class_projections=class_projections, class_index=class_index)
 
     def detect_focused_report_scope(
         self,

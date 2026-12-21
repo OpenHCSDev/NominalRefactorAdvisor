@@ -68,11 +68,8 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
         source_path: str,
     ) -> PendingModuleSummary: ...
 
-    def cache_records(
-        self, summary: ModuleSummary, syntax: bytes
-    ) -> tuple[tuple[str, str, object], ...]:
+    def cache_records(self, summary: ModuleSummary, syntax: bytes) -> tuple[tuple[str, str, object], ...]:
         """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
-        del syntax
         return ((self.cache_bucket_name, self.cache_key, summary),)
 
     def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
@@ -140,14 +137,9 @@ class SourceSummaryInput(SummaryInput):
             producer_revision=producer_revision,
         )()
 
-    def recover_tree(
-        self,
-        source_text: QuerySourceText,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-    ) -> ast.Module:
-        del syntax_bytes_for
+    def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         if source_text.digest != self.source_digest:
-            raise ValueError(f"Source text digest mismatch for {self.import_name}")
+            raise ValueError(f'Source text digest mismatch for {self.import_name}')
         return source_text.parse(self.import_name)
 
     def recontext_inputs(
@@ -158,18 +150,9 @@ class SourceSummaryInput(SummaryInput):
             producer_revision=self.producer_revision,
         )
 
-    def recontext_request(
-        self,
-        next_inputs: SummaryInput,
-        summary: ModuleSummary,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-        source_path: str,
-    ) -> PendingModuleSummary:
-        del syntax_bytes_for
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
         assert isinstance(next_inputs, SourceSummaryInput)
-        return SourceModuleSummaryRequest(
-            inputs=next_inputs, source_text=summary.source_text, source_path=source_path
-        )
+        return SourceModuleSummaryRequest(inputs=next_inputs, source_text=summary.source_text, source_path=source_path)
 
 
 @dataclass(frozen=True)
@@ -205,15 +188,10 @@ class ModuleSummaryInput(SummaryInput):
             producer_revision=producer_revision,
         )(syntax_digest=syntax_digest)
 
-    def recover_tree(
-        self,
-        source_text: QuerySourceText,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-    ) -> ast.Module:
-        del source_text
+    def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         raw = syntax_bytes_for(self)
         if hashlib.sha256(raw).hexdigest() != self.syntax_digest:
-            raise ValueError(f"Syntax certificate digest mismatch for {self.cache_key}")
+            raise ValueError(f'Syntax certificate digest mismatch for {self.cache_key}')
         return self.decode_tree(raw)
 
     def recontext_inputs(
@@ -224,22 +202,9 @@ class ModuleSummaryInput(SummaryInput):
             source_digest=self.source_digest, producer_revision=self.producer_revision,
         )
 
-    def recontext_request(
-        self,
-        next_inputs: SummaryInput,
-        summary: ModuleSummary,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-        source_path: str,
-    ) -> PendingModuleSummary:
-        del source_path
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
         assert isinstance(next_inputs, ModuleSummaryInput)
-        # Retain the certified original bytes. Re-pickling an equal AST can
-        # change incidental object sharing and manufacture a new identity.
-        return ModuleSummaryRequest(
-            inputs=next_inputs,
-            syntax=syntax_bytes_for(self),
-            source_text=summary.source_text,
-        )
+        return ModuleSummaryRequest(inputs=next_inputs, syntax=syntax_bytes_for(self), source_text=summary.source_text)
 
     def cache_records(
         self, summary: ModuleSummary, syntax: bytes

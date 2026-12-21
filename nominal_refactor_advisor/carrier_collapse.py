@@ -159,10 +159,4 @@ class CarrierCollapseBuilder(ABC, Generic[CarrierComponent]):
         raise NotImplementedError
 
     def proven_components(self) -> tuple[CarrierComponent, ...]:
-        if not self.repository.product_authorities_by_symbol:
-            return ()
-        return tuple(
-            component
-            for component in self.assessed_components()
-            if component.proof.is_proven
-        )
+        return () if not self.repository.product_authorities_by_symbol else tuple((component for component in self.assessed_components() if component.proof.is_proven))

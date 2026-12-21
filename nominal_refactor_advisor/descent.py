@@ -122,9 +122,7 @@ class Answers:
     def __call__(self, question: Question) -> str:
         self.asked.append(question)
         index = len(self.asked) - 1
-        if index < len(self.names):
-            return self.names[index]
-        return f"_unanswered_{index}"
+        return self.names[index] if index < len(self.names) else f'_unanswered_{index}'
 
     def require_complete(self) -> None:
         if len(self.asked) == len(self.names):
@@ -139,11 +137,9 @@ class Answers:
         )
 
 
-def class_name(member_name: str, owner_name: str = "") -> str:
-    candidate = "".join(part.capitalize() for part in member_name.split("_"))
-    if keyword.iskeyword(candidate):
-        return f"{candidate}{owner_name or 'Member'}"
-    return candidate
+def class_name(member_name: str, owner_name: str='') -> str:
+    candidate = ''.join((part.capitalize() for part in member_name.split('_')))
+    return f"{candidate}{owner_name or 'Member'}" if keyword.iskeyword(candidate) else candidate
 
 
 def alias_order(name: str) -> tuple[int, str]:
@@ -398,9 +394,7 @@ class Family:
 
     def leaves(self, name: str) -> tuple[str, ...]:
         children = self.children(name)
-        if not children:
-            return (name,)
-        return tuple(leaf for child in children for leaf in self.leaves(child))
+        return (name,) if not children else tuple((leaf for child in children for leaf in self.leaves(child)))
 
     def resolved_method(self, class_name: str, method: str) -> ast.FunctionDef | None:
         for family_class in self.mro(class_name):
@@ -411,19 +405,11 @@ class Family:
 
     def forwarded_field(self, class_name: str, method: str) -> str | None:
         """The field a trivial ``@property`` returns, read as the field itself."""
-
         found = self.resolved_method(class_name, method)
         if found is None or len(found.body) != 1:
             return None
         statement = found.body[0]
-        if (
-            isinstance(statement, ast.Return)
-            and isinstance(statement.value, ast.Attribute)
-            and isinstance(statement.value.value, ast.Name)
-            and statement.value.value.id == "self"
-        ):
-            return statement.value.attr
-        return None
+        return statement.value.attr if isinstance(statement, ast.Return) and isinstance(statement.value, ast.Attribute) and isinstance(statement.value.value, ast.Name) and (statement.value.value.id == 'self') else None
 
 
 CaseAxis = declare_member('CaseAxis', (ABC,), case_guard=lambda self, test, subject: None)
@@ -2089,13 +2075,7 @@ def _is_any_name(node: ast.AST, names: Iterable[str]) -> bool:
 
 
 def _annotations(node: ast.AST) -> tuple[ast.expr, ...]:
-    if isinstance(node, ast.arg):
-        return declared_annotations(node)
-    if isinstance(node, ast.AnnAssign):
-        return (node.annotation,)
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        return declared_annotations(node)
-    return ()
+    return declared_annotations(node) if isinstance(node, ast.arg) else (node.annotation,) if isinstance(node, ast.AnnAssign) else declared_annotations(node) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) else ()
 
 
 def _enum_typed_names(tree: ast.Module, enum_names: frozenset[str]) -> frozenset[str]:

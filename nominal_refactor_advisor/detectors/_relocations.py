@@ -291,17 +291,10 @@ class MemberFamilies:
 
     def all_church_in_family(self, sites: Sequence[RestatingSite]) -> bool:
         """Whether every member declaring `sites[0].group` in this family is a pure
-        Church-encoded dispatch override (owned by `ChurchEncodedDispatchDetector`)."""
-
+            Church-encoded dispatch override (owned by `ChurchEncodedDispatchDetector`)."""
         member = sites[0].group
         family = self.family(sites[0].detail[0], member)
-        if self.non_church_computed_in_family(family, member):
-            return False
-        return all(
-            (shape := self.shapes.get(site.detail[0])) is not None
-            and member in shape.church_methods
-            for site in sites
-        )
+        return False if self.non_church_computed_in_family(family, member) else all(((shape := self.shapes.get(site.detail[0])) is not None and member in shape.church_methods for site in sites))
 
     @cached_property
     def computed_by_family(self) -> dict[tuple[str, str], list[str]]:
@@ -589,10 +582,7 @@ class RelocationDetector(
         """The (file, symbol, group) one finding covers."""
         raise NotImplementedError
 
-    def metrics_for(
-        self, sites: Sequence[RestatingSite], context: RelocationIndex
-    ) -> FindingMetrics:
-        del sites, context
+    def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics:
         return EmptyFindingMetrics()
 
     def findings_from_sites(
@@ -1259,17 +1249,11 @@ class ZeroOneTupleDetector(
 
         return not context.overrides_plural_contract(site)
 
-    def finding_context(
-        self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext
-    ) -> dict[str, object]:
-        del context
-        return {"metrics": ZeroOneTupleMetrics(function_symbol=sites[0].symbol)}
+    def finding_context(self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext) -> dict[str, object]:
+        return {'metrics': ZeroOneTupleMetrics(function_symbol=sites[0].symbol)}
 
-    def describe(
-        self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext
-    ) -> str:
-        del context
-        return f"`{sites[0].symbol}` encodes absence as a 0/1 tuple: it returns `()` on one path and `(x,)` on another."
+    def describe(self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext) -> str:
+        return f'`{sites[0].symbol}` encodes absence as a 0/1 tuple: it returns `()` on one path and `(x,)` on another.'
 
     def evaluate_recipe_for_finding(
         self,
@@ -1353,26 +1337,12 @@ class ThreadedAbsenceDetector(
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(family_class_symbols)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_sites = [
-            site
-            for m in modules
-            if includes_path(m.path)
-            for item in collect_family_items(m, ThreadedAbsenceSiteFamily)
-            for site in item.sites
-        ]
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        local_sites = [site for m in modules if includes_path(m.path) for item in collect_family_items(m, ThreadedAbsenceSiteFamily) for site in item.sites]
         if not local_sites:
             return []
-        if any(site.detail[1] for site in local_sites):
-            context = _family_class_symbols_from_index(
-                CompactClassFamilyIndex.from_modules(tuple(modules))
-            )
+        if any((site.detail[1] for site in local_sites)):
+            context = _family_class_symbols_from_index(CompactClassFamilyIndex.from_modules(tuple(modules)))
         else:
             context = frozenset()
         return self.findings_from_sites(local_sites, context)
@@ -1396,18 +1366,9 @@ class ThreadedAbsenceDetector(
 
         return site.detail[1] not in context
 
-    def finding_context(
-        self, sites: Sequence[RestatingSite], context: frozenset[str]
-    ) -> dict[str, object]:
-        del context
+    def finding_context(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> dict[str, object]:
         primary = sites[0]
-        return {
-            "metrics": ThreadedAbsenceMetrics(
-                function_symbol=primary.symbol,
-                parameter_name=primary.group,
-                probe_lines=tuple(sorted({site.lineno for site in sites})),
-            )
-        }
+        return {'metrics': ThreadedAbsenceMetrics(function_symbol=primary.symbol, parameter_name=primary.group, probe_lines=tuple(sorted({site.lineno for site in sites})))}
 
     def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
         probes = _listed(f"line {site.lineno} `{site.group} {site.detail[0]}`" for site in sites)
@@ -1594,17 +1555,8 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
         return summary.is_church_encoded()
 
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
-        del context
-        overrides = _listed(
-            ChurchDispatchRole.__registry__[site.detail[1]].describe(
-                site.detail[0].rsplit(".", 1)[-1], site.detail[2]
-            )
-            for site in sites
-        )
-        return (
-            f"`{sites[0].group}` Church-encodes dispatch across {len(sites)} members "
-            f"of one family ({overrides})."
-        )
+        overrides = _listed((ChurchDispatchRole.__registry__[site.detail[1]].describe(site.detail[0].rsplit('.', 1)[-1], site.detail[2]) for site in sites))
+        return f'`{sites[0].group}` Church-encodes dispatch across {len(sites)} members of one family ({overrides}).'
 
 
 class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
@@ -1657,33 +1609,17 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
             enriched.append(finding)
         return enriched
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         family = type(self).module_projection_family
-        local_sites = [
-            site
-            for m in modules
-            if includes_path(m.path)
-            for item in collect_family_items(m, family)
-            for site in item.sites
-        ]
+        local_sites = [site for m in modules if includes_path(m.path) for item in collect_family_items(m, family) for site in item.sites]
         if not local_sites:
             return []
         findings = self.findings_from_sites(local_sites, None)
         return self._enrich_with_relocation_hints(findings, local_sites, modules)
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
         site = sites[0]
-        return (
-            f"`{site.symbol}` probes flat optional attribute(s) `{site.detail[1]}` "
-            f"for `None` to dispatch callback parameter(s) `{site.detail[2]}`."
-        )
+        return f'`{site.symbol}` probes flat optional attribute(s) `{site.detail[1]}` for `None` to dispatch callback parameter(s) `{site.detail[2]}`.'
 
 
 @dataclass(frozen=True)
@@ -1766,15 +1702,7 @@ class _IteratedAbsenceContext:
 
     def matches(self, site: RestatingSite) -> bool:
         callee_symbol, method_name, iter_kind, _display, _loop_kind = site.detail
-        if iter_kind == "factory":
-            return (
-                (callee_symbol, method_name) in self.wrapper_factories
-                or callee_symbol in self.wrapper_classes
-            )
-        return (
-            callee_symbol in self.wrapper_classes
-            or callee_symbol in self.wrapper_producers
-        )
+        return (callee_symbol, method_name) in self.wrapper_factories or callee_symbol in self.wrapper_classes if iter_kind == 'factory' else callee_symbol in self.wrapper_classes or callee_symbol in self.wrapper_producers
 
 
 class IteratedAbsenceWrapperDetector(
@@ -1858,17 +1786,11 @@ class IteratedAbsenceWrapperDetector(
     def restates(self, site: RestatingSite, context: _IteratedAbsenceContext) -> bool:
         return context.matches(site)
 
-    def describe(
-        self, sites: Sequence[RestatingSite], context: _IteratedAbsenceContext
-    ) -> str:
-        del context
+    def describe(self, sites: Sequence[RestatingSite], context: _IteratedAbsenceContext) -> str:
         primary = sites[0]
         display = primary.detail[3]
-        loop_sites = _listed(f"line {site.lineno} ({site.detail[4]})" for site in sites)
-        return (
-            f"`{primary.symbol}` probes absence by iterating `{display}` "
-            f"at {loop_sites}."
-        )
+        loop_sites = _listed((f'line {site.lineno} ({site.detail[4]})' for site in sites))
+        return f'`{primary.symbol}` probes absence by iterating `{display}` at {loop_sites}.'
 
 
 __all__ = (
