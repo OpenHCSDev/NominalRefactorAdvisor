@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import re
 
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
-from nominal_refactor_advisor.class_overlap import ClassUseIndex
+from nominal_refactor_advisor.class_overlap import ClassUse, ClassUseIndex
 from nominal_refactor_advisor.declared_c3 import DeclaredC3, InconsistentDeclaredC3
 
 _CAMEL_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
@@ -275,14 +275,20 @@ def _layer_references_provider(
     return True, min(score, 1.0)
 
 
+def _use_belongs_to_class(use: ClassUse, record: CompactIndexedClass) -> bool:
+    if str(use.file_path) != str(record.file_path):
+        return False
+    return use.consumer == record.qualname or use.consumer.startswith(f"{record.qualname}.")
+
+
 def _intermediate_has_external_nominal_use(
     layer: CompactIndexedClass,
-    tower_symbols: frozenset[str],
+    tower_records: Sequence[CompactIndexedClass],
     class_uses: ClassUseIndex,
 ) -> bool:
     """Return True if an intermediate wrapper has external constructions or identity checks."""
     for use in class_uses.uses_of(layer):
-        if use.consumer in tower_symbols:
+        if any(_use_belongs_to_class(use, rec) for rec in tower_records):
             continue
         if use.role.distinguishes_identity or use.role.binds_fields:
             return True
@@ -307,6 +313,58 @@ def _estimated_class_loc(record: CompactIndexedClass) -> int:
     return max(len(record.method_names) * 3 + 2, 3)
 
 
+def _resolve_tower_parent(
+    curr: CompactIndexedClass,
+    name_index: CompoundNameIndex,
+    class_index: CompactClassFamilyIndex,
+    class_uses: ClassUseIndex,
+    visited: set[str],
+) -> tuple[CompactIndexedClass, tuple[str, ...]] | None:
+    """Resolve the next inner tower layer via single inheritance or pure-composition delegation."""
+    curr_tokens = name_index.tokens_for(curr.symbol)
+    if curr.direct_base_count == 1 and len(curr.resolved_base_symbols) == 1:
+        parent_sym = curr.resolved_base_symbols[0]
+        if parent_sym in visited:
+            return None
+        parent = class_index.class_for(parent_sym)
+        if parent is None:
+            return None
+        added = _monotonic_added_span(name_index.tokens_for(parent_sym), curr_tokens)
+        if added is None:
+            return None
+        return parent, added
+    if curr.direct_base_count != 0 or len(curr_tokens) < 2:
+        return None
+    best: tuple[int, CompactIndexedClass, tuple[str, ...]] | None = None
+    ambiguous = False
+    for cand_sym, cand_tokens in name_index._tokens_by_symbol.items():
+        if cand_sym in visited or len(cand_tokens) >= len(curr_tokens):
+            continue
+        added = _monotonic_added_span(cand_tokens, curr_tokens)
+        if added is None:
+            continue
+        parent = class_index.class_for(cand_sym)
+        if parent is None:
+            continue
+        if not any(_use_belongs_to_class(use, curr) for use in class_uses.uses_of(parent)):
+            continue
+        if name_index.resolve_provider(
+            added,
+            preferred_module=curr.module_name,
+            excluded_symbols=frozenset(visited | {cand_sym}),
+        ) is None:
+            continue
+        score = len(cand_tokens)
+        if best is None or score > best[0]:
+            best = (score, parent, added)
+            ambiguous = False
+        elif score == best[0]:
+            ambiguous = True
+    if best is None or ambiguous:
+        return None
+    return best[1], best[2]
+
+
 def find_wrapper_tower_candidates(
     class_index: CompactClassFamilyIndex,
     *,
@@ -329,7 +387,8 @@ def find_wrapper_tower_candidates(
         leaf = class_index.class_for(leaf_sym)
         if leaf is None:
             continue
-        if leaf.direct_base_count != 1 or len(leaf.resolved_base_symbols) != 1:
+        is_single_base = leaf.direct_base_count == 1 and len(leaf.resolved_base_symbols) == 1
+        if not is_single_base and leaf.direct_base_count != 0:
             continue
         # Only anchor at leaves of a single-inheritance wrapper chain (no monotonic child).
         leaf_children = children_map.get(leaf_sym, ())
@@ -346,21 +405,13 @@ def find_wrapper_tower_candidates(
         visited = {leaf_sym}
         base_class: CompactIndexedClass | None = None
 
-        while curr.direct_base_count == 1 and len(curr.resolved_base_symbols) == 1:
-            parent_sym = curr.resolved_base_symbols[0]
-            if parent_sym in visited:
+        while True:
+            step = _resolve_tower_parent(curr, name_index, class_index, class_uses, visited)
+            if step is None:
                 break
-            parent = class_index.class_for(parent_sym)
-            if parent is None:
-                break
-            added = _monotonic_added_span(
-                name_index.tokens_for(parent_sym),
-                name_index.tokens_for(curr.symbol),
-            )
-            if added is None:
-                break
+            parent, added = step
             chain_rev.append((curr, added))
-            visited.add(parent_sym)
+            visited.add(parent.symbol)
             base_class = parent
             curr = parent
 
@@ -415,7 +466,7 @@ def find_wrapper_tower_candidates(
             if any(cs != next_sym for cs in inter_children):
                 intermediate_ok = False
                 break
-            if _intermediate_has_external_nominal_use(inter, tower_symbols, class_uses):
+            if _intermediate_has_external_nominal_use(inter, (base_class, *layers), class_uses):
                 intermediate_ok = False
                 break
         if not intermediate_ok:
