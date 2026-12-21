@@ -10,7 +10,6 @@ that reads a member only the class declares refuses the retype, named.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-
 import ast
 import builtins
 import copy
@@ -20,7 +19,6 @@ import typing
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
@@ -41,128 +39,68 @@ from nominal_refactor_advisor.refactors.class_base import AddClassBaseOperation
 from nominal_refactor_advisor.refactors.class_overlap import _line_difference_edits, annotation_modes, in_order_states
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, PromoteGuardedImportOperation
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
-
-
 TypeOnlyReadRefused = declare_member('TypeOnlyReadRefused', (NeedsInput,))
 
-
 class NoLowerBase(TypeOnlyReadRefused):
-    """The module reads the class only as a type, but no base of it sits below
-    the module: a contract declared below, which the class inherits, is the input."""
-
-    def __init__(
-        self,
-        reader: str,
-        name: str,
-        *,
-        file_path: str = "",
-        hub: str = "",
-        owner: str = "",
-    ) -> None:
+    """The module reads the class only as a type, but no base of it sits below the module: a contract declared below, which the class inherits, is the input."""
+    def __init__(self, reader: str, name: str, *, file_path: str='', hub: str='', owner: str='') -> None:
         self.reader = reader
         self.name = name
         self.file_path = file_path
         self.hub = hub
         self.owner = owner or hub
-        super().__init__(
-            f"`{reader}` reads `{name}` only as a type, but no base of `{name}` sits below it: "
-            "a contract base declared below it, which the class inherits, is the input",
-            NeededInput.OPERATION,
-        )
-
+        super().__init__(f'`{reader}` reads `{name}` only as a type, but no base of `{name}` sits below it: a contract base declared below it, which the class inherits, is the input', NeededInput.OPERATION)
 
 class BaseIsImplementationMixin(TypeOnlyReadRefused):
-    """The bases below the module supply code but declare no contract: naming
-    one would say the value is a mixin, erasing which type it is, and a type
-    check cannot see that loss when the module reads no member."""
-
-    def __init__(
-        self,
-        reader: str,
-        name: str,
-        bases: tuple[str, ...],
-        *,
-        file_path: str = "",
-        hub: str = "",
-        owner: str = "",
-    ) -> None:
+    """The bases below the module supply code but declare no contract: naming one would say the value is a mixin, erasing which type it is, and a type check cannot see that loss when the module reads no member."""
+    def __init__(self, reader: str, name: str, bases: tuple[str, ...], *, file_path: str='', hub: str='', owner: str='') -> None:
         self.reader = reader
         self.name = name
         self.bases = bases
         self.file_path = file_path
         self.hub = hub
         self.owner = owner or hub
-        super().__init__(
-            f"`{reader}` reads `{name}` only as a type, but its bases below it, "
-            + ", ".join(f"`{base}`" for base in bases)
-            + ", supply code and declare no contract (no abstract member, no registry family): "
-            "a contract base declared below it, which the class inherits, is the input",
-            NeededInput.OPERATION,
-        )
-
+        super().__init__(f'`{reader}` reads `{name}` only as a type, but its bases below it, ' + ', '.join((f'`{base}`' for base in bases)) + ', supply code and declare no contract (no abstract member, no registry family): a contract base declared below it, which the class inherits, is the input', NeededInput.OPERATION)
 
 class TypeCheckerReExport(TypeOnlyReadRefused):
-    """Nothing in the module reads the name, not even an annotation: the import
-    is there for type checkers reading the module's namespace, not for the module."""
-
-    def __init__(self, reader: str, names: tuple[str, ...]) -> None:
-        super().__init__(f"`{reader}` guards {', '.join((f'`{name}`' for name in names))} but reads it nowhere: a re-export for type checkers, whose place is the module's owner's to decide", NeededInput.SOURCE_CHANGE)
-
+    """Nothing in the module reads the name, not even an annotation: the import is there for type checkers reading the module's namespace, not for the module."""
+    def __init__(self, reader: str, names: tuple[str, ...]) -> None: super().__init__(f"`{reader}` guards {', '.join((f'`{name}`' for name in names))} but reads it nowhere: a re-export for type checkers, whose place is the module's owner's to decide", NeededInput.SOURCE_CHANGE)
 
 class AliasNotClass(TypeOnlyReadRefused):
-    """The name is a type alias, which has no bases: the alias itself, or what
-    it spells, sitting below the module is the input."""
-
-    def __init__(self, reader: str, owner: str, name: str) -> None:
-        super().__init__(f'`{reader}` reads `{name}` only as a type, but `{owner}.{name}` is a type alias, not a class: it has no base to name; the alias sitting below it is the input', NeededInput.OPERATION)
-
+    """The name is a type alias, which has no bases: the alias itself, or what it spells, sitting below the module is the input."""
+    def __init__(self, reader: str, owner: str, name: str) -> None: super().__init__(f'`{reader}` reads `{name}` only as a type, but `{owner}.{name}` is a type alias, not a class: it has no base to name; the alias sitting below it is the input', NeededInput.OPERATION)
 
 class RetypeReachesConsumer(NeedsInput):
-    """The narrower type does not serve a consumer of the retyped values: each
-    new type error names the consumer and what it needs of the class."""
-
-    def __init__(self, retypes: str, errors: tuple[str, ...]) -> None:
-        super().__init__(f'retyping {retypes} breaks {len(errors)} consumer(s): ' + '; '.join(errors[:6]), NeededInput.SOURCE_CHANGE)
-
+    """The narrower type does not serve a consumer of the retyped values: each new type error names the consumer and what it needs of the class."""
+    def __init__(self, retypes: str, errors: tuple[str, ...]) -> None: super().__init__(f'retyping {retypes} breaks {len(errors)} consumer(s): ' + '; '.join(errors[:6]), NeededInput.SOURCE_CHANGE)
 
 @dataclass(frozen=True)
 class TypeOnlyRead:
-    """One guarded name a module reads only in its annotations, and the base it
-    can name instead."""
-
+    """One guarded name a module reads only in its annotations, and the base it can name instead."""
     reader: str
     file_path: str
     hub: str
     name: str
     base_module: str
     base_name: str
-
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, refusal: ClosesCycle) -> tuple[TypeOnlyRead, ...] | None:
-        """Every name the refused guarded import binds, each with its base below
-                    the module; None when the import is not guarded or some name is read
-                    other than as a type. Raises `NoLowerBase` when a name has no base below."""
+        """Every name the refused guarded import binds, each with its base below the module; None when the import is not guarded or some name is read other than as a type. Raises `NoLowerBase` when a name has no base below."""
         hidden = refusal.hidden
         statement = hidden.statement
-        if not isinstance(hidden, GuardedImport) or not isinstance(statement, ast.ImportFrom) or any((alias.asname for alias in statement.names)):
-            return None
+        if not isinstance(hidden, GuardedImport) or not isinstance(statement, ast.ImportFrom) or any((alias.asname for alias in statement.names)): return None
         module = snapshot.module_nodes_by_file_path[hidden.module.file_path]
-        if (hub := hidden.module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is None:
-            return None
+        if (hub := hidden.module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is None: return None
         reader = hidden.module.module_name
         names = tuple((alias.name for alias in statement.names))
-        if any((AnnotationReferences.of(module, name) is None for name in names)):
-            return None
-        if (unread := tuple((name for name in names if AnnotationReferences.unread(module, name)))):
-            raise TypeCheckerReExport(reader, unread)
+        if any((AnnotationReferences.of(module, name) is None for name in names)): return None
+        if (unread := tuple((name for name in names if AnnotationReferences.unread(module, name)))): raise TypeCheckerReExport(reader, unread)
         reads = []
         for name in names:
-            if cls.alias(snapshot, (owner := (ImportedNameOwner.declaring_module(snapshot, hub, name) or hub)), name):
-                raise AliasNotClass(reader, owner, name)
+            if cls.alias(snapshot, (owner := (ImportedNameOwner.declaring_module(snapshot, hub, name) or hub)), name): raise AliasNotClass(reader, owner, name)
             base = cls.lower_base(snapshot, imports, owner, name, reader, file_path=hidden.module.file_path, hub_module=hub)
             reads.append(cls(reader, hidden.module.file_path, hub, name, *base))
         return tuple(reads)
-
     @staticmethod
     def alias(snapshot: CodemodSourceSnapshot, owner: str, name: str) -> bool:
         """Whether `owner` binds `name` at module level by assignment, not a class."""
@@ -175,7 +113,6 @@ class TypeOnlyRead:
                 case ast.AnnAssign(target=ast.Name(id=bound)) | ast.TypeAlias(name=ast.Name(id=bound)) if bound == name:
                     return True
         return False
-
     @staticmethod
     def lower_base(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, hub: str, name: str, reader: str, *, file_path: str='', hub_module: str='') -> tuple[str, str]:
         """The nearest contract base along the class's MRO declared in another
@@ -199,53 +136,35 @@ class TypeOnlyRead:
                 mixins.append(declaration.symbol)
                 continue
             return (module, declaration.qualname)
-        if mixins:
-            raise BaseIsImplementationMixin(reader, name, tuple(mixins), file_path=file_path, hub=hub_module or hub, owner=hub)
+        if mixins: raise BaseIsImplementationMixin(reader, name, tuple(mixins), file_path=file_path, hub=hub_module or hub, owner=hub)
         raise NoLowerBase(reader, name, file_path=file_path, hub=hub_module or hub, owner=hub)
 
+PROTOCOL = f'{typing.Protocol.__module__}.{typing.Protocol.__qualname__}'
 
-PROTOCOL = f"{typing.Protocol.__module__}.{typing.Protocol.__qualname__}"
-
-def declares(declaration: CompactIndexedClass) -> bool:
-    return False if any((reference.qualified_name == PROTOCOL for reference in declaration.base_references)) else bool(declaration.abstract_method_names) or declaration.is_registration_authority
-
+def declares(declaration: CompactIndexedClass) -> bool: return False if any((reference.qualified_name == PROTOCOL for reference in declaration.base_references)) else bool(declaration.abstract_method_names) or declaration.is_registration_authority
 
 @dataclass(frozen=True)
 class AnnotationReferences:
-    """Where a module names one of its names in annotations: every `Name` in an
-    annotation and every string annotation spelling it, by source position."""
-
+    """Where a module names one of its names in annotations: every `Name` in an annotation and every string annotation spelling it, by source position."""
     names: tuple[ast.Name, ...]
     strings: tuple[ast.Constant, ...]
-
     @classmethod
     def of(cls, module: ast.Module, name: str) -> AnnotationReferences | None:
         """None when the module reads the name anywhere outside an annotation."""
-
         annotations = [root for root in cls.roots(module)]
         inside = {id(node) for root in annotations for node in ast.walk(root)}
-        names, strings = [], []
+        names, strings = ([], [])
         for node in ast.walk(module):
             if isinstance(node, ast.Name) and node.id == name:
-                if id(node) not in inside:
-                    return None
+                if id(node) not in inside: return None
                 names.append(node)
-            elif (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) in inside
-                and re.search(rf"\b{re.escape(name)}\b", node.value)
-            ):
-                strings.append(node)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (id(node) in inside) and re.search(f'\\b{re.escape(name)}\\b', node.value): strings.append(node)
         return cls(tuple(names), tuple(strings))
-
     @staticmethod
     def unread(module: ast.Module, name: str) -> bool:
-        """Whether the module reads `name` nowhere: no `Name` spells it and no
-                string does, save docstrings and `__all__`'s entries."""
+        """Whether the module reads `name` nowhere: no `Name` spells it and no string does, save docstrings and `__all__`'s entries."""
         skipped = {id(node.value) for node in ast.walk(module) if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)} | {id(entry) for node in module.body if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign) and any((isinstance(target, ast.Name) and target.id == '__all__' for target in (node.targets if isinstance(node, ast.Assign) else (node.target,)))) and (node.value is not None) for entry in ast.walk(node.value)}
         return all((not (isinstance(node, ast.Name) and node.id == name or (isinstance(node, ast.Constant) and isinstance(node.value, str) and (id(node) not in skipped) and re.search(f'\\b{re.escape(name)}\\b', node.value))) for node in ast.walk(module)))
-
     @staticmethod
     def roots(module: ast.Module) -> Iterator[ast.expr]:
         for node in ast.walk(module):
@@ -253,19 +172,15 @@ class AnnotationReferences:
                 arguments = node.args
                 for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(a for a in (arguments.vararg, arguments.kwarg) if a is not None)):
                     yield from declared_annotations(argument)
-                for declared_annotation in declared_annotations(node):
-                    yield declared_annotation
-            elif isinstance(node, ast.AnnAssign):
-                yield node.annotation
-
+                for declared_annotation in declared_annotations(node): yield declared_annotation
+            elif isinstance(node, ast.AnnAssign): yield node.annotation
     def retyped(self, source: str, name: str, base: str) -> str:
         """`source` with each reference naming `base` instead of `name`."""
         lines = source.splitlines(keepends=True)
         spans: list[tuple[int, int, int, str]] = [(node.lineno, node.col_offset, node.end_col_offset or node.col_offset, base) for node in self.names]
         for node in self.strings:
             line = lines[node.lineno - 1].encode()
-            if node.end_lineno != node.lineno:
-                continue
+            if node.end_lineno != node.lineno: continue
             literal = line[node.col_offset:node.end_col_offset].decode()
             spans.append((node.lineno, node.col_offset, node.end_col_offset or node.col_offset, re.sub(f'\\b{re.escape(name)}\\b', base, literal)))
         for lineno, start, end, text in sorted(spans, reverse=True):
@@ -273,36 +188,17 @@ class AnnotationReferences:
             lines[lineno - 1] = (encoded[:start] + text.encode() + encoded[end:]).decode()
         return ''.join(lines)
 
-
 @dataclass(frozen=True, kw_only=True)
 class SwapGuardedImportOperation(RefactorRecipeOperation):
-    """Inside the module's `if TYPE_CHECKING:` guard, import `base_name` from
-    `base_module` instead of `name` from `module_name`."""
-
+    """Inside the module's `if TYPE_CHECKING:` guard, import `base_name` from `base_module` instead of `name` from `module_name`."""
     module_name: str
     name: str
     base_module: str
     base_name: str
-
     def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
         source_path = self.required_source_path(context, self.operation_key())
-        rationale = self.rationale or f"Annotate with `{self.base_name}`, the base of `{self.name}` below this module."
-        return (
-            ModuleImportMutation.remove_names(
-                file_path=source_path,
-                module_name=self.module_name,
-                names=(self.name,),
-                scope=ModuleImportScope.TYPE_CHECKING,
-                rationale=rationale,
-            ),
-            ModuleImportMutation.from_source(
-                file_path=source_path,
-                import_source=f"from {self.base_module} import {self.base_name}\n",
-                scope=ModuleImportScope.TYPE_CHECKING,
-                rationale=rationale,
-            ),
-        )
-
+        rationale = self.rationale or f'Annotate with `{self.base_name}`, the base of `{self.name}` below this module.'
+        return (ModuleImportMutation.remove_names(file_path=source_path, module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=rationale), ModuleImportMutation.from_source(file_path=source_path, import_source=f'from {self.base_module} import {self.base_name}\n', scope=ModuleImportScope.TYPE_CHECKING, rationale=rationale))
 
 @dataclass(frozen=True, kw_only=True)
 class RetypeTypeOnlyReadsOperation(RepositorySourceReprovedOperation):
@@ -313,21 +209,16 @@ class RetypeTypeOnlyReadsOperation(RepositorySourceReprovedOperation):
     The promotion is `PromoteGuardedImportOperation`'s, which refuses an import
     that closes a cycle; the whole-tree type check refuses a retype whose value
     reaches a consumer of a member only the class declares."""
-
     readers: tuple[str, ...]
     hubs: tuple[str, ...]
     names: tuple[str, ...]
     base_modules: tuple[str, ...]
     base_names: tuple[str, ...]
-
     @classmethod
     def of(cls, reads: tuple[TypeOnlyRead, ...]) -> RetypeTypeOnlyReadsOperation:
         return cls(target=SourceRewriteTarget(file_path=reads[0].file_path), readers=tuple((read.file_path for read in reads)), hubs=tuple((read.hub for read in reads)), names=tuple((read.name for read in reads)), base_modules=tuple((read.base_module for read in reads)), base_names=tuple((read.base_name for read in reads)))
-
     @property
-    def described(self) -> str:
-        return ', '.join((f"`{name}` to `{base}` in `{path.rsplit('/', 1)[-1]}`" for path, name, base in zip(self.readers, self.names, self.base_names, strict=True)))
-
+    def described(self) -> str: return ', '.join((f"`{name}` to `{base}` in `{path.rsplit('/', 1)[-1]}`" for path, name, base in zip(self.readers, self.names, self.base_names, strict=True)))
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         overlay: dict[str, str] = {}
         for path, name, base in zip(self.readers, self.names, self.base_names, strict=True):
@@ -345,8 +236,7 @@ class RetypeTypeOnlyReadsOperation(RepositorySourceReprovedOperation):
             for base_module, base in sorted(bases):
                 steps.append(PromoteGuardedImportOperation(target=SourceRewriteTarget(file_path=path), module_name=base_module, import_names=(base,)))
         states = in_order_states(snapshot.with_virtual_sources(overlay), tuple(steps), 'retype-type-only')
-        if (errors := states[-1].type_errors.new_since(snapshot.type_errors)):
-            raise RetypeReachesConsumer(self.described, errors)
+        if (errors := states[-1].type_errors.new_since(snapshot.type_errors)): raise RetypeReachesConsumer(self.described, errors)
         rationale = self.rationale_text(f"Annotate with each class's base below the module: {self.described}.")
         mutations_by_file: dict[str, list[ModuleImportMutation]] = {}
         for path, hub, name, base_module, base in zip(self.readers, self.hubs, self.names, self.base_modules, self.base_names, strict=True):
@@ -354,46 +244,28 @@ class RetypeTypeOnlyReadsOperation(RepositorySourceReprovedOperation):
             mutations_by_file.setdefault(path, []).extend((ModuleImportMutation.remove_names(file_path=path, module_name=spelled, names=(name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=rationale), ModuleImportMutation.from_source(file_path=path, import_source=f'from {base_module} import {base}\n', scope=ModuleImportScope.RUNTIME, rationale=rationale)))
         edits: list[NominalSourceEdit] = []
         for path, after in states[-1].sources_by_file_path.items():
-            if (before := snapshot.sources_by_file_path.get(path)) is None or before == after:
-                continue
+            if (before := snapshot.sources_by_file_path.get(path)) is None or before == after: continue
             if (composed := ModuleImportMutation.composed_sequence(mutations_by_file.get(path, ()), rationale=rationale)) is not None and path in overlay:
-                if (retyped := overlay[path]) != before:
-                    edits.extend(_line_difference_edits(path, before, retyped, rationale))
-                if composed.additions or composed.removals:
-                    edits.append(composed)
+                if (retyped := overlay[path]) != before: edits.extend(_line_difference_edits(path, before, retyped, rationale))
+                if composed.additions or composed.removals: edits.append(composed)
                 continue
             edits.extend(_line_difference_edits(path, before, after, rationale))
         return tuple(edits)
-
     @staticmethod
     def spelled(snapshot: CodemodSourceSnapshot, path: str, hub: str) -> str:
         """The module name the guarded import spells for `hub`, relative or absolute."""
-
         identity = snapshot.module_import_graph.source_file_for_path(path).module_path_identity
-        for statement in ModuleImportScope.TYPE_CHECKING.import_statements(snapshot.module_nodes_by_file_path[path]):
-            if isinstance(statement, ast.ImportFrom) and identity.resolve_import_from_module(
-                imported_module=statement.module, level=statement.level
-            ) == hub:
-                return ImportFromModuleName.from_node(statement).source
-        return hub
-
+        return next((ImportFromModuleName.from_node(statement).source for statement in ModuleImportScope.TYPE_CHECKING.import_statements(snapshot.module_nodes_by_file_path[path]) if isinstance(statement, ast.ImportFrom) and identity.resolve_import_from_module(imported_module=statement.module, level=statement.level) == hub), hub)
 
 INCOMPATIBLE_ABC_BASES = frozenset(('typing.NamedTuple', 'typing_extensions.NamedTuple', 'typing.TypedDict', 'typing_extensions.TypedDict', 'typing.Protocol', 'typing_extensions.Protocol', 'enum.Enum', 'enum.IntEnum', 'enum.StrEnum', 'enum.Flag', 'enum.IntFlag', 'enum.ReprEnum', 'builtins.tuple'))
-
 COMPATIBLE_ABC_METACLASSES = frozenset(('builtins.type', 'abc.ABCMeta', 'pydantic._internal._model_construction.ModelMetaclass', 'metaclass_registry.core.AutoRegisterMeta'))
-
 PLAIN_METHOD_DECORATORS = frozenset(('abc.abstractmethod', 'typing.override', 'typing_extensions.override', 'typing.final', 'typing_extensions.final', 'functools.cache', 'functools.lru_cache'))
-
 PROPERTY_DECORATORS = frozenset(('builtins.property', 'functools.cached_property'))
-
-
 ContractMember = declare_record('ContractMember', [('name', 'str'), ('source', 'str'), ('is_abstract', 'bool'), ('required_imports', 'tuple[str, ...]'), ('read_modules', 'frozenset[str]')])
-
 
 @dataclass(frozen=True)
 class ContractBaseCandidate:
     """One cycle-closing type-only class whose readers can share a new nominal ABC below them."""
-
     hub: str
     owner_module: str
     owner_file_path: str
@@ -403,30 +275,14 @@ class ContractBaseCandidate:
     read_hubs: tuple[str, ...]
     accessed_members: tuple[str, ...]
     destination_module: str | None
-
     @classmethod
-    def for_needs(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        imports: ModuleImportGraph,
-        hub: str,
-        needs: tuple[tuple[ClosesCycle, NeedsInput], ...],
-        *,
-        contract_name: str | None = None,
-    ) -> ContractBaseCandidate | None:
-        """Select the highest-leverage extractable class among `NoLowerBase` /
-        `BaseIsImplementationMixin` needs for `hub`, or `None` when none exist."""
-
+    def for_needs(cls, snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, hub: str, needs: tuple[tuple[ClosesCycle, NeedsInput], ...], *, contract_name: str | None=None) -> ContractBaseCandidate | None:
+        """Select the highest-leverage extractable class among `NoLowerBase` / `BaseIsImplementationMixin` needs for `hub`, or `None` when none exist."""
         grouped: dict[tuple[str, str], list[NoLowerBase | BaseIsImplementationMixin]] = {}
         for _refusal, need in needs:
-            if isinstance(need, (NoLowerBase, BaseIsImplementationMixin)) and need.file_path:
-                grouped.setdefault((need.owner, need.name), []).append(need)
-        if not grouped:
-            return None
-        ordered = sorted(
-            grouped.items(),
-            key=lambda item: (-len(item[1]), item[0][0], item[0][1]),
-        )
+            if isinstance(need, (NoLowerBase, BaseIsImplementationMixin)) and need.file_path: grouped.setdefault((need.owner, need.name), []).append(need)
+        if not grouped: return None
+        ordered = sorted(grouped.items(), key=lambda item: (-len(item[1]), item[0][0], item[0][1]))
         first_error: NeedsInput | None = None
         for (owner_module, class_name), group in ordered:
             deduped: list[NoLowerBase | BaseIsImplementationMixin] = []
@@ -436,22 +292,11 @@ class ContractBaseCandidate:
                     seen_readers.add(item.file_path)
                     deduped.append(item)
             try:
-                return cls._build_candidate(
-                    snapshot,
-                    imports,
-                    hub,
-                    owner_module,
-                    class_name,
-                    tuple(deduped),
-                    contract_name=contract_name,
-                )
+                return cls._build_candidate(snapshot, imports, hub, owner_module, class_name, tuple(deduped), contract_name=contract_name)
             except NeedsInput as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None:
-            raise first_error
+                if first_error is None: first_error = error
+        if first_error is not None: raise first_error
         return None
-
     @classmethod
     def _build_candidate(cls, snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, hub: str, owner_module: str, class_name: str, items: tuple[NoLowerBase | BaseIsImplementationMixin, ...], *, contract_name: str | None=None) -> ContractBaseCandidate:
         if (owner_source := snapshot.module_import_graph.unique_source_file_for_module_name(owner_module)) is None:
@@ -467,17 +312,13 @@ class ContractBaseCandidate:
         member_reads = frozenset().union(*(member.read_modules for member in members))
         return cls(hub=hub, owner_module=owner_module, owner_file_path=owner_source.file_path, class_name=class_name, readers=readers, reader_modules=reader_modules, read_hubs=read_hubs, accessed_members=accessed, destination_module=_choose_destination_module(snapshot, imports, owner_module, reader_modules, member_reads, contract_name=contract_name))
 
-
 def _require_valid_contract_pick(contract_name: str, docstring: str) -> None:
-    if not contract_name.isidentifier() or keyword.iskeyword(contract_name):
-        raise NeedsInput(f'`{contract_name}` is not a valid class name', NeededInput.OWNER_PICK)
+    if not contract_name.isidentifier() or keyword.iskeyword(contract_name): raise NeedsInput(f'`{contract_name}` is not a valid class name', NeededInput.OWNER_PICK)
     if not (cleaned := docstring.strip()) or any((token in cleaned for token in ('"""', '\\', '\n'))):
         raise NeedsInput(f'`{contract_name}` needs a one-line docstring without triple quotes or backslashes', NeededInput.OWNER_PICK)
 
-
 def _is_abc_compatible_metaclass(snapshot: CodemodSourceSnapshot, metaclass_name: str | None, *, decl: CompactIndexedClass | None=None) -> bool:
-    if metaclass_name is None or metaclass_name in COMPATIBLE_ABC_METACLASSES:
-        return True
+    if metaclass_name is None or metaclass_name in COMPATIBLE_ABC_METACLASSES: return True
     if '.' not in (resolved_start := metaclass_name) and decl is not None and (decl.file_path in snapshot.module_nodes_by_file_path):
         parsed = snapshot.parsed_module_for_source_path(decl.file_path)
         class_node = _top_level_class_node(snapshot, decl.file_path, decl.qualname)
@@ -488,17 +329,12 @@ def _is_abc_compatible_metaclass(snapshot: CodemodSourceSnapshot, metaclass_name
     pending = [resolved_start]
     seen: set[str] = set()
     while pending:
-        if (current := pending.pop()) in seen:
-            continue
+        if (current := pending.pop()) in seen: continue
         seen.add(current)
-        if current in COMPATIBLE_ABC_METACLASSES:
-            return True
-        if (target := (index.class_for(current) or installed_class_declarations_declaration(current, exposure))) is None:
-            return False
-        for ref in target.base_references:
-            pending.append(ref.qualified_name)
+        if current in COMPATIBLE_ABC_METACLASSES: return True
+        if (target := (index.class_for(current) or installed_class_declarations_declaration(current, exposure))) is None: return False
+        for ref in target.base_references: pending.append(ref.qualified_name)
     return False
-
 
 def _require_abc_compatible_class(snapshot: CodemodSourceSnapshot, owner_module: str, class_name: str) -> ast.ClassDef:
     if (source_file := snapshot.module_import_graph.unique_source_file_for_module_name(owner_module)) is None:
@@ -509,13 +345,11 @@ def _require_abc_compatible_class(snapshot: CodemodSourceSnapshot, owner_module:
     symbol = f'{owner_module}.{class_name}'
     index = snapshot.compact_class_index
     exposure = CompactRepositoryPublicExposureIndex(())
-    if (root := index.class_for(symbol)) is None:
-        raise NeedsInput(f'`{symbol}` is not indexed as a scanned class', NeededInput.PROOF)
+    if (root := index.class_for(symbol)) is None: raise NeedsInput(f'`{symbol}` is not indexed as a scanned class', NeededInput.PROOF)
     pending = [root]
     seen: set[str] = set()
     while pending:
-        if (current := pending.pop()).symbol in seen:
-            continue
+        if (current := pending.pop()).symbol in seen: continue
         seen.add(current.symbol)
         for metaclass_name in current.metaclass_names:
             if not _is_abc_compatible_metaclass(snapshot, metaclass_name, decl=current):
@@ -523,16 +357,11 @@ def _require_abc_compatible_class(snapshot: CodemodSourceSnapshot, owner_module:
         for base_ref in current.base_references:
             if (base_name := base_ref.qualified_name) in INCOMPATIBLE_ABC_BASES:
                 raise NeedsInput(f'`{symbol}` inherits `{base_name}`, which cannot add an `abc.ABC` contract base mechanically', NeededInput.SOURCE_CHANGE)
-            if base_name in ('builtins.object', 'abc.ABC', 'typing.Generic', 'typing_extensions.Generic'):
-                continue
-            if (ancestor := (index.class_for(base_name) or installed_class_declarations_declaration(base_name, exposure))) is not None:
-                pending.append(ancestor)
+            if base_name in ('builtins.object', 'abc.ABC', 'typing.Generic', 'typing_extensions.Generic'): continue
+            if (ancestor := (index.class_for(base_name) or installed_class_declarations_declaration(base_name, exposure))) is not None: pending.append(ancestor)
     return class_node
 
-
-def _annotation_mentions_name(annotation: ast.expr | None, name: str) -> bool:
-    return False if annotation is None else re.search(f'\\b{re.escape(name)}\\b', ast.unparse(annotation)) is not None
-
+def _annotation_mentions_name(annotation: ast.expr | None, name: str) -> bool: return False if annotation is None else re.search(f'\\b{re.escape(name)}\\b', ast.unparse(annotation)) is not None
 
 def _accessed_members_in_module(module: ast.Module, class_name: str) -> set[str]:
     attrs: set[str] = set()
@@ -540,8 +369,7 @@ def _accessed_members_in_module(module: ast.Module, class_name: str) -> set[str]
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             local_vars: set[str] = {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *(a for a in (node.args.vararg, node.args.kwarg) if a is not None)) if _annotation_mentions_name(arg.annotation, class_name)}
             for sub in ast.walk(node):
-                if isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name) and _annotation_mentions_name(sub.annotation, class_name):
-                    local_vars.add(sub.target.id)
+                if isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name) and _annotation_mentions_name(sub.annotation, class_name): local_vars.add(sub.target.id)
             if local_vars:
                 for sub in ast.walk(node):
                     if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and (sub.value.id in local_vars) and (not (sub.attr.startswith('__') and sub.attr.endswith('__'))):
@@ -552,22 +380,14 @@ def _accessed_members_in_module(module: ast.Module, class_name: str) -> set[str]
                     attrs.add(sub.attr)
     return attrs
 
-
-def _accessed_members_across_readers(
-    snapshot: CodemodSourceSnapshot, readers: tuple[str, ...], class_name: str
-) -> tuple[str, ...]:
+def _accessed_members_across_readers(snapshot: CodemodSourceSnapshot, readers: tuple[str, ...], class_name: str) -> tuple[str, ...]:
     found: set[str] = set()
-    for path in readers:
-        found.update(_accessed_members_in_module(snapshot.module_nodes_by_file_path[path], class_name))
+    for path in readers: found.update(_accessed_members_in_module(snapshot.module_nodes_by_file_path[path], class_name))
     return tuple(sorted(found))
 
-
 def _top_level_class_node(snapshot: CodemodSourceSnapshot, file_path: str, qualname: str) -> ast.ClassDef | None:
-    if '.' in qualname:
-        return None
-    module = snapshot.module_nodes_by_file_path.get(file_path)
-    return None if module is None else next((stmt for stmt in module.body if isinstance(stmt, ast.ClassDef) and stmt.name == qualname), None)
-
+    if '.' in qualname: return None
+    return None if (module := snapshot.module_nodes_by_file_path.get(file_path)) is None else next((stmt for stmt in module.body if isinstance(stmt, ast.ClassDef) and stmt.name == qualname), None)
 
 def _iter_annotation_references(expr: ast.expr, *, inside_literal: bool=False) -> Iterator[ast.expr]:
     match expr:
@@ -587,9 +407,7 @@ def _iter_annotation_references(expr: ast.expr, *, inside_literal: bool=False) -
             yield from _iter_annotation_references(parsed, inside_literal=False)
         case _:
             for child in ast.iter_child_nodes(expr):
-                if isinstance(child, ast.expr):
-                    yield from _iter_annotation_references(child, inside_literal=inside_literal)
-
+                if isinstance(child, ast.expr): yield from _iter_annotation_references(child, inside_literal=inside_literal)
 
 def _explicit_import_in_module(
     module: ast.Module,
@@ -598,7 +416,6 @@ def _explicit_import_in_module(
 ) -> tuple[str, str, str | None] | None:
     """Return `(resolved_module, imported_name, asname)` for a top-level or
     `TYPE_CHECKING` import binding `name` in `module`, or `None`."""
-
     statements: list[ast.stmt] = list(module.body)
     statements.extend(ModuleImportScope.TYPE_CHECKING.import_statements(module))
     for stmt in statements:
@@ -607,19 +424,15 @@ def _explicit_import_in_module(
                 resolved_mod = identity.resolve_import_from_module(  # type: ignore[attr-defined]
                     imported_module=mod, level=level
                 )
-                if resolved_mod is None:
-                    continue
+                if resolved_mod is None: continue
                 for alias in aliases:
                     bound = alias.asname or alias.name
-                    if bound == name and alias.name != "*":
-                        return (resolved_mod, alias.name, alias.asname)
+                    if bound == name and alias.name != "*": return (resolved_mod, alias.name, alias.asname)
             case ast.Import(names=aliases):
                 for alias in aliases:
                     bound = alias.asname or alias.name.partition(".")[0]
-                    if bound == name:
-                        return (alias.name, "", alias.asname)
+                    if bound == name: return (alias.name, "", alias.asname)
     return None
-
 
 def _resolve_annotation_imports(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, decl_module: str, decl_file_path: str, member_name: str, exprs: tuple[ast.expr, ...], line: int, bound_type_params: frozenset[str], dest_module: str, forbidden_modules: frozenset[str]) -> tuple[tuple[str, ...], frozenset[str]]:
     parsed_decl = snapshot.parsed_module_for_source_path(decl_file_path)
@@ -636,10 +449,8 @@ def _resolve_annotation_imports(snapshot: CodemodSourceSnapshot, imports: Module
                 cur: ast.expr = ref
                 while isinstance(cur, ast.Attribute):
                     cur = cur.value
-                if isinstance(cur, ast.Name):
-                    root_name = cur.id
-            if root_name is None or root_name in builtin_names or root_name in bound_type_params or (root_name in seen_locals):
-                continue
+                if isinstance(cur, ast.Name): root_name = cur.id
+            if root_name is None or root_name in builtin_names or root_name in bound_type_params or (root_name in seen_locals): continue
             seen_locals.add(root_name)
             if (explicit := _explicit_import_in_module(parsed_decl.module, identity, root_name)) is not None:
                 imp_mod, imp_name, asname = explicit
@@ -655,65 +466,46 @@ def _resolve_annotation_imports(snapshot: CodemodSourceSnapshot, imports: Module
                     import_lines.append(line_str)
                 continue
             if (witness := bindings.reference_or_builtin_witness_at(parsed_decl, ast.Name(id=root_name, ctx=ast.Load()), line=line)) is not None:
-                if (qname := witness.qualified_name).startswith('builtins.'):
-                    continue
+                if (qname := witness.qualified_name).startswith('builtins.'): continue
                 if qname.startswith(f'{decl_module}.'):
-                    if decl_module == dest_module:
-                        continue
+                    if decl_module == dest_module: continue
                     raise NeedsInput(f'contract member `{member_name}` references `{root_name}` declared in `{decl_module}`, which sits above the readers', NeededInput.SOURCE_CHANGE)
                 mod_part, _, sym_part = qname.rpartition('.')
                 if mod_part in imports.imports:
-                    if mod_part == dest_module:
-                        continue
+                    if mod_part == dest_module: continue
                     if mod_part in forbidden_modules or any((imports.reaches(mod_part, target) for target in forbidden_modules)):
                         raise NeedsInput(f'contract member `{member_name}` references `{qname}`, which reaches the cycle', NeededInput.SOURCE_CHANGE)
                     read_modules.add(mod_part)
                     import_lines.append(f'from {mod_part} import {sym_part}\n')
-                elif mod_part:
-                    import_lines.append(f'from {mod_part} import {sym_part}\n')
+                elif mod_part: import_lines.append(f'from {mod_part} import {sym_part}\n')
                 continue
             raise NeedsInput(f'contract member `{member_name}` references unresolved type `{root_name}` in `{decl_module}`', NeededInput.SOURCE_CHANGE)
     return (tuple(dict.fromkeys(import_lines)), frozenset(read_modules))
 
-
 def _stub_arguments(args: ast.arguments) -> ast.arguments:
     cloned = copy.deepcopy(args)
-    cloned.defaults = [
-        default if isinstance(default, ast.Constant) else ast.Constant(value=...)
-        for default in cloned.defaults
-    ]
-    cloned.kw_defaults = [
-        None
-        if default is None
-        else (default if isinstance(default, ast.Constant) else ast.Constant(value=...))
-        for default in cloned.kw_defaults
-    ]
+    cloned.defaults = [default if isinstance(default, ast.Constant) else ast.Constant(value=...) for default in cloned.defaults]
+    cloned.kw_defaults = [None if default is None else default if isinstance(default, ast.Constant) else ast.Constant(value=...) for default in cloned.kw_defaults]
     return cloned
-
 
 def _annotation_exprs_from_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]:
     exprs: list[ast.expr] = [arg.annotation for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *(a for a in (node.args.vararg, node.args.kwarg) if a is not None)) if arg.annotation is not None]
-    if node.returns is not None:
-        exprs.append(node.returns)
+    if node.returns is not None: exprs.append(node.returns)
     exprs.extend(TYPE_PARAMETERS.expressions(node))
     return tuple(exprs)
 
-
 def _extract_contract_members(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_symbol: str, member_names: tuple[str, ...], *, dest_module: str, forbidden_modules: frozenset[str]) -> tuple[ContractMember, ...]:
-    if not member_names:
-        return ()
+    if not member_names: return ()
     authority = snapshot.compact_class_index.mro_authority
     mro = authority.resolve(owner_symbol).mro_type
     declarations = mro.declarations if mro is not None else authority.lookup_prefix(owner_symbol)
     scanned_decls = [decl for decl in declarations if decl.file_path in snapshot.module_nodes_by_file_path]
     return tuple((_extract_one_contract_member(snapshot, imports, owner_symbol, scanned_decls, member_name, dest_module=dest_module, forbidden_modules=forbidden_modules) for member_name in member_names))
 
-
 def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_symbol: str, scanned_decls: list[CompactIndexedClass], member_name: str, *, dest_module: str, forbidden_modules: frozenset[str]) -> ContractMember:
     bindings = snapshot.module_binding_proof
     for decl in scanned_decls:
-        if (class_node := _top_level_class_node(snapshot, decl.file_path, decl.qualname)) is None:
-            continue
+        if (class_node := _top_level_class_node(snapshot, decl.file_path, decl.qualname)) is None: continue
         parsed_decl = snapshot.parsed_module_for_source_path(decl.file_path)
         class_type_params = frozenset(TYPE_PARAMETERS.names(class_node))
         for stmt in class_node.body:
@@ -730,8 +522,7 @@ def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: Modul
                     elif qname == 'builtins.staticmethod':
                         is_staticmethod = True
                     else:
-                        if qname in PLAIN_METHOD_DECORATORS:
-                            continue
+                        if qname in PLAIN_METHOD_DECORATORS: continue
                         raise NeedsInput(f'contract member `{owner_symbol}.{member_name}` uses decorator `@{ast.unparse(dec)}`', NeededInput.PROOF)
                 fn_type_params = class_type_params | frozenset(TYPE_PARAMETERS.names(stmt))
                 exprs = _annotation_exprs_from_function(stmt)
@@ -741,8 +532,7 @@ def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: Modul
                     stub_decorators.append(ast.Name(id='property', ctx=ast.Load()))
                 elif is_classmethod:
                     stub_decorators.append(ast.Name(id='classmethod', ctx=ast.Load()))
-                elif is_staticmethod:
-                    stub_decorators.append(ast.Name(id='staticmethod', ctx=ast.Load()))
+                elif is_staticmethod: stub_decorators.append(ast.Name(id='staticmethod', ctx=ast.Load()))
                 stub_decorators.append(ast.Name(id='abstractmethod', ctx=ast.Load()))
                 stub_node = (ast.AsyncFunctionDef if isinstance(stmt, ast.AsyncFunctionDef) else ast.FunctionDef)(name=stmt.name, args=_stub_arguments(stmt.args), body=[ast.Expr(value=ast.Constant(value=...))], decorator_list=stub_decorators, returns=copy.deepcopy(stmt.returns), type_params=copy.deepcopy(stmt.type_params))
                 ast.fix_missing_locations(stub_node)
@@ -770,10 +560,8 @@ def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: Modul
                             return ContractMember(name=member_name, source=f'{member_name}: {ast.unparse(inferred_expr)}', is_abstract=False, required_imports=req_imports, read_modules=read_mods)
     raise NeedsInput(f'cannot derive typed contract declaration for `{owner_symbol}.{member_name}`', NeededInput.SOURCE_CHANGE)
 
-
 def _name_bound_in_module(snapshot: CodemodSourceSnapshot, module_name: str, symbol: str) -> bool:
-    if (source := snapshot.module_import_graph.unique_source_file_for_module_name(module_name)) is None:
-        return False
+    if (source := snapshot.module_import_graph.unique_source_file_for_module_name(module_name)) is None: return False
     for stmt in snapshot.module_nodes_by_file_path[source.file_path].body:
         match stmt:
             case ast.ClassDef(name=n) | ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) if n == symbol:
@@ -786,14 +574,11 @@ def _name_bound_in_module(snapshot: CodemodSourceSnapshot, module_name: str, sym
                 return True
     return False
 
-
 def _package_chain_reaches_any(imports: ModuleImportGraph, module_name: str, targets: tuple[str, ...]) -> bool:
     parts = module_name.split('.')
     for length in range(1, len(parts)):
-        if (pkg := '.'.join(parts[:length])) in imports.imports and any((pkg == t or imports.reaches(pkg, t) for t in targets)):
-            return True
+        if (pkg := '.'.join(parts[:length])) in imports.imports and any((pkg == t or imports.reaches(pkg, t) for t in targets)): return True
     return False
-
 
 def _probe_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_module: str, reader_modules: tuple[str, ...], *, contract_name: str | None=None) -> str | None:
     if len(reader_modules) == 1 and reader_modules[0] != owner_module and imports.reaches(owner_module, reader_modules[0]) and (not imports.reaches(reader_modules[0], owner_module)) and (contract_name is None or not _name_bound_in_module(snapshot, reader_modules[0], contract_name)):
@@ -801,7 +586,6 @@ def _probe_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleIm
     importers = (owner_module, *reader_modules)
     lower = imports.shared_lower_module(importers, frozenset(), above=importers, modes=annotation_modes(snapshot), source=owner_module)
     return lower.module if lower is not None and lower.module != owner_module and (contract_name is None or not _name_bound_in_module(snapshot, lower.module, contract_name)) else None
-
 
 def _choose_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_module: str, reader_modules: tuple[str, ...], member_reads: frozenset[str], *, contract_name: str | None=None) -> str | None:
     importers = (owner_module, *reader_modules)
@@ -816,40 +600,25 @@ def _choose_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleI
         raise NeedsInput(f'package `{pkg}` reaches `{owner_module}` or its readers, so a new contract module inside it would cycle', NeededInput.SOURCE_CHANGE)
     if any((read in importers or any((imports.reaches(read, imp) for imp in importers)) for read in member_reads)):
         raise NeedsInput(f'contract member annotations read a module that reaches `{owner_module}` or its readers', NeededInput.SOURCE_CHANGE)
-    if contract_name is None:
-        return None
+    if contract_name is None: return None
     if (home := f'{pkg}.{snake_case(contract_name)}') in imports.imports:
         raise NeedsInput(f'module `{home}` already exists; pick another contract base name', NeededInput.OWNER_PICK)
     return home
 
-
-def _render_contract_class(
-    contract_name: str,
-    docstring: str,
-    members: tuple[ContractMember, ...],
-) -> str:
-    lines = [
-        f"class {contract_name}(ABC):",
-        f'    """{docstring.strip()}"""',
-        "",
-        "    __slots__ = ()",
-    ]
+def _render_contract_class(contract_name: str, docstring: str, members: tuple[ContractMember, ...]) -> str:
+    lines = [f'class {contract_name}(ABC):', f'    """{docstring.strip()}"""', '', '    __slots__ = ()']
     attrs = [m for m in members if not m.is_abstract]
     methods = [m for m in members if m.is_abstract]
-    for attr in attrs:
-        lines.append(f"    {attr.source}")
+    for attr in attrs: lines.append(f'    {attr.source}')
     for method in methods:
-        lines.append("")
-        for method_line in method.source.splitlines():
-            lines.append(f"    {method_line}")
-    return "\n".join(lines) + "\n"
-
+        lines.append('')
+        for method_line in method.source.splitlines(): lines.append(f'    {method_line}')
+    return '\n'.join(lines) + '\n'
 
 def _render_new_contract_module(contract_name: str, docstring: str, members: tuple[ContractMember, ...]) -> str:
     abc_import = 'from abc import ABC, abstractmethod\n' if any((m.is_abstract for m in members)) else 'from abc import ABC\n'
     extra_imports = sorted({imp for m in members for imp in m.required_imports})
     return '\n'.join([f'"""{docstring.strip()}"""', '', 'from __future__ import annotations', '', abc_import.rstrip('\n'), *(imp.rstrip('\n') for imp in extra_imports), '', '']) + _render_contract_class(contract_name, docstring, members)
-
 
 def _insert_class_after_imports(source: str, file_path: str, class_source: str) -> str:
     insertion_line = ModuleImportInsertionPoint(source, file_path, ast.parse(source)).line_number
@@ -859,40 +628,28 @@ def _insert_class_after_imports(source: str, file_path: str, class_source: str) 
     lines.insert(max(0, min(len(lines), insertion_line - 1)), block)
     return ''.join(lines)
 
-
 RemoveGuardedImportOperation = declare_record('RemoveGuardedImportOperation', [('module_name', 'str'), ('name', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, self.operation_key()), module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale or f'Drop guarded import of `{self.name}`.'),)})
-
 
 @dataclass(frozen=True, kw_only=True)
 class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
-    """Declare a nominal `ABC` contract base below type-only cycle readers, make
-    the hub class inherit it, retype each reader's annotations to the contract
-    base, drop the `if TYPE_CHECKING:` import, and prove zero new type errors
-    across the whole repository."""
-
+    """Declare a nominal `ABC` contract base below type-only cycle readers, make the hub class inherit it, retype each reader's annotations to the contract base, drop the `if TYPE_CHECKING:` import, and prove zero new type errors across the whole repository."""
     readers: tuple[str, ...]
     hubs: tuple[str, ...]
     class_name: str
     contract_name: str
     docstring: str
     destination_module: str
-
     def _destination_file_path(self, snapshot: CodemodSourceSnapshot) -> tuple[str, bool]:
-        if (existing := snapshot.module_import_graph.unique_source_file_for_module_name(self.destination_module)) is not None:
-            return (existing.file_path, False)
+        if (existing := snapshot.module_import_graph.unique_source_file_for_module_name(self.destination_module)) is not None: return (existing.file_path, False)
         pkg, _, stem = self.destination_module.rpartition('.')
         if (pkg_file := (snapshot.module_import_graph.unique_source_file_for_module_name(pkg) if pkg else None)) is None or Path(pkg_file.file_path).name != '__init__.py':
             raise NeedsInput(f'`{self.destination_module}` would be a new module, but `{pkg}` has no `__init__.py`', NeededInput.SOURCE_CHANGE)
         return ((Path(pkg_file.file_path).parent / f'{stem}.py').as_posix(), True)
-
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         dest_path, is_new = self._destination_file_path(context.execution_snapshot())
         return () if not is_new else (SourceFileCreation.from_operation(self, requested_path=dest_path, source_index=context.source_index, source=''),)
-
     @property
-    def described(self) -> str:
-        return ', '.join((f"`{self.class_name}` to `{self.contract_name}` in `{path.rsplit('/', 1)[-1]}`" for path in self.readers))
-
+    def described(self) -> str: return ', '.join((f"`{self.class_name}` to `{self.contract_name}` in `{path.rsplit('/', 1)[-1]}`" for path in self.readers))
     def _build_state(self, snapshot: CodemodSourceSnapshot, owner_file_path: str, owner_module: str, dest_path: str, dest_is_new: bool, member_names: tuple[str, ...]) -> CodemodSourceSnapshot:
         imports = ModuleImportGraph(snapshot.module_import_graph.import_edges_by_module)
         forbidden = frozenset((owner_module, *tuple((snapshot.parsed_module_for_source_path(path).module_name for path in self.readers))))
@@ -920,7 +677,6 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
             if path != dest_path:
                 steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=path), import_source=f'from {self.destination_module} import {self.contract_name}\n'))
         return in_order_states(snapshot.with_virtual_sources(overlay), tuple(steps), f'declare-contract-{self.contract_name}')[-1]
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _require_valid_contract_pick(self.contract_name, self.docstring)
         owner_file_path = self.required_source_path(snapshot, self.operation_key())
@@ -942,8 +698,7 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
                     errors = after.type_errors.new_since(snapshot.type_errors)
                 except NeedsInput:
                     pass
-        if errors:
-            raise RetypeReachesConsumer(self.described, errors)
+        if errors: raise RetypeReachesConsumer(self.described, errors)
         after_graph = ModuleImportGraph(after.module_import_graph.import_edges_by_module)
         reader_modules = tuple((snapshot.parsed_module_for_source_path(path).module_name for path in self.readers))
         if after_graph.reaches(self.destination_module, owner_module) or any((after_graph.reaches(self.destination_module, reader_mod) for reader_mod in reader_modules if reader_mod != self.destination_module)):

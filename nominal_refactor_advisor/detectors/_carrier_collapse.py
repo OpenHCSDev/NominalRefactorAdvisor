@@ -1,13 +1,10 @@
 """Proof-gated findings for collapsing flat fields into nominal carriers."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
@@ -34,30 +31,16 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.refactor_concepts import SemanticCarrierConcept
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 
-
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _focused_carrier_class_indexes(all_modules: ParsedModuleSet) -> tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex, CompactClassReferenceResolver, CompactRepositoryPublicExposureIndex, dict[str, CompactModuleClassHeader]]:
     headers = CompactModuleClassHeader.from_modules(all_modules.modules)
     class_index = CompactClassFamilyIndex.from_modules(all_modules.modules)
     return (headers, class_index, CompactClassReferenceResolver.from_index(headers, class_index), CompactRepositoryPublicExposureIndex(headers), UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(headers, lambda projection: projection.module_name))
 
-
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
-def _cached_focused_product_flow_modules(
-    modules: ParsedModuleSet,
-    target_names: frozenset[str],
-    include_return_factories: bool,
-) -> tuple[ParsedModule, ...]:
-    selected_names = CompactProductFlowRepository.focused_module_names(
-        class_index=CompactClassFamilyIndex.from_modules(modules.modules),
-        bindings_by_mod=_header_import_bindings_by_module(modules),
-        sources_by_mod={module.module_name: module.source for module in modules},
-        target_names=target_names,
-        include_return_factories=include_return_factories,
-        parsed_by_mod={module.module_name: module for module in modules},
-    )
-    return tuple(module for module in modules if module.module_name in selected_names)
-
+def _cached_focused_product_flow_modules(modules: ParsedModuleSet, target_names: frozenset[str], include_return_factories: bool) -> tuple[ParsedModule, ...]:
+    selected_names = CompactProductFlowRepository.focused_module_names(class_index=CompactClassFamilyIndex.from_modules(modules.modules), bindings_by_mod=_header_import_bindings_by_module(modules), sources_by_mod={module.module_name: module.source for module in modules}, target_names=target_names, include_return_factories=include_return_factories, parsed_by_mod={module.module_name: module for module in modules})
+    return tuple((module for module in modules if module.module_name in selected_names))
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _header_import_bindings_by_module(modules: ParsedModuleSet) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
@@ -69,99 +52,39 @@ def _header_import_bindings_by_module(modules: ParsedModuleSet) -> dict[str, tup
         if (digest := CompactModuleClassHeader.headers_content_digest(modules.modules, cache_dir)) is not None and (cached := ResidentRepoStore.get_module_class_headers('import_bindings', digest)) is not None:
             return cached
     bindings = CompactProductFlowRepository.import_bindings_from_headers(headers, frozenset((m.module_name for m in modules)))
-    if digest is not None:
-        ResidentRepoStore.put_module_class_headers('import_bindings', digest, bindings)
+    if digest is not None: ResidentRepoStore.put_module_class_headers('import_bindings', digest, bindings)
     return bindings
 
-
-class CarrierCollapseCandidateDetector(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    SemanticCarrierConcept,
-    CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent],
-):
+class CarrierCollapseCandidateDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, SemanticCarrierConcept, CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent]):
     """Share product-flow authority and finding assembly across collapse forms."""
-
     module_projection_families = (CompactProductFlowModuleProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     include_return_factories: ClassVar[bool] = True
     compact_shared_group_context_builder = staticmethod(CompactProductFlowRepository.from_projection_groups)
-
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
         return {CompactProductFlowModuleProjectionFamily: CompactProductFlowRepository.focused_module_names_from_class_projections(scope_context.class_projections, scope_context.class_index, scope_context.sources_by_mod, scope_context.target_module_names, include_return_factories=cls.include_return_factories)}
-
     @classmethod
     def _focused_product_flow_modules(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool], config: DetectorConfig | None=None) -> tuple[ParsedModule, ...]:
-        target_names = frozenset((module.module_name for module in modules if includes_path(module.path)))
-        return () if not target_names else _cached_focused_product_flow_modules(modules, target_names, cls.include_return_factories)
-
+        return () if not (target_names := frozenset((module.module_name for module in modules if includes_path(module.path)))) else _cached_focused_product_flow_modules(modules, target_names, cls.include_return_factories)
     @classmethod
-    def focused_prewarm_plan(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> tuple[ParsedModuleSet, tuple[type[CollectedFamily], ...]] | None:
-        focused = cls._focused_product_flow_modules(modules, includes_path)
-        return None if not focused else (ParsedModuleSet.of(focused), (CompactProductFlowModuleProjectionFamily,))
-
-    def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        return self._proven_components(SourceProductFlowRepository.from_modules(tuple(modules)))
-
-    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        return self._proven_components(ProductFlowRepository.require(context))
-
+    def focused_prewarm_plan(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> tuple[ParsedModuleSet, tuple[type[CollectedFamily], ...]] | None: return None if not (focused := cls._focused_product_flow_modules(modules, includes_path)) else (ParsedModuleSet.of(focused), (CompactProductFlowModuleProjectionFamily,))
+    def _candidate_items(self, modules: ParsedModuleSet, config: DetectorConfig) -> tuple[ClosedCarrierCollapseComponent, ...]: return self._proven_components(SourceProductFlowRepository.from_modules(tuple(modules)))
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> tuple[ClosedCarrierCollapseComponent, ...]: return self._proven_components(ProductFlowRepository.require(context))
     @abstractmethod
-    def _proven_components(self, repository: ProductFlowRepository) -> tuple[ClosedCarrierCollapseComponent, ...]:
-        raise NotImplementedError
-
-    def _finding_for_candidate(
-        self,
-        component: ClosedCarrierCollapseComponent,
-    ) -> RefactorFinding:
+    def _proven_components(self, repository: ProductFlowRepository) -> tuple[ClosedCarrierCollapseComponent, ...]: raise NotImplementedError
+    def _finding_for_candidate(self, component: ClosedCarrierCollapseComponent) -> RefactorFinding:
         authority = component.authority
-        authority_location = SourceLocation(
-            authority.file_path,
-            authority.line,
-            authority.class_symbol,
-        )
-        participant_locations = tuple(
-            SourceLocation(
-                participant.context.file_path,
-                participant.declaration.line,
-                participant.symbol,
-            )
-            for participant in component.participants
-        )
-        call_locations = tuple(
-            SourceLocation(
-                edge.resolved_call.context.file_path,
-                edge.resolved_call.call.line,
-                edge.resolved_call.context.owner_symbol,
-            )
-            for edge in component.edges
-        )
-        return self.build_finding(
-            (
-                f"`{authority.class_symbol}` is flattened across "
-                f"{len(component.participants)} private participant(s) and "
-                f"{len(call_locations)} complete call edge(s)."
-            ),
-            (authority_location, *participant_locations, *call_locations),
-            authority_evidence=authority_location,
-            metrics=ParameterThreadMetrics(
-                function_count=len(component.participants),
-                shared_parameter_count=len(authority.field_names),
-                shared_parameter_names=authority.field_names,
-            ),
-        )
-
+        authority_location = SourceLocation(authority.file_path, authority.line, authority.class_symbol)
+        participant_locations = tuple((SourceLocation(participant.context.file_path, participant.declaration.line, participant.symbol) for participant in component.participants))
+        call_locations = tuple((SourceLocation(edge.resolved_call.context.file_path, edge.resolved_call.call.line, edge.resolved_call.context.owner_symbol) for edge in component.edges))
+        return self.build_finding(f'`{authority.class_symbol}` is flattened across {len(component.participants)} private participant(s) and {len(call_locations)} complete call edge(s).', (authority_location, *participant_locations, *call_locations), authority_evidence=authority_location, metrics=ParameterThreadMetrics(function_count=len(component.participants), shared_parameter_count=len(authority.field_names), shared_parameter_names=authority.field_names))
     @classmethod
     @abstractmethod
-    def carrier_collapse_operation(cls, target: SourceRewriteTarget) -> CarrierCollapseOperationABC:
-        raise NotImplementedError
-
+    def carrier_collapse_operation(cls, target: SourceRewriteTarget) -> CarrierCollapseOperationABC: raise NotImplementedError
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation('carrier collapse requires source context', (NeededInput.PROOF,))
-        if (authority_location := finding.authority_evidence) is None:
-            return self.rejected_evaluation('carrier-collapse finding lacks authority evidence', (NeededInput.PROOF,))
+        if context is None: return self.rejected_evaluation('carrier collapse requires source context', (NeededInput.PROOF,))
+        if (authority_location := finding.authority_evidence) is None: return self.rejected_evaluation('carrier-collapse finding lacks authority evidence', (NeededInput.PROOF,))
         try:
             authority_target = context.required_class_target_for_authority_evidence(authority_location)
         except ValueError as error:
@@ -169,8 +92,5 @@ class CarrierCollapseCandidateDetector(
         operation = type(self).carrier_collapse_operation(SourceRewriteTarget(target_id=authority_target.target_id))
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason='Replace the complete flat parameter component with its existing nominal carrier.').with_authority_claim(ast_target_authority_claim_from_target(authority_target, authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA)).with_operation(operation))
 
-
 ClosedParameterConveyorDetector = declare_member('ClosedParameterConveyorDetector', (CarrierCollapseCandidateDetector,), finding_spec=high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Closed parameter conveyor should use its existing nominal carrier', 'A complete private call family repeatedly transports every field of one existing product authority while the product is already constructed at its roots. The proven component can carry that authority directly without preserving parallel flat parameters.', 'one existing nominal carrier across the complete participating call family', 'every product field is transported injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING)), carrier_collapse_operation=classmethod(lambda cls, target: CollapseClosedParameterConveyorOperation(target=target)), _proven_components=lambda self, repository: ClosedParameterConveyorComponentBuilder(repository).proven_components())
-
-
 DeclaredCarrierExpansionDetector = declare_member('DeclaredCarrierExpansionDetector', (CarrierCollapseCandidateDetector,), include_return_factories=True, finding_spec=high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Declared carrier expansion should preserve its nominal carrier', 'A complete private call family expands every field of one product authority from a value whose declared result type already proves that carrier. The proven component can preserve the carrier through every call instead of recreating a parallel flat parameter surface.', 'one declared nominal carrier across the complete participating call family', 'every carrier field is projected injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING)), carrier_collapse_operation=classmethod(lambda cls, target: CollapseDeclaredCarrierExpansionOperation(target=target)), _proven_components=lambda self, repository: DeclaredCarrierExpansionBuilder(repository).proven_components())

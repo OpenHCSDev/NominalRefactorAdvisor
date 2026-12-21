@@ -5,14 +5,13 @@ This module contains generic AST and class-family helpers used directly by
 """
 
 from __future__ import annotations
-
+from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Generic, TypeVar
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement, statements_without_docstring, _walk_nodes
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
@@ -21,148 +20,88 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA, ClassNameAlgebra
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
-
-ProjectionT = TypeVar("ProjectionT")
-
+ProjectionT = TypeVar('ProjectionT')
 
 class _AstNodeProjection(ABC, Generic[ProjectionT]):
     @abstractmethod
-    def __call__(self, node: ast.AST) -> ProjectionT:
-        raise NotImplementedError
-
+    def __call__(self, node: ast.AST) -> ProjectionT: raise NotImplementedError
 
 class _SelectorAttributeProjection(_AstNodeProjection[str | None]):
     def __call__(self, node: ast.AST) -> str | None:
         if isinstance(node, ast.Attribute):
-            if isinstance(node.value, ast.Name) and node.value.id in {'self', 'cls'}:
-                return node.attr
+            if isinstance(node.value, ast.Name) and node.value.id in {'self', 'cls'}: return node.attr
             if isinstance(node.value, ast.Call) and isinstance((queried := BuiltinCall.decoded(node.value).queried_type_subject), ast.Name) and (queried.id == 'self'):
                 return node.attr
         return None
 
-
-class _DataclassDecoratorProjection(_AstNodeProjection[bool]):
-    def __call__(self, node: ast.AST) -> bool:
-        return node.id == 'dataclass' if isinstance(node, ast.Name) else self(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False
-
-
+_DataclassDecoratorProjection = declare_member('_DataclassDecoratorProjection', (_AstNodeProjection[bool],), __call__=lambda self, node: node.id == 'dataclass' if isinstance(node, ast.Name) else self(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False)
 _selector_attribute_name = _SelectorAttributeProjection()
 _dataclass_decorator_projection = _DataclassDecoratorProjection()
 
-
 def _camel_case(value: str) -> str:
-    if not value:
-        return ""
-    if value.isupper():
-        return value.title().replace("_", "")
-    chunks = [chunk for chunk in re.split(r"_+", value) if chunk]
-    return "".join(chunk[:1].upper() + chunk[1:] for chunk in chunks)
+    if not value: return ''
+    if value.isupper(): return value.title().replace('_', '')
+    chunks = [chunk for chunk in re.split('_+', value) if chunk]
+    return ''.join((chunk[:1].upper() + chunk[1:] for chunk in chunks))
 
-
-def _constant_string(node: ast.AST | None) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
-
+def _constant_string(node: ast.AST | None) -> str | None: return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 @dataclass(frozen=True)
 class ClassNodeAuthority:
-    def is_dataclass_decorator(self, node: ast.AST) -> bool:
-        return _dataclass_decorator_projection(node)
-
-    def declared_base_names(self, node: ast.ClassDef) -> tuple[str, ...]:
-        return sorted_tuple({base_name for base_name in (ExpressionReference.decoded(base).terminal_name for base in node.bases) if base_name is not None})
-
+    def is_dataclass_decorator(self, node: ast.AST) -> bool: return _dataclass_decorator_projection(node)
+    def declared_base_names(self, node: ast.ClassDef) -> tuple[str, ...]: return sorted_tuple({base_name for base_name in (ExpressionReference.decoded(base).terminal_name for base in node.bases) if base_name is not None})
     def direct_assignments(self, node: ast.ClassDef) -> dict[str, ast.AST | None]:
         assignments: dict[str, ast.AST | None] = {}
         for statement in node.body:
             if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-                if isinstance((target := statement.targets[0]), ast.Name):
-                    assignments[target.id] = statement.value
-            elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
-                assignments[statement.target.id] = statement.value
+                if isinstance((target := statement.targets[0]), ast.Name): assignments[target.id] = statement.value
+            elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name): assignments[statement.target.id] = statement.value
         return assignments
-
-    def methods(self, node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
-        return tuple((statement for statement in FunctionDefinition.within(node.body)))
-
-    def method_named(self, node: ast.ClassDef, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        return next((statement for statement in self.methods(node) if statement.name == method_name), None)
-
+    def methods(self, node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]: return tuple((statement for statement in FunctionDefinition.within(node.body)))
+    def method_named(self, node: ast.ClassDef, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None: return next((statement for statement in self.methods(node) if statement.name == method_name), None)
     def is_abstract(self, node: ast.ClassDef) -> bool:
-        if {"ABC", "ABCMeta"} & set(self.declared_base_names(node)):
-            return True
+        if {'ABC', 'ABCMeta'} & set(self.declared_base_names(node)): return True
         for statement in self.methods(node):
             for decorator in statement.decorator_list:
-                if ExpressionReference.decoded(decorator).terminal_name == "abstractmethod":
-                    return True
+                if ExpressionReference.decoded(decorator).terminal_name == 'abstractmethod': return True
         return False
 
-
 CLASS_NODE_AUTHORITY = ClassNodeAuthority()
-
-
-def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any((ExpressionReference.decoded(decorator).terminal_name == 'abstractmethod' for decorator in node.decorator_list))
-
-
-_IGNORED_BASE_NAMES = frozenset({"ABC", "object"})
-
-_IGNORED_ANCESTOR_NAMES = frozenset({"ABC", "ABCMeta", "object"})
-
+def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((ExpressionReference.decoded(decorator).terminal_name == 'abstractmethod' for decorator in node.decorator_list))
+_IGNORED_BASE_NAMES = frozenset({'ABC', 'object'})
+_IGNORED_ANCESTOR_NAMES = frozenset({'ABC', 'ABCMeta', 'object'})
 
 def _class_ancestor_names_for(class_name: str, base_lookup: dict[str, set[str]]) -> tuple[str, ...]:
     seen: set[str] = set()
     stack = list(base_lookup[class_name])
     while stack:
-        if (base_name := stack.pop()) in seen or base_name == class_name:
-            continue
+        if (base_name := stack.pop()) in seen or base_name == class_name: continue
         seen.add(base_name)
-        if base_name in base_lookup:
-            stack.extend(sorted(base_lookup[base_name] - seen))
+        if base_name in base_lookup: stack.extend(sorted(base_lookup[base_name] - seen))
     return tuple(sorted(seen))
 
-
-def _class_ancestor_name_map(base_lookup: dict[str, set[str]]) -> dict[str, tuple[str, ...]]:
-    return {class_name: _class_ancestor_names_for(class_name, base_lookup) for class_name in sorted(base_lookup)}
-
-
-def _module_class_defs_by_name(module: ParsedModule) -> dict[str, ast.ClassDef]:
-    return {node.name: node for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef)}
-
+def _class_ancestor_name_map(base_lookup: dict[str, set[str]]) -> dict[str, tuple[str, ...]]: return {class_name: _class_ancestor_names_for(class_name, base_lookup) for class_name in sorted(base_lookup)}
+def _module_class_defs_by_name(module: ParsedModule) -> dict[str, ast.ClassDef]: return {node.name: node for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef)}
 
 @dataclass(frozen=True)
 class ClassIndexProjection:
     def descendant_names(self, class_defs_by_name: dict[str, ast.ClassDef], base_name: str) -> tuple[str, ...]:
         children_by_base: dict[str, set[str]] = defaultdict(set)
         for class_name, node in class_defs_by_name.items():
-            for declared_base_name in CLASS_NODE_AUTHORITY.declared_base_names(node):
-                children_by_base[declared_base_name].add(class_name)
+            for declared_base_name in CLASS_NODE_AUTHORITY.declared_base_names(node): children_by_base[declared_base_name].add(class_name)
         descendants: list[str] = []
         queue = sorted(children_by_base.get(base_name, ()))
         seen: set[str] = set()
         while queue:
-            if (current := queue.pop(0)) in seen:
-                continue
+            if (current := queue.pop(0)) in seen: continue
             seen.add(current)
             descendants.append(current)
             queue.extend((child for child in sorted(children_by_base.get(current, ())) if child not in seen))
         return tuple(descendants)
-
-    def display_name(self, indexed_class: IndexedClass, class_index: ClassFamilyIndex) -> str:
-        simple_name = indexed_class.simple_name
-        return simple_name if len(class_index.symbols_by_simple_name.get(simple_name, ())) <= 1 else indexed_class.symbol
-
-    def display_names(self, indexed_classes: tuple[IndexedClass, ...], class_index: ClassFamilyIndex) -> tuple[str, ...]:
-        return sorted_tuple((self.display_name(indexed_class, class_index) for indexed_class in indexed_classes))
-
-    def descendant_classes(self, class_index: ClassFamilyIndex, base_symbol: str) -> tuple[IndexedClass, ...]:
-        return tuple((indexed_class for descendant_symbol in class_index.descendant_symbols(base_symbol) if (indexed_class := class_index.class_for(descendant_symbol)) is not None))
-
+    def display_name(self, indexed_class: IndexedClass, class_index: ClassFamilyIndex) -> str: return simple_name if len(class_index.symbols_by_simple_name.get((simple_name := indexed_class.simple_name), ())) <= 1 else indexed_class.symbol
+    def display_names(self, indexed_classes: tuple[IndexedClass, ...], class_index: ClassFamilyIndex) -> tuple[str, ...]: return sorted_tuple((self.display_name(indexed_class, class_index) for indexed_class in indexed_classes))
+    def descendant_classes(self, class_index: ClassFamilyIndex, base_symbol: str) -> tuple[IndexedClass, ...]: return tuple((indexed_class for descendant_symbol in class_index.descendant_symbols(base_symbol) if (indexed_class := class_index.class_for(descendant_symbol)) is not None))
 
 CLASS_INDEX_PROJECTION = ClassIndexProjection()
-
-
-def _is_private_symbol_name(name: str) -> bool:
-    return name.startswith('_') and (not (name.startswith('__') and name.endswith('__')))
-
-
+def _is_private_symbol_name(name: str) -> bool: return name.startswith('_') and (not (name.startswith('__') and name.endswith('__')))
 __all__ = ('_camel_case', '_constant_string', 'is_docstring_statement', 'statements_without_docstring', 'CLASS_NODE_AUTHORITY', '_is_abstract_method', '_is_dataclass_class', '_selector_attribute_name', 'CLASS_NAME_ALGEBRA', '_IGNORED_BASE_NAMES', '_IGNORED_ANCESTOR_NAMES', '_module_class_defs_by_name', 'CLASS_INDEX_PROJECTION', '_is_private_symbol_name')

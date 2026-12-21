@@ -11,12 +11,10 @@ bounds, and `nra boundary` prescription.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_field_decoders import import_modules
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
@@ -26,10 +24,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph, SymbolStratumBounds
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-
-
 _StratumImportSite = declare_record('_StratumImportSite', [('target_module', 'str'), ('lineno', 'int'), ('import_kind', 'str'), ('enclosing_symbol', 'str')])
-
 
 def _type_checking_test_probe(node: ast.AST):
     match node:
@@ -40,66 +35,43 @@ def _type_checking_test_probe(node: ast.AST):
         case _:
             return False
 
-
 class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every import site (top-level, TYPE_CHECKING, and local) with exact kind."""
-
     def __init__(self, module: ParsedModule) -> None:
         self._identity = module.module_path_identity
         self.sites: list[_StratumImportSite] = []
         self._in_type_checking = False
-        self._enclosing_symbol = ""
+        self._enclosing_symbol = ''
         self._depth = 0
-
-    def _current_kind(self) -> str:
-        return 'TYPE_CHECKING' if self._in_type_checking else 'local' if self._depth > 0 else 'top-level'
-
+    def _current_kind(self) -> str: return 'TYPE_CHECKING' if self._in_type_checking else 'local' if self._depth > 0 else 'top-level'
     def visit_If(self, node: ast.If) -> None:
         if _type_checking_test_probe(node.test):
             prev = self._in_type_checking
             self._in_type_checking = True
-            for stmt in node.body:
-                self.visit(stmt)
+            for stmt in node.body: self.visit(stmt)
             self._in_type_checking = prev
-            for stmt in node.orelse:
-                self.visit(stmt)
+            for stmt in node.orelse: self.visit(stmt)
             return
         self.generic_visit(node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if not (prev_sym := self._enclosing_symbol):
-            self._enclosing_symbol = node.name
+        if not (prev_sym := self._enclosing_symbol): self._enclosing_symbol = node.name
         self._depth += 1
         self.generic_visit(node)
         self._depth -= 1
         self._enclosing_symbol = prev_sym
-
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if not (prev_sym := self._enclosing_symbol):
-            self._enclosing_symbol = node.name
+        if not (prev_sym := self._enclosing_symbol): self._enclosing_symbol = node.name
         self._depth += 1
         self.generic_visit(node)
         self._depth -= 1
         self._enclosing_symbol = prev_sym
-
     def visit_Import(self, node: ast.Import) -> None:
         kind = self._current_kind()
-        for alias in node.names:
-            self.sites.append(
-                _StratumImportSite(
-                    target_module=alias.name,
-                    lineno=node.lineno,
-                    import_kind=kind,
-                    enclosing_symbol=self._enclosing_symbol,
-                )
-            )
-
+        for alias in node.names: self.sites.append(_StratumImportSite(target_module=alias.name, lineno=node.lineno, import_kind=kind, enclosing_symbol=self._enclosing_symbol))
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         mods = import_modules(node)
-        if not (resolved := self._identity.resolve_import_from_module(imported_module=mods[0] if mods else None, level=node.level)):
-            return
+        if not (resolved := self._identity.resolve_import_from_module(imported_module=mods[0] if mods else None, level=node.level)): return
         self.sites.append(_StratumImportSite(target_module=resolved, lineno=node.lineno, import_kind=self._current_kind(), enclosing_symbol=self._enclosing_symbol))
-
 
 def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_graph: SymbolDependencyGraph, bounds_map: dict[str, SymbolStratumBounds], stratum_graph: StratumGraph) -> str:
     notes: list[str] = []
@@ -109,8 +81,7 @@ def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_g
             min_s = ','.join(b.min_legal_strata) or 'none'
             max_s = ','.join(b.max_caller_strata) or 'none'
             notes.append(f'Symbol `{fqn}` is proved inverted (min_legal_stratum={min_s} > max_caller_stratum={max_s}): introduce an ABC/hook seam rather than hiding the import.')
-        elif b is not None and b.is_misplaced:
-            notes.append(f"Symbol `{fqn}` has feasible stratum {','.join(b.feasible_strata)}: move it there.")
+        elif b is not None and b.is_misplaced: notes.append(f"Symbol `{fqn}` has feasible stratum {','.join(b.feasible_strata)}: move it there.")
     else:
         src_stratum_name = stratum_graph.stratum_for_module(module_name)
         tgt_stratum_name = stratum_graph.stratum_for_module(site.target_module)
@@ -118,53 +89,38 @@ def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_g
         forbid_ext: frozenset[str] = frozenset()
         if tgt_stratum_name is not None:
             upper_prefixes = stratum_graph.by_name[tgt_stratum_name].modules
-        elif src_stratum_name is not None:
-            forbid_ext = stratum_graph.by_name[src_stratum_name].forbid_external
-
-        def _matches_upper(mod: str) -> bool:
-            return any((mod == p or mod.startswith(f'{p}.') for p in upper_prefixes))
+        elif src_stratum_name is not None: forbid_ext = stratum_graph.by_name[src_stratum_name].forbid_external
+        def _matches_upper(mod: str) -> bool: return any((mod == p or mod.startswith(f'{p}.') for p in upper_prefixes))
         if (bridge := sym_graph.module_bridge_summary(module_name, is_upper_symbol=lambda sym: _matches_upper(sym.rsplit('.', 1)[0]), is_upper_module=_matches_upper, forbid_externals=forbid_ext)).bridge_symbols:
             short_bridges = ', '.join((s.rsplit('.', 1)[-1] for s in bridge.bridge_symbols[:5]))
-            if len(bridge.bridge_symbols) > 5:
-                short_bridges += f' (+{len(bridge.bridge_symbols) - 5})'
+            if len(bridge.bridge_symbols) > 5: short_bridges += f' (+{len(bridge.bridge_symbols) - 5})'
             if bridge.clean_symbols:
                 notes.append(f'Mixed-file bridge: only {len(bridge.bridge_symbols)} of {bridge.total_symbols} symbol(s) [{short_bridges}] require this upper/external edge ({len(bridge.clean_symbols)} symbol(s) are lower-clean — split the container).')
             else:
                 notes.append(f'Bridge symbol(s): [{short_bridges}].')
     return ' ' + ' '.join(notes) if notes else ''
 
-
 class StratumBoundaryViolationDetector(IssueDetector):
     """Enforce declared stratum DAG & forbidden-external rules across ALL import kinds."""
-
-    detector_id = "stratum_boundary_violation"
+    detector_id = 'stratum_boundary_violation'
     finding_spec = finding_spec_template(PatternId.STRATUM_BOUNDARY_VIOLATION, 'Import crosses declared stratum boundary', 'Declared architectural strata forbid lower-stratum modules from depending on upper-stratum modules or banned externals. Counting `if TYPE_CHECKING:` and local/lazy imports as real stratum edges closes escape hatches so moving symbols to their true stratum (or cutting an ABC/hook seam) is the cheapest path to green.', 'move the upper-bound symbol(s) to their legal stratum or introduce a minimal ABC/hook seam', 'module import violating [tool.nominal-refactor-advisor.strata] or forbidden-imports', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
-
-    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._scan_modules(modules, target_modules=frozenset((m.module_name for m in modules.modules)))
-
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]: return self._scan_modules(modules, target_modules=frozenset((m.module_name for m in modules.modules)))
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = frozenset((module.module_name for module in modules if includes_path(module.path)))
-        return [] if not target_modules else self._scan_modules(modules, target_modules=target_modules)
-
+        return [] if not (target_modules := frozenset((module.module_name for module in modules if includes_path(module.path)))) else self._scan_modules(modules, target_modules=target_modules)
     def _scan_modules(self, modules: ParsedModuleSet, *, target_modules: frozenset[str]) -> list[RefactorFinding]:
-        if not modules.modules or (not (stratum_graph := DeclaredRoot.stratum_graph_for(modules.modules[0].path)).has_strata and (not stratum_graph.forbidden_imports)):
-            return []
+        if not modules.modules or (not (stratum_graph := DeclaredRoot.stratum_graph_for(modules.modules[0].path)).has_strata and (not stratum_graph.forbidden_imports)): return []
         raw_violations: list[tuple[ParsedModule, _StratumImportSite, str]] = []
         for mod in modules.modules:
-            if mod.module_name not in target_modules or 'import' not in mod.source:
-                continue
+            if mod.module_name not in target_modules or 'import' not in mod.source: continue
             collector = _AllImportSitesCollector(mod)
-            with mod.transient_ast() as tree:
-                collector.visit(tree)
+            with mod.transient_ast() as tree: collector.visit(tree)
             seen_keys: set[tuple[str, int, str]] = set()
             for site in collector.sites:
                 if (reason := stratum_graph.violation_reason(mod.module_name, site.target_module)) is None or (dedup := (site.target_module, site.lineno, site.import_kind)) in seen_keys:
                     continue
                 seen_keys.add(dedup)
                 raw_violations.append((mod, site, reason))
-        if not raw_violations:
-            return []
+        if not raw_violations: return []
         sym_graph = SymbolDependencyGraph.from_parsed_modules(modules.modules)
         bounds_map: dict[str, SymbolStratumBounds] = sym_graph.evaluate_strata(stratum_graph) if stratum_graph.has_strata else {}
         findings: list[RefactorFinding] = []
@@ -177,10 +133,8 @@ class StratumBoundaryViolationDetector(IssueDetector):
             cmd_note = ''
             if src_stratum is not None and tgt_stratum is not None:
                 cmd_note = f' Run `nra boundary --lower {src_stratum} --upper {tgt_stratum}` for the global hoist/split/min-cut plan.'
-            elif src_stratum is not None:
-                cmd_note = f' Run `nra boundary --lower {src_stratum}` for the global hoist/split/min-cut plan.'
+            elif src_stratum is not None: cmd_note = f' Run `nra boundary --lower {src_stratum}` for the global hoist/split/min-cut plan.'
             findings.append(self.build_finding(f'`{mod.module_name}` has a {kind_label} of `{site.target_module}`: {reason}.{escape_note}{bounds_note}{cmd_note}', (SourceLocation(file_path=str(mod.path), line=site.lineno, symbol=site.enclosing_symbol or mod.module_name),)))
         return findings
 
-
-__all__ = ("StratumBoundaryViolationDetector",)
+__all__ = ('StratumBoundaryViolationDetector',)

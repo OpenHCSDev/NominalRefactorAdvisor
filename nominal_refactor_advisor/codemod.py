@@ -6,13 +6,10 @@ declared source-validation boundary.
 """
 
 from __future__ import annotations
-
 import ast
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, cast
-
-
 from nominal_refactor_advisor.generated_binding_probe import LoadedSourceFrameProjection as LoadedSourceFrameProjection
 from nominal_refactor_advisor.refactors.mapping_observation import RequireDictionaryCopyMappingOperation as RequireDictionaryCopyMappingOperation
 from nominal_refactor_advisor.refactors.maintenance_requirements import ForbidInheritanceOperation as ForbidInheritanceOperation, RequireAbsentDeclarationOperation as RequireAbsentDeclarationOperation, RequireCallOutsideIterationOperation as RequireCallOutsideIterationOperation, RequireDeclaredCallOperation as RequireDeclaredCallOperation, RequireInheritanceOperation as RequireInheritanceOperation
@@ -191,58 +188,31 @@ from nominal_refactor_advisor.codemod_selector_models import CallSiteDigest as C
 from nominal_refactor_advisor.codemod_authority_claims import AuthorityClaimContextPreflightDetail as AuthorityClaimContextPreflightDetail, AuthorityClaimDeclarationPreflightDetail as AuthorityClaimDeclarationPreflightDetail, AuthorityClaimPayload as AuthorityClaimPayload, AuthorityClaimResolutionPreflightDetail as AuthorityClaimResolutionPreflightDetail, AuthorityClaimSourceIndexResolver as AuthorityClaimSourceIndexResolver, SourceCreationConflictPreflightDetail as SourceCreationConflictPreflightDetail
 from nominal_refactor_advisor.codemod_selection_context import ClassDirectDeclarationIndex as ClassDirectDeclarationIndex, CodemodSelectorContext as CodemodSelectorContext, DirectClassDeclarationAuthority as DirectClassDeclarationAuthority, ResolvedClassTarget as ResolvedClassTarget
 
-
 @dataclass(frozen=True, kw_only=True)
 class RecipeCallReplacement(SourceRewriteTargetReference, SourceTextReplacement):
     """One exact call-site replacement inside an authority extraction recipe."""
-
-    def line_replacement(
-        self,
-        context: CodemodSelectorContext,
-        *,
-        rationale: str,
-    ) -> SourceSpanReplacement:
+    def line_replacement(self, context: CodemodSelectorContext, *, rationale: str) -> SourceSpanReplacement:
         target_identifier = self.target.required_target_id(context.source_index)
-        target_digest = context.source_index.target_by_id[target_identifier]
-        return SourceTargetEditor(
-            context.sources_by_file_path,
-            target_digest,
-        ).exact_text_replacement(
-            self,
-            rationale=rationale
-            or f"Replace source text inside {target_digest.qualname!r}.",
-        )
-
+        return SourceTargetEditor(context.sources_by_file_path, (target_digest := context.source_index.target_by_id[target_identifier])).exact_text_replacement(self, rationale=rationale or f'Replace source text inside {target_digest.qualname!r}.')
 
 @dataclass(frozen=True, kw_only=True)
 class ReplaceTargetOperation(SourceReprovedOperation):
     """Replace one exact declaration while preserving its nominal identity."""
-
     replacement_source: str
     contributors: tuple[SourceRewriteContributor, ...] = ()
-
     decorator_policy: ClassVar[type[SourceNodeDecoratorPolicy]] = Exclude
-
     @cached_property
-    def replacement_block(self) -> PythonBlockSource:
-        return PythonBlockSource(self.replacement_source)
-
+    def replacement_block(self) -> PythonBlockSource: return PythonBlockSource(self.replacement_source)
     @cached_property
     def replacement_declaration(self) -> AstTargetNode:
         """Validate the declaration against the same block used for rendering."""
         try:
             statements = self.replacement_block.statements
         except SyntaxError as error:
-            raise ValueError(
-                f"Replacement source is not valid Python: {error}"
-            ) from error
-        if len(statements) != 1 or not isinstance(statements[0], AstTargetNode):
-            raise ValueError(
-                "Replacement source must contain exactly one class or function declaration"
-            )
+            raise ValueError(f'Replacement source is not valid Python: {error}') from error
+        if len(statements) != 1 or not isinstance(statements[0], AstTargetNode): raise ValueError('Replacement source must contain exactly one class or function declaration')
         self.decorator_policy.validate_replacement(statements[0])
         return statements[0]
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_identifier, target, target_node = self.target_node_from_context(snapshot)
         if type((replacement_node := self.replacement_declaration)) is not type(target_node) or replacement_node.name != target_node.name:
@@ -250,10 +220,7 @@ class ReplaceTargetOperation(SourceReprovedOperation):
         declaration = NamedDeclarationSourceAuthority(target_node, snapshot.sources_by_file_path[target.file_path])
         span = declaration.geometry.node_line_span(SourceNodeSpan(target_node, self.decorator_policy))
         return (SourceSpanReplacement(file_path=target.file_path, span=SourceLineSpan(span.start_line, span.end_line), replacement_lines=SourceTargetEditor.source_lines(self.replacement_block.indented_source(declaration.declaration_indentation)), rationale=self.rationale, contributors=self.contributors),)
-
-    def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]:
-        return self.source_edits(context) if self.contributors else super().originated_edits(context, recipe_id=recipe_id, plan_item_index=plan_item_index)
-
+    def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]: return self.source_edits(context) if self.contributors else super().originated_edits(context, recipe_id=recipe_id, plan_item_index=plan_item_index)
 
 @dataclass(frozen=True, kw_only=True)
 class PatchTargetOperation(SourceReprovedOperation, SourceTextPatch):
@@ -261,60 +228,31 @@ class PatchTargetOperation(SourceReprovedOperation, SourceTextPatch):
 
     `decorators: "include"` widens the patched region to the declaration's
     decorators, so a patch can edit a decorator's arguments."""
-
     decorators: type[SourceNodeDecoratorPolicy] = Exclude
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _, target_digest = self.target_digest(snapshot)
-        return (
-            SourceTargetEditor(
-                snapshot.sources_by_file_path,
-                target_digest,
-                first_line=self.decorators.region_start(
-                    lambda: self.target_node_from_context(snapshot)[2]
-                ),
-            ).exact_text_patch(
-                self,
-                rationale=self.rationale
-                or f"Patch exact source text inside {target_digest.qualname!r}.",
-            ),
-        )
-
+        return (SourceTargetEditor(snapshot.sources_by_file_path, target_digest, first_line=self.decorators.region_start(lambda: self.target_node_from_context(snapshot)[2])).exact_text_patch(self, rationale=self.rationale or f'Patch exact source text inside {target_digest.qualname!r}.'),)
 
 @dataclass(frozen=True)
 class NominalConstructorCall:
     """Class-resolved keyword-only constructor call in one lexical scope."""
-
     call_node: ast.Call
     constructor_symbol: str
     keyword_arguments: tuple[ast.keyword, ...]
-
     @classmethod
     def from_context(cls, context: CodemodSelectorContext, source_path: str, scope: ast.FunctionDef | ast.AsyncFunctionDef | None, call_node: ast.Call) -> NominalConstructorCall | None:
         keywords = CallKeywords.of(call_node.keywords)
-        if call_node.args or keywords.splats:
-            return None
+        if call_node.args or keywords.splats: return None
         keyword_arguments = tuple(call_node.keywords)
-        if len(frozenset((keyword_names := keywords.names))) != len(keyword_names):
-            return None
+        if len(frozenset((keyword_names := keywords.names))) != len(keyword_names): return None
         if scope is not None:
             bindings = FunctionBindingProjection.from_function(scope)
-            if not ROOT_NAME_PROJECTION.root_names(call_node.func).isdisjoint(bindings.local_names):
-                return None
+            if not ROOT_NAME_PROJECTION.root_names(call_node.func).isdisjoint(bindings.local_names): return None
         constructor_symbol = ModuleNominalBindingAuthority(context.parsed_module_for_source_path(source_path)).qualified_name_at(call_node.func, line=call_node.lineno)
         return None if constructor_symbol is None else cls(call_node=call_node, constructor_symbol=constructor_symbol, keyword_arguments=keyword_arguments)
-
     @property
-    def keyword_names(self) -> tuple[str, ...]:
-        return tuple(cast(str, keyword.arg) for keyword in self.keyword_arguments)
-
-    def keyword_argument(self, name: str) -> ast.keyword | None:
-        return next((keyword for keyword in self.keyword_arguments if keyword.arg == name), None)
-
+    def keyword_names(self) -> tuple[str, ...]: return tuple((cast(str, keyword.arg) for keyword in self.keyword_arguments))
+    def keyword_argument(self, name: str) -> ast.keyword | None: return next((keyword for keyword in self.keyword_arguments if keyword.arg == name), None)
     def required_keyword_argument(self, name: str) -> ast.keyword:
-        if (keyword := self.keyword_argument(name)) is None:
-            raise ValueError(f'Constructor call has no keyword {name!r}')
+        if (keyword := self.keyword_argument(name)) is None: raise ValueError(f'Constructor call has no keyword {name!r}')
         return keyword

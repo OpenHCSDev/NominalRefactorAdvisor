@@ -18,80 +18,53 @@ and seeds Cartesian capability clusters for exact `d_down` product factorization
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import re
-
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.class_overlap import ClassUseIndex
 from nominal_refactor_advisor.declared_c3 import DeclaredC3, InconsistentDeclaredC3
-
-_CAMEL_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
+_CAMEL_TOKEN_RE = re.compile('[A-Z]+(?=[A-Z][a-z]|\\d|\\b)|[A-Z]?[a-z]+|\\d+')
 _MIN_TOWER_LAYERS = 2
 _MIN_MODIFIER_CHARS = 3
 
-
 def split_camel_tokens(name: str) -> tuple[str, ...]:
     """Split a CamelCase / snake_case class name into acronym-safe lexical tokens."""
-    stripped = name.lstrip('_')
-    return () if not stripped else tuple((_item for part in stripped.split('_') if part for _item in _CAMEL_TOKEN_RE.findall(part)))
+    return () if not (stripped := name.lstrip('_')) else tuple((_item for part in stripped.split('_') if part for _item in _CAMEL_TOKEN_RE.findall(part)))
 
-
-def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]:
-    return tuple(tok.lower() for tok in tokens)
-
-
+def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]: return tuple((tok.lower() for tok in tokens))
 CompoundNameDecomposition = declare_record('CompoundNameDecomposition', [('symbol', 'str'), ('simple_name', 'str'), ('tokens', 'tuple[str, ...]'), ('matched_provider_symbols', 'tuple[str, ...]'), ('latent_tokens', 'tuple[str, ...]')])
-
-
 WrapperTowerCandidate = declare_record('WrapperTowerCandidate', [('base', 'CompactIndexedClass'), ('layers', 'tuple[CompactIndexedClass, ...]'), ('matched_providers', 'tuple[CompactIndexedClass, ...]'), ('added_token_spans', 'tuple[tuple[str, ...], ...]'), ('lexical_prior', 'float'), ('structural_score', 'float'), ('combined_score', 'float'), ('estimated_loc_saved', 'int'), ('flat_base_symbols', 'tuple[str, ...]')], namespace={'leaf': property(lambda self: self.layers[-1]), 'intermediate_wrappers': property(lambda self: self.layers[:-1])})
-
 
 class CompoundNameIndex:
     """Repository-wide CamelCase token index and constituent incidence graph."""
-
-    def __init__(
-        self,
-        class_index: CompactClassFamilyIndex,
-        tokens_by_symbol: Mapping[str, tuple[str, ...]],
-        symbols_by_token_tuple: Mapping[tuple[str, ...], tuple[str, ...]],
-    ) -> None:
+    def __init__(self, class_index: CompactClassFamilyIndex, tokens_by_symbol: Mapping[str, tuple[str, ...]], symbols_by_token_tuple: Mapping[tuple[str, ...], tuple[str, ...]]) -> None:
         self._class_index = class_index
         self._tokens_by_symbol = tokens_by_symbol
         self._symbols_by_token_tuple = symbols_by_token_tuple
-
     @classmethod
     def from_class_index(cls, class_index: CompactClassFamilyIndex) -> CompoundNameIndex:
         tokens_by_symbol: dict[str, tuple[str, ...]] = {}
         by_norm: dict[tuple[str, ...], list[str]] = defaultdict(list)
         for symbol in sorted(class_index.known_symbols):
-            if (record := class_index.class_for(symbol)) is None or not (tokens := split_camel_tokens(record.simple_name)):
-                continue
+            if (record := class_index.class_for(symbol)) is None or not (tokens := split_camel_tokens(record.simple_name)): continue
             tokens_by_symbol[symbol] = tokens
             by_norm[_norm_tokens(tokens)].append(symbol)
         return cls(class_index=class_index, tokens_by_symbol=tokens_by_symbol, symbols_by_token_tuple={k: tuple(v) for k, v in by_norm.items()})
-
-    def tokens_for(self, symbol: str) -> tuple[str, ...]:
-        return self._tokens_by_symbol.get(symbol, ())
-
+    def tokens_for(self, symbol: str) -> tuple[str, ...]: return self._tokens_by_symbol.get(symbol, ())
     def resolve_provider(self, token_span: tuple[str, ...], *, preferred_module: str, excluded_symbols: frozenset[str]) -> CompactIndexedClass | None:
         """Resolve a constituent token span to a scanned provider class, preferring local scope."""
         norm = _norm_tokens(token_span)
-        if not (candidates := [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]):
-            return None
-        if len(candidates) == 1:
-            return self._class_index.class_for(candidates[0])
+        if not (candidates := [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]): return None
+        if len(candidates) == 1: return self._class_index.class_for(candidates[0])
         same_module = [sym for sym in candidates if (rec := self._class_index.class_for(sym)) is not None and rec.module_name == preferred_module]
         return self._class_index.class_for(same_module[0]) if len(same_module) == 1 else None
-
     def decompose(self, symbol: str) -> CompoundNameDecomposition | None:
         """Decompose a class name into maximal contiguous known-class spans + latent tokens."""
         record = self._class_index.class_for(symbol)
         tokens = self._tokens_by_symbol.get(symbol)
-        if record is None or not tokens:
-            return None
+        if record is None or not tokens: return None
         matched: list[str] = []
         latent: list[str] = []
         excluded = frozenset((symbol,))
@@ -112,34 +85,26 @@ class CompoundNameIndex:
                 latent.append(tokens[idx])
                 idx += 1
         return CompoundNameDecomposition(symbol=symbol, simple_name=record.simple_name, tokens=tokens, matched_provider_symbols=tuple(matched), latent_tokens=tuple(latent))
-
     def cartesian_modifier_axes(self) -> dict[str, tuple[str, ...]]:
         """Map recurring prefix modifier tokens to symbols sharing them across >=2 base stems."""
         stems_by_modifier: dict[str, set[str]] = defaultdict(set)
         symbols_by_modifier: dict[str, list[str]] = defaultdict(list)
         for symbol, tokens in self._tokens_by_symbol.items():
-            if len(tokens) < 2 or len((modifier := tokens[0])) < _MIN_MODIFIER_CHARS:
-                continue
+            if len(tokens) < 2 or len((modifier := tokens[0])) < _MIN_MODIFIER_CHARS: continue
             stem = ''.join(tokens[1:]).lower()
             stems_by_modifier[modifier.lower()].add(stem)
             symbols_by_modifier[modifier.lower()].append(symbol)
         return {mod: tuple(sorted(symbols_by_modifier[mod])) for mod, stems in stems_by_modifier.items() if len(stems) >= 2}
 
-
 def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[str, ...]) -> tuple[str, ...] | None:
     """Return the token span prepended or appended by child onto parent, or None."""
     p_len = len(parent_tokens)
     c_len = len(child_tokens)
-    if p_len == 0 or c_len <= p_len:
-        return None
+    if p_len == 0 or c_len <= p_len: return None
     p_norm = _norm_tokens(parent_tokens)
-    c_norm = _norm_tokens(child_tokens)
-    return child_tokens[:c_len - p_len] if c_norm[-p_len:] == p_norm else child_tokens[p_len:] if c_norm[:p_len] == p_norm else None
+    return child_tokens[:c_len - p_len] if (c_norm := _norm_tokens(child_tokens))[-p_len:] == p_norm else child_tokens[p_len:] if c_norm[:p_len] == p_norm else None
 
-
-def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]:
-    return frozenset((name for name in record.method_names if not (name.startswith('__') and name.endswith('__'))))
-
+def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]: return frozenset((name for name in record.method_names if not (name.startswith('__') and name.endswith('__'))))
 
 def _layer_references_provider(layer: CompactIndexedClass, provider: CompactIndexedClass, added_span: tuple[str, ...], forwarding_targets: frozenset[str]=frozenset()) -> tuple[bool, float]:
     """Check whether `layer` holds/constructs/forwards to `provider` and return a signal in [0, 1]."""
@@ -156,37 +121,25 @@ def _layer_references_provider(layer: CompactIndexedClass, provider: CompactInde
             if any((c.rsplit('.', 1)[-1] == prov_simple for c in callees)) or attr_name.lstrip('_').lower() in (prov_lower, span_lower):
                 holds_provider = True
                 break
-    if not holds_provider and (prov_simple in forwarding_targets or provider.symbol in forwarding_targets):
-        holds_provider = True
+    if not holds_provider and (prov_simple in forwarding_targets or provider.symbol in forwarding_targets): holds_provider = True
     layer_methods = _non_dunder_methods(layer)
     overlap_methods = layer_methods & _non_dunder_methods(provider)
     has_method_overlap = bool(overlap_methods)
-    if not holds_provider and (not has_method_overlap):
-        return (False, 0.0)
+    if not holds_provider and (not has_method_overlap): return (False, 0.0)
     score = 0.0
-    if holds_provider:
-        score += 0.65
-    if has_method_overlap:
-        score += 0.35 * (len(overlap_methods) / max(len(layer_methods), 1))
+    if holds_provider: score += 0.65
+    if has_method_overlap: score += 0.35 * (len(overlap_methods) / max(len(layer_methods), 1))
     return (True, min(score, 1.0))
-
-
-
 
 def _providers_are_orthogonal(providers: Sequence[CompactIndexedClass]) -> bool:
     """Verify orthogonal providers do not collide on non-dunder public method names."""
     seen: set[str] = set()
     for provider in providers:
-        if seen & (methods := _non_dunder_methods(provider)):
-            return False
+        if seen & (methods := _non_dunder_methods(provider)): return False
         seen.update(methods)
     return True
 
-
-def _estimated_class_loc(record: CompactIndexedClass) -> int:
-    end_line = record.end_line or 0
-    return end_line - record.line + 1 if end_line >= record.line else max(len(record.method_names) * 3 + 2, 3)
-
+def _estimated_class_loc(record: CompactIndexedClass) -> int: return end_line - record.line + 1 if (end_line := (record.end_line or 0)) >= record.line else max(len(record.method_names) * 3 + 2, 3)
 
 def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class_uses: ClassUseIndex, declared_c3: DeclaredC3, min_layers: int=_MIN_TOWER_LAYERS) -> tuple[WrapperTowerCandidate, ...]:
     """Discover and structurally prove Figure 10(a) compound-named wrapper towers."""
@@ -196,8 +149,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
     candidates: list[WrapperTowerCandidate] = []
     seen_leaves: set[str] = set()
     for leaf_sym in sorted(class_index.known_symbols):
-        if leaf_sym in seen_leaves or (leaf := class_index.class_for(leaf_sym)) is None or leaf.direct_base_count != 1 or (len(leaf.resolved_base_symbols) != 1):
-            continue
+        if leaf_sym in seen_leaves or (leaf := class_index.class_for(leaf_sym)) is None or leaf.direct_base_count != 1 or (len(leaf.resolved_base_symbols) != 1): continue
         leaf_children = children_map.get(leaf_sym, ())
         if any(((ch := class_index.class_for(cs)) is not None and ch.direct_base_count == 1 and (_monotonic_added_span(name_index.tokens_for(leaf_sym), name_index.tokens_for(cs)) is not None) for cs in leaf_children)):
             continue
@@ -212,8 +164,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
             visited.add(parent_sym)
             base_class = parent
             curr = parent
-        if base_class is None or len(chain_rev) < min_layers:
-            continue
+        if base_class is None or len(chain_rev) < min_layers: continue
         chain_rev.reverse()
         layers = tuple((item[0] for item in chain_rev))
         added_spans = tuple((item[1] for item in chain_rev))
@@ -227,8 +178,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
                 break
             providers.append(provider)
             provider_syms.add(provider.symbol)
-        if not resolved_all:
-            continue
+        if not resolved_all: continue
         layer_scores: list[float] = []
         evidence_ok = True
         for layer, provider, span in zip(layers, providers, added_spans):
@@ -237,8 +187,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
                 evidence_ok = False
                 break
             layer_scores.append(score)
-        if not evidence_ok:
-            continue
+        if not evidence_ok: continue
         intermediate_ok = True
         for idx, inter in enumerate(layers[:-1]):
             next_sym = layers[idx + 1].symbol
@@ -249,8 +198,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
             if any((use.role.distinguishes_identity or use.role.binds_fields for use in class_uses.uses_of(inter) if not use.consumer in tower_symbols)):
                 intermediate_ok = False
                 break
-        if not intermediate_ok or not _providers_are_orthogonal(providers):
-            continue
+        if not intermediate_ok or not _providers_are_orthogonal(providers): continue
         flat_bases = (base_class.symbol, *(p.symbol for p in providers))
         try:
             declared_c3.linearized_with(leaf.symbol, {leaf.symbol: flat_bases})
@@ -265,19 +213,16 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
     candidates.sort(key=lambda c: (-c.combined_score, -c.estimated_loc_saved, c.leaf.symbol))
     return tuple(candidates)
 
-
 def find_cartesian_seed_clusters(class_index: CompactClassFamilyIndex, *, max_cluster_size: int=10) -> tuple[frozenset[str], ...]:
     """Return compact symbol clusters sharing recurring modifier axes for `product_factorization`."""
     axes = CompoundNameIndex.from_class_index(class_index).cartesian_modifier_axes()
     clusters: list[frozenset[str]] = []
     seen: set[frozenset[str]] = set()
     for _modifier, symbols in sorted(axes.items()):
-        if len(symbols) < 3 or len(symbols) > max_cluster_size:
-            continue
+        if len(symbols) < 3 or len(symbols) > max_cluster_size: continue
         if (cluster := frozenset(symbols)) not in seen:
             seen.add(cluster)
             clusters.append(cluster)
     return tuple(clusters)
-
 
 __all__ = ('CompoundNameDecomposition', 'CompoundNameIndex', 'WrapperTowerCandidate', 'find_cartesian_seed_clusters', 'find_wrapper_tower_candidates', 'split_camel_tokens')

@@ -1,15 +1,12 @@
 """Source evidence for class namespace bindings and definition-time execution."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, TYPE_CHECKING, cast
-
 from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
 from nominal_refactor_advisor.captured_reference import SingleFlowPrefix
@@ -25,27 +22,22 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 if TYPE_CHECKING:
     from nominal_refactor_advisor.class_index import ModuleNominalBindingView
 
-
 PROMOTABLE_METHOD_DECORATOR_IDENTITIES = frozenset((native.qualified_name for native in NativeDecoratorContract.admitted_native_declarations()))
+
 """What a method's decorator may resolve to and still promote: a native whose application
 contract the decorator chain proves."""
-
 
 @dataclass(frozen=True)
 class ClassNamespaceEffect(ABC):
     node: ast.AST
     use: DeclarationDependencyUse
-
     application_event_types: ClassVar[tuple[type[SourceFlowEvent], ...]] = ()
-
     def earliest_application(self, source: SourceProductFlowProjection, evaluation: SourceFlowEvaluation) -> CompactFlowPosition:
         """Unresolved effects retain the original whole-expression observer bound."""
         return evaluation.entry
-
     def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
         """Close an occurrence; atomic effects retain their existing node obligation."""
         self.require_closed(environment)
-
     def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...] | None:
         """Select actual operations, or retain an unresolved observer interval.
 
@@ -53,92 +45,23 @@ class ClassNamespaceEffect(ABC):
             return an empty tuple, proving there are no operations for this effect.
             """
         return tuple((operation for operation in source.operations_by_node.get(site.trigger, ()) if isinstance(operation.event, self.application_event_types))) or None
-
-    def executes_at_definition(self, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> bool:
-        return self.use.binding_phase(ModuleBindingResolutionPhase.SOURCE_POSITION, eager_annotations=annotation_mode.annotations_execute_at_declaration) is ModuleBindingResolutionPhase.SOURCE_POSITION
-
+    def executes_at_definition(self, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> bool: return self.use.binding_phase(ModuleBindingResolutionPhase.SOURCE_POSITION, eager_annotations=annotation_mode.annotations_execute_at_declaration) is ModuleBindingResolutionPhase.SOURCE_POSITION
     @abstractmethod
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        raise NotImplementedError
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise NotImplementedError
 
-
-
-
-class DecoratorClassNamespaceEffect(ClassNamespaceEffect, ABC):
-    node: ast.expr
-    application_event_types = (CompactMutation,)
-    native_declarations = NativeDecoratorContract.admitted_native_declarations()
-
-    operand = AliasProperty[ast.expr]('node')
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_native(self.operand, self.native_declarations)
-
-
-@dataclass(frozen=True)
-class CallClassNamespaceEffect(ClassNamespaceEffect):
-    node: ast.Call
-    application_event_types = (CompactFunctionCall,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_call(self.node)
-
-
-@dataclass(frozen=True)
-class SubscriptionClassNamespaceEffect(ClassNamespaceEffect):
-    node: ast.Subscript
-
-    application_event_types = (CompactSubscription,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_subscription(self.node)
-
-
-class ReferenceAccessEffect(ClassNamespaceEffect):
-    node: ast.Attribute
-    application_event_types = (CompactCallableReferenceUse,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.capture(self.node).require_closed()
-
-
-class NamespaceWriteEffect(ClassNamespaceEffect):
-    node: ast.Attribute
-    application_event_types = (CompactMutation,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_namespace_write(self.node)
-
-
-class ItemWriteEffect(ClassNamespaceEffect):
-    node: ast.Subscript
-    application_event_types = (CompactMutation,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_item_write(self.node)
-
-
-class BindingSourceEffect(ClassNamespaceEffect):
-    application_event_types = (CompactMutation,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_binding_write(self.node)
-
+DecoratorClassNamespaceEffect = declare_member('DecoratorClassNamespaceEffect', (ClassNamespaceEffect, ABC), _annotations={'node': 'ast.expr'}, application_event_types=(CompactMutation,), native_declarations=NativeDecoratorContract.admitted_native_declarations(), operand=AliasProperty[ast.expr]('node'), require_closed=lambda self, environment: (environment.require_native(self.operand, self.native_declarations), None)[1])
+CallClassNamespaceEffect = declare_record('CallClassNamespaceEffect', [('node', 'ast.Call')], _bases=(ClassNamespaceEffect,), namespace={'application_event_types': (CompactFunctionCall,), 'require_closed': lambda self, environment: (environment.require_call(self.node), None)[1]})
+SubscriptionClassNamespaceEffect = declare_record('SubscriptionClassNamespaceEffect', [('node', 'ast.Subscript')], _bases=(ClassNamespaceEffect,), namespace={'application_event_types': (CompactSubscription,), 'require_closed': lambda self, environment: (environment.require_subscription(self.node), None)[1]})
+ReferenceAccessEffect = declare_member('ReferenceAccessEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.Attribute'}, application_event_types=(CompactCallableReferenceUse,), require_closed=lambda self, environment: (environment.capture(self.node).require_closed(), None)[1])
+NamespaceWriteEffect = declare_member('NamespaceWriteEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.Attribute'}, application_event_types=(CompactMutation,), require_closed=lambda self, environment: (environment.require_namespace_write(self.node), None)[1])
+ItemWriteEffect = declare_member('ItemWriteEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.Subscript'}, application_event_types=(CompactMutation,), require_closed=lambda self, environment: (environment.require_item_write(self.node), None)[1])
+BindingSourceEffect = declare_member('BindingSourceEffect', (ClassNamespaceEffect,), application_event_types=(CompactMutation,), require_closed=lambda self, environment: (environment.require_binding_write(self.node), None)[1])
 
 class DefinitionHeaderEffect(ClassNamespaceEffect):
     """Consume header inputs at their original evaluation cuts, before binding."""
-
-    def application_operations(
-        self, site: SourceEffectSite, source: SourceProductFlowProjection
-    ) -> tuple[SourceFlowOperation, ...]:
-        definition: CompactMutation[CompactDefinitionTarget] = cast(
-            CompactMutation,
-            source.definition_operation(self.node).event,
-        )
-        return tuple(
-            source.event_operation(use) for use in definition.target.header_uses
-        )
-
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
+        definition: CompactMutation[CompactDefinitionTarget] = cast(CompactMutation, source.definition_operation(self.node).event)
+        return tuple((source.event_operation(use) for use in definition.target.header_uses))
     def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
         source = environment.source
         definition = source.definition_operation(self.node)
@@ -148,48 +71,22 @@ class DefinitionHeaderEffect(ClassNamespaceEffect):
         if source.source_operation((context := source.context_for_owner(definition.owner)), use) is not operation:
             raise ValueError('Definition input requires its original source operation')
         environment.kernel._read_use(use, context, frozenset()).require_closed()
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        raise ValueError("Definition headers require their original input operations")
-
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise ValueError('Definition headers require their original input operations')
 
 class ExpressionStatementEffect(ClassNamespaceEffect):
     """Consume the original value disposition, without rediscovering syntax."""
-
     node: ast.Expr
-
     def result(self, source: SourceProductFlowProjection) -> CompactEvaluatedResult:
         if len((results := tuple((operation.event for operation in source.operations_by_node.get(self.node, ()) if isinstance(operation.event, CompactEvaluatedResult))))) != 1:
             raise ValueError('Expression has no unique original evaluated result')
         return results[0]
-
-    def application_operations(
-        self,
-        site: SourceEffectSite,
-        source: SourceProductFlowProjection,
-    ) -> tuple[SourceFlowOperation, ...] | None:
-        result = self.result(source)
-        return (
-            result.destination.use.expression_operations(
-                result,
-                source.operations_by_node.get(site.trigger, ()),
-            )
-            or None
-        )
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        self.result(environment.source).destination.use.require_expression(environment, self.node)
-
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...] | None: return (result := self.result(source)).destination.use.expression_operations(result, source.operations_by_node.get(site.trigger, ())) or None
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: self.result(environment.source).destination.use.require_expression(environment, self.node)
 
 class AssignmentSourceEffect(ClassNamespaceEffect):
     node: ast.Assign | ast.AnnAssign | ast.NamedExpr
     application_event_types = (CompactEvaluatedResult,)
-
-    def require_operation(
-        self,
-        environment: NativeReferenceEnvironment,
-        operation: SourceFlowOperation,
-    ) -> None:
+    def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
         """Admit the retained evaluation boundary; operands own their effects.
 
         The evaluated result proves that the right-hand side reached its original
@@ -199,154 +96,71 @@ class AssignmentSourceEffect(ClassNamespaceEffect):
         turn an opaque but effect-free name load into an execution effect.
         """
         source = environment.source
-        if (
-            operation.node is not self.node
-            or not isinstance(operation.event, CompactEvaluatedResult)
-            or source.event_operation(operation.event) is not operation
-        ):
-            raise ValueError("Assignment requires its original evaluated result")
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        raise ValueError('Assignment requires its original evaluation operation')
-
+        if operation.node is not self.node or not isinstance(operation.event, CompactEvaluatedResult) or source.event_operation(operation.event) is not operation:
+            raise ValueError('Assignment requires its original evaluated result')
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise ValueError('Assignment requires its original evaluation operation')
 
 class AugmentedAssignmentSourceEffect(ClassNamespaceEffect):
     """Place the unproved in-place operation after its retained target and RHS reads."""
-
     node: ast.AugAssign
-
     def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
         if len((operations := tuple((operation for operation in source.operations_by_node.get(self.node.target, ()) if isinstance(operation.event, CompactMutation))))) != 1:
             raise ValueError('Augmented assignment requires one original target mutation')
         return operations
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        raise ValueError('Augmented assignment execution remains unproved')
-
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise ValueError('Augmented assignment execution remains unproved')
 
 class AugmentedTargetReadEffect(ClassNamespaceEffect, ABC):
     """Place terminal target access at its retained pre-RHS read operation."""
-
     application_event_types = (CompactCallableReferenceUse,)
-
     def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
         if len((operations := tuple((operation for operation in source.operations_by_node.get(self.node, ()) if isinstance(operation.event, self.application_event_types))))) != 1:
             raise ValueError('Augmented target read has no original operation')
         return operations
 
-
 AugmentedReferenceAccessEffect = declare_member('AugmentedReferenceAccessEffect', (AugmentedTargetReadEffect, ReferenceAccessEffect))
-
-
 AugmentedSubscriptionEffect = declare_member('AugmentedSubscriptionEffect', (AugmentedTargetReadEffect, SubscriptionClassNamespaceEffect))
-
-
-class ReturnSourceEffect(ClassNamespaceEffect):
-    """Evaluate a returned expression at its actual function-body cut."""
-
-    node: ast.Return
-    application_event_types = (CompactEvaluatedResult,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_return(self.node)
-
+ReturnSourceEffect = declare_member('ReturnSourceEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.Return'}, application_event_types=(CompactEvaluatedResult,), require_closed=lambda self, environment: (environment.require_return(self.node), None)[1])
 
 class AnnotationStorageEffect(ItemWriteEffect):
     """An annotation's implicit item write, distinct from evaluating its value."""
-
     node: ast.AnnAssign
+    def executes_at_definition(self, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> bool: return annotation_mode.stores_variable_annotations_at_definition and super().executes_at_definition(annotation_mode)
 
-    def executes_at_definition(self, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> bool:
-        return annotation_mode.stores_variable_annotations_at_definition and super().executes_at_definition(annotation_mode)
-
-
-class ImportSourceEffect(ClassNamespaceEffect):
-    node: ast.Import | ast.ImportFrom
-    application_event_types = (CompactMutation,)
-
-    def require_operation(self, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> None:
-        environment.require_import_operation(operation)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_import(self.node)
-
-
-class ClassCreationEffect(ClassNamespaceEffect):
-    node: ast.ClassDef
-    application_event_types = (CompactMutation,)
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        environment.require_class_creation(self.node)
-
+ImportSourceEffect = declare_member('ImportSourceEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.Import | ast.ImportFrom'}, application_event_types=(CompactMutation,), require_operation=lambda self, environment, operation: (environment.require_import_operation(operation), None)[1], require_closed=lambda self, environment: (environment.require_import(self.node), None)[1])
+ClassCreationEffect = declare_member('ClassCreationEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.ClassDef'}, application_event_types=(CompactMutation,), require_closed=lambda self, environment: (environment.require_class_creation(self.node), None)[1])
 
 class DictionaryConstructionEffect(ClassNamespaceEffect):
     """Native dictionary assembly; child expressions retain their own effects."""
-
     node: ast.Dict
-
     def earliest_application(self, source: SourceProductFlowProjection, evaluation: SourceFlowEvaluation) -> CompactFlowPosition:
         """Refine only the earliest possible effect, not native assembly timing."""
-        if evaluation.node is not self.node:
-            raise ValueError('Dictionary effect requires its original evaluation')
-        operand = NativeCreationBackend.current().dictionary_construction_initial_operand(self.node)
-        return super().earliest_application(source, evaluation) if operand is None else source.evaluation_operand_entry(evaluation, operand)
+        if evaluation.node is not self.node: raise ValueError('Dictionary effect requires its original evaluation')
+        return super().earliest_application(source, evaluation) if (operand := NativeCreationBackend.current().dictionary_construction_initial_operand(self.node)) is None else source.evaluation_operand_entry(evaluation, operand)
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: NativeCreationBackend.current().require_dictionary_construction(self.node)
 
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        NativeCreationBackend.current().require_dictionary_construction(self.node)
-
-
-class LiteralSourceEffect(ClassNamespaceEffect):
-    """Literal evaluation and truth cannot dispatch to source-defined values."""
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        LiteralExpressionEffects(self.node).require_closed()
-
+LiteralSourceEffect = declare_member('LiteralSourceEffect', (ClassNamespaceEffect,), require_closed=lambda self, environment: (LiteralExpressionEffects(self.node).require_closed(), None)[1])
 
 class LiteralIterationEffect(ClassNamespaceEffect):
     """Iterator acquisition is distinct from constructing or testing a value."""
-
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
         value = LiteralExpressionEffects(self.node).value
         try:
             iter(value)
         except TypeError as error:
-            raise ValueError("Literal iterator acquisition remains unproved") from error
-
+            raise ValueError('Literal iterator acquisition remains unproved') from error
 
 SourceEffectSite = declare_record('SourceEffectSite', [('trigger', 'ast.AST'), ('effects', 'tuple[ClassNamespaceEffect, ...]'), ('scope_path', 'tuple[LexicalScopeABC, ...]'), ('binding_phase', 'ModuleBindingResolutionPhase')])
-
 
 @dataclass(frozen=True)
 class SourceEffectOccurrence(ABC):
     """An original effect selected in one actual contextual execution interval."""
-
     effect: ClassNamespaceEffect
     interval: SingleFlowPrefix
-
     @abstractmethod
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        raise NotImplementedError
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise NotImplementedError
 
-
-@dataclass(frozen=True)
-class OperationEffectOccurrence(SourceEffectOccurrence):
-    """Apply the effect at its original operation, including per-alias imports."""
-
-    operation: SourceFlowOperation
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        self.effect.require_operation(environment, self.operation)
-
-
-@dataclass(frozen=True)
-class EvaluationEffectOccurrence(SourceEffectOccurrence):
-    """Retain an unresolved observer interval, not a fabricated application event."""
-
-    evaluation: SourceFlowEvaluation
-
-    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        self.effect.require_closed(environment)
-
+OperationEffectOccurrence = declare_record('OperationEffectOccurrence', [('operation', 'SourceFlowOperation')], _bases=(SourceEffectOccurrence,), namespace={'require_closed': lambda self, environment: (self.effect.require_operation(environment, self.operation), None)[1]})
+EvaluationEffectOccurrence = declare_record('EvaluationEffectOccurrence', [('evaluation', 'SourceFlowEvaluation')], _bases=(SourceEffectOccurrence,), namespace={'require_closed': lambda self, environment: (self.effect.require_closed(environment), None)[1]})
 
 @dataclass(frozen=True)
 class SourceExecutionEffectEvidence:
@@ -356,255 +170,123 @@ class SourceExecutionEffectEvidence:
     source owner need not identify a native executing frame. Consumers join
     triggers to retained source-flow operations before proving execution cuts.
     """
-
     sites: tuple[SourceEffectSite, ...]
     completed_scopes: tuple[LexicalScopeABC, ...]
-
     def occurrences(self, source: SourceProductFlowProjection, interval: SingleFlowPrefix) -> Iterator[SourceEffectOccurrence]:
         """Select original obligations once for every consumer of execution effects."""
         for site, effect in self.definition_effects(source.source_nodes_by_owner[id(interval.context.flow.owner)], source.module):
             if (operations := effect.application_operations(site, source)) is not None:
                 for operation in operations:
-                    if operation.owner is interval.context.flow.owner and interval.contains(operation.event):
-                        yield OperationEffectOccurrence(effect, interval, operation)
+                    if operation.owner is interval.context.flow.owner and interval.contains(operation.event): yield OperationEffectOccurrence(effect, interval, operation)
                 continue
             if not (evaluations := tuple((evaluation for evaluation in source.evaluation_bounds_by_node.get(site.trigger, ()) if evaluation.owner is interval.context.flow.owner))):
                 raise ValueError('Source effect has no actual operation or evaluation bound')
             for evaluation in evaluations:
-                if interval.may_overlap_positions(effect.earliest_application(source, evaluation), evaluation.exit):
-                    yield EvaluationEffectOccurrence(effect, interval, evaluation)
-
-    def definition_effects(
-        self,
-        owner: ast.AST,
-        module: ParsedModule,
-    ) -> tuple[tuple[SourceEffectSite, ClassNamespaceEffect], ...]:
+                if interval.may_overlap_positions(effect.earliest_application(source, evaluation), evaluation.exit): yield EvaluationEffectOccurrence(effect, interval, evaluation)
+    def definition_effects(self, owner: ast.AST, module: ParsedModule) -> tuple[tuple[SourceEffectSite, ClassNamespaceEffect], ...]:
         """Project current-definition effects; retain deferred sites in the inventory."""
         annotation_mode = ModuleAnnotationEvaluationMode.from_module(module.module)
-        return tuple(
-            (site, effect)
-            for site in self.sites_by_owner.get(owner, ())
-            for effect in site.effects
-            if effect.executes_at_definition(annotation_mode)
-        )
-
+        return tuple(((site, effect) for site in self.sites_by_owner.get(owner, ()) for effect in site.effects if effect.executes_at_definition(annotation_mode)))
     @classmethod
-    def from_source(
-        cls, root: ast.Module | ast.ClassDef
-    ) -> SourceExecutionEffectEvidence:
+    def from_source(cls, root: ast.Module | ast.ClassDef) -> SourceExecutionEffectEvidence:
         collector = _SourceExecutionEffectCollector()
         collector.visit(root)
         return cls(tuple(collector.effect_sites), tuple(collector.completed_scopes))
-
     @cached_property
     def sites_by_owner(self) -> dict[ast.AST, tuple[SourceEffectSite, ...]]:
         grouped: dict[ast.AST, list[SourceEffectSite]] = {}
-        for site in self.sites:
-            grouped.setdefault(site.scope_path[-1].node, []).append(site)
+        for site in self.sites: grouped.setdefault(site.scope_path[-1].node, []).append(site)
         return {owner: tuple(sites) for owner, sites in grouped.items()}
-
     def class_evidence(self, owner: ast.ClassDef) -> ClassNamespaceExecutionEvidence:
-        if any(
-            site.trigger is owner
-            and site.binding_phase is ModuleBindingResolutionPhase.FINAL_MODULE
-            for site in self.sites
-        ):
-            raise ValueError(
-                "Class facade requires a source-position entry, not deferred activation"
-            )
-        namespaces = tuple(
-            namespace
-            for scope in self.completed_scopes
-            if (namespace := scope.execution_namespace) is not None
-            and namespace.node is owner
-        )
-        if len(namespaces) != 1:
-            raise ValueError("Class evidence requires one actual completed class scope")
+        if any((site.trigger is owner and site.binding_phase is ModuleBindingResolutionPhase.FINAL_MODULE for site in self.sites)):
+            raise ValueError('Class facade requires a source-position entry, not deferred activation')
+        namespaces = tuple((namespace for scope in self.completed_scopes if (namespace := scope.execution_namespace) is not None and namespace.node is owner))
+        if len(namespaces) != 1: raise ValueError('Class evidence requires one actual completed class scope')
         namespace = namespaces[0]
-        return ClassNamespaceExecutionEvidence(
-            frozenset(
-                name
-                for name, resolution in namespace.bindings.items()
-                if resolution is not LexicalNameResolution.EXTERNAL
-            ),
-            tuple(
-                site
-                for site in self.sites
-                if site.binding_phase is ModuleBindingResolutionPhase.SOURCE_POSITION
-                and any(scope.class_declaration is owner for scope in site.scope_path)
-            ),
-        )
+        return ClassNamespaceExecutionEvidence(frozenset((name for name, resolution in namespace.bindings.items() if resolution is not LexicalNameResolution.EXTERNAL)), tuple((site for site in self.sites if site.binding_phase is ModuleBindingResolutionPhase.SOURCE_POSITION and any((scope.class_declaration is owner for scope in site.scope_path)))))
 
-
-@dataclass(frozen=True)
-class ClassNamespaceExecutionEvidence:
-    """Final lexical bindings and execution obligations from one scope traversal."""
-
-    binding_names: frozenset[str]
-    sites: tuple[SourceEffectSite, ...]
-
-    @property
-    def effects(self) -> tuple[ClassNamespaceEffect, ...]:
-        """Derive the inspection view without storing a second effect inventory."""
-        return tuple(effect for site in self.sites for effect in site.effects)
-
-    @classmethod
-    def from_class(cls, owner: ast.ClassDef) -> ClassNamespaceExecutionEvidence:
-        return SourceExecutionEffectEvidence.from_source(owner).class_evidence(owner)
-
-    def require_closed(self, bindings: ModuleNominalBindingView, module: ParsedModule, owner: ast.ClassDef) -> None:
-        bindings.native_reference_environment(module).require_class_creation(owner)
-
+ClassNamespaceExecutionEvidence = declare_record('ClassNamespaceExecutionEvidence', [('binding_names', 'frozenset[str]'), ('sites', 'tuple[SourceEffectSite, ...]')], namespace={'effects': property(lambda self: tuple((effect for site in self.sites for effect in site.effects))), 'from_class': classmethod(lambda cls, owner: SourceExecutionEffectEvidence.from_source(owner).class_evidence(owner)), 'require_closed': lambda self, bindings, module, owner: (bindings.native_reference_environment(module).require_class_creation(owner), None)[1]})
 
 @dataclass(frozen=True)
 class _AnnotatedAssignmentSource(StatementValueQuestion[None]):
     """A valued annotation is also an assignment source; a bare one stores nothing."""
-
     projection: _ClassNamespaceEffectProjection
     statement: ast.AnnAssign
-
-    def supplied(self, value: SuppliedValue) -> None:
-        self.projection.visit_Assign(self.statement)
-
-    def bare(self, value: NoStatementValue) -> None:
-        """A bare annotation assigns nothing."""
-
+    def supplied(self, value: SuppliedValue) -> None: self.projection.visit_Assign(self.statement)
+    def bare(self, value: NoStatementValue) -> None: """A bare annotation assigns nothing."""
 
 class _ClassNamespaceEffectProjection(ast.NodeVisitor):
     """Select one node's effects; the scope collector alone traverses children."""
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._record_effect(DefinitionHeaderEffect, node)
         self._record_effect(ClassCreationEffect, node)
-
-    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None:
-        self._record_effect(ImportSourceEffect, node)
-
+    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None: self._record_effect(ImportSourceEffect, node)
     visit_ImportFrom = visit_Import
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._record_effect(ReferenceAccessEffect if isinstance(node.ctx, ast.Load) else NamespaceWriteEffect, node)
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self._record_effect(ExpressionStatementEffect, node)
-
+    def visit_Attribute(self, node: ast.Attribute) -> None: self._record_effect(ReferenceAccessEffect if isinstance(node.ctx, ast.Load) else NamespaceWriteEffect, node)
+    def visit_Expr(self, node: ast.Expr) -> None: self._record_effect(ExpressionStatementEffect, node)
     @classmethod
-    def project(
-        cls, trigger: ast.AST, scope: _DeclarationDependencyCollector
-    ) -> tuple[ClassNamespaceEffect, ...]:
+    def project(cls, trigger: ast.AST, scope: _DeclarationDependencyCollector) -> tuple[ClassNamespaceEffect, ...]:
         """Classify this trigger only, retaining every invocation's obligations."""
         projection = cls(scope)
         projection.visit(trigger)
         return tuple(projection.effects)
-
     def __init__(self, scope: _DeclarationDependencyCollector) -> None:
         self.scope = scope
         self.effects: list[ClassNamespaceEffect] = []
-
-    def _record_effect(self, effect_type: type[ClassNamespaceEffect], node: ast.AST) -> None:
-        self.effects.append(effect_type(node, self.scope.use))
-
+    def _record_effect(self, effect_type: type[ClassNamespaceEffect], node: ast.AST) -> None: self.effects.append(effect_type(node, self.scope.use))
     def generic_visit(self, node: ast.AST) -> None:
         # Unknown executable forms require proof rather than implicit trust.
-        if isinstance(node, (ast.expr, ast.stmt)):
-            self._record_effect(LiteralSourceEffect, node)
-
-    def visit_Pass(self, node: ast.AST) -> None:
-        pass
-
+        if isinstance(node, (ast.expr, ast.stmt)): self._record_effect(LiteralSourceEffect, node)
+    def visit_Pass(self, node: ast.AST) -> None: pass
     def visit_Name(self, node: ast.Name) -> None:
         # Loads are captured by their consuming operation. Stores retain their
         # distinct mutation cut, after the right-hand-side capture.
-        if not isinstance(node.ctx, ast.Load):
-            self._record_effect(BindingSourceEffect, node)
-
+        if not isinstance(node.ctx, ast.Load): self._record_effect(BindingSourceEffect, node)
     visit_Delete = visit_Lambda = visit_Tuple = visit_List = visit_Pass
     visit_Global = visit_Nonlocal = visit_Pass
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self._record_effect(CallClassNamespaceEffect, node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self._record_effect(SubscriptionClassNamespaceEffect if isinstance(node.ctx, ast.Load) else ItemWriteEffect, node)
-
-    def visit_Dict(self, node: ast.Dict) -> None:
-        self._record_effect(DictionaryConstructionEffect, node)
-
+    def visit_Call(self, node: ast.Call) -> None: self._record_effect(CallClassNamespaceEffect, node)
+    def visit_Subscript(self, node: ast.Subscript) -> None: self._record_effect(SubscriptionClassNamespaceEffect if isinstance(node.ctx, ast.Load) else ItemWriteEffect, node)
+    def visit_Dict(self, node: ast.Dict) -> None: self._record_effect(DictionaryConstructionEffect, node)
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._record_effect(DefinitionHeaderEffect, node)
         self._record_effect(BindingSourceEffect, node)
-        for decorator in node.decorator_list:
-            self._record_effect(DecoratorClassNamespaceEffect, decorator)
-
+        for decorator in node.decorator_list: self._record_effect(DecoratorClassNamespaceEffect, decorator)
     visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_Assign(self, node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> None:
-        self._record_effect(AssignmentSourceEffect, node)
-
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> None: self._record_effect(AssignmentSourceEffect, node)
     visit_NamedExpr = visit_Assign
-
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         if isinstance(node.target, ast.Attribute):
             self._record_effect(AugmentedReferenceAccessEffect, node.target)
-        elif isinstance(node.target, ast.Subscript):
-            self._record_effect(AugmentedSubscriptionEffect, node.target)
+        elif isinstance(node.target, ast.Subscript): self._record_effect(AugmentedSubscriptionEffect, node.target)
         self._record_effect(AugmentedAssignmentSourceEffect, node)
-
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         StatementValue.of(node).answer(_AnnotatedAssignmentSource(self, node))
-        if node.simple and self.scope.scopes[-1].records_variable_annotations:
-            self._record_effect(AnnotationStorageEffect, node)
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self._record_effect(ReturnSourceEffect, node)
-
-    def visit_If(self, node: ast.If | ast.IfExp) -> None:
-        self._record_effect(LiteralSourceEffect, node.test)
-
+        if node.simple and self.scope.scopes[-1].records_variable_annotations: self._record_effect(AnnotationStorageEffect, node)
+    def visit_Return(self, node: ast.Return) -> None: self._record_effect(ReturnSourceEffect, node)
+    def visit_If(self, node: ast.If | ast.IfExp) -> None: self._record_effect(LiteralSourceEffect, node.test)
     visit_IfExp = visit_If
-
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
         # Python obtains the outer iterator immediately; its body is deferred.
         self._record_effect(LiteralIterationEffect, node.generators[0].iter)
 
-
 class _SourceExecutionEffectCollector(_DeclarationDependencyCollector):
     """Attach obligations to the existing scope path without a second traversal."""
-
     def __init__(self) -> None:
         super().__init__()
         self.effect_sites: list[SourceEffectSite] = []
         self.completed_scopes: list[LexicalScopeABC] = []
-
     def visit(self, node: ast.AST) -> None:
         if self.scopes and (effects := _ClassNamespaceEffectProjection.project(node, self)):
             self.effect_sites.append(SourceEffectSite(node, effects, tuple(self.scopes), self.binding_phase))
         super().visit(node)
-
-    def _scope(self, scope: LexicalScopeABC) -> _CompletedScopeGuard:
-        return _CompletedScopeGuard(self.scopes, scope, self.completed_scopes)
-
+    def _scope(self, scope: LexicalScopeABC) -> _CompletedScopeGuard: return _CompletedScopeGuard(self.scopes, scope, self.completed_scopes)
 
 class _CompletedScopeGuard(_LexicalScopeGuard):
     """Lightweight scope push/pop guard that records normally completed scopes."""
-
-    __slots__ = ("_completed",)
-
-    def __init__(
-        self,
-        scopes: list[LexicalScopeABC],
-        scope: LexicalScopeABC,
-        completed: list[LexicalScopeABC],
-    ) -> None:
+    __slots__ = ('_completed',)
+    def __init__(self, scopes: list[LexicalScopeABC], scope: LexicalScopeABC, completed: list[LexicalScopeABC]) -> None:
         super().__init__(scopes, scope)
         self._completed = completed
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
-    ) -> None:
+    def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: object) -> None:
         self._scopes.pop()
-        if exc_type is None:
-            self._completed.append(self._scope)
+        if exc_type is None: self._completed.append(self._scope)

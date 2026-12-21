@@ -1,29 +1,22 @@
 """Measures of the project's own declarations: stored record formats and standing guards.
 
 Their algorithms are here; what a format or a guard is comes from the measured project."""
-from __future__ import annotations
 
+from __future__ import annotations
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-
 from nominal_refactor_advisor.audit.project import Project, StoredFormat
 from nominal_refactor_advisor.audit.gate import ChangeMeasure, Compared, Counts, MeasureCount, PhaseSiteCount
 
-
 @dataclass(frozen=True)
 class UncarriedFormatCount(MeasureCount):
-    """One record whose stored format narrowed without its version and carry, at the first key
-    that keeps it from reading its earlier records."""
-
+    """One record whose stored format narrowed without its version and carry, at the first key that keeps it from reading its earlier records."""
     record: str
     key: str
-
     @property
-    def text(self) -> str:
-        return f"{super().text}:{self.record}::{self.key}"
-
+    def text(self) -> str: return f'{super().text}:{self.record}::{self.key}'
 
 class UncarriedRecordFormat(ChangeMeasure):
     """A stored record's format changed without its version, or its version without a carry.
@@ -35,39 +28,26 @@ class UncarriedRecordFormat(ChangeMeasure):
     widens (an added union alternative, as a new member of a stored family) still reads every
     file on disk, so it needs neither a version nor a carry.
     """
-
     @staticmethod
     def declares_version(source: bytes) -> bool:
-        """Only a module with a class declaring `version` can hold a versioned record; others
-        are never imported."""
+        """Only a module with a class declaring `version` can hold a versioned record; others are never imported."""
         for node in ast.walk(ast.parse(source)):
             for item in node.body if isinstance(node, ast.ClassDef) else ():
                 match item:
-                    case ast.AnnAssign(target=ast.Name(id="version")) | ast.Assign(
-                            targets=[ast.Name(id="version")]):
+                    case ast.AnnAssign(target=ast.Name(id='version')) | ast.Assign(targets=[ast.Name(id='version')]):
                         return True
         return False
-
     @classmethod
     def formats(cls, repo: Project, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:
-        """Each versioned record in the changed modules that declare one, measured by that
-            revision's own code; the commit fixes every input, its stamp included."""
+        """Each versioned record in the changed modules that declare one, measured by that revision's own code; the commit fixes every input, its stamp included."""
         versioned = {path for path, source in repo.sources(ref, changed & repo.python_paths(ref, root)) if cls.declares_version(source)}
         return {} if not versioned else repo.memo(partial(repo.stored_formats, ref, root, versioned), cls.__name__, repo.revision(ref), root, *sorted(changed))
-
     @classmethod
-    def counted(cls, repo: Project, base: str, head: str, changed: set[str],
-                root: str) -> tuple[Counts, Counts]:
+    def counted(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Counts, Counts]:
         carried = repo.carried(base, head)
         before = cls.formats(repo, base, root, changed)
         after = cls.formats(repo, head, root, changed)
-        uncarried: Counts = {
-            UncarriedFormatCount(cls, name, form.narrowed(before[name])[0]): 1
-            for name, form in after.items()
-            if name in before and not form.widens(before[name])
-            and (before[name].version == form.version or not carried)}
-        return dict.fromkeys(uncarried, 0), uncarried
-
+        return (dict.fromkeys((uncarried := {UncarriedFormatCount(cls, name, form.narrowed(before[name])[0]): 1 for name, form in after.items() if name in before and (not form.widens(before[name])) and (before[name].version == form.version or not carried)}), 0), uncarried)
 
 class DonePhaseBroken(Compared):
     """A standing guard that holds at the base and fails at the head: a done plan phase is a
@@ -78,26 +58,15 @@ class DonePhaseBroken(Compared):
     revision. Each revision is read in one process, so its modules are parsed once for every
     guard, and kept by the commit and the measuring code, which holds the guards' declarations.
     It runs for the source roots that declare the guards."""
-
     @classmethod
-    def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]:
-        return () if root not in repo.guard_roots() else tuple((partial(cls.failing, repo, repo.revision(ref)) for ref in (base, head)))
-
+    def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]: return () if root not in repo.guard_roots() else tuple((partial(cls.failing, repo, repo.revision(ref)) for ref in (base, head)))
     @classmethod
-    def combine(cls, results: list, repo: Project, base: str, head: str, changed: set[str],
-                root: str) -> tuple[Counts, Counts]:
+    def combine(cls, results: list, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Counts, Counts]:
         """A failing pull request pays for reading its sites; a passing one never reads them."""
-        if not results:
-            return {}, {}
+        if not results: return ({}, {})
         before, after = results
         head_commit = repo.revision(head)
-        broken: Counts = {
-            PhaseSiteCount(cls, guard, site): 1
-            for guard in sorted(after - before, key=lambda guard: guard.__name__)
-            for site in repo.guard_sites(head_commit, guard)
-        }
-        return dict.fromkeys(broken, 0), broken
-
+        return (dict.fromkeys((broken := {PhaseSiteCount(cls, guard, site): 1 for guard in sorted(after - before, key=lambda guard: guard.__name__) for site in repo.guard_sites(head_commit, guard)}), 0), broken)
     @classmethod
     def failing[Guard](cls, repo: Project[Guard], commit: str) -> frozenset[type[Guard]]:
         """Each guard not holding at a commit."""

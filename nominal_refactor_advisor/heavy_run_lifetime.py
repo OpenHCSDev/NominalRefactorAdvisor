@@ -1,68 +1,37 @@
 """Installed coordinators stop admitting when their published runtime changes."""
-
 from __future__ import annotations
-
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
-
 
 class CoordinatorDraining(RuntimeError):
     """The runtime changed before this request was submitted."""
-
     root: Path
     published: Path
-
     def __init__(self, message: str, *, root: Path, published: Path) -> None:
         super().__init__(message)
         self.root = root
         self.published = published
-
-    def published_runtime(self) -> RuntimeRef:
-        return RuntimeRef(self.published.resolve(strict=True))
-
+    def published_runtime(self) -> RuntimeRef: return RuntimeRef(self.published.resolve(strict=True))
 
 class CoordinatorLifetime:
     """An unmanaged development interpreter has no published generation to follow."""
-
     @classmethod
     def running(cls) -> CoordinatorLifetime:
         runtime = RuntimeRef.running()
         layout = RuntimeLayout.default()
         return PublishedCoordinator(runtime.root, layout.current) if runtime.root.is_relative_to(layout.runtimes.resolve()) else cls()
+    def refreshed(self) -> CoordinatorLifetime: return self
+    def require_admission(self) -> None: return
+    def keep_alive(self, *, active: bool, lingering: bool) -> bool: return active or lingering
 
-    def refreshed(self) -> CoordinatorLifetime:
-        return self
-
-    def require_admission(self) -> None:
-        return
-
-    def keep_alive(self, *, active: bool, lingering: bool) -> bool:
-        return active or lingering
-
-
-@dataclass(frozen=True)
-class PublishedCoordinator(CoordinatorLifetime):
-    """One immutable runtime may admit only while it is the published current runtime."""
-
-    root: Path
-    current: Path
-
-    def refreshed(self) -> CoordinatorLifetime:
-        published = self.current.resolve(strict=True)
-        return DrainingCoordinator(self.root, published) if published != self.root else self
-
+PublishedCoordinator = declare_record('PublishedCoordinator', [('root', 'Path'), ('current', 'Path')], _bases=(CoordinatorLifetime,), namespace={'refreshed': lambda self: DrainingCoordinator(self.root, published) if (published := self.current.resolve(strict=True)) != self.root else self})
 
 @dataclass(frozen=True)
 class DrainingCoordinator(CoordinatorLifetime):
     """Finish every accepted execution, refuse new submissions, then exit without lingering."""
-
     root: Path
     published: Path
-
-    def require_admission(self) -> None:
-        raise CoordinatorDraining(f'NRA runtime changed from {self.root} to {self.published}; this coordinator is draining accepted work. This request was not submitted. Start a new command through the published nra launcher.', root=self.root, published=self.published)
-
-    def keep_alive(self, *, active: bool, lingering: bool) -> bool:
-        return active
+    def require_admission(self) -> None: raise CoordinatorDraining(f'NRA runtime changed from {self.root} to {self.published}; this coordinator is draining accepted work. This request was not submitted. Start a new command through the published nra launcher.', root=self.root, published=self.published)
+    def keep_alive(self, *, active: bool, lingering: bool) -> bool: return active

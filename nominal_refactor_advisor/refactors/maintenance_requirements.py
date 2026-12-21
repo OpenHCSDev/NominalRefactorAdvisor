@@ -1,13 +1,10 @@
 """Positive maintenance requirements evaluated by the existing codemod preflight."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.ast_tools import AstParentIndex
 from nominal_refactor_advisor.codemod_call_source import DeclaredCallAuthority
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
@@ -19,135 +16,75 @@ from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-
-
 CallRequirementResolution = declare_record('CallRequirementResolution', [('consumer', 'str'), ('provider', 'str'), ('call_count', 'int')], _bases=(DataclassJsonReport,))
-
-
-@dataclass(frozen=True)
-class DeclaredCallRequirementResolution(CallRequirementResolution):
-    """One proved consumer/provider call relation."""
-
-
+DeclaredCallRequirementResolution = declare_record('DeclaredCallRequirementResolution', _bases=(CallRequirementResolution,))
 AbsentDeclarationRequirementResolution = declare_record('AbsentDeclarationRequirementResolution', [('scope', 'str'), ('absent_qualname', 'str')], _bases=(DataclassJsonReport,))
-
-
 InheritanceRequirementResolution = declare_record('InheritanceRequirementResolution', [('consumer', 'str'), ('provider', 'str'), ('inherited', 'bool')], _bases=(DataclassJsonReport,))
-
-
-@dataclass(frozen=True)
-class IterationCallRequirementResolution(CallRequirementResolution):
-    """Provider calls proved outside repeated source regions."""
-
+IterationCallRequirementResolution = declare_record('IterationCallRequirementResolution', _bases=(CallRequirementResolution,))
 
 @dataclass(frozen=True, kw_only=True)
 class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
     """A no-edit operation whose source proof enters the normal preflight report."""
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         self.required_resolution(snapshot)
         return ()
-
-    def required_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport:
-        return snapshot.retained_operation_derivation((self, MaintenanceRequirementOperation.required_resolution), lambda: self.requirement_resolution(snapshot))
-
-    def preflight_reports(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
+    def required_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport: return snapshot.retained_operation_derivation((self, MaintenanceRequirementOperation.required_resolution), lambda: self.requirement_resolution(snapshot))
+    def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         try:
-            resolution = self.required_reproof(
-                lambda: self.required_resolution(context.execution_snapshot())
-            )
+            resolution = self.required_reproof(lambda: self.required_resolution(context.execution_snapshot()))
         except CodemodOperationPreflightError as error:
             return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Positive maintenance requirement proved",
-                detail=resolution,
-            ),
-        )
-
+        return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message='Positive maintenance requirement proved', detail=resolution),)
     @abstractmethod
-    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport:
-        ...
-
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport: ...
 
 @dataclass(frozen=True, kw_only=True)
-class RequireDeclaredCallOperation(
-    DeclaredCallSelection,
-    MaintenanceRequirementOperation,
-):
+class RequireDeclaredCallOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
     """Require one consumer to call one provider through resolved declarations."""
-
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> DeclaredCallRequirementResolution:
         _consumer_id, consumer = self.target_digest(snapshot)
         provider_id = self.callee.required_target_id(snapshot.source_index)
-        provider = snapshot.source_index.target_by_id[provider_id]
-        return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=provider.qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
-
+        return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=(provider := snapshot.source_index.target_by_id[provider_id]).qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
 
 @dataclass(frozen=True, kw_only=True)
 class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
     """Require one competing declaration to be absent from a final source module."""
-
     forbidden: SourceRewriteTarget
-
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> AbsentDeclarationRequirementResolution:
         _scope_id, scope = self.target_digest(snapshot)
-        if not scope.node_kind.is_module:
-            raise ValueError('Absent-declaration scope must be a module')
+        if not scope.node_kind.is_module: raise ValueError('Absent-declaration scope must be a module')
         if (target := self.forbidden.optional_target_id(snapshot.source_index)) is not None:
             raise ValueError(f'Competing declaration still exists: {snapshot.source_index.target_by_id[target].qualname!r}')
         if self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index)):
             raise ValueError('Competing declaration target is ambiguous')
         return AbsentDeclarationRequirementResolution(scope=scope.file_path, absent_qualname=self.forbidden.qualname or '')
 
-
 @dataclass(frozen=True, kw_only=True)
 class InheritanceRequirementOperation(MaintenanceRequirementOperation):
     """One consumer/provider pair interpreted through resolved Python ancestry."""
-
     provider: SourceRewriteTarget
-
     def resolved_inheritance(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
         consumer = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         provider = ResolvedClassTarget.from_rewrite_target(snapshot, self.provider)
         return InheritanceRequirementResolution(consumer=consumer.qualname, provider=provider.qualname, inherited=provider.required_symbol(snapshot) in snapshot.required_class_family_index.ancestor_symbols(consumer.required_symbol(snapshot)))
 
-
 @dataclass(frozen=True, kw_only=True)
 class RequireInheritanceOperation(InheritanceRequirementOperation):
     """Require the consumer to inherit the provider through native ancestry."""
-
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
-        if not (resolution := self.resolved_inheritance(snapshot)).inherited:
-            raise ValueError(f'{resolution.consumer!r} does not inherit {resolution.provider!r}')
+        if not (resolution := self.resolved_inheritance(snapshot)).inherited: raise ValueError(f'{resolution.consumer!r} does not inherit {resolution.provider!r}')
         return resolution
-
 
 @dataclass(frozen=True, kw_only=True)
 class ForbidInheritanceOperation(InheritanceRequirementOperation):
     """Require the consumer not to inherit the provider."""
-
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
-        if (resolution := self.resolved_inheritance(snapshot)).inherited:
-            raise ValueError(f'{resolution.consumer!r} still inherits {resolution.provider!r}')
+        if (resolution := self.resolved_inheritance(snapshot)).inherited: raise ValueError(f'{resolution.consumer!r} still inherits {resolution.provider!r}')
         return resolution
 
-
 @dataclass(frozen=True, kw_only=True)
-class RequireCallOutsideIterationOperation(
-    DeclaredCallSelection,
-    MaintenanceRequirementOperation,
-):
+class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceRequirementOperation):
     """Require resolved provider calls to execute outside repeated source regions."""
-
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> IterationCallRequirementResolution:
         consumer_id, consumer = self.target_digest(snapshot)
         provider_id = self.callee.required_target_id(snapshot.source_index)
@@ -159,7 +96,6 @@ class RequireCallOutsideIterationOperation(
         if (repeated_lines := tuple(sorted({loop.lineno for call in calls for node in (call_nodes[call.call.source_span],) for loop in self.repeated_ancestors(node, parents)}))):
             raise ValueError(f'Provider call executes inside repeated regions at lines {repeated_lines!r}')
         return IterationCallRequirementResolution(consumer=consumer.qualname, provider=provider.qualname, call_count=len(calls))
-
     @classmethod
     def repeated_ancestors(cls, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
         repeated = []
@@ -167,8 +103,7 @@ class RequireCallOutsideIterationOperation(
         parent = parents.get(child)
         while parent is not None:
             if isinstance(parent, ast.For | ast.AsyncFor):
-                if child is not parent.iter:
-                    repeated.append(parent)
+                if child is not parent.iter: repeated.append(parent)
             elif isinstance(parent, ast.While):
                 repeated.append(parent)
             elif isinstance(parent, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) and node is not (outer_iter := parent.generators[0].iter) and (node not in ast.walk(outer_iter)):

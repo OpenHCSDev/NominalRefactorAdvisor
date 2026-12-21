@@ -1,29 +1,21 @@
 """Resolve the names in class bases and annotations to the scanned classes they mean."""
-
 from __future__ import annotations
-
 import ast
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_field_decoders import capture_names, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.module_node_index import ScopedImportBindings
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-
 @dataclass(frozen=True)
 class _InnerScopeBoundNameSuperset(ParsedModuleFact):
-    """Conservative superset of every name bound inside any inner scope
-    (class, function, lambda, or comprehension) without building a full
-    ``ModuleNodeIndex`` or ``ModuleSyntaxIndex``."""
-
+    """Conservative superset of every name bound inside any inner scope (class, function, lambda, or comprehension) without building a full ``ModuleNodeIndex`` or ``ModuleSyntaxIndex``."""
     names: frozenset[str]
     imported_names: frozenset[str] = frozenset()
-
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> _InnerScopeBoundNameSuperset:
         bound: set[str] = set()
@@ -34,31 +26,25 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
         top_stack: list[ast.AST] = list(parsed_module.module.body)
         while top_stack:
             node = top_stack.pop()
-            if (node_t := type(node)) in leaf_types or node_t is ast.Name:
-                continue
+            if (node_t := type(node)) in leaf_types or node_t is ast.Name: continue
             if isinstance(node, inner_scope_types):
                 inner_roots.append(node)
                 continue
             top_stack.extend(ast.iter_child_nodes(node))
-        if not inner_roots:
-            return cls(frozenset())
+        if not inner_roots: return cls(frozenset())
         stack: list[ast.AST] = []
         for root in inner_roots:
             if isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 args = root.args
-                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-                    bound.add(arg.arg)
-                for variadic_parameter in variadic_parameters(args):
-                    bound.add(variadic_parameter.arg)
+                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs): bound.add(arg.arg)
+                for variadic_parameter in variadic_parameters(args): bound.add(variadic_parameter.arg)
                 stack.extend(root.body)
             elif isinstance(root, ast.ClassDef):
                 stack.extend(root.body)
             elif isinstance(root, ast.Lambda):
                 args = root.args
-                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-                    bound.add(arg.arg)
-                for variadic_parameter in variadic_parameters(args):
-                    bound.add(variadic_parameter.arg)
+                for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs): bound.add(arg.arg)
+                for variadic_parameter in variadic_parameters(args): bound.add(variadic_parameter.arg)
                 stack.append(root.body)
             else:
                 stack.extend(ast.iter_child_nodes(root))
@@ -73,8 +59,7 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
             node = stack.pop()
             if (node_t := type(node)) is name_type:
                 assert isinstance(node, ast.Name)
-                if type(node.ctx) is not load_type:
-                    bound.add(node.id)
+                if type(node.ctx) is not load_type: bound.add(node.id)
                 continue
             if node_t is arg_type:
                 assert isinstance(node, ast.arg)
@@ -101,11 +86,9 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
                             bound.add(local_name)
                             imported.add(local_name)
                     continue
-            if node_t in leaf_types:
-                continue
+            if node_t in leaf_types: continue
             stack.extend(ast.iter_child_nodes(node))
         return cls(frozenset(bound), frozenset(imported))
-
 
 def _expr_tuple(node: ast.expr) -> list[ast.expr]:
     match node:
@@ -114,33 +97,18 @@ def _expr_tuple(node: ast.expr) -> list[ast.expr]:
         case _:
             return [node]
 
-
-def _lambda_to_method_def(
-    name: str,
-    val: ast.expr,
-    template: ast.stmt,
-) -> ast.FunctionDef | None:
+def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.FunctionDef | None:
     dec_name: str | None = None
     lam: ast.Lambda | None = None
     match val:
         case ast.Lambda() as fn:
             lam = fn
-        case ast.Call(func=ast.Name(id=("property" | "classmethod" | "staticmethod") as d), args=[ast.Lambda() as fn], keywords=[]):
-            dec_name, lam = d, fn
+        case ast.Call(func=ast.Name(id='property' | 'classmethod' | 'staticmethod' as d), args=[ast.Lambda() as fn], keywords=[]):
+            dec_name, lam = (d, fn)
         case _:
             return None
     decs = [ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else []
-    return ast.copy_location(
-        ast.FunctionDef(
-            name=name,
-            args=lam.args,
-            body=[ast.copy_location(ast.Return(value=lam.body), template)],
-            decorator_list=decs,
-            returns=None,
-        ),
-        template,
-    )
-
+    return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=decs, returns=None), template)
 
 def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
@@ -155,36 +123,23 @@ def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
                             stmts.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=val), template))
     return stmts
 
-
 def _make_dataclass_field_stmts(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
     match node:
         case ast.List(elts=elts) | ast.Tuple(elts=elts):
             for elt in elts:
                 fname: str | None = None
-                fann: ast.expr = ast.Name(id="object", ctx=ast.Load())
+                fann: ast.expr = ast.Name(id='object', ctx=ast.Load())
                 fval: ast.expr | None = None
                 match elt:
                     case ast.Constant(value=str() as s) if s.isidentifier():
                         fname = s
                     case ast.Tuple(elts=[ast.Constant(value=str() as s), ann]) if s.isidentifier():
-                        fname, fann = s, ann
+                        fname, fann = (s, ann)
                     case ast.Tuple(elts=[ast.Constant(value=str() as s), ann, default]) if s.isidentifier():
-                        fname, fann, fval = s, ann, default
-                if fname is not None:
-                    stmts.append(
-                        ast.copy_location(
-                            ast.AnnAssign(
-                                target=ast.Name(id=fname, ctx=ast.Store()),
-                                annotation=fann,
-                                value=fval,
-                                simple=1,
-                            ),
-                            template,
-                        )
-                    )
+                        fname, fann, fval = (s, ann, default)
+                if fname is not None: stmts.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=fname, ctx=ast.Store()), annotation=fann, value=fval, simple=1), template))
     return stmts
-
 
 def _factory_callee_name(func: ast.expr) -> str | None:
     match func:
@@ -194,10 +149,8 @@ def _factory_callee_name(func: ast.expr) -> str | None:
             return name
     return None
 
-
 def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
-    """Index top-level `types.new_class`, `dataclasses.make_dataclass`, 3-arg `type()`,
-    and `declare_*` dynamic class factories as synthetic `ast.ClassDef` nodes."""
+    """Index top-level `types.new_class`, `dataclasses.make_dataclass`, 3-arg `type()`, and `declare_*` dynamic class factories as synthetic `ast.ClassDef` nodes."""
     bound_name: str | None = None
     call: ast.Call | None = None
     match statement:
@@ -209,8 +162,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
             call = c
         case _:
             return None
-    if (callee := _factory_callee_name(call.func)) is None:
-        return None
+    if (callee := _factory_callee_name(call.func)) is None: return None
     kw_by_name = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
     cls_name: str | None = bound_name
     bases: list[ast.expr] = []
@@ -221,24 +173,19 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
             match call.args[0]:
                 case ast.Constant(value=str() as s) if s.isidentifier():
                     cls_name = s
-        if not cls_name:
-            return None
-        if 'bases' in kw_by_name:
-            bases = _expr_tuple(kw_by_name['bases'])
+        if not cls_name: return None
+        if 'bases' in kw_by_name: bases = _expr_tuple(kw_by_name['bases'])
         if (fields_expr := (kw_by_name.get('fields') or (call.args[1] if len(call.args) >= 2 else None))) is not None:
             body.extend(_make_dataclass_field_stmts(fields_expr, statement))
-        if 'namespace' in kw_by_name:
-            body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
+        if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
         decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
     elif callee == 'new_class':
         if cls_name is None and call.args:
             match call.args[0]:
                 case ast.Constant(value=str() as s) if s.isidentifier():
                     cls_name = s
-        if not cls_name:
-            return None
-        if (bases_expr := (kw_by_name.get('bases') or (call.args[1] if len(call.args) >= 2 else None))) is not None:
-            bases = _expr_tuple(bases_expr)
+        if not cls_name: return None
+        if (bases_expr := (kw_by_name.get('bases') or (call.args[1] if len(call.args) >= 2 else None))) is not None: bases = _expr_tuple(bases_expr)
         match (exec_body := (kw_by_name.get('exec_body') or (call.args[3] if len(call.args) >= 4 else None))):
             case ast.Lambda(body=ast.Call(func=ast.Attribute(attr='update'), args=[dict_expr])):
                 body.extend(_dict_literal_assigns(dict_expr, statement))
@@ -248,8 +195,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
                 cls_name = cls_name or s
             case _:
                 return None
-        if not cls_name:
-            return None
+        if not cls_name: return None
         bases = _expr_tuple(call.args[1])
         body.extend(_dict_literal_assigns(call.args[2], statement))
     elif callee.startswith('declare_'):
@@ -265,8 +211,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
             match call.args[0]:
                 case ast.Constant(value=str() as s) if s.isidentifier():
                     arg_name = s
-        if not (cls_name := (cls_name or arg_name)):
-            return None
+        if not (cls_name := (cls_name or arg_name)): return None
         if '_bases' in kw_by_name:
             bases = _expr_tuple(kw_by_name['_bases'])
         elif 'bases' in kw_by_name:
@@ -275,29 +220,31 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
             bases = [first_base]
         elif 'member' in callee and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
             bases = _expr_tuple(call.args[1])
-        elif 'record' not in callee and 'dataclass' not in callee:
-            return None
+        elif 'record' not in callee and 'dataclass' not in callee: return None
         if (fields_expr := (kw_by_name.get('fields') or kw_by_name.get('_fields'))) is None and ('record' in callee or 'dataclass' in callee) and (len(call.args) >= 2) and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
             fields_expr = call.args[1]
-        if fields_expr is not None:
-            body.extend(_make_dataclass_field_stmts(fields_expr, statement))
-        if 'namespace' in kw_by_name:
-            body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
-        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', 'module', '_module', '_kwds', 'frozen', 'slots', 'kw_only', 'eq', 'order'})
+        if fields_expr is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
+        if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
+        if '_annotations' in kw_by_name and isinstance(kw_by_name['_annotations'], ast.Dict):
+            for k, v in zip(kw_by_name['_annotations'].keys, kw_by_name['_annotations'].values):
+                if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and (v is not None):
+                    body.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=k.value, ctx=ast.Store()), annotation=v, value=None, simple=1), statement))
+        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', 'module', '_module', '_kwds', '_annotations', 'frozen', 'slots', 'kw_only', 'eq', 'order', 'repr'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
                 if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None:
                     body.append(mdef)
                 else:
                     body.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
-        if 'record' in callee or 'dataclass' in callee:
-            decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+        if 'record' in callee or 'dataclass' in callee: decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+    elif callee in ('StrEnum', 'IntEnum', 'Enum') and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str) and call.args[0].value.isidentifier():
+        cls_name = cls_name or call.args[0].value
+        bases = [ast.copy_location(ast.Name(id=callee, ctx=ast.Load()), statement)]
+        if isinstance(call.args[1], ast.Dict): body.extend(_dict_literal_assigns(call.args[1], statement))
     else:
         return None
-    if not body:
-        body = [ast.copy_location(ast.Pass(), statement)]
+    if not body: body = [ast.copy_location(ast.Pass(), statement)]
     return ast.copy_location(ast.ClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement)
-
 
 def iter_class_definitions(statements: list[ast.stmt], *, parent_qualname: str | None=None) -> tuple[tuple[str, ast.ClassDef], ...]:
     classes: list[tuple[str, ast.ClassDef]] = []
@@ -306,85 +253,53 @@ def iter_class_definitions(statements: list[ast.stmt], *, parent_qualname: str |
             qualname = statement.name if parent_qualname is None else f'{parent_qualname}.{statement.name}'
             classes.append((qualname, statement))
             classes.extend(iter_class_definitions(list(statement.body), parent_qualname=qualname))
-        elif parent_qualname is None and (synth := _synthetic_dynamic_class_def(statement)) is not None:
-            classes.append((synth.name, synth))
+        elif parent_qualname is None and (synth := _synthetic_dynamic_class_def(statement)) is not None: classes.append((synth.name, synth))
     return tuple(classes)
-
 
 class _UniqueKnownSymbolSuffixIndex:
     """Resolve only requested suffixes from terminal-name candidate buckets."""
-
-    __slots__ = ("_matches_by_suffix", "_symbols_by_terminal_name")
-
+    __slots__ = ('_matches_by_suffix', '_symbols_by_terminal_name')
     def __init__(self, known_symbols: frozenset[str]) -> None:
         symbols_by_terminal_name: dict[str, list[str]] = defaultdict(list)
-        for symbol in known_symbols:
-            symbols_by_terminal_name[symbol.rsplit(".", 1)[-1]].append(symbol)
-        self._symbols_by_terminal_name = {
-            terminal_name: tuple(symbols)
-            for terminal_name, symbols in symbols_by_terminal_name.items()
-        }
+        for symbol in known_symbols: symbols_by_terminal_name[symbol.rsplit('.', 1)[-1]].append(symbol)
+        self._symbols_by_terminal_name = {terminal_name: tuple(symbols) for terminal_name, symbols in symbols_by_terminal_name.items()}
         self._matches_by_suffix: dict[str, str | None] = {}
-
     @classmethod
-    def from_terminal_buckets(
-        cls,
-        symbols_by_terminal_name: dict[str, tuple[str, ...]],
-    ) -> _UniqueKnownSymbolSuffixIndex:
+    def from_terminal_buckets(cls, symbols_by_terminal_name: dict[str, tuple[str, ...]]) -> _UniqueKnownSymbolSuffixIndex:
         index = cls.__new__(cls)
         index._symbols_by_terminal_name = symbols_by_terminal_name
         index._matches_by_suffix = {}
         return index
-
     def get(self, suffix: str) -> str | None:
-        if suffix in self._matches_by_suffix:
-            return self._matches_by_suffix[suffix]
-        qualified_suffix = f".{suffix}"
+        if suffix in self._matches_by_suffix: return self._matches_by_suffix[suffix]
+        qualified_suffix = f'.{suffix}'
         match: str | None = None
-        for symbol in self._symbols_by_terminal_name.get(suffix.rsplit(".", 1)[-1], ()):
-            if symbol != suffix and not symbol.endswith(qualified_suffix):
-                continue
+        for symbol in self._symbols_by_terminal_name.get(suffix.rsplit('.', 1)[-1], ()):
+            if symbol != suffix and (not symbol.endswith(qualified_suffix)): continue
             if match is not None and match != symbol:
                 match = None
                 break
             match = symbol
         self._matches_by_suffix[suffix] = match
         return match
-
     def root_relative_match(self, qualified_name: str) -> str | None:
         """Resolve one imported name across a narrower analysis-root boundary."""
-
-        matches = tuple(
-            symbol
-            for symbol in self._symbols_by_terminal_name.get(
-                qualified_name.rsplit(".", 1)[-1], ()
-            )
-            if symbol == qualified_name
-            or qualified_name.endswith(f".{symbol}")
-            or symbol.endswith(f".{qualified_name}")
-        )
+        matches = tuple((symbol for symbol in self._symbols_by_terminal_name.get(qualified_name.rsplit('.', 1)[-1], ()) if symbol == qualified_name or qualified_name.endswith(f'.{symbol}') or symbol.endswith(f'.{qualified_name}')))
         return matches[0] if len(matches) == 1 else None
-
 
 @sheddable_lru_cache(maxsize=64)
 def _unique_known_symbol_by_suffix(known_symbols: frozenset[str]) -> _UniqueKnownSymbolSuffixIndex:
     """Share a bounded lazy suffix resolver for one repository symbol set."""
     return _UniqueKnownSymbolSuffixIndex(known_symbols)
 
-
 def referenced_bases(node: ast.ClassDef) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
     """Each base a name or attribute chain spells, with that chain; `Family[Key]` spells `Family`."""
     for base in node.bases:
-        if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base)).attribute_chain) is not None:
-            yield (base, parts)
-
+        if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base)).attribute_chain) is not None: yield (base, parts)
 
 def _terminal_reference_name(node: ast.AST) -> str | None:
-    parts = ExpressionReference.decoded(
-        ClassSymbolResolutionAuthority.reference_node(node)
-    ).attribute_chain
+    parts = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(node)).attribute_chain
     return None if parts is None else parts[-1]
-
 
 def followed_reexports(target: str, import_aliases_by_module_name: Mapping[str, Mapping[str, str]]) -> str:
     """The name `target` finally binds, through every module that re-binds it.
@@ -402,102 +317,73 @@ def followed_reexports(target: str, import_aliases_by_module_name: Mapping[str, 
         for end in range(len(segments), 1, -1):
             module_name = '.'.join(segments[:end - 1])
             alias_name = segments[end - 1]
-            if (edge := (module_name, alias_name)) in used_edges:
-                continue
+            if (edge := (module_name, alias_name)) in used_edges: continue
             if (rebound := import_aliases_by_module_name.get(module_name, {}).get(alias_name)) is not None:
                 matched_edge = edge
                 followed = '.'.join((rebound, *segments[end:]))
                 break
-        if matched_edge is None:
-            return target
-        if followed in seen:
-            return target
+        if matched_edge is None: return target
+        if followed in seen: return target
         used_edges.add(matched_edge)
         seen.add(followed)
         target = followed
 
-
 @dataclass(frozen=True)
 class ClassSymbolResolutionAuthority:
     """Resolve AST name chains to indexed class symbols under an explicit policy."""
-
     NOMINAL_FAMILY_NEUTRAL_BASE_NAMES: ClassVar[frozenset[str]] = frozenset({'ABC', 'Generic', 'Protocol', 'object'})
-
     parsed_module: ParsedModule
     import_aliases: dict[str, str]
     known_symbols: frozenset[str]
     unique_symbols_by_name: dict[str, str]
     allow_unique_unqualified: bool
     import_aliases_by_module_name: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-
     @property
-    def has_inner_scope_imports(self) -> bool:
-        return bool(self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names)
-
+    def has_inner_scope_imports(self) -> bool: return bool(self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names)
     def symbol_for_node(self, node: ast.AST) -> str | None:
         reference = self.reference_node(node)
-        if (parts := ExpressionReference.decoded(reference).attribute_chain) is None:
-            return None
-        if (outer_symbol := self._import_alias_symbol(parts)) is None:
-            outer_symbol = self._module_local_symbol(parts)
-        if outer_symbol is None and self.allow_unique_unqualified:
-            outer_symbol = None if len(parts) != 1 else self.unique_symbols_by_name.get(parts[0])
-        if outer_symbol is None and parts[0] not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names:
-            return None
+        if (parts := ExpressionReference.decoded(reference).attribute_chain) is None: return None
+        if (outer_symbol := self._import_alias_symbol(parts)) is None: outer_symbol = self._module_local_symbol(parts)
+        if outer_symbol is None and self.allow_unique_unqualified: outer_symbol = None if len(parts) != 1 else self.unique_symbols_by_name.get(parts[0])
+        if outer_symbol is None and parts[0] not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).imported_names: return None
         if (scope := self._inner_binding_scope(reference, parts[0])) is not None:
             imported_name = self._scoped_imports.imported_names[scope].get(parts[0])
             return None if imported_name is None else self._imported_symbol(imported_name, parts[1:])
         return outer_symbol
-
     def imported_name_for_node(self, node: ast.AST) -> str | None:
-        """The qualified name `node` spells through the import binding its root name,
-            read in the scope whose variable that name is; `None` when no import binds it."""
+        """The qualified name `node` spells through the import binding its root name, read in the scope whose variable that name is; `None` when no import binds it."""
         reference = self.reference_node(node)
-        if (parts := ExpressionReference.decoded(reference).attribute_chain) is None:
-            return None
+        if (parts := ExpressionReference.decoded(reference).attribute_chain) is None: return None
         scope = self._inner_binding_scope(reference, parts[0])
         imported_name = self.import_aliases.get(parts[0]) if scope is None else self._scoped_imports.imported_names[scope].get(parts[0])
         return None if imported_name is None else '.'.join((imported_name, *parts[1:]))
-
     @property
-    def _scoped_imports(self) -> ScopedImportBindings:
-        return self.parsed_module.fact(ScopedImportBindings)
-
+    def _scoped_imports(self) -> ScopedImportBindings: return self.parsed_module.fact(ScopedImportBindings)
     def _inner_binding_scope(self, reference: ast.AST, name: str) -> ast.AST | None:
-        """The class, function, lambda or comprehension whose own variable `name`
-                at `reference` reads; `None` for the module's."""
+        """The class, function, lambda or comprehension whose own variable `name` at `reference` reads; `None` for the module's."""
         if ScopedImportBindings not in self.parsed_module._facts and name not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).names or name not in (scoped := self._scoped_imports).inner_bound_names:
             return None
         root = reference
         while isinstance(root, ast.Attribute):
             root = root.value
         return scoped.node_index.binder_of(root, name)
-
     @staticmethod
-    def reference_node(node: ast.AST) -> ast.AST:
-        return node.value if isinstance(node, ast.Subscript) else node
-
+    def reference_node(node: ast.AST) -> ast.AST: return node.value if isinstance(node, ast.Subscript) else node
     def _import_alias_symbol(self, parts: tuple[str, ...]) -> str | None:
         first, *rest = parts
         alias_target = self.import_aliases.get(first)
         return None if alias_target is None else self._imported_symbol(alias_target, tuple(rest))
-
     def _imported_symbol(self, imported_name: str, rest: tuple[str, ...]) -> str | None:
         candidate = '.'.join((imported_name, *rest)) if rest else imported_name
-        if self.import_aliases_by_module_name:
-            candidate = followed_reexports(candidate, self.import_aliases_by_module_name)
+        if self.import_aliases_by_module_name: candidate = followed_reexports(candidate, self.import_aliases_by_module_name)
         return candidate if candidate in self.known_symbols else _unique_known_symbol_by_suffix(self.known_symbols).root_relative_match(candidate)
-
     def _module_local_symbol(self, parts: tuple[str, ...]) -> str | None:
         candidate = '.'.join((self.parsed_module.module_name, *parts))
         return candidate if candidate in self.known_symbols else None
-
-
     @classmethod
     def declared_base_name(cls, node: ast.AST) -> str | None:
         reference_node = cls.reference_node(node)
         return None if ExpressionReference.decoded(reference_node).attribute_chain is None else ast.unparse(reference_node)
-
     @classmethod
     def establishes_nominal_family(cls, declared_base_name: str) -> bool:
         """Return whether a base declaration can own a domain class family."""

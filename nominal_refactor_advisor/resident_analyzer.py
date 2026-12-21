@@ -9,7 +9,6 @@ pressure-driven cache shedding.
 """
 
 from __future__ import annotations
-
 from collections.abc import Callable
 import gc
 from multiprocessing.connection import Connection
@@ -18,7 +17,6 @@ import signal
 import threading
 import traceback
 from types import FrameType
-
 from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores, release_process_heap_pages
 from nominal_refactor_advisor.fork_point_types import ForkPointTypes, NeverWarm
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, RunningProgress
@@ -27,77 +25,52 @@ from nominal_refactor_advisor.resident_store import ContextStreamCapture, Execut
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
 
-
 class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     """Single-threaded shared resident worker serving one `ResidentDiffLane` job at a time."""
-
     _POST_JOB_TRIM_RSS_KIB = 512 * 1024
     _SHED_RSS_KIB = 900 * 1024
     _RECYCLE_RSS_KIB = 1_150 * 1024
     _SHED_RECYCLE_RSS_KIB = 512 * 1024
     _IDLE_POLL_SECONDS = 2.0
-
-    def __init__(
-        self,
-        conn: Connection,
-        run: Callable[[Request], Answer],
-        failed: Callable[[str], Answer],
-    ) -> None:
+    def __init__(self, conn: Connection, run: Callable[[Request], Answer], failed: Callable[[str], Answer]) -> None:
         self._conn = conn
         self._run = run
         self._failed = failed
         self._cancel_event = threading.Event()
         self._shed_requested = False
         self._recycle_requested = False
-
-    def handle_cancel_signal(self, _signum: int, _frame: FrameType | None) -> None:
-        self._cancel_event.set()
-
-    def handle_shed_signal(self, _signum: int, _frame: FrameType | None) -> None:
-        self._shed_requested = True
-
+    def handle_cancel_signal(self, _signum: int, _frame: FrameType | None) -> None: self._cancel_event.set()
+    def handle_shed_signal(self, _signum: int, _frame: FrameType | None) -> None: self._shed_requested = True
     def _shed_caches(self, *, recycle_if_fragmented: bool=False) -> None:
         if ResidentRepoStore.shed() + ResultReuse.clear() > 0:
             gc.collect()
             release_process_heap_pages()
-        if recycle_if_fragmented and NraHostProcesses.current_rss_kib() > self._SHED_RECYCLE_RSS_KIB:
-            self._recycle_requested = True
-
+        if recycle_if_fragmented and NraHostProcesses.current_rss_kib() > self._SHED_RECYCLE_RSS_KIB: self._recycle_requested = True
     def _maybe_shed(self, *, recycle_if_fragmented: bool = False) -> None:
-        if not self._shed_requested:
-            return
+        if not self._shed_requested: return
         self._shed_requested = False
         self._shed_caches(recycle_if_fragmented=recycle_if_fragmented)
-
     def _trim_post_job_caches(self) -> None:
         if ResidentRepoStore.trim_post_job() > 0:
             gc.collect()
             release_process_heap_pages()
-
     def _enforce_rss_ceiling(self) -> None:
-        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._POST_JOB_TRIM_RSS_KIB:
-            return
+        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._POST_JOB_TRIM_RSS_KIB: return
         self._trim_post_job_caches()
-        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._SHED_RSS_KIB:
-            return
+        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._SHED_RSS_KIB: return
         self._shed_caches()
-        if NraHostProcesses.current_rss_kib() > self._RECYCLE_RSS_KIB:
-            self._recycle_requested = True
-
+        if NraHostProcesses.current_rss_kib() > self._RECYCLE_RSS_KIB: self._recycle_requested = True
     def _send_reply(self, reply: object) -> None:
         try:
             self._conn.send(reply)
         except (BrokenPipeError, EOFError, OSError):
             pass
-
     def enqueue_job(self, command: RunJob[Request, Answer]) -> None:
         job_id = command.job_id
         self._maybe_shed()
-
         def _publish(progress: HeavyRunProgress) -> None:
             self._maybe_shed()
             self._send_reply(ProgressedJob[Answer](job_id, progress))
-
         was_cancelled = False
         try:
             self._send_reply(ProgressedJob[Answer](job_id, RunningProgress()))
@@ -125,34 +98,25 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             release_process_heap_pages()
             self._enforce_rss_ceiling()
             self._cancel_event.clear()
-            if not self._recycle_requested:
-                self._send_reply(WorkerReady[Answer](job_id))
-
+            if not self._recycle_requested: self._send_reply(WorkerReady[Answer](job_id))
     def interrupt(self, job_id: str) -> None:
         self._cancel_event.set()
         self._send_reply(FinishedJob(job_id, self._failed("cancelled")))
         self._cancel_event.clear()
         self._send_reply(WorkerReady[Answer](job_id))
-
-    def stop_all(self) -> None:
-        self._cancel_event.set()
-
+    def stop_all(self) -> None: self._cancel_event.set()
     def serve(self) -> None:
         try:
             while not self._recycle_requested:
                 self._maybe_shed(recycle_if_fragmented=True)
-                if self._recycle_requested:
-                    return
+                if self._recycle_requested: return
                 try:
-                    if not self._conn.poll(self._IDLE_POLL_SECONDS):
-                        continue
+                    if not self._conn.poll(self._IDLE_POLL_SECONDS): continue
                     command: ZygoteCommand[Request, Answer] = self._conn.recv()
                 except InterruptedError:
                     continue
-                if not isinstance(command, ZygoteCommand):
-                    raise TypeError(f'Expected a ZygoteCommand, got {type(command).__name__}')
-                if not command.apply(self):
-                    return
+                if not isinstance(command, ZygoteCommand): raise TypeError(f'Expected a ZygoteCommand, got {type(command).__name__}')
+                if not command.apply(self): return
         except (EOFError, OSError):
             self.stop_all()
         finally:
@@ -162,13 +126,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             except OSError:
                 pass
 
-
-def run_resident_analyzer[Request, Answer](
-    worker_end: Connection,
-    run: Callable[[Request], Answer],
-    failed: Callable[[str], Answer],
-    warm: Callable[[], None],
-) -> None:
+def run_resident_analyzer[Request, Answer](worker_end: Connection, run: Callable[[Request], Answer], failed: Callable[[str], Answer], warm: Callable[[], None]) -> None:
     """Install signal handlers before warming, then serve resident diff-base jobs until exit."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     analyzer = ResidentAnalyzer(worker_end, run, failed)

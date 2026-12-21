@@ -1,9 +1,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
-
 from nominal_refactor_advisor.foreign_family import StatementBlock
 import builtins
 import copy
@@ -12,7 +10,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe, SpelledReference, ast_line_span
 from nominal_refactor_advisor.refactors.parameter_rename import as_function_node
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty, AnsweredUse
@@ -47,154 +44,80 @@ from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
-
 @dataclass(frozen=True, kw_only=True)
 class FunctionMutationOperationABC(DeclarationMutationOperationABC):
     """Mutation family whose source authorities require a function declaration."""
-
     source_authority: ClassVar[type[FunctionRegionSourceAuthority]]
-
 
 @dataclass(frozen=True, kw_only=True)
 class AliasFunctionOperation(RepositorySourceReprovedOperation):
     """Replace a function with an alias to a source-proved same-scope implementation."""
-
     implementation: SourceRewriteTarget
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         implementation_id = self.implementation.required_target_id(snapshot.source_index)
         implementation = snapshot.source_index.target_by_id[implementation_id]
         implementation_node = snapshot.ast_target_nodes_by_id[implementation_id]
         authority = FunctionAliasSourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path])
-        if not isinstance(implementation_node, ast.FunctionDef | ast.AsyncFunctionDef):
-            raise ValueError('Alias implementation must be a function declaration')
+        if not isinstance(implementation_node, ast.FunctionDef | ast.AsyncFunctionDef): raise ValueError('Alias implementation must be a function declaration')
         if (target.file_path, target.qualname.rpartition('.')[0]) != (implementation.file_path, implementation.qualname.rpartition('.')[0]):
             raise ValueError('Function alias declarations must share a lexical scope')
         scope_symbol = snapshot.source_index.symbol_for_target(target).rpartition('.')[0]
         repository = snapshot.product_flow_repository
-        if (context := repository.flow_contexts_by_owner_symbol.get(scope_symbol)) is None:
-            raise ValueError('Function alias has no unique enclosing flow authority')
+        if (context := repository.flow_contexts_by_owner_symbol.get(scope_symbol)) is None: raise ValueError('Function alias has no unique enclosing flow authority')
         if len((target_mutations := tuple((mutation for mutation in context.flow.mutations_by_root_name.get(node.name, ()) if mutation.line == node.lineno and mutation.kind.is_definition_binding)))) != 1:
             raise ValueError('Function alias target has no unique definition binding')
         if not repository.resolve_function_target(context, BareCallTargetReference(implementation_node.name), target_mutations[0].position).declares_symbol(snapshot.source_index.symbol_for_target(implementation)):
             raise ValueError('Alias implementation is not the selected preceding definition')
         return authority.geometry.physical_edits(file_path=target.file_path, replacements=(authority.replacement(implementation_node.name),), rationale=self.rationale or f'Alias {target.qualname!r} to {implementation.qualname!r}.')
 
-
 ReplaceFunctionDecoratorsOperation = declare_record('ReplaceFunctionDecoratorsOperation', _bases=(DeclarationDecoratorsPayload, FunctionMutationOperationABC), kw_only=True, namespace={'source_authority': FunctionDecoratorsSourceAuthority})
-
-
 ReplaceFunctionSignatureOperation = declare_record('ReplaceFunctionSignatureOperation', [('signature_suffix', 'str')], _bases=(FunctionMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionSignatureSourceAuthority, 'replacement_source': AliasProperty[str]('signature_suffix')})
-
-
-
-
 FunctionBodyMutationOperationABC = declare_record('FunctionBodyMutationOperationABC', [('body_source', 'str')], _bases=(FunctionMutationOperationABC,), kw_only=True, namespace={'replacement_source': AliasProperty[str]('body_source')})
-
-
 ReplaceFunctionBodyOperation = declare_record('ReplaceFunctionBodyOperation', _bases=(FunctionBodyMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionBodySourceAuthority})
-
-
 PrependFunctionBodyOperation = declare_record('PrependFunctionBodyOperation', _bases=(FunctionBodyMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionBodyPrefixSourceAuthority})
 
-
 @dataclass(frozen=True, kw_only=True)
-class DeclaredCallMutationOperationABC(
-    DeclaredCallSelection,
-    RepositorySourceReprovedOperation,
-):
+class DeclaredCallMutationOperationABC(DeclaredCallSelection, RepositorySourceReprovedOperation):
     """Re-prove declaration-selected calls before deriving one authored mutation."""
-
     source_authority: ClassVar[type[DeclaredCallRewriteABC]]
-
     @property
     @abstractmethod
     def replacement_source(self) -> str:
         """Project the selected operation's authored payload."""
         raise NotImplementedError
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _identifier, caller = self.target_digest(snapshot)
         callee_id = self.callee.required_target_id(snapshot.source_index)
-        authority = type(self).source_authority(
-            snapshot,
-            caller,
-            snapshot.source_index.target_by_id[callee_id],
-            self.replacement_source,
-            self.selection_count,
-        )
-        return authority.geometry.physical_edits(
-            file_path=caller.file_path,
-            replacements=authority.replacements(),
-            rationale=self.rationale
-            or f"{self.operation_key()} in {caller.qualname!r}.",
-        )
-
+        authority = type(self).source_authority(snapshot, caller, snapshot.source_index.target_by_id[callee_id], self.replacement_source, self.selection_count)
+        return authority.geometry.physical_edits(file_path=caller.file_path, replacements=authority.replacements(), rationale=self.rationale or f'{self.operation_key()} in {caller.qualname!r}.')
 
 ReplaceDeclaredCallArgumentsOperation = declare_record('ReplaceDeclaredCallArgumentsOperation', [('arguments_source', 'str', '')], _bases=(DeclaredCallMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallArgumentsRewrite, 'replacement_source': AliasProperty[str]('arguments_source')})
-
-
-
-
 DeclaredCallExpressionMutationOperationABC = declare_record('DeclaredCallExpressionMutationOperationABC', [('expression_source', 'str')], _bases=(DeclaredCallMutationOperationABC,), kw_only=True, namespace={'replacement_source': AliasProperty[str]('expression_source')})
-
-
 ReplaceDeclaredCallOperation = declare_record('ReplaceDeclaredCallOperation', _bases=(DeclaredCallExpressionMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallExpressionRewrite})
-
-
 ReplaceDeclaredCallTargetOperation = declare_record('ReplaceDeclaredCallTargetOperation', _bases=(DeclaredCallExpressionMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallTargetRewrite})
-
 
 @dataclass(frozen=True, kw_only=True)
 class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
     """Rewrite owned reads through the selected lexical binding authority."""
-
     projection_source: str
     binding_type: ClassVar[type[FunctionBindingABC]]
     read_projection_type: ClassVar[type[FunctionReadProjectionABC]] = ParameterAccessReadProjection
-
     attribute_path: tuple[str, ...] = ()
-
     @property
     @abstractmethod
     def binding_name(self) -> str:
         """Name the binding selected by this operation's payload."""
         raise NotImplementedError
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _identifier, target, node = self.target_node_from_context(snapshot)
-        authority = FunctionBindingProjectionSourceAuthority(
-            node=node,
-            source=snapshot.sources_by_file_path[target.file_path],
-        )
-        return authority.geometry.physical_edits(
-            file_path=target.file_path,
-            replacements=authority.replacements_for_projections(
-                (self.read_projection(node),)
-            ),
-            rationale=self.rationale
-            or f"Project binding {self.binding_name!r} in {target.qualname!r}.",
-        )
-
-    def read_projection(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> FunctionReadProjectionABC:
-        return type(self).read_projection_type(type(self).binding_type(node, self.binding_name), ast.parse(self.projection_source, mode='eval').body, self.attribute_path)
-
+        authority = FunctionBindingProjectionSourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path])
+        return authority.geometry.physical_edits(file_path=target.file_path, replacements=authority.replacements_for_projections((self.read_projection(node),)), rationale=self.rationale or f'Project binding {self.binding_name!r} in {target.qualname!r}.')
+    def read_projection(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> FunctionReadProjectionABC: return type(self).read_projection_type(type(self).binding_type(node, self.binding_name), ast.parse(self.projection_source, mode='eval').body, self.attribute_path)
 
 ProjectFunctionParameterOperation = declare_record('ProjectFunctionParameterOperation', [('parameter_name', 'str')], _bases=(FunctionBindingProjectionOperationABC,), kw_only=True, namespace={'binding_type': FunctionParameterBinding, 'binding_name': AliasProperty[str]('parameter_name')})
-
-
 ProjectFunctionLocalOperation = declare_record('ProjectFunctionLocalOperation', [('local_name', 'str')], _bases=(FunctionBindingProjectionOperationABC,), kw_only=True, namespace={'binding_type': FunctionLocalBinding, 'binding_name': AliasProperty[str]('local_name')})
-
-
 ProjectFunctionLocalExpressionOperation = declare_record('ProjectFunctionLocalExpressionOperation', _bases=(ProjectFunctionLocalOperation,), kw_only=True, namespace={'read_projection_type': AuthoredExpressionReadProjection})
-
 
 @dataclass(frozen=True, kw_only=True)
 class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
@@ -205,44 +128,15 @@ class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
     A filter testing only part of the family would widen; that needs
     `accept_widening`.
     """
-
     family: str
     accept_widening: bool = False
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
         reference = ForeignFamilyReference(self.family)
-        reference.require_declared_in_modules(
-            snapshot.module_import_graph.known_module_names
-        )
-        authority = ForeignFamilyFilterAuthority(
-            parsed_module=parsed_module,
-            geometry=SourceTextGeometry(
-                snapshot.sources_by_file_path[target.file_path]
-            ),
-            line_length=DeclaredRoot.line_length_for(Path(target.file_path)),
-            declaration=node,
-            reference=reference,
-            accept_widening=self.accept_widening,
-        )
-        return (
-            *authority.geometry.physical_edits(
-                file_path=target.file_path,
-                replacements=authority.replacements(),
-                rationale=self.rationale
-                or f"Route foreign-class filters in {target.qualname!r} through "
-                f"{reference.class_name}.",
-            ),
-            *self.required_import_mutations(
-                target.file_path,
-                import_source=reference.import_source,
-                default_rationale=f"Import {reference.class_name}.",
-            ),
-        )
-
+        reference.require_declared_in_modules(snapshot.module_import_graph.known_module_names)
+        authority = ForeignFamilyFilterAuthority(parsed_module=parsed_module, geometry=SourceTextGeometry(snapshot.sources_by_file_path[target.file_path]), line_length=DeclaredRoot.line_length_for(Path(target.file_path)), declaration=node, reference=reference, accept_widening=self.accept_widening)
+        return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=authority.replacements(), rationale=self.rationale or f'Route foreign-class filters in {target.qualname!r} through {reference.class_name}.'), *self.required_import_mutations(target.file_path, import_source=reference.import_source, default_rationale=f'Import {reference.class_name}.'))
 
 @dataclass(frozen=True, kw_only=True)
 class FoldAdapterBindChainOperation(SourceReprovedOperation):
@@ -253,42 +147,14 @@ class FoldAdapterBindChainOperation(SourceReprovedOperation):
     when the arms test exactly the family's adapted classes and every arm
     expression is that property's body for the arm's class.
     """
-
     family: str
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
         reference = ForeignFamilyReference(self.family)
-        reference.require_declared_in_modules(
-            snapshot.module_import_graph.known_module_names
-        )
-        authority = AdapterBindChainAuthority(
-            parsed_module=parsed_module,
-            geometry=SourceTextGeometry(
-                snapshot.sources_by_file_path[target.file_path]
-            ),
-            line_length=DeclaredRoot.line_length_for(Path(target.file_path)),
-            declaration=node,
-            reference=reference,
-        )
-        return (
-            *authority.geometry.physical_edits(
-                file_path=target.file_path,
-                replacements=authority.replacements(),
-                rationale=self.rationale
-                or f"Fold bind chains in {target.qualname!r} into "
-                f"{reference.class_name} property reads.",
-            ),
-            *self.required_import_mutations(
-                target.file_path,
-                import_source=reference.import_source,
-                default_rationale=f"Import {reference.class_name}.",
-            ),
-        )
-
+        reference.require_declared_in_modules(snapshot.module_import_graph.known_module_names)
+        authority = AdapterBindChainAuthority(parsed_module=parsed_module, geometry=SourceTextGeometry(snapshot.sources_by_file_path[target.file_path]), line_length=DeclaredRoot.line_length_for(Path(target.file_path)), declaration=node, reference=reference)
+        return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=authority.replacements(), rationale=self.rationale or f'Fold bind chains in {target.qualname!r} into {reference.class_name} property reads.'), *self.required_import_mutations(target.file_path, import_source=reference.import_source, default_rationale=f'Import {reference.class_name}.'))
 
 @dataclass(frozen=True, kw_only=True)
 class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
@@ -300,18 +166,15 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
     cover all of the projector's public callables. Bindings of the projector
     that no read keeps alive are removed from the module's imports.
     """
-
     projector: str
     family: str
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target = self.target_digest(snapshot)
         target.require_kind(AstTargetNodeKind.MODULE, 'Static projection rewriting requires a module target')
         projection = StaticProjection.declared_for(self.projector)
         reference = ForeignFamilyReference(self.family)
         reference.require_declared_in_modules(snapshot.module_import_graph.known_module_names)
-        if projection is None or projection.family is not reference.family:
-            raise ValueError(f'{self.projector} is not a loaded static projection of {self.family}')
+        if projection is None or projection.family is not reference.family: raise ValueError(f'{self.projector} is not a loaded static projection of {self.family}')
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
         authority = StaticProjectionAuthority(parsed_module=parsed_module, geometry=SourceTextGeometry(snapshot.sources_by_file_path[target.file_path]), line_length=DeclaredRoot.line_length_for(Path(target.file_path)), projection=projection, family=reference, other_modules=tuple((snapshot.parsed_module_for_source_path(file_path) for file_path in sorted(snapshot.sources_by_file_path) if file_path != target.file_path)))
         if not (replacements := authority.replacements()) and (not authority.retired_names):
@@ -320,46 +183,32 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
         retired = (ModuleImportMutation.remove_bound_names(file_path=target.file_path, names=authority.retired_names, rationale=self.rationale_text(f'Drop the unused {self.projector} import.')),)
         return (*authority.geometry.physical_edits(file_path=target.file_path, replacements=replacements, rationale=self.rationale or f'Read {reference.class_name} properties in place of {self.projector} calls.'), *imports, *(retired if authority.retired_names else ()))
 
-
 class _Forwarder(ABC):
-    """A member whose body only forwards: what it reads besides self, whether its
-    value is read, and its body rewritten for one use."""
-
+    """A member whose body only forwards: what it reads besides self, whether its value is read, and its body rewritten for one use."""
     answered_type: ClassVar[type[AnsweredMethod]] = AnsweredMethod
     method: ast.FunctionDef | ast.AsyncFunctionDef
     imports: tuple[ast.Import | ast.ImportFrom, ...]
     returns: bool
-
     @property
     @abstractmethod
     def free_names(self) -> frozenset[str]: ...
-
     @abstractmethod
     def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool: ...
-
     @abstractmethod
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str: ...
-
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str: ...
     def enrich_bound_method_refusal(self, reason: str, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget) -> str:
         """Optionally enrich a bound-method value-read refusal with structural alternatives."""
         return reason
 
-
-
-
 def _forwards_to_classmethod(snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget, call: ast.Call, cls_param: str) -> bool:
-    """Return True when `call` is `cls.<target>(...)` and `<target>` is a `@classmethod`
-    on `source_class` or any scanned ancestor in its MRO."""
-    if not (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param)):
-        return False
+    """Return True when `call` is `cls.<target>(...)` and `<target>` is a `@classmethod` on `source_class` or any scanned ancestor in its MRO."""
+    if not (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param)): return False
     target_attr = call.func.attr
     compact_index = snapshot.compact_class_index
-    if not (module_name := snapshot.module_import_graph.module_name_for_file_path(source_class.file_path)):
-        return False
+    if not (module_name := snapshot.module_import_graph.module_name_for_file_path(source_class.file_path)): return False
     class_symbol = f'{module_name}.{source_class.qualname}'
     for sym in (class_symbol, *compact_index.ancestor_symbols(class_symbol)):
-        if (indexed := compact_index.class_for(sym)) is None:
-            continue
+        if (indexed := compact_index.class_for(sym)) is None: continue
         parsed = snapshot.parsed_module_for_source_path(indexed.file_path)
         if (class_node := next((node for node in ast.walk(parsed.module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (node.lineno == indexed.line)), None)) is None:
             continue
@@ -368,40 +217,27 @@ def _forwards_to_classmethod(snapshot: CodemodSourceSnapshot, source_class: Reso
                 return any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in stmt.decorator_list))
     return False
 
-
 class _ForwarderConstantProbe(ShallowAstNodeProbe):
     """Recognize literal expressions without executing user-owned reads."""
-
     accepted = False
-
     @classmethod
     def accepts(cls, expression: ast.expr) -> bool:
         probe = cls()
         probe.visit(expression)
         return probe.accepted
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.accepted = True
-
+    def visit_Constant(self, node: ast.Constant) -> None: self.accepted = True
 
 class _ForwarderReadProbe(_ForwarderConstantProbe):
     """Names add no descriptor or indexing effects to literal reads."""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.accepted = True
-
+    def visit_Name(self, node: ast.Name) -> None: self.accepted = True
 
 def _forwarder_arg_expr_probe(expression: ast.expr) -> bool:
     accepted = True
-
     def _reject(node: ast.AST) -> None:
         nonlocal accepted
         accepted = False
-
     def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur):
-            _visit(_ch)
-
+        for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         nonlocal accepted
         match _node:
@@ -412,23 +248,12 @@ def _forwarder_arg_expr_probe(expression: ast.expr) -> bool:
     _visit(expression)
     return accepted
 
-
-
-
-def _pure_local_name_probe(node: ast.AST, pure_local_names: frozenset[str]):
-    node = as_ast(node, ast.Name)
-    return False if node is None else (node.id in pure_local_names)
-
+def _pure_local_name_probe(node: ast.AST, pure_local_names: frozenset[str]): return False if (node := as_ast(node, ast.Name)) is None else node.id in pure_local_names
 
 class _NestedNameCollector(ast.NodeVisitor):
     """Collect all ast.Name identifiers referenced inside a nested scope."""
-
-    def __init__(self, names: set[str]) -> None:
-        self._names = names
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._names.add(node.id)
-
+    def __init__(self, names: set[str]) -> None: self._names = names
+    def visit_Name(self, node: ast.Name) -> None: self._names.add(node.id)
 
 def _enclosing_scope_probe(_node: ast.AST):
     pure_locals: frozenset[str] = frozenset()
@@ -443,221 +268,135 @@ def _enclosing_scope_probe(_node: ast.AST):
             stopped = True
     return (pure_locals, stopped)
 
-
 class _EnclosingPureLocals(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect function-local bindings that cannot be rebound by external calls or closures."""
-
     def __init__(self) -> None:
         self._locals: set[str] = set()
         self._non_locals: set[str] = set()
         self._captured: set[str] = set()
-
     @classmethod
     def at_call(cls, call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
         node = parents.get(call_site)
         while node is not None:
             _probe_pure_locals, _probe_stopped = _enclosing_scope_probe(node)
-            if _probe_stopped:
-                return _probe_pure_locals
+            if _probe_stopped: return _probe_pure_locals
             node = parents.get(node)
         return frozenset()
-
     @classmethod
     def _of_function(cls, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
         collector = cls()
         collector.visit(fn.args)
-        for stmt in fn.body:
-            collector.visit(stmt)
+        for stmt in fn.body: collector.visit(stmt)
         return frozenset(collector._locals - collector._non_locals - collector._captured)
-
-    def _record_nested(self, node: ast.AST) -> None:
-        _NestedNameCollector(self._captured).visit(node)
-
-    def visit_arg(self, node: ast.arg) -> None:
-        self._locals.add(node.arg)
-
+    def _record_nested(self, node: ast.AST) -> None: _NestedNameCollector(self._captured).visit(node)
+    def visit_arg(self, node: ast.arg) -> None: self._locals.add(node.arg)
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._locals.add(node.name)
         self._record_nested(node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._locals.add(node.name)
         self._record_nested(node)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._record_nested(node)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self._non_locals.update(node.names)
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self._non_locals.update(node.names)
-
+    def visit_Lambda(self, node: ast.Lambda) -> None: self._record_nested(node)
+    def visit_Global(self, node: ast.Global) -> None: self._non_locals.update(node.names)
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None: self._non_locals.update(node.names)
     def visit_Name(self, node: ast.Name) -> None:
-        if is_ast(node.ctx, ast.Store):
-            self._locals.add(node.id)
-
+        if is_ast(node.ctx, ast.Store): self._locals.add(node.id)
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         self._locals.update(filter(None, (node.name,)))
         self.generic_visit(node)
 
 class _ForwarderBodyProbe(ShallowAstNodeProbe):
     """Read only the top-level forwarder syntax; never descend through control flow."""
-
     def __init__(self) -> None:
         self.call: ast.Call | None = None
         self.returns = False
         self.is_async = False
         self.awaited = False
         self.imports: list[ast.Import | ast.ImportFrom] = []
-
     @staticmethod
     def require_awaited_call(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.expr, parents: Mapping[ast.AST, ast.AST], file_path: str) -> None:
         if isinstance(fn, ast.AsyncFunctionDef) and (not isinstance(parents.get(call), ast.Await)):
             raise NeedsInput(f'{file_path}:{call.lineno} does not immediately await {fn.name!r}', NeededInput.PROOF)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.is_async = True
-
-    def visit_Import(self, node: ast.Import) -> None:
-        self.imports.append(node)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.imports.append(node)
-
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None: self.is_async = True
+    def visit_Import(self, node: ast.Import) -> None: self.imports.append(node)
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.imports.append(node)
     def visit_Return(self, node: ast.Return) -> None:
         self.returns = True
-        for optional_value in optional_values(node):
-            self.visit(optional_value)
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self.visit(node.value)
-
+        for optional_value in optional_values(node): self.visit(optional_value)
+    def visit_Expr(self, node: ast.Expr) -> None: self.visit(node.value)
     def visit_Await(self, node: ast.Await) -> None:
-        if self.awaited:
-            raise NeedsInput("Nested awaits need a suspension proof", NeededInput.PROOF)
+        if self.awaited: raise NeedsInput('Nested awaits need a suspension proof', NeededInput.PROOF)
         self.awaited = True
         self.visit(node.value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.call = node
-
-    def extract_body(
-        self,
-        fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        qualname: str,
-    ) -> tuple[ast.Call, bool, tuple[ast.Import | ast.ImportFrom, ...]]:
+    def visit_Call(self, node: ast.Call) -> None: self.call = node
+    def extract_body(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> tuple[ast.Call, bool, tuple[ast.Import | ast.ImportFrom, ...]]:
         body = tuple(fn.body[1:]) if fn.body and ast.get_docstring(fn, clean=False) is not None else tuple(fn.body)
         self.visit(fn)
-        for stmt in body[:-1]:
-            self.visit(stmt)
-        if not body or len(body) != len(self.imports) + 1:
-            raise NeedsInput(f"{qualname!r} is not a plain one-call forwarder", NeededInput.OPERATION)
+        for stmt in body[:-1]: self.visit(stmt)
+        if not body or len(body) != len(self.imports) + 1: raise NeedsInput(f'{qualname!r} is not a plain one-call forwarder', NeededInput.OPERATION)
         self.call = None
         self.awaited = False
         self.visit(body[-1])
-        if self.call is None or self.is_async != self.awaited:
-            raise NeedsInput(f"{qualname!r} is not a plain one-call forwarder", NeededInput.OPERATION)
+        if self.call is None or self.is_async != self.awaited: raise NeedsInput(f'{qualname!r} is not a plain one-call forwarder', NeededInput.OPERATION)
         _ForwarderSuspensionProbe().visit(self.call)
         if not isinstance(ExpressionReference.decoded(self.call.func), SpelledReference):
-            raise NeedsInput(f"{qualname!r} needs callee-expression scope and effect proof", NeededInput.PROOF)
+            raise NeedsInput(f'{qualname!r} needs callee-expression scope and effect proof', NeededInput.PROOF)
         defaults = (*fn.args.defaults, *(item for item in fn.args.kw_defaults if item is not None))
-        if self.imports or any(not _ForwarderConstantProbe.accepts(item) for item in defaults):
-            raise NeedsInput(
-                f"{qualname!r} needs proof for import or default evaluation before its declaration is deleted",
-                NeededInput.PROOF,
-            )
+        if self.imports or any((not _ForwarderConstantProbe.accepts(item) for item in defaults)):
+            raise NeedsInput(f'{qualname!r} needs proof for import or default evaluation before its declaration is deleted', NeededInput.PROOF)
         forwarded_arguments = (*self.call.args, *(keyword.value for keyword in self.call.keywords))
-        if any(not _forwarder_arg_expr_probe(argument) for argument in forwarded_arguments):
-            raise NeedsInput(
-                f"{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments",
-                NeededInput.PROOF,
-            )
-        return self.call, self.returns, tuple(self.imports)
-
+        if any((not _forwarder_arg_expr_probe(argument) for argument in forwarded_arguments)):
+            raise NeedsInput(f'{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments', NeededInput.PROOF)
+        return (self.call, self.returns, tuple(self.imports))
 
 class _ForwarderSuspensionProbe(ast.NodeVisitor):
     """Reject suspension inside a call before moving it to the caller."""
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        raise NeedsInput("Forwarded call yields a value", NeededInput.PROOF)
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        raise NeedsInput("Forwarded call delegates a generator", NeededInput.PROOF)
-
-    def visit_Await(self, node: ast.Await) -> None:
-        raise NeedsInput("Forwarded call suspends an argument", NeededInput.PROOF)
-
-
-
+    def visit_Yield(self, node: ast.Yield) -> None: raise NeedsInput('Forwarded call yields a value', NeededInput.PROOF)
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None: raise NeedsInput('Forwarded call delegates a generator', NeededInput.PROOF)
+    def visit_Await(self, node: ast.Await) -> None: raise NeedsInput('Forwarded call suspends an argument', NeededInput.PROOF)
 
 class _ForwarderAstHelper(ast.NodeTransformer):
     """Substitute call bindings and locate top-level function declarations."""
-
-    def __init__(self, *, target_name: str = "", bound: Sequence[tuple[str, ast.expr]] = ()) -> None:
+    def __init__(self, *, target_name: str='', bound: Sequence[tuple[str, ast.expr]]=()) -> None:
         self._target_name = target_name
         self._bound = dict(bound)
         self._function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-
-    def generic_visit(self, node: ast.AST) -> ast.AST:
-        return super().generic_visit(node) if self._bound else node
-
+    def generic_visit(self, node: ast.AST) -> ast.AST: return super().generic_visit(node) if self._bound else node
     def visit_Name(self, node: ast.Name) -> ast.expr:
-        if self._bound:
-            replacement = self._bound.get(node.id)
-            return copy.deepcopy(replacement) if replacement is not None else node
+        if self._bound: return copy.deepcopy(replacement) if (replacement := self._bound.get(node.id)) is not None else node
         return node
-
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-        if node.name == self._target_name:
-            self._function = node
+        if node.name == self._target_name: self._function = node
         return node
-
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
-        if node.name == self._target_name:
-            self._function = node
+        if node.name == self._target_name: self._function = node
         return node
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        return self.generic_visit(node) if self._bound else node
-
+    def visit_Call(self, node: ast.Call) -> ast.AST: return self.generic_visit(node) if self._bound else node
     @classmethod
-    def substitute(cls, call: ast.Call, bound: Mapping[str, ast.expr]) -> str:
-        return ast.unparse(cls(bound=tuple(bound.items())).visit(copy.deepcopy(call)))
-
+    def substitute(cls, call: ast.Call, bound: Mapping[str, ast.expr]) -> str: return ast.unparse(cls(bound=tuple(bound.items())).visit(copy.deepcopy(call)))
     @classmethod
-    def read_names(cls, call: ast.Call) -> tuple[str, ...]:
-        return tuple([node.id for node in iter_ast_nodes(call, ast.Name) if isinstance(node.ctx, ast.Load)])
-
+    def read_names(cls, call: ast.Call) -> tuple[str, ...]: return tuple([node.id for node in iter_ast_nodes(call, ast.Name) if isinstance(node.ctx, ast.Load)])
     @classmethod
-    def free_names(cls, call: ast.Call, parameter_names: Sequence[str]) -> frozenset[str]:
-        return frozenset(cls.read_names(call)) - frozenset(parameter_names)
-
+    def free_names(cls, call: ast.Call, parameter_names: Sequence[str]) -> frozenset[str]: return frozenset(cls.read_names(call)) - frozenset(parameter_names)
     @classmethod
     def find_function(cls, module: ast.Module, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         helper = cls(target_name=name)
         for stmt in module.body:
             helper.visit(stmt)
-            if helper._function is not None:
-                return helper._function
+            if helper._function is not None: return helper._function
         return None
 
 class _FixedForwarderBindings:
     """One explicit argument binder and evaluation proof for both forwarder forms."""
-
     call: ast.Call
-
     @staticmethod
-    def _is_lookup_invariant_arg(argument: ast.expr, pure_local_names: frozenset[str]) -> bool:
-        return True if _ForwarderConstantProbe.accepts(argument) else _pure_local_name_probe(argument, pure_local_names)
-
+    def _is_lookup_invariant_arg(argument: ast.expr, pure_local_names: frozenset[str]) -> bool: return True if _ForwarderConstantProbe.accepts(argument) else _pure_local_name_probe(argument, pure_local_names)
     def _inline_arguments(self, arguments: ast.arguments, call_site: ast.Call, file_path: str, leading: tuple[tuple[str, ast.expr], ...]=(), *, pure_local_names: frozenset[str]=frozenset()) -> str:
         if (keywords := CallKeywords.of(call_site.keywords)).splats or any((isinstance(arg, ast.Starred) for arg in call_site.args)):
             raise NeedsInput(f'{file_path}:{call_site.lineno} needs unpacked binding proof', NeededInput.PROOF)
         parameters = (*arguments.posonlyargs, *arguments.args)
         positional = parameters[len(leading):]
-        if len(call_site.args) > len(positional):
-            raise NeedsInput(f'{file_path}:{call_site.lineno} passes too many positional arguments', NeededInput.PROOF)
+        if len(call_site.args) > len(positional): raise NeedsInput(f'{file_path}:{call_site.lineno} passes too many positional arguments', NeededInput.PROOF)
         bound = dict(leading)
         bound.update(((parameter.arg, argument) for parameter, argument in zip(positional, call_site.args)))
         leading_names = frozenset((name for name, _value in leading))
@@ -675,12 +414,9 @@ class _FixedForwarderBindings:
             if name in uses:
                 uses[name] += 1
                 order.append(name)
-        if any((count != 1 for count in uses.values())):
-            raise NeedsInput(f'{file_path}:{call_site.lineno} does not evaluate each bound argument exactly once', NeededInput.PROOF)
-        if leading and reads[0] != leading[0][0]:
-            raise NeedsInput(f'{file_path}:{call_site.lineno} needs receiver capture proof before callee lookup', NeededInput.PROOF)
-        if tuple(order) != tuple(bound):
-            raise NeedsInput(f'{file_path}:{call_site.lineno} changes bound argument evaluation order', NeededInput.PROOF)
+        if any((count != 1 for count in uses.values())): raise NeedsInput(f'{file_path}:{call_site.lineno} does not evaluate each bound argument exactly once', NeededInput.PROOF)
+        if leading and reads[0] != leading[0][0]: raise NeedsInput(f'{file_path}:{call_site.lineno} needs receiver capture proof before callee lookup', NeededInput.PROOF)
+        if tuple(order) != tuple(bound): raise NeedsInput(f'{file_path}:{call_site.lineno} changes bound argument evaluation order', NeededInput.PROOF)
         if any((not _ForwarderReadProbe.accepts(argument) for argument in bound.values())):
             raise NeedsInput(f'{file_path}:{call_site.lineno} needs argument-effect proof across the forwarded callee lookup', NeededInput.PROOF)
         has_derived_forwarded_arg = any((not _ForwarderReadProbe.accepts(argument) for argument in (*self.call.args, *(keyword.value for keyword in self.call.keywords))))
@@ -688,35 +424,26 @@ class _FixedForwarderBindings:
             raise NeedsInput(f'{file_path}:{call_site.lineno} needs proof that callee lookup cannot change argument reads', NeededInput.PROOF)
         return _ForwarderAstHelper.substitute(self.call, bound)
 
-
-
 def _direct_param_name_probe(node: ast.AST, param_names: frozenset[str]) -> str | None:
-    if (node := as_ast(node, ast.Name)) is None:
-        return None
+    if (node := as_ast(node, ast.Name)) is None: return None
     _result: str | None = None
-    if node.id in param_names:
-        _result = node.id
+    if node.id in param_names: _result = node.id
     return _result
-
 
 def _forwarded_call_collector(root: ast.AST, param_names: frozenset[str]) -> list[tuple[str, tuple[str, ...]]]:
     _result: list[tuple[str, tuple[str, ...]]] = []
     for node in iter_ast_nodes(root, ast.Call):
         forwarded: list[str] = []
         for expr in (*node.args, *(kw.value for kw in node.keywords)):
-            if (name := _direct_param_name_probe(expr, param_names)) is not None and name not in forwarded:
-                forwarded.append(name)
-        if len(forwarded) >= 2:
-            _result.append((ast.unparse(node.func), tuple(forwarded)))
+            if (name := _direct_param_name_probe(expr, param_names)) is not None and name not in forwarded: forwarded.append(name)
+        if len(forwarded) >= 2: _result.append((ast.unparse(node.func), tuple(forwarded)))
     return _result
-
 
 def _named_class_finder(module: ast.Module, qualname: str) -> ast.ClassDef | None:
     target_qualname = qualname
     _target_qualname = target_qualname
     (_stack): list[str] = []
     (found): ast.ClassDef | None = None
-
     def _visit(_node):
         nonlocal found
         match _node:
@@ -732,7 +459,6 @@ def _named_class_finder(module: ast.Module, qualname: str) -> ast.ClassDef | Non
     _visit(module)
     return found
 
-
 @dataclass(frozen=True)
 class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     """A method whose whole body is one call built from its own parameters, after
@@ -740,14 +466,12 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     its callers' `await` reaches the forwarded call itself. Plain `@classmethod`
     forwarders are supported when forwarding to another `@classmethod` on the
     family or called on a class receiver."""
-
     method: ast.FunctionDef | ast.AsyncFunctionDef
     call: ast.Call
     returns: bool
     imports: tuple[ast.Import | ast.ImportFrom, ...] = ()
     is_classmethod: bool = False
     forwards_to_classmethod: bool = False
-
     @classmethod
     def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str, *, snapshot: CodemodSourceSnapshot | None=None, source_class: ResolvedClassTarget | None=None) -> _ForwarderBody:
         arguments = method.args
@@ -756,196 +480,122 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
             raise NeedsInput(f'{qualname!r} is not a plain one-call forwarder', NeededInput.OPERATION)
         value, returns_value, imports = _ForwarderBodyProbe().extract_body(method, qualname)
         return cls(method, value, returns_value, imports, is_classmethod=is_classmethod, forwards_to_classmethod=is_classmethod and snapshot is not None and (source_class is not None) and _forwards_to_classmethod(snapshot, source_class, value, arguments.args[0].arg))
-
     @property
     def free_names(self) -> frozenset[str]:
         """The names the forwarded call reads besides the forwarder's parameters."""
         return _ForwarderAstHelper.free_names(self.call, self.parameter_names)
-
     def value_used(self, call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
         """Whether the call site reads the value of the call (or of its await)."""
-
         outer = parents.get(call)
-        if isinstance(self.method, ast.AsyncFunctionDef) and isinstance(outer, ast.Await):
-            outer = parents.get(outer)
+        if isinstance(self.method, ast.AsyncFunctionDef) and isinstance(outer, ast.Await): outer = parents.get(outer)
         return not isinstance(outer, ast.Expr)
-
     @property
-    def parameter_names(self) -> tuple[str, ...]:
-        return tuple(argument.arg for argument in (*self.method.args.args, *self.method.args.kwonlyargs))
-
+    def parameter_names(self) -> tuple[str, ...]: return tuple((argument.arg for argument in (*self.method.args.args, *self.method.args.kwonlyargs)))
     def inlined(self, call_site: ast.Call, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str:
-        """The forwarded call with self and each parameter replaced by the call
-            site's receiver and arguments."""
+        """The forwarded call with self and each parameter replaced by the call site's receiver and arguments."""
         return self._inline_arguments(self.method.args, call_site, file_path, ((self.method.args.args[0].arg, receiver),), pure_local_names=pure_local_names)
-
-
     def _forwarded_arg_shape(self, param_names: frozenset[str]) -> tuple[str, ...]:
         parts: list[str] = []
         for arg in self.call.args:
             matched = _direct_param_name_probe(arg, param_names)
-            parts.append(matched if matched is not None else "<bound>")
+            parts.append(matched if matched is not None else '<bound>')
         for kw in self.call.keywords:
-            label = kw.arg or "**"
+            label = kw.arg or '**'
             matched = _direct_param_name_probe(kw.value, param_names)
-            parts.append(f"{label}={matched if matched is not None else '<bound>'}")
+            parts.append(f"{label}={(matched if matched is not None else '<bound>')}")
         return tuple(parts)
-
     def enrich_bound_method_refusal(self, reason: str, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget) -> str:
-        """When inlining stops at a bound-method value read, group sibling forwarders
-                    to the same callee by (parameter names, forwarded argument shape) and suggest
-                    functools.partialmethod / a shared typed method factory."""
-        if 'other than by calling it' not in reason:
-            return reason
+        """When inlining stops at a bound-method value read, group sibling forwarders to the same callee by (parameter names, forwarded argument shape) and suggest functools.partialmethod / a shared typed method factory."""
+        if 'other than by calling it' not in reason: return reason
         target_callee = ast.unparse(self.call.func)
         groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
         for raw_stmt in source_class.node.body:
-            if (stmt := as_function_node(raw_stmt)) is None:
-                continue
+            if (stmt := as_function_node(raw_stmt)) is None: continue
             try:
                 sibling = _ForwarderBody.of(stmt, f'{source_class.qualname}.{stmt.name}', snapshot=snapshot, source_class=source_class)
             except NeedsInput:
                 continue
-            if ast.unparse(sibling.call.func) != target_callee:
-                continue
+            if ast.unparse(sibling.call.func) != target_callee: continue
             params = tuple((a.arg for a in stmt.args.args[1:])) + tuple((a.arg for a in stmt.args.kwonlyargs))
             shape = sibling._forwarded_arg_shape(frozenset(params))
             groups.setdefault((params, shape), []).append(stmt.name)
         total = sum((len(names) for names in groups.values()))
         return reason if total < 2 else f"""{reason}; {total} sibling forwarders on {source_class.qualname} targeting {target_callee} are candidates for functools.partialmethod / a shared typed method factory instead of inlining at callers (preserving callable signatures and bound-method reads) — {'; '.join((f"({', '.join(params)}) [shape: ({', '.join(shape)})]: {', '.join(names)}" for (params, shape), names in groups.items()))}"""
 
-
 class _StandaloneForwarderBody(_FixedForwarderBindings):
     """A top-level call whose fixed argument bindings can be substituted safely."""
-
-    def __init__(
-        self,
-        fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        call: ast.Call,
-        returns: bool,
-        imports: tuple[ast.Import | ast.ImportFrom, ...],
-    ) -> None:
+    def __init__(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, returns: bool, imports: tuple[ast.Import | ast.ImportFrom, ...]) -> None:
         self.fn = fn
         self.call = call
         self.returns = returns
         self.imports = imports
         self._pos_params = tuple(fn.args.posonlyargs) + tuple(fn.args.args)
         self._kwonly_params = tuple(fn.args.kwonlyargs)
-
     @classmethod
     def of(cls, fn: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> _StandaloneForwarderBody:
-        if fn.decorator_list:
-            raise NeedsInput(
-                f"{qualname!r} carries decorators and cannot be inlined as a plain forwarder",
-                NeededInput.OPERATION,
-            )
-        if fn.args.vararg or fn.args.kwarg:
-            raise NeedsInput(
-                f"{qualname!r} needs variadic argument binding and evaluation proof",
-                NeededInput.PROOF,
-            )
+        if fn.decorator_list: raise NeedsInput(f'{qualname!r} carries decorators and cannot be inlined as a plain forwarder', NeededInput.OPERATION)
+        if fn.args.vararg or fn.args.kwarg: raise NeedsInput(f'{qualname!r} needs variadic argument binding and evaluation proof', NeededInput.PROOF)
         value, returns_value, imports = _ForwarderBodyProbe().extract_body(fn, qualname)
-        if not isinstance(value.func, ast.Name):
-            raise NeedsInput(
-                f"{qualname!r} needs forwarded callee lookup-effect proof",
-                NeededInput.PROOF,
-            )
+        if not isinstance(value.func, ast.Name): raise NeedsInput(f'{qualname!r} needs forwarded callee lookup-effect proof', NeededInput.PROOF)
         return cls(fn, value, returns_value, imports)
-
     @property
-    def parameter_names(self) -> tuple[str, ...]:
-        return (*(a.arg for a in self._pos_params), *(a.arg for a in self._kwonly_params))
-
+    def parameter_names(self) -> tuple[str, ...]: return (*(a.arg for a in self._pos_params), *(a.arg for a in self._kwonly_params))
     @property
-    def free_names(self) -> frozenset[str]:
-        return _ForwarderAstHelper.free_names(self.call, self.parameter_names)
-
+    def free_names(self) -> frozenset[str]: return _ForwarderAstHelper.free_names(self.call, self.parameter_names)
     def value_used(self, call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        if isinstance((outer := parents.get(call)), ast.Await):
-            outer = parents.get(outer)
+        if isinstance((outer := parents.get(call)), ast.Await): outer = parents.get(outer)
         return not isinstance(outer, ast.Expr)
+    def inline_call(self, call_site: ast.Call, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str: return self._inline_arguments(self.fn.args, call_site, file_path, pure_local_names=pure_local_names)
 
-    def inline_call(self, call_site: ast.Call, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
-        return self._inline_arguments(self.fn.args, call_site, file_path, pure_local_names=pure_local_names)
-
-
-
-
-def _single_return_value_probe(node: ast.AST) -> ast.expr | None:
-    node = as_ast(node, ast.Return)
-    return None if node is None else (node.value)
-
-
-def _call_argument_presence_probe(node: ast.AST) -> bool:
-    node = as_ast(node, ast.Call)
-    return False if node is None else (bool(node.args or node.keywords))
-
+def _single_return_value_probe(node: ast.AST) -> ast.expr | None: return None if (node := as_ast(node, ast.Return)) is None else node.value
+def _call_argument_presence_probe(node: ast.AST) -> bool: return False if (node := as_ast(node, ast.Call)) is None else bool(node.args or node.keywords)
 
 class _SelfAttributeChainProbe(ShallowAstNodeProbe):
     """Match `self.<attr_chain>` or (optionally) `str(self.<attr_chain>)`."""
-
     def __init__(self, self_name: str, *, allow_str_coercion: bool) -> None:
         self._self_name = self_name
         self._allow_str_coercion = allow_str_coercion
         self._matched_expr: ast.expr | None = None
         self._matched_attr: ast.Attribute | None = None
         self._free_names: frozenset[str] = frozenset()
-
     @classmethod
     def match_expression(cls, node: ast.expr, self_name: str, *, allow_str_coercion: bool) -> tuple[ast.expr, frozenset[str]] | None:
         probe = cls(self_name, allow_str_coercion=allow_str_coercion)
         probe.visit(node)
         return None if probe._matched_expr is None else (probe._matched_expr, probe._free_names)
-
     @classmethod
-    def match_attribute(
-        cls, node: ast.expr, self_name: str
-    ) -> ast.Attribute | None:
+    def match_attribute(cls, node: ast.expr, self_name: str) -> ast.Attribute | None:
         probe = cls(self_name, allow_str_coercion=False)
         probe.visit(node)
         return probe._matched_attr
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if _SelfExpressionForwarder.chain_root(node) == self._self_name:
             self._matched_expr = node
             self._matched_attr = node
             self._free_names = frozenset()
-
     def visit_Call(self, node: ast.Call) -> None:
-        if not self._allow_str_coercion or node.keywords or len(node.args) != 1:
-            return
+        if not self._allow_str_coercion or node.keywords or len(node.args) != 1: return
         name_probe = _NameIdProbe()
         name_probe.visit(node.func)
-        if name_probe.identifier != str.__name__:
-            return
+        if name_probe.identifier != str.__name__: return
         if (matched_attr := self.match_attribute(node.args[0], self._self_name)) is not None:
             self._matched_expr = node
             self._matched_attr = matched_attr
             self._free_names = frozenset((str.__name__,))
 
-
 class _NameIdProbe(ShallowAstNodeProbe):
     """Extract `node.id` from an `ast.Name` expression."""
-
     identifier: str | None = None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.identifier = node.id
-
+    def visit_Name(self, node: ast.Name) -> None: self.identifier = node.id
 
 class _SelfExpressionForwarder(_Forwarder):
-    """A forwarder whose body returns an expression built solely from an attribute
-    chain on self (bare or wrapped in `str(...)`)."""
-
+    """A forwarder whose body returns an expression built solely from an attribute chain on self (bare or wrapped in `str(...)`)."""
     method: ast.FunctionDef
     value: ast.expr
     imports: tuple[ast.Import | ast.ImportFrom, ...] = ()
     returns: bool = True
-
     @staticmethod
-    def _body_without_docstring(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
-        return list(method.body[1 if ast.get_docstring(method) is not None else 0:])
-
+    def _body_without_docstring(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]: return list(method.body[1 if ast.get_docstring(method) is not None else 0:])
     @staticmethod
     def chain_root(value: ast.expr) -> str | None:
         while isinstance(value, ast.Attribute):
@@ -953,88 +603,57 @@ class _SelfExpressionForwarder(_Forwarder):
         name_probe = _NameIdProbe()
         name_probe.visit(value)
         return name_probe.identifier
-
     @staticmethod
-    def _single_returned_expr(method: ast.FunctionDef) -> ast.expr | None:
-        body = _SelfExpressionForwarder._body_without_docstring(method)
-        return None if len(body) != 1 else _single_return_value_probe(body[0])
-
-    def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
-        return True
-
+    def _single_returned_expr(method: ast.FunctionDef) -> ast.expr | None: return None if len((body := _SelfExpressionForwarder._body_without_docstring(method))) != 1 else _single_return_value_probe(body[0])
+    def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool: return True
     def _substitute_self(self, receiver: ast.expr) -> str:
         """Rewrite the returned expression with self replaced by the read's receiver."""
-
         self_name = self.method.args.args[0].arg
-
         class Substitute(ast.NodeTransformer):
-            def visit_Name(self, node: ast.Name) -> ast.expr:
-                return receiver if node.id == self_name else node
-
+            def visit_Name(self, node: ast.Name) -> ast.expr: return receiver if node.id == self_name else node
         return ast.unparse(Substitute().visit(copy.deepcopy(self.value)))
-
 
 @dataclass(frozen=True)
 class _PropertyForwarderBody(_SelfExpressionForwarder):
-    """A property whose whole body returns an attribute chain on self (bare or
-    through `str(...)`): every read of it becomes that expression on the receiver."""
-
+    """A property whose whole body returns an attribute chain on self (bare or through `str(...)`): every read of it becomes that expression on the receiver."""
     answered_type: ClassVar[type[AnsweredMethod]] = AnsweredProperty
     method: ast.FunctionDef
     value: ast.expr
     _free_names: frozenset[str] = frozenset()
-
     free_names = AliasProperty[frozenset[str]]('_free_names')
-
     @classmethod
     def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> _PropertyForwarderBody | None:
         """The property's expression, or None when the method is no property."""
-        if len(method.decorator_list) != 1:
-            return None
+        if len(method.decorator_list) != 1: return None
         dec_probe = _NameIdProbe()
         dec_probe.visit(method.decorator_list[0])
-        if dec_probe.identifier != 'property':
-            return None
+        if dec_probe.identifier != 'property': return None
         sync_method = as_ast(method, ast.FunctionDef)
         self_name = method.args.args[0].arg if method.args.args else None
         if sync_method is not None and self_name is not None and ((returned := cls._single_returned_expr(sync_method)) is not None) and ((matched := _SelfAttributeChainProbe.match_expression(returned, self_name, allow_str_coercion=True)) is not None):
             expr, free_names = matched
             return cls(sync_method, expr, free_names)
         raise NeedsInput(f'{qualname!r} is not a property returning an attribute of self', NeededInput.OPERATION)
-
-    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str:
-        return self._substitute_self(receiver)
-
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str: return self._substitute_self(receiver)
 
 @dataclass(frozen=True)
 class _MethodAttributeAliasBody(_SelfExpressionForwarder):
-    """A zero-argument method whose whole body returns an attribute chain on self:
-    every call `x.alias()` becomes `x.<attr>`."""
-
+    """A zero-argument method whose whole body returns an attribute chain on self: every call `x.alias()` becomes `x.<attr>`."""
     method: ast.FunctionDef
     value: ast.Attribute
-
     @property
-    def free_names(self) -> frozenset[str]:
-        return frozenset()
-
+    def free_names(self) -> frozenset[str]: return frozenset()
     @staticmethod
-    def _has_only_self_parameter(arguments: ast.arguments) -> bool:
-        return len(arguments.args) == 1 and (not any((arguments.posonlyargs, arguments.kwonlyargs, arguments.vararg, arguments.kwarg)))
-
+    def _has_only_self_parameter(arguments: ast.arguments) -> bool: return len(arguments.args) == 1 and (not any((arguments.posonlyargs, arguments.kwonlyargs, arguments.vararg, arguments.kwarg)))
     @classmethod
     def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> _MethodAttributeAliasBody | None:
         """The attribute chain, or None when the method is not a bare attribute alias."""
         if (sync_method := as_ast(method, ast.FunctionDef)) is None or sync_method.decorator_list or (not cls._has_only_self_parameter(sync_method.args)) or ((returned := cls._single_returned_expr(sync_method)) is None):
             return None
-        matched_attr = _SelfAttributeChainProbe.match_attribute(returned, sync_method.args.args[0].arg)
-        return None if matched_attr is None else cls(sync_method, matched_attr)
-
+        return None if (matched_attr := _SelfAttributeChainProbe.match_attribute(returned, sync_method.args.args[0].arg)) is None else cls(sync_method, matched_attr)
     def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str]=frozenset()) -> str:
-        if _call_argument_presence_probe(use):
-            raise NeedsInput(f'{file_path!r}:{use.lineno} passes arguments to attribute alias {self.method.name!r}', NeededInput.PROOF)
+        if _call_argument_presence_probe(use): raise NeedsInput(f'{file_path!r}:{use.lineno} passes arguments to attribute alias {self.method.name!r}', NeededInput.PROOF)
         return self._substitute_self(receiver)
-
 
 @dataclass(frozen=True, kw_only=True)
 class InlineForwarderOperation(RepositorySourceReprovedOperation):
@@ -1046,15 +665,12 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
     of the name is a direct call, and no string names it. Each call site becomes
     the forwarded call with self and the parameters replaced by the receiver and
     arguments; imports only the method used leave its module."""
-
     preflight_passed_message = 'Every use of the forwarder is a call that inlines'
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         if (qualname := self.target.qualname) is None or not qualname:
             raise NeedsInput('inline_forwarder requires a Class.method or top-level function target_qualname', NeededInput.OPERATION)
-        if '.' not in qualname:
-            return self._inline_standalone_function(snapshot, source_path, qualname)
+        if '.' not in qualname: return self._inline_standalone_function(snapshot, source_path, qualname)
         class_name, method_name = qualname.rsplit('.', 1)
         source_class = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         if (method := next((node for node in source_class.node.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == method_name), None)) is None:
@@ -1066,7 +682,6 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             answered.require_sole_dispatch('inlining it')
         except ValueError as exc:
             raise ValueError(self._enrich_override_refusal(snapshot, answered, str(exc))) from exc
-
         def _inlined_use_source(call: AnsweredUse) -> str:
             parents = snapshot.parsed_module_for_source_path(call.file_path).fact(ModuleNodeIndex).parents
             _ForwarderBodyProbe.require_awaited_call(method, call.node, parents, call.file_path)
@@ -1078,21 +693,17 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         except ValueError as exc:
             raise ValueError(forwarder.enrich_bound_method_refusal(str(exc), snapshot, source_class)) from exc
         replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(method, '')]}
-        for call in calls:
-            replacements.setdefault(call.file_path, []).append((call.node, _inlined_use_source(call)))
+        for call in calls: replacements.setdefault(call.file_path, []).append((call.node, _inlined_use_source(call)))
         require_none(answered)
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
             edits.append(geometry.nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement) for node, replacement in file_replacements for start, end in (method_deletion_offsets(geometry, node) if node is method else geometry.required_node_offsets(node),))), rationale=self.rationale or f'Inline the forwarder {qualname!r}.'))
-            if any((node is not method for node, _replacement in file_replacements)):
-                edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
+            if any((node is not method for node, _replacement in file_replacements)): edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
         edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, method))
         return tuple(edits)
-
     def _enrich_override_refusal(self, snapshot: CodemodSourceSnapshot, answered: AnsweredMethod, reason: str) -> str:
-        """When inlining stops at an override boundary, flag shared parameter groups
-                    threaded through overrides back to a state or policy owner."""
+        """When inlining stops at an override boundary, flag shared parameter groups threaded through overrides back to a state or policy owner."""
         compact = snapshot.compact_class_index
         if len((family_symbols := tuple(dict.fromkeys((*compact.ancestor_symbols(answered.symbol), answered.symbol, *compact.descendant_symbols(answered.symbol)))))) < 2:
             return reason
@@ -1101,27 +712,22 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             if (decl := compact.classes_by_symbol.get(sym)) is None or decl.file_path not in snapshot.sources_by_file_path or (class_node := _named_class_finder(snapshot.parsed_module_for_source_path(decl.file_path).module, decl.qualname)) is None:
                 continue
             method_node = next((fn for raw_stmt in class_node.body if (fn := as_function_node(raw_stmt)) is not None and fn.name == answered.name), None)
-            if method_node is None:
-                continue
+            if method_node is None: continue
             params = tuple((a.arg for a in method_node.args.args[1:])) + tuple((a.arg for a in method_node.args.kwonlyargs))
             family_params.append((decl.qualname, params, _forwarded_call_collector(method_node, frozenset(params))))
-        if len(family_params) < 2:
-            return reason
+        if len(family_params) < 2: return reason
         common = set.intersection(*(set(params) for _, params, _ in family_params))
-        if len((shared_ordered := tuple((p for p in family_params[0][1] if p in common)))) < 2:
-            return reason
+        if len((shared_ordered := tuple((p for p in family_params[0][1] if p in common)))) < 2: return reason
         callee_groups: dict[tuple[str, ...], list[str]] = {}
         for _cls_name, _params, calls in family_params:
             for callee, forwarded in calls:
                 if len((subset := tuple((p for p in shared_ordered if p in forwarded)))) >= 2 and callee not in (callees := callee_groups.setdefault(subset, [])):
                     callees.append(callee)
-        if not callee_groups:
-            return reason
+        if not callee_groups: return reason
         best_group = max(callee_groups, key=lambda grp: (len(grp), len(callee_groups[grp])))
         callees_str = ', '.join(callee_groups[best_group])
         classes_str = ', '.join((cls_name for cls_name, _, _ in family_params))
         return f"{reason}; override-threaded parameter group ({', '.join(best_group)}) across [{classes_str}] forwards back to {callees_str} — bind that state on the owner or thread one parameter object instead of passing it through overrides"
-
     def _inline_standalone_function(self, snapshot: CodemodSourceSnapshot, source_path: str, fn_name: str) -> tuple[NominalSourceEdit, ...]:
         decl_module = snapshot.parsed_module_for_source_path(source_path)
         if (fn := _ForwarderAstHelper.find_function(decl_module.module, fn_name)) is None:
@@ -1135,8 +741,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             if parsed.file_path != source_path:
                 imp_visitor = _ImportedTargetNameVisitor(decl_module.module_name, fn_name)
                 imp_visitor.visit(parsed.module)
-                if imp_visitor.found:
-                    imported_func_files.add(parsed.file_path)
+                if imp_visitor.found: imported_func_files.add(parsed.file_path)
             ref_visitor = _SymbolReferenceVisitor(ModuleNominalBindingAuthority(parsed), target_symbol)
             ref_visitor.visit(parsed.module)
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
@@ -1158,14 +763,12 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
             edits.append(geometry.nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement) for node, replacement in file_replacements for start, end in (method_deletion_offsets(geometry, node) if node is fn else geometry.required_node_offsets(node),))), rationale=rationale))
-            if any((node is not fn for node, _replacement in file_replacements)):
-                edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
+            if any((node is not fn for node, _replacement in file_replacements)): edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
         for ext_path in sorted(imported_func_files):
             edits.append(ModuleImportMutation.remove_names(file_path=ext_path, module_name=decl_module.module_name, names=(fn_name,), rationale=rationale))
         source_has_inlined_callers = any((node is not fn for node, _replacement in replacements.get(source_path, ())))
         edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, fn, keep_names=forwarder.free_names if source_has_inlined_callers else frozenset()))
         return tuple(edits)
-
 
 def require_none(answered: AnsweredMethod) -> None:
     name = answered.name
@@ -1174,27 +777,22 @@ def require_none(answered: AnsweredMethod) -> None:
     lookups: tuple[str, ...] | None = None
     refused: list[ValueError] = []
     for parsed in answered.snapshot.parsed_modules:
-        if double_quoted not in (source := parsed.source) and single_quoted not in source:
-            continue
+        if double_quoted not in (source := parsed.source) and single_quoted not in source: continue
         index = parsed.fact(ModuleNodeIndex)
         for node in index.string_constants:
-            if node.value != name or docstring(node, index.parents):
-                continue
-            if lookups is None and (not (lookups := answered.lookups_reaching_family())):
-                return
+            if node.value != name or docstring(node, index.parents): continue
+            if lookups is None and (not (lookups := answered.lookups_reaching_family())): return
             refused.append(NeedsInput(f"{parsed.file_path!r}:{node.lineno} names {name!r} in a string, and {'; '.join(lookups)} look attributes up on the family by a name", NeededInput.PROOF))
     NeedsInput.refuse_all(refused)
 
 def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
     statement = parents.get(node)
     owner = parents.get(statement) if isinstance(statement, ast.Expr) else None
-    return any(first is statement for block in StatementBlock.within((owner,)) for first in block.body[:1])
-
+    return any((first is statement for block in StatementBlock.within((owner,)) for first in block.body[:1]))
 
 def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody) -> tuple[ModuleSymbolTable, ...]:
     source = snapshot.sources_by_file_path[source_path]
     return (ModuleSymbolTable(file_path=source_path, source=source, module=ast.Module(body=list(forwarder.imports), type_ignores=[])), ModuleSymbolTable(file_path=source_path, source=source, module=snapshot.module_nodes_by_file_path[source_path]))
-
 
 def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody, file_path: str) -> tuple[ModuleImportMutation, ...]:
     graph = snapshot.module_import_graph
@@ -1202,12 +800,10 @@ def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: 
     consumer = ModuleSymbolTable.indexed(snapshot, file_path)
     return tuple((ModuleImportMutation.from_source(file_path=file_path, import_source=import_source, rationale=f'The inlined call reads {name!r}.') for name in sorted(forwarder.free_names - unshadowed) for import_source in _forwarded_names_imports_for(snapshot, source_path, forwarder, graph, consumer, name)))
 
-
 def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody, graph: SourceModuleImportGraph, consumer: ModuleSymbolTable, name: str) -> Iterator[str]:
     """The import `consumer` needs for `name`: one, or none when it already binds it."""
     for table in _forwarded_names_tables(snapshot, source_path, forwarder):
-        if (resolved := table.import_binding_for_dependency(name, import_graph=graph, permits_guarded_import=False)) is None:
-            continue
+        if (resolved := table.import_binding_for_dependency(name, import_graph=graph, permits_guarded_import=False)) is None: continue
         binding, identity = resolved
         if identity.is_destination_declaration(graph, destination_path=consumer.file_path, bound_name=name) or consumer.satisfies_import_binding(name, identity, binding.request.scope, import_graph=graph):
             return
@@ -1217,34 +813,24 @@ def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: s
         return
     if name not in _forwarded_names_tables(snapshot, source_path, forwarder)[1].declared_names:
         raise NeedsInput(f'The forwarded call reads {name!r}, which {source_path!r} does not bind', NeededInput.PROOF)
-    if consumer.file_path == source_path:
-        return
-    if name in consumer.top_level_names:
-        raise NeedsInput(f'{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object', NeededInput.SOURCE_CHANGE)
+    if consumer.file_path == source_path: return
+    if name in consumer.top_level_names: raise NeedsInput(f'{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object', NeededInput.SOURCE_CHANGE)
     yield graph.required_import_source(importing_file_path=consumer.file_path, imported_file_path=source_path, imported_name=name)
-
 
 def method_deletion_offsets(geometry: SourceTextGeometry, method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
     """A method's whole lines, decorators included, plus one blank line after it if there is one."""
     lines = geometry.source.splitlines(keepends=True)
     first_line = statement_start_line(method)
     start = sum((len(line) for line in lines[:first_line - 1]))
-    if (end_line := (method.end_lineno or method.lineno)) < len(lines) and (not lines[end_line].strip()):
-        end_line += 1
+    if (end_line := (method.end_lineno or method.lineno)) < len(lines) and (not lines[end_line].strip()): end_line += 1
     return (start, sum((len(line) for line in lines[:end_line])))
-
 
 def imports_only_read_by(module: ast.Module, source_path: str, node: ast.AST, *, keep_names: frozenset[str]=frozenset()) -> Iterator[ModuleImportMutation]:
     """Removals of the module's import bindings that only this node reads: they leave with it."""
     for scope, names in ModuleImportScope.bound_in(module, {name.id for name in ast.walk(node) if isinstance(name, ast.Name)} - {name.id for name in ast.walk(module) if isinstance(name, ast.Name) and (not _within(name, node))} - keep_names):
         yield ModuleImportMutation.remove_bound_names(file_path=source_path, names=names, scope=scope)
 
-
 def _within(node: ast.AST, container: ast.AST) -> bool:
     node_span = ast_line_span(node)
     container_span = ast_line_span(container)
-    return (
-        node_span is not None
-        and container_span is not None
-        and container_span[0] <= node_span[0] <= container_span[1]
-    )
+    return node_span is not None and container_span is not None and (container_span[0] <= node_span[0] <= container_span[1])

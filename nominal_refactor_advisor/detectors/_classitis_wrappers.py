@@ -10,13 +10,11 @@ and delegate final structural verification directly to the existing codemod auth
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CompactModuleIdentity, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
@@ -37,25 +35,14 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCa
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-
-
-_TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({"object", "Generic"})
+_TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({'object', 'Generic'})
 _LIFECYCLE_ONLY_METHODS: frozenset[str] = frozenset({'__init__', '__post_init__', '__repr__', '__eq__', '__hash__'})
-_OPEN_EXTENSION_NAME_MARKERS: tuple[str, ...] = ("Extension", "Plugin", "Hook")
+_OPEN_EXTENSION_NAME_MARKERS: tuple[str, ...] = ('Extension', 'Plugin', 'Hook')
 _EXCLUDED_BASE_NAMES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'NamedTuple', 'TypedDict'})
-
-
 SingleCallerWrapperCandidate = declare_record('SingleCallerWrapperCandidate', [('class_name', 'str'), ('line', 'int'), ('method_count', 'int')])
-
-
 NamespaceClassCandidate = declare_record('NamespaceClassCandidate', [('constant_count', 'int'), ('own_member_names', 'tuple[str, ...]')], _bases=(SingleCallerWrapperCandidate,))
-
-
 UppercaseCallSite = declare_record('UppercaseCallSite', [('called_name', 'str'), ('line', 'int'), ('enclosing_scope', 'str')], slots=True)
-
-
 ClassitisWrapperModuleProjection = declare_record('ClassitisWrapperModuleProjection', [('is_test_module', 'bool'), ('namespace_candidates', 'tuple[NamespaceClassCandidate, ...]'), ('wrapper_candidates', 'tuple[SingleCallerWrapperCandidate, ...]'), ('imported_symbols', 'tuple[tuple[str, str], ...]'), ('imported_modules', 'tuple[str, ...]'), ('uppercase_calls', 'tuple[UppercaseCallSite, ...]'), ('non_import_upper_refs', 'tuple[tuple[str, str], ...]'), ('accessed_attrs', 'frozenset[str]')], _bases=(CompactModuleIdentity,))
-
 
 def _method_def_probe(node: ast.AST):
     match node:
@@ -66,51 +53,32 @@ def _method_def_probe(node: ast.AST):
         case _:
             return ''
 
-
 class _AnnotationNameCollector(ast.NodeVisitor):
     """Collect uppercase identifier leaves inside type annotations."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
+    def __init__(self) -> None: self.names: set[str] = set()
     def visit_Name(self, node: ast.Name) -> None:
-        if _looks_like_class_name(node.id):
-            self.names.add(node.id)
-
+        if _looks_like_class_name(node.id): self.names.add(node.id)
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _looks_like_class_name(node.attr):
-            self.names.add(node.attr)
+        if _looks_like_class_name(node.attr): self.names.add(node.attr)
         self.visit(node.value)
 
-
-def _looks_like_class_name(name: str) -> bool:
-    stripped = name.lstrip("_")
-    return bool(stripped) and stripped[0].isupper()
-
+def _looks_like_class_name(name: str) -> bool: return bool((stripped := name.lstrip('_'))) and stripped[0].isupper()
 
 def _resolve_relative_import_module(current_module: str, file_path: str, module: str | None, level: int) -> str:
-    if level <= 0:
-        return module or ''
+    if level <= 0: return module or ''
     parts = current_module.split('.') if current_module else []
     pkg_parts = parts if Path(file_path).name == '__init__.py' else parts[:-1]
-    if (drop := (level - 1)) > len(pkg_parts):
-        return module or ''
+    if (drop := (level - 1)) > len(pkg_parts): return module or ''
     base = pkg_parts[:len(pkg_parts) - drop] if drop else pkg_parts
     return '.'.join((*base, module)) if module else '.'.join(base)
-
 
 def _count_non_lifecycle_methods(cls_node: ast.ClassDef) -> int:
     count = 0
     for stmt in cls_node.body:
-        if (probe := _method_def_probe(stmt)) and probe not in _LIFECYCLE_ONLY_METHODS:
-            count += 1
+        if (probe := _method_def_probe(stmt)) and probe not in _LIFECYCLE_ONLY_METHODS: count += 1
     return count
 
-
-def _called_uppercase_name(call_node: ast.Call) -> str:
-    name = ExpressionReference.decoded(call_node.func).terminal_name or ""
-    return name if _looks_like_class_name(name) else ""
-
+def _called_uppercase_name(call_node: ast.Call) -> str: return name if _looks_like_class_name((name := (ExpressionReference.decoded(call_node.func).terminal_name or ''))) else ''
 
 def _module_facts_visitor(_root, module_name: str, file_path: str):
     _s_module_name = module_name
@@ -121,100 +89,67 @@ def _module_facts_visitor(_root, module_name: str, file_path: str):
     (non_import_upper_refs): set[tuple[str, str]] = set()
     (accessed_attrs): set[str] = set()
     (_scope_stack): list[str] = []
-
-    def _enclosing_scope() -> str:
-        return _s_module_name if not _scope_stack else f"{_s_module_name}.{'.'.join(_scope_stack)}"
-
+    def _enclosing_scope() -> str: return _s_module_name if not _scope_stack else f"{_s_module_name}.{'.'.join(_scope_stack)}"
     def _record_annotation(expr: ast.expr | None) -> None:
-        if not expr:
-            return
+        if not expr: return
         collector = _AnnotationNameCollector()
         collector.visit(expr)
         scope = _enclosing_scope()
-        for name in collector.names:
-            non_import_upper_refs.add((name, scope))
-
+        for name in collector.names: non_import_upper_refs.add((name, scope))
     def _visit_func(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for dec in node.decorator_list:
-            _visit(dec)
-        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-            _record_annotation(arg.annotation)
-        if node.args.vararg:
-            _record_annotation(node.args.vararg.annotation)
-        if node.args.kwarg:
-            _record_annotation(node.args.kwarg.annotation)
+        for dec in node.decorator_list: _visit(dec)
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs): _record_annotation(arg.annotation)
+        if node.args.vararg: _record_annotation(node.args.vararg.annotation)
+        if node.args.kwarg: _record_annotation(node.args.kwarg.annotation)
         _record_annotation(node.returns)
-        for default in node.args.defaults:
-            _visit(default)
+        for default in node.args.defaults: _visit(default)
         for kw_default in node.args.kw_defaults:
-            if kw_default:
-                _visit(kw_default)
+            if kw_default: _visit(kw_default)
         _scope_stack.append(node.name)
-        for stmt in node.body:
-            _visit(stmt)
+        for stmt in node.body: _visit(stmt)
         _scope_stack.pop()
-
     def _visit(_node):
         match _node:
             case ast.Import() as node:
-                for alias in node.names:
-                    imported_modules.add(alias.name)
+                for alias in node.names: imported_modules.add(alias.name)
             case ast.ImportFrom() as node:
-                if (resolved := _resolve_relative_import_module(_s_module_name, _s_file_path, node.module, node.level)):
-                    imported_modules.add(resolved)
+                if (resolved := _resolve_relative_import_module(_s_module_name, _s_file_path, node.module, node.level)): imported_modules.add(resolved)
                 for alias in node.names:
-                    if alias.name == '*':
-                        continue
+                    if alias.name == '*': continue
                     imported_symbols.add((alias.name, resolved))
-                    if resolved:
-                        imported_modules.add(f'{resolved}.{alias.name}')
+                    if resolved: imported_modules.add(f'{resolved}.{alias.name}')
             case ast.ClassDef() as node:
-                for dec in node.decorator_list:
-                    _visit(dec)
-                for base in node.bases:
-                    _visit(base)
-                for kw in node.keywords:
-                    _visit(kw.value)
+                for dec in node.decorator_list: _visit(dec)
+                for base in node.bases: _visit(base)
+                for kw in node.keywords: _visit(kw.value)
                 _scope_stack.append(node.name)
-                for stmt in node.body:
-                    _visit(stmt)
+                for stmt in node.body: _visit(stmt)
                 _scope_stack.pop()
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
                 _visit_func(node)
             case ast.AnnAssign() as node:
                 _record_annotation(node.annotation)
                 _visit(node.target)
-                if node.value:
-                    _visit(node.value)
+                if node.value: _visit(node.value)
             case ast.Call() as node:
-                if (called := _called_uppercase_name(node)):
-                    uppercase_calls.append(UppercaseCallSite(called_name=called, line=node.lineno, enclosing_scope=_enclosing_scope()))
+                if (called := _called_uppercase_name(node)): uppercase_calls.append(UppercaseCallSite(called_name=called, line=node.lineno, enclosing_scope=_enclosing_scope()))
                 visit_children(node, _visit)
             case ast.Name() as node:
-                if _looks_like_class_name(node.id):
-                    non_import_upper_refs.add((node.id, _enclosing_scope()))
+                if _looks_like_class_name(node.id): non_import_upper_refs.add((node.id, _enclosing_scope()))
             case ast.Attribute() as node:
                 accessed_attrs.add(node.attr)
-                if _looks_like_class_name(node.attr):
-                    non_import_upper_refs.add((node.attr, _enclosing_scope()))
+                if _looks_like_class_name(node.attr): non_import_upper_refs.add((node.attr, _enclosing_scope()))
                 _visit(node.value)
             case _:
                 visit_children(_node, _visit)
     _visit(_root)
     return (imported_symbols, imported_modules, uppercase_calls, non_import_upper_refs, accessed_attrs)
 
-
-
-
-def _scope_inside_class(scope: str, class_fqn: str) -> bool:
-    return scope == class_fqn or scope.startswith(f"{class_fqn}.")
-
+def _scope_inside_class(scope: str, class_fqn: str) -> bool: return scope == class_fqn or scope.startswith(f'{class_fqn}.')
 
 class ClassitisWrapperModuleFamily(CollectedFamily[ClassitisWrapperModuleProjection]):
     """Single cached AST projection shared by P171 (`stateless_namespace_class`) and P172 (`single_caller_wrapper`)."""
-
     item_type = ClassitisWrapperModuleProjection
-
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ClassitisWrapperModuleProjection]:
         file_path = parsed_module.file_path
@@ -225,12 +160,10 @@ class ClassitisWrapperModuleFamily(CollectedFamily[ClassitisWrapperModuleProject
         wrapper_candidates: list[SingleCallerWrapperCandidate] = []
         if not is_test:
             for cls_node in top_level_class_defs_by_line(parsed_module.module).values():
-                if cls_node.name in exported_names:
-                    continue
+                if cls_node.name in exported_names: continue
                 if (False if cls_node.keywords or any((_base_simple_name(base) not in _TRIVIAL_WRAPPER_BASES for base in cls_node.bases)) else all((_is_dataclass_decorator(dec) for dec in cls_node.decorator_list))) and (method_count := _count_non_lifecycle_methods(cls_node)) >= 1:
                     wrapper_candidates.append(SingleCallerWrapperCandidate(class_name=cls_node.name, line=cls_node.lineno, method_count=method_count))
-                if not (inspection := inspect_namespace_class_node(cls_node)).ok:
-                    continue
+                if not (inspection := inspect_namespace_class_node(cls_node)).ok: continue
                 own_names = tuple((m.name for m in inspection.members))
                 if not namespace_class_refs_are_safe(parsed_module.module, parsed_module.source, class_name=cls_node.name, local_names=frozenset({cls_node.name}), module_aliases=frozenset(), own_member_names=frozenset(own_names), excluded_node_ids=frozenset({id(cls_node)})):
                     continue
@@ -238,10 +171,8 @@ class ClassitisWrapperModuleFamily(CollectedFamily[ClassitisWrapperModuleProject
         _visitor_imported_symbols, _visitor_imported_modules, _visitor_uppercase_calls, _visitor_non_import_upper_refs, _visitor_accessed_attrs = _module_facts_visitor(parsed_module.module, module_name, file_path)
         return [ClassitisWrapperModuleProjection(file_path=file_path, module_name=module_name, is_test_module=is_test, namespace_candidates=tuple(ns_candidates), wrapper_candidates=tuple(wrapper_candidates), imported_symbols=tuple(sorted(_visitor_imported_symbols)), imported_modules=tuple(sorted(_visitor_imported_modules)), uppercase_calls=tuple(_visitor_uppercase_calls), non_import_upper_refs=tuple(sorted(_visitor_non_import_upper_refs)), accessed_attrs=frozenset(_visitor_accessed_attrs))]
 
-
 def _load_parsed_file(file_path: str, cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None]) -> tuple[str, ast.Module, dict[int, ast.ClassDef]] | None:
-    if file_path in cache:
-        return cache[file_path]
+    if file_path in cache: return cache[file_path]
     try:
         src_text = Path(file_path).read_text(encoding='utf-8')
         tree = ast.parse(src_text, filename=file_path)
@@ -252,103 +183,68 @@ def _load_parsed_file(file_path: str, cache: dict[str, tuple[str, ast.Module, di
     cache[file_path] = loaded
     return loaded
 
-
 def _has_excluded_base_or_ancestry(cls_symbol: str, class_index: CompactClassFamilyIndex) -> bool:
-    if (indexed := class_index.class_for(cls_symbol)) is not None and _class_is_excluded(indexed):
-        return True
+    if (indexed := class_index.class_for(cls_symbol)) is not None and _class_is_excluded(indexed): return True
     for anc_sym in class_index.ancestor_symbols(cls_symbol):
-        if anc_sym.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES or ((anc := class_index.class_for(anc_sym)) is not None and _class_is_excluded(anc)):
-            return True
+        if anc_sym.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES or ((anc := class_index.class_for(anc_sym)) is not None and _class_is_excluded(anc)): return True
     return False
 
+def _class_is_excluded(indexed: CompactIndexedClass) -> bool: return True if indexed.simple_name in _EXCLUDED_BASE_NAMES or any((base.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES for base in indexed.declared_base_names)) else any((ref.source_parts and ref.source_parts[-1] in _EXCLUDED_BASE_NAMES for ref in indexed.base_references))
 
-def _class_is_excluded(indexed: CompactIndexedClass) -> bool:
-    return True if indexed.simple_name in _EXCLUDED_BASE_NAMES or any((base.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES for base in indexed.declared_base_names)) else any((ref.source_parts and ref.source_parts[-1] in _EXCLUDED_BASE_NAMES for ref in indexed.base_references))
-
-
-def _outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool:
-    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
-
-
+def _outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool: return bool(in_scope_paths) and (not any((path in in_scope_paths for path in paths)))
 _ClassitisWrapperDetector = declare_member('_ClassitisWrapperDetector', (SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],), primary_projection_family=ClassitisWrapperModuleFamily)
 
-
-class StatelessNamespaceClassDetector(
-    _ClassitisWrapperDetector,
-    ClassTargetFindingRecipeSynthesizer,
-):
+class StatelessNamespaceClassDetector(_ClassitisWrapperDetector, ClassTargetFindingRecipeSynthesizer):
     """P171: Stateless namespace-bag class collapsible into module-level functions and constants."""
-
-    detector_id = "stateless_namespace_class"
+    detector_id = 'stateless_namespace_class'
     recipe_reason = 'Un-nest stateless namespace-bag class into module-level functions and constants.'
-
     collapse_operation_type = CollapseNamespaceClassOperation
-
     finding_spec = finding_spec_template(PatternId.STATELESS_NAMESPACE_CLASS, 'Stateless namespace-bag class restates module scope without inheritance', 'A top-level class with zero bases, zero subclasses, and zero instance state that only groups `@staticmethod`/`@classmethod` methods and constants supplies no inheritance edge. Un-nest it into module-level functions and constants with `nra codemod collapse-namespace-class` (Paper1 Thm 4.6).', 'module-level functions and constants (`nra codemod collapse-namespace-class`)', 'a top-level zero-base stateless namespace-bag class with zero subclasses', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
-
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[ClassitisWrapperModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         proj_by_mod = {proj.module_name: proj for proj in projections}
         importers_by_symbol: dict[tuple[str, str], set[str]] = defaultdict(set)
         importers_by_module: dict[str, set[str]] = defaultdict(set)
         for proj in projections:
             for sym_name, src_mod in proj.imported_symbols:
-                if src_mod:
-                    importers_by_symbol[src_mod, sym_name].add(proj.module_name)
-            for imp_mod in proj.imported_modules:
-                importers_by_module[imp_mod].add(proj.module_name)
+                if src_mod: importers_by_symbol[src_mod, sym_name].add(proj.module_name)
+            for imp_mod in proj.imported_modules: importers_by_module[imp_mod].add(proj.module_name)
         parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None] = {}
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda p: (p.file_path, p.module_name)):
-            if proj.is_test_module or not proj.namespace_candidates:
-                continue
+            if proj.is_test_module or not proj.namespace_candidates: continue
             for cand in proj.namespace_candidates:
-                if class_index.descendant_symbols((cls_sym := f'{proj.module_name}.{cand.class_name}')) or _has_excluded_base_or_ancestry(cls_sym, class_index):
-                    continue
+                if class_index.descendant_symbols((cls_sym := f'{proj.module_name}.{cand.class_name}')) or _has_excluded_base_or_ancestry(cls_sym, class_index): continue
                 candidate_importers = set(importers_by_symbol.get((proj.module_name, cand.class_name), ())) | set(importers_by_module.get(proj.module_name, ()))
                 candidate_importers.discard(proj.module_name)
                 involved_paths = [proj.file_path]
                 for imp_mod_name in candidate_importers:
-                    if (imp_proj := proj_by_mod.get(imp_mod_name)) is not None:
-                        involved_paths.append(imp_proj.file_path)
+                    if (imp_proj := proj_by_mod.get(imp_mod_name)) is not None: involved_paths.append(imp_proj.file_path)
                 if _outside_scope(involved_paths, in_scope_paths) or not _namespace_importers_are_safe(source_module=proj.module_name, cand=cand, candidate_importers=candidate_importers, proj_by_mod=proj_by_mod, importers_by_symbol=importers_by_symbol, parsed_cache=parsed_cache):
                     continue
                 matches.append((f"`{cand.class_name}` is a stateless namespace-bag class ({cand.method_count} method(s){(f' and {cand.constant_count} constant(s)' if cand.constant_count else '')}, zero bases, zero subclasses): un-nest it into module-level functions and constants via `nra codemod collapse-namespace-class {proj.file_path} {cand.class_name}`.", (SourceLocation(proj.file_path, cand.line, cand.class_name),)))
         return matches
 
-
 def _namespace_importers_are_safe(*, source_module: str, cand: NamespaceClassCandidate, candidate_importers: set[str], proj_by_mod: dict[str, ClassitisWrapperModuleProjection], importers_by_symbol: dict[tuple[str, str], set[str]], parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None]) -> bool:
     own_names = frozenset(cand.own_member_names)
     reexported_by: set[str] = set()
     for imp_mod_name in sorted(candidate_importers):
-        if (imp_proj := proj_by_mod.get(imp_mod_name)) is None:
-            continue
-        if (loaded := _load_parsed_file(imp_proj.file_path, parsed_cache)) is None:
-            return False
+        if (imp_proj := proj_by_mod.get(imp_mod_name)) is None: continue
+        if (loaded := _load_parsed_file(imp_proj.file_path, parsed_cache)) is None: return False
         imp_src, imp_tree, _imp_classes = loaded
-        if cand.class_name not in imp_src:
-            continue
+        if cand.class_name not in imp_src: continue
         if (bindings := collect_module_namespace_class_bindings(imp_tree, module_name=imp_proj.module_name, file_path=imp_proj.file_path, source_module=source_module, class_name=cand.class_name)).refusal:
             return False
-        if bindings.local_names:
-            reexported_by.add(imp_proj.module_name)
+        if bindings.local_names: reexported_by.add(imp_proj.module_name)
         if (bindings.local_names or bindings.module_aliases) and (not namespace_class_refs_are_safe(imp_tree, imp_src, class_name=cand.class_name, local_names=bindings.local_names, module_aliases=bindings.module_aliases, own_member_names=own_names)):
             return False
     return not any((importers_by_symbol.get((reexp_mod, cand.class_name)) for reexp_mod in reexported_by))
 
-
-class SingleCallerWrapperDetector(
-    _ClassitisWrapperDetector,
-    ClassTargetFindingRecipeSynthesizer,
-):
+class SingleCallerWrapperDetector(_ClassitisWrapperDetector, ClassTargetFindingRecipeSynthesizer):
     """P172: Single-caller zero-base wrapper class collapsible onto its owner or module functions."""
-
-    detector_id = "single_caller_wrapper"
+    detector_id = 'single_caller_wrapper'
     recipe_reason = 'Fold single-caller wrapper class onto its sole owner or module-level functions.'
-
     collapse_operation_type = CollapseSingleCallerWrapperOperation
-
     finding_spec = finding_spec_template(PatternId.SINGLE_CALLER_WRAPPER, 'Single-caller wrapper class adds indirection without shared inheritance', 'A zero-base, zero-subclass wrapper class instantiated from only one caller scope (either an owner-bound delegate attribute or an ephemeral single-caller helper) adds class boilerplate without shared inheritance. Fold it onto its sole owner or module functions with `nra codemod collapse-single-caller-wrapper` (Paper1 Thm 4.6).', 'methods folded onto the sole owner or module-level functions (`nra codemod collapse-single-caller-wrapper`)', 'a zero-base, zero-subclass class instantiated from a single caller scope', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
-
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[ClassitisWrapperModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         proj_by_mod = {proj.module_name: proj for proj in projections}
         importers_by_symbol: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -356,26 +252,21 @@ class SingleCallerWrapperDetector(
         refs_by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for proj in projections:
             for sym_name, src_mod in proj.imported_symbols:
-                if src_mod:
-                    importers_by_symbol[src_mod, sym_name].add(proj.module_name)
-            for call in proj.uppercase_calls:
-                calls_by_name[call.called_name].append((proj.module_name, call))
-            for ref_name, scope in proj.non_import_upper_refs:
-                refs_by_name[ref_name].append((proj.module_name, scope))
+                if src_mod: importers_by_symbol[src_mod, sym_name].add(proj.module_name)
+            for call in proj.uppercase_calls: calls_by_name[call.called_name].append((proj.module_name, call))
+            for ref_name, scope in proj.non_import_upper_refs: refs_by_name[ref_name].append((proj.module_name, scope))
         parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None] = {}
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda p: (p.file_path, p.module_name)):
-            if proj.is_test_module or not proj.wrapper_candidates:
-                continue
+            if proj.is_test_module or not proj.wrapper_candidates: continue
             for cand in proj.wrapper_candidates:
-                if not _is_wrapper_index_eligible((cls_sym := f'{proj.module_name}.{cand.class_name}'), cand.class_name, class_index):
-                    continue
+                if not _is_wrapper_index_eligible((cls_sym := f'{proj.module_name}.{cand.class_name}'), cand.class_name, class_index): continue
                 importers = importers_by_symbol.get((proj.module_name, cand.class_name), set())
                 allowed_mods = importers | {proj.module_name}
                 if not (ctors := [(mod_name, call) for mod_name, call in calls_by_name.get(cand.class_name, ()) if mod_name in allowed_mods and (not _scope_inside_class(call.enclosing_scope, cls_sym))]) or len((caller_scopes := {(mod_name, call.enclosing_scope) for mod_name, call in ctors})) != 1:
                     continue
                 caller_mod, caller_scope = next(iter(caller_scopes))
-                if (caller_proj := proj_by_mod.get(caller_mod)) is None or caller_proj.is_test_module or any((imp_mod != caller_mod for imp_mod in importers)) or _has_external_wrapper_refs(cand.class_name, cls_sym=cls_sym, caller_mod=caller_mod, allowed_mods=allowed_mods, refs_by_name=refs_by_name) or _outside_scope((proj.file_path, caller_proj.file_path), in_scope_paths):
+                if (caller_proj := proj_by_mod.get(caller_mod)) is None or caller_proj.is_test_module or any((imp_mod != caller_mod for imp_mod in importers)) or any((ref_mod != caller_mod for ref_mod, ref_scope in refs_by_name.get(cand.class_name, ()) if not (ref_mod not in allowed_mods or _scope_inside_class(ref_scope, cls_sym)))) or _outside_scope((proj.file_path, caller_proj.file_path), in_scope_paths):
                     continue
                 call_lines = tuple(sorted({call.line for _m, call in ctors}))
                 if (mode := _screen_wrapper_pair(wrapper_path=proj.file_path, wrapper_line=cand.line, wrapper_name=cand.class_name, caller_path=caller_proj.file_path, call_lines=call_lines, parsed_cache=parsed_cache)) is None or ((needle := mode.external_attr_needle()) and any((other.file_path not in {proj.file_path, caller_proj.file_path} and needle in other.accessed_attrs for other in projections))):
@@ -383,62 +274,38 @@ class SingleCallerWrapperDetector(
                 matches.append((f'`{cand.class_name}` is a single-caller wrapper ({mode.summary_label(caller_scope)}; {cand.method_count} method(s)): fold it onto its sole owner or module functions via `nra codemod collapse-single-caller-wrapper {proj.file_path} {cand.class_name}`.', (SourceLocation(proj.file_path, cand.line, cand.class_name), SourceLocation(caller_proj.file_path, call_lines[0], caller_scope))))
         return matches
 
-
 def _is_wrapper_index_eligible(cls_sym: str, class_name: str, class_index: CompactClassFamilyIndex) -> bool:
-    if any((marker in class_name for marker in _OPEN_EXTENSION_NAME_MARKERS)):
-        return False
-    indexed = class_index.class_for(cls_sym)
-    return False if indexed is not None and indexed.is_abstract or class_index.descendant_symbols(cls_sym) else not _has_excluded_base_or_ancestry(cls_sym, class_index)
-
-
-def _has_external_wrapper_refs(class_name: str, *, cls_sym: str, caller_mod: str, allowed_mods: set[str], refs_by_name: dict[str, list[tuple[str, str]]]) -> bool:
-    return any((ref_mod != caller_mod for ref_mod, ref_scope in refs_by_name.get(class_name, ()) if not (ref_mod not in allowed_mods or _scope_inside_class(ref_scope, cls_sym))))
-
+    if any((marker in class_name for marker in _OPEN_EXTENSION_NAME_MARKERS)): return False
+    return False if (indexed := class_index.class_for(cls_sym)) is not None and indexed.is_abstract or class_index.descendant_symbols(cls_sym) else not _has_excluded_base_or_ancestry(cls_sym, class_index)
 
 def _screen_wrapper_pair(*, wrapper_path: str, wrapper_line: int, wrapper_name: str, caller_path: str, call_lines: tuple[int, ...], parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None]) -> WrapperCollapseMode | None:
     wrapper_loaded = _load_parsed_file(wrapper_path, parsed_cache)
     caller_loaded = _load_parsed_file(caller_path, parsed_cache)
-    if wrapper_loaded is None or caller_loaded is None:
-        return None
+    if wrapper_loaded is None or caller_loaded is None: return None
     _w_src, wrapper_tree, wrapper_classes = wrapper_loaded
     _c_src, caller_tree, _caller_classes = caller_loaded
-    wrapper_node = wrapper_classes.get(wrapper_line)
-    return None if wrapper_node is None else screen_single_caller_wrapper_candidate(wrapper_node=wrapper_node, wrapper_module_tree=wrapper_tree, caller_tree=caller_tree, caller_lines_of_calls=call_lines, wrapper_simple=wrapper_name)
-
-
-
+    return None if (wrapper_node := wrapper_classes.get(wrapper_line)) is None else screen_single_caller_wrapper_candidate(wrapper_node=wrapper_node, wrapper_module_tree=wrapper_tree, caller_tree=caller_tree, caller_lines_of_calls=call_lines, wrapper_simple=wrapper_name)
 
 def _tower_finding_summary(cand: WrapperTowerCandidate) -> str:
     flat_sig = ', '.join((rec.simple_name for rec in (cand.base, *cand.matched_providers)))
     return f"Wrapper tower `{cand.base.simple_name} -> {', '.join((inter.simple_name for inter in cand.intermediate_wrappers))} -> {cand.leaf.simple_name}` (score={cand.combined_score:.2f}, est -{cand.estimated_loc_saved} LOC) collapses to flat MI `class {cand.leaf.simple_name}({flat_sig})`."
 
-
 def _tower_finding_evidence(cand: WrapperTowerCandidate) -> tuple[SourceLocation, ...]:
     return (SourceLocation(file_path=cand.leaf.file_path, line=cand.leaf.line, symbol=cand.leaf.qualname), *(SourceLocation(file_path=inter.file_path, line=inter.line, symbol=inter.qualname) for inter in cand.intermediate_wrappers), *(SourceLocation(file_path=prov.file_path, line=prov.line, symbol=prov.qualname) for prov in cand.matched_providers))
 
-
-class CompoundWrapperTowerDetector(
-    FocusedClassOverlapDetectorBase[WrapperTowerCandidate],
-    ClassTargetFindingRecipeSynthesizer,
-):
+class CompoundWrapperTowerDetector(FocusedClassOverlapDetectorBase[WrapperTowerCandidate], ClassTargetFindingRecipeSynthesizer):
     """P174: Stacked compound-named single-inheritance forwarding wrapper tower (Paper 1 Fig. 10)."""
-
-    detector_id = "compound_wrapper_tower"
+    detector_id = 'compound_wrapper_tower'
     recipe_reason = 'Collapse compound-named single-inheritance wrapper tower into one flat multiple-inheritance class and delete intermediate wrappers (Paper 1 Fig. 10, Thm 4.6).'
     collapse_operation_type = CollapseWrapperTowerOperation
-
     finding_spec = finding_spec_template(PatternId.COMPOUND_WRAPPER_TOWER, 'Compound-named single-inheritance wrapper tower can collapse to flat multiple inheritance', 'A linear single-inheritance chain of compound-named forwarding wrappers whose added constituents match existing orthogonal providers inflates class count without lowering the outside-pair floor. Collapse the tower into one flat multiple-inheritance class with `nra codemod collapse-wrapper-tower` (Paper1 Fig. 10, Thm 4.6, Prop 4.2).', 'wrapper tower collapsed into flat multiple inheritance (`nra codemod collapse-wrapper-tower`)', 'two or more monotonically compound-named single-inheritance forwarding wrappers over orthogonal providers', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
     finding_renderer = CandidateFindingRenderer(summary=_tower_finding_summary, evidence=_tower_finding_evidence)
-
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[WrapperTowerCandidate, ...]:
         verdicts = self._verdicts_for_compact_context(context)
         candidates = find_wrapper_tower_candidates(verdicts.class_index, class_uses=verdicts.uses, declared_c3=verdicts)
-        target_symbols = context.focused_class_symbols
-        return candidates if target_symbols is None else tuple((cand for cand in candidates if cand.leaf.symbol in target_symbols or any((layer.symbol in target_symbols for layer in cand.layers))))
-
+        return candidates if (target_symbols := context.focused_class_symbols) is None else tuple((cand for cand in candidates if cand.leaf.symbol in target_symbols or any((layer.symbol in target_symbols for layer in cand.layers))))
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (target_symbols := self._focused_target_symbols(modules, includes_path)):
-            return []
+        if not (target_symbols := self._focused_target_symbols(modules, includes_path)): return []
         projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(mod) if mod.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjectionFamily.collect(mod)[0] for mod in modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         verdicts = ClassOverlapVerdicts(projections, class_index)

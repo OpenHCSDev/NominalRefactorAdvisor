@@ -14,7 +14,7 @@ codemod ever holds one. Without mypy the capability is absent and named
 """
 
 from __future__ import annotations
-
+from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import importlib.util
 import sys
@@ -25,115 +25,72 @@ from functools import cache, cached_property
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from pathlib import Path
 from typing import Generic, TypeVar, cast
-
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.source_identity import STUB_SUFFIX
-
-PACKAGE_STUB = "__init__"
-STUB_PROVIDER = "mypy"
-STDLIB_STUBS = Path("typeshed") / "stdlib"
-
-AnswerT = TypeVar("AnswerT")
-
+PACKAGE_STUB = '__init__'
+STUB_PROVIDER = 'mypy'
+STDLIB_STUBS = Path('typeshed') / 'stdlib'
+AnswerT = TypeVar('AnswerT')
 
 class StubAnswers(ABC, Generic[AnswerT]):
     """What a reader of the stubs makes of each outcome of looking a name up."""
-
     @abstractmethod
-    def declared_in(self, stub: ParsedModule, qualified: str) -> AnswerT:
-        """`stub` is the module a qualified name lives in: its longest stubbed prefix."""
-
+    def declared_in(self, stub: ParsedModule, qualified: str) -> AnswerT: """`stub` is the module a qualified name lives in: its longest stubbed prefix."""
     @abstractmethod
-    def undeclared(self, qualified: str) -> AnswerT:
-        """No stub module declares the name: it is foreign to the stubs."""
-
+    def undeclared(self, qualified: str) -> AnswerT: """No stub module declares the name: it is foreign to the stubs."""
     @abstractmethod
-    def unstubbed(self, qualified: str, reason: str) -> AnswerT:
-        """The name is the stdlib's, but no typeshed is installed to say what it declares."""
-
+    def unstubbed(self, qualified: str, reason: str) -> AnswerT: """The name is the stdlib's, but no typeshed is installed to say what it declares."""
 
 class StubRoot(ABC):
     """Where the stdlib's declarations come from, if anywhere."""
-
     @abstractmethod
-    def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT:
-        """The answer for the stub module a qualified name lives in, or for its absence."""
-
+    def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT: """The answer for the stub module a qualified name lives in, or for its absence."""
 
 @dataclass(frozen=True)
 class DecodedStubModule(ParsedModule):
     """A typeshed stub module whose interpreter-filtered AST parses lazily on `.module` read."""
-
     def __getattr__(self, name: str) -> object:
-        if name == "module":
-            tree = RunningInterpreterBranches().visit(
-                ast.parse(self.source, str(self.path))
-            )
-            self.__dict__["module"] = tree
+        if name == 'module':
+            tree = RunningInterpreterBranches().visit(ast.parse(self.source, str(self.path)))
+            self.__dict__['module'] = tree
             return tree
         return super().__getattr__(name)
-
 
 @dataclass(frozen=True)
 class InstalledStubRoot(StubRoot):
     directory: Path
-
     def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT:
         parts = qualified.split('.')
         for end in range(len(parts), 0, -1):
-            if (module_name := '.'.join(parts[:end])) in self.stub_paths:
-                return answers.declared_in(self.decoded(module_name), qualified)
+            if (module_name := '.'.join(parts[:end])) in self.stub_paths: return answers.declared_in(self.decoded(module_name), qualified)
         return answers.undeclared(qualified)
-
     @cached_property
     def stub_paths(self) -> Mapping[str, Path]:
         """Each stub module's name, `pkg/__init__.pyi` naming `pkg`, and its file."""
         paths: dict[str, Path] = {}
         for path in self.directory.rglob(f'*{STUB_SUFFIX}'):
-            if (parts := path.relative_to(self.directory).with_suffix('').parts)[-1] == PACKAGE_STUB:
-                parts = parts[:-1]
+            if (parts := path.relative_to(self.directory).with_suffix('').parts)[-1] == PACKAGE_STUB: parts = parts[:-1]
             paths['.'.join(parts)] = path
         return paths
-
     @sheddable_lru_cache(maxsize=512)
     def decoded(self, module_name: str) -> ParsedModule:
         """The stub module, its branches resolved lazily for the running interpreter."""
-
         path = self.stub_paths[module_name]
-        source = path.read_text(encoding="utf-8")
-        stub = DecodedStubModule(
-            path=path,
-            module_name=module_name,
-            module=cast(ast.Module, None),
-            source=source,
-            family_cache_dir=default_parse_cache_dir() / "collected-family-v2",
-        )
-        stub.__dict__.pop("module", None)
+        source = path.read_text(encoding='utf-8')
+        stub = DecodedStubModule(path=path, module_name=module_name, module=cast(ast.Module, None), source=source, family_cache_dir=default_parse_cache_dir() / 'collected-family-v2')
+        stub.__dict__.pop('module', None)
         return stub
 
-
-@dataclass(frozen=True)
-class AbsentStubRoot(StubRoot):
-    """No typeshed is installed: a stdlib name's members are unknown, and say so."""
-
-    def answer(self, qualified: str, answers: StubAnswers[AnswerT]) -> AnswerT:
-        root = qualified.partition('.')[0]
-        return answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if root in sys.stdlib_module_names else answers.undeclared(qualified)
-
+AbsentStubRoot = declare_record('AbsentStubRoot', _bases=(StubRoot,), namespace={'answer': lambda self, qualified, answers: answers.unstubbed(qualified, f'no typeshed stubs installed for `{root}`') if (root := qualified.partition('.')[0]) in sys.stdlib_module_names else answers.undeclared(qualified)})
 
 @cache
 def installed_stub_root() -> StubRoot:
     """The typeshed `stdlib` the installed mypy package carries, located without importing it."""
-    if (spec := importlib.util.find_spec(STUB_PROVIDER)) is None or not spec.submodule_search_locations:
-        return AbsentStubRoot()
-    directory = Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS
-    return AbsentStubRoot() if not directory.is_dir() else InstalledStubRoot(directory.resolve())
-
+    if (spec := importlib.util.find_spec(STUB_PROVIDER)) is None or not spec.submodule_search_locations: return AbsentStubRoot()
+    return AbsentStubRoot() if not (directory := (Path(next(iter(spec.submodule_search_locations))) / STDLIB_STUBS)).is_dir() else InstalledStubRoot(directory.resolve())
 
 # --- branch resolution -------------------------------------------------------------
-
-
 VersionTest = Callable[[tuple[int, ...], tuple[int, ...]], bool]
 VERSION_TESTS: dict[type[ast.cmpop], VersionTest] = {ast.Lt: lambda running, bound: running < bound, ast.LtE: lambda running, bound: running <= bound, ast.Gt: lambda running, bound: running > bound, ast.GtE: lambda running, bound: running >= bound, ast.Eq: lambda running, bound: running == bound, ast.NotEq: lambda running, bound: running != bound}
 PlatformTest = Callable[[str, str], bool]
@@ -142,42 +99,31 @@ RUNNING_VERSION: tuple[int, ...] = (sys.version_info.major, sys.version_info.min
 EITHER = frozenset((True, False))
 """The outcomes of a test on anything but the running interpreter: both."""
 
-
 class RunningInterpreterBranches(ast.NodeTransformer):
-    """Replaces each `if` a stub conditions on `sys.version_info` or
-    `sys.platform` by the branch the running interpreter takes, or by `pass`
-    when that branch is empty, so every body stays a body; an `if` on anything
-    else stays, both branches visited."""
-
+    """Replaces each `if` a stub conditions on `sys.version_info` or `sys.platform` by the branch the running interpreter takes, or by `pass` when that branch is empty, so every body stays a body; an `if` on anything else stays, both branches visited."""
     def visit_If(self, node: ast.If) -> ast.AST | list[ast.stmt]:
-        if (outcomes := self.outcomes(node.test)) == EITHER:
-            return self.generic_visit(node)
+        if (outcomes := self.outcomes(node.test)) == EITHER: return self.generic_visit(node)
         chosen: list[ast.stmt] = []
         for statement in node.body if True in outcomes else node.orelse:
             visited = self.visit(statement)
             chosen.extend(visited if isinstance(visited, list) else [visited])
         return chosen or [ast.copy_location(ast.Pass(), node)]
-
     def outcomes(self, test: ast.expr) -> frozenset[bool]:
-        """The values `test` can take on the running interpreter: one when it
-            tests only the interpreter, both otherwise."""
+        """The values `test` can take on the running interpreter: one when it tests only the interpreter, both otherwise."""
         match test:
             case ast.BoolOp(op=ast.And(), values=values):
                 combined = frozenset((True,))
-                for value in values:
-                    combined = frozenset((left and right for left in combined for right in self.outcomes(value)))
+                for value in values: combined = frozenset((left and right for left in combined for right in self.outcomes(value)))
                 return combined
             case ast.BoolOp(op=ast.Or(), values=values):
                 combined = frozenset((False,))
-                for value in values:
-                    combined = frozenset((left or right for left in combined for right in self.outcomes(value)))
+                for value in values: combined = frozenset((left or right for left in combined for right in self.outcomes(value)))
                 return combined
             case ast.UnaryOp(op=ast.Not(), operand=operand):
                 return frozenset((not outcome for outcome in self.outcomes(operand)))
             case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='version_info'), ops=[operator], comparators=[ast.Tuple(elts=items)]) if type(operator) in VERSION_TESTS:
                 if len((bound := tuple((item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, int))))) == len(items):
-                    running = RUNNING_VERSION[:len(bound)]
-                    return frozenset((VERSION_TESTS[type(operator)](running, bound),))
+                    return frozenset((VERSION_TESTS[type(operator)](RUNNING_VERSION[:len(bound)], bound),))
             case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='platform'), ops=[operator], comparators=[ast.Constant(value=str() as named)]) if type(operator) in PLATFORM_TESTS:
                 return frozenset((PLATFORM_TESTS[type(operator)](sys.platform, named),))
             case ast.Call(func=ast.Attribute(value=ast.Attribute(value=ast.Name(id='sys'), attr='platform'), attr='startswith'), args=[ast.Constant(value=str() as prefix)]):

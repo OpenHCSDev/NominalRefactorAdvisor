@@ -1,8 +1,6 @@
 """Structure and symbol lookup verbs for `nra query` (`mro`, `symbol`, `field`, `family-keys`)."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import argparse
 import dataclasses
 from collections import Counter, defaultdict
@@ -10,14 +8,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
-
 from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
 from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.value_expression import LexicalValueReference
-
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
-
-
 from nominal_refactor_advisor.codemod_arguments import RenameMemberArguments, RenameParamArguments
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_fast_absent import ABSENT_SYMBOL_PRECHECK
@@ -25,10 +19,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_records import UseAccess, ClassMemberTuple, DataclassFieldTuple, QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-
-
 DirectInheritedReceiverCall = declare_record('DirectInheritedReceiverCall', [('queried_class', 'str'), ('method', 'str'), ('file', 'str'), ('line', 'int'), ('receiver', 'str'), ('constructor_binding', 'str', dataclasses.field(init=False, default='unproved'))], namespace={'payload': lambda self: asdict(self), 'line_text': lambda self: f'    {self.method} ({self.file}:{self.line}): {self.receiver}(...) queried class {self.queried_class}; constructor binding {self.constructor_binding}'})
-
 
 @dataclass(frozen=True)
 class ClassQueryEvidence:
@@ -37,23 +28,17 @@ class ClassQueryEvidence:
     Field value summaries are source evidence, not generated constructor
     signatures: `field(kw_only=False)` still has no default.
     """
-
     index: RepositoryQueryIndex
     target: QueryClassRecord
-
     @cached_property
-    def mro(self) -> tuple[str, ...]:
-        return self.index.c3_mro(self.target.fqn)
-
+    def mro(self) -> tuple[str, ...]: return self.index.c3_mro(self.target.fqn)
     @cached_property
     def fields(self) -> tuple[tuple[str, DataclassFieldTuple], ...]:
         fields: dict[str, tuple[str, DataclassFieldTuple]] = {}
         for owner_fqn in self.mro:
             if (owner := self.index.classes_by_fqn.get(owner_fqn)) is not None:
-                for field in owner.dataclass_fields:
-                    fields.setdefault(field[0], (owner_fqn, field))
+                for field in owner.dataclass_fields: fields.setdefault(field[0], (owner_fqn, field))
         return tuple(fields.values())
-
     def inherited_receiver_calls(self, inherited_methods: Mapping[str, QueryClassRecord]) -> tuple[DirectInheritedReceiverCall, ...]:
         """Reuse original compiler calls; never synthesize a call on the queried class.
 
@@ -68,26 +53,17 @@ class ClassQueryEvidence:
             reference = LexicalValueReference(receiver)
             observations.extend((DirectInheritedReceiverCall(queried_class=self.target.fqn, method=context.owner_symbol, file=self.index.relpath(context.file_path), line=call.line, receiver=receiver) for call in context.flow.calls if call.target_use.lexical_reference == reference))
         return tuple(observations)
-
     @property
     def tags(self) -> list[str]:
         tags: list[str] = []
-        if self.target.is_dataclass_class:
-            tags.append("dataclass(frozen)" if self.target.is_frozen else "dataclass")
-        if self.target.is_nominal_family:
-            tags.append("family")
-        if self.target.is_abstract:
-            tags.append("ABC")
+        if self.target.is_dataclass_class: tags.append('dataclass(frozen)' if self.target.is_frozen else 'dataclass')
+        if self.target.is_nominal_family: tags.append('family')
+        if self.target.is_abstract: tags.append('ABC')
         return tags
-
     @property
-    def tag_text(self) -> str:
-        return f" [{' '.join(self.tags)}]" if self.tags else ""
-
+    def tag_text(self) -> str: return f" [{' '.join(self.tags)}]" if self.tags else ''
     constructor_requiredness = ConstantProperty[str]('unproved')
-
     requiredness_reason = ConstantProperty[str]('indexed field values are not a constructor signature')
-
     def lines(self) -> list[str]:
         lines = [f"  bases: {', '.join(self.target.raw_bases) or '(none declared)'}", f"  indexed record flags: {', '.join(self.tags) or '(none)'}", f'  constructor requiredness: {self.constructor_requiredness} ({self.requiredness_reason})']
         if self.fields:
@@ -95,41 +71,21 @@ class ClassQueryEvidence:
             for owner_fqn, (name, annotation, value) in self.fields:
                 lines.append(f"    {name}: {annotation}{(f'; source value: {value}' if value else '; no written value')}  <- {owner_fqn.rsplit('.', 1)[-1]}")
         return lines
-
     def payload(self) -> dict[str, object]:
         return {'raw_bases': list(self.target.raw_bases), 'resolved_bases': list(self.target.resolved_bases), 'record_flags': self.tags, 'constructor_requiredness': self.constructor_requiredness, 'constructor_requiredness_reason': self.requiredness_reason, 'mro': list(self.mro), 'fields': [{'name': field[0], 'type': field[1], 'value_summary': field[2], 'owner': owner} for owner, field in self.fields]}
 
-
 class SymbolQueryVerb(_BatchTargetQueryVerb):
-    verb_name = "symbol"
+    verb_name = 'symbol'
     fast_absent_precheck = ABSENT_SYMBOL_PRECHECK
     help_text = 'Declaration (including nested functions), class bases, record fields, lexical deps, callers, and optional source'
-    target_help = "Symbol name, bare method/member name, or qualified lexical path (including nested functions)"
-
+    target_help = 'Symbol name, bare method/member name, or qualified lexical path (including nested functions)'
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--source",
-            action="store_true",
-            help="Print exact source and indexed member-read/MRO coverage; unresolved reads stay OPEN",
-        )
-        parser.add_argument(
-            "--all-sources",
-            action="store_true",
-            help="Print source and member-read coverage for the root owner AND every shown override",
-        )
-        parser.add_argument(
-            "--receiver",
-            default="",
-            help="Filter/classify attribute references by receiver class or family",
-        )
-        parser.add_argument(
-            "--typed-only",
-            action="store_true",
-            help="Suppress untyped/name-only and unrelated-receiver matches on member queries",
-        )
-        ResultLimit.add_argument(parser, default=40, what="Max caller/reference sites")
-
+        parser.add_argument('--source', action='store_true', help='Print exact source and indexed member-read/MRO coverage; unresolved reads stay OPEN')
+        parser.add_argument('--all-sources', action='store_true', help='Print source and member-read coverage for the root owner AND every shown override')
+        parser.add_argument('--receiver', default='', help='Filter/classify attribute references by receiver class or family')
+        parser.add_argument('--typed-only', action='store_true', help='Suppress untyped/name-only and unrelated-receiver matches on member queries')
+        ResultLimit.add_argument(parser, default=40, what='Max caller/reference sites')
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
@@ -138,25 +94,19 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             matches = scoped
         if not matches:
             return cls._referenced_symbol_result(index, target_name, args, refs) if index.is_module_namespace(target_name.rpartition('.')[0]) and (refs := index.references_to(target_name, short_name='')) else cls._execute_method_fallback(index, target_name, args)
-        if len(matches) > 1:
-            return QueryResult.ambiguous_symbols(index, target_name, matches)
+        if len(matches) > 1: return QueryResult.ambiguous_symbols(index, target_name, matches)
         sym = matches[0]
         mod_path = index.module_source_path(sym.owner_module)
         rel_file = index.relpath(mod_path)
         refs = index.references_to(sym.fqn, short_name=sym.local_qualname)
-        if subtrees:
-            refs = tuple((r for r in refs if matches_subtrees(index.relpath(r[0]), subtrees)))
+        if subtrees: refs = tuple((r for r in refs if matches_subtrees(index.relpath(r[0]), subtrees)))
         by_role: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
-        for ref in refs:
-            by_role[ref[3]].append(ref)
+        for ref in refs: by_role[ref[3]].append(ref)
         lines = [f'SYMBOL {sym.fqn} [{sym.decl_kind}]', f'  loc: {rel_file}:{sym.start_line}-{sym.stop_line} ({sym.stop_line - sym.start_line + 1} lines)', f'  sig: {sym.call_sig}']
-        if sym.doc_summary:
-            lines.append(f'  doc: {sym.doc_summary}')
-        if sym.decorator_names:
-            lines.append(f"  decorators: {', '.join(('@' + d for d in sym.decorator_names))}")
+        if sym.doc_summary: lines.append(f'  doc: {sym.doc_summary}')
+        if sym.decorator_names: lines.append(f"  decorators: {', '.join(('@' + d for d in sym.decorator_names))}")
         class_record = index.classes_by_fqn.get(sym.fqn)
-        if (class_evidence := (None if class_record is None else ClassQueryEvidence(index, class_record))) is not None:
-            lines.extend(class_evidence.lines())
+        if (class_evidence := (None if class_record is None else ClassQueryEvidence(index, class_record))) is not None: lines.extend(class_evidence.lines())
         if sym.free_names:
             shown_deps = ', '.join(sym.free_names[:24])
             extra = f' (+{len(sym.free_names) - 24} more)' if len(sym.free_names) > 24 else ''
@@ -165,16 +115,13 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         lines.append(f'  indexed references ({len(refs)} total{scope_note}):')
         shown = 0
         for role in ('call', 'base', 'type_test', 'reference'):
-            if not (role_refs := by_role.get(role, [])):
-                continue
+            if not (role_refs := by_role.get(role, [])): continue
             lines.append(f'    [{role}] ({len(role_refs)}):')
             for r_file, r_line, r_scope, _r_role, r_expr in role_refs:
-                if args.limit.full(shown):
-                    break
+                if args.limit.full(shown): break
                 lines.append(f'      {index.relpath(r_file)}:{r_line}  in {r_scope}  :: {r_expr}')
                 shown += 1
-            if args.limit.full(shown):
-                break
+            if args.limit.full(shown): break
         lines.extend(ResultLimit.hidden_line(len(refs), shown, '    '))
         source_snippet = ''
         if args.source and mod_path:
@@ -183,12 +130,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             lines.append('  source:')
             lines.extend((f'  {line}' for line in numbered))
         payload: dict[str, object] = {'fqn': sym.fqn, 'kind': sym.decl_kind, 'file': rel_file, 'line': sym.start_line, 'end_line': sym.stop_line, 'signature': sym.call_sig, 'in_subtrees': list(subtrees), 'free_refs': list(sym.free_names), 'references': [{'file': index.relpath(r[0]), 'line': r[1], 'scope': r[2], 'role': r[3], 'expr': r[4]} for r in refs]}
-        if class_evidence is not None:
-            payload.update(class_evidence.payload())
-        if args.source:
-            payload['source'] = source_snippet
+        if class_evidence is not None: payload.update(class_evidence.payload())
+        if args.source: payload['source'] = source_snippet
         return cls._source_result(StaleReferences(index), args.source, mod_path, sym.source_start_line, sym.stop_line, lines, payload)
-
     @staticmethod
     def _referenced_symbol_result(index: RepositoryQueryIndex, target: str, args: argparse.Namespace, refs: Sequence[tuple[str, int, str, str, str]]) -> QueryResult:
         """Expose resolved external uses without inventing a local declaration."""
@@ -211,37 +155,30 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             lines.extend(source_lines)
             payload['source'] = '\n'.join(source_lines)
         return QueryResult.from_lines(lines, payload)
-
     @staticmethod
     def _callee_self_mutations(index: RepositoryQueryIndex, owner_cls_fqn: str, method_name: str) -> tuple[str, ...]:
-        if (found := index.method_owner(owner_cls_fqn, method_name)) is None:
-            return ()
+        if (found := index.method_owner(owner_cls_fqn, method_name)) is None: return ()
         owner_cls, _member = found
         owner_mod = None
         prefix = owner_cls.fqn
         while '.' in prefix:
             prefix = prefix.rsplit('.', 1)[0]
-            if (owner_mod := index.modules_by_name.get(prefix)) is not None:
-                break
-        if owner_mod is None:
-            return ()
+            if (owner_mod := index.modules_by_name.get(prefix)) is not None: break
+        if owner_mod is None: return ()
         target_scope = f'{owner_cls.fqn}.{method_name}'
         return tuple(sorted({name for name, _line, scope, mode, hint, _loop, _recv, _chain in index.field_accesses_by_path.get(owner_mod.source_path, ()) if not (mode != 'write' or hint != 'self') if scope == target_scope}))
-
     @classmethod
     def _source_callee_effects(cls, index: RepositoryQueryIndex, path: str, first_line: int, last_line: int) -> tuple[list[str], list[dict[str, object]]]:
         rel = index.relpath(path)
         accesses_by_line_name: dict[tuple[int, str], str] = {}
         for site in index.field_accesses_by_path.get(path, ()):
             name, line = (site[0], site[1])
-            if first_line <= line <= last_line and (recv := index.resolve_access_receiver(site)) in index.classes_by_fqn:
-                accesses_by_line_name[line, name] = recv
+            if first_line <= line <= last_line and (recv := index.resolve_access_receiver(site)) in index.classes_by_fqn: accesses_by_line_name[line, name] = recv
         seen: set[tuple[int, str]] = set()
         entries: list[dict[str, object]] = []
         effect_lines: list[str] = []
         for callee_leaf, dotted, line, _scope, _depth, expr in index.call_sites_by_path.get(path, ()):
-            if not first_line <= line <= last_line or (key := (line, expr)) in seen:
-                continue
+            if not first_line <= line <= last_line or (key := (line, expr)) in seen: continue
             produces = ''
             mutates: tuple[str, ...] = ()
             if len((direct_classes := index.classes_by_short_name.get(callee_leaf, ()))) == 1 and '.' not in dotted:
@@ -249,46 +186,31 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             else:
                 if not (receiver := accesses_by_line_name.get((line, callee_leaf), '')) and '.' in dotted:
                     owner_tail = dotted.rsplit('.', 1)[0].rsplit('.', 1)[-1]
-                    if len((owner_matches := index.classes_by_short_name.get(owner_tail, ()))) == 1:
-                        receiver = owner_matches[0].fqn
+                    if len((owner_matches := index.classes_by_short_name.get(owner_tail, ()))) == 1: receiver = owner_matches[0].fqn
                 if receiver in index.classes_by_fqn:
-                    if (ret_type := index.class_member_types(receiver).get(callee_leaf, ('', ''))[0]) in index.classes_by_fqn:
-                        produces = ret_type
+                    if (ret_type := index.class_member_types(receiver).get(callee_leaf, ('', ''))[0]) in index.classes_by_fqn: produces = ret_type
                     mutates = cls._callee_self_mutations(index, receiver, callee_leaf)
-            if not produces and (not mutates):
-                continue
+            if not produces and (not mutates): continue
             seen.add(key)
             parts: list[str] = []
-            if produces:
-                parts.append(f"produces {produces.rsplit('.', 1)[-1]}")
-            if mutates:
-                parts.append(f"mutates self.{', self.'.join(mutates[:4])}")
+            if produces: parts.append(f"produces {produces.rsplit('.', 1)[-1]}")
+            if mutates: parts.append(f"mutates self.{', self.'.join(mutates[:4])}")
             effect_lines.append(f"    {rel}:{line} {expr} -> {'; '.join(parts)}")
             entries.append({'location': f'{rel}:{line}', 'expr': expr, 'callee': dotted or callee_leaf, 'produces': produces, 'mutates_self': list(mutates)})
-            if len(entries) >= 20:
-                break
+            if len(entries) >= 20: break
         return ([], []) if not effect_lines else ([f'  callee effects ({len(entries)} repo call(s)):'] + effect_lines, entries)
-
     @classmethod
-    def _source_result(
-        cls,
-        inspector: StaleReferences, include_source: bool,
-        path: str, first_line: int, last_line: int,
-        lines: list[str], payload: dict[str, object],
-    ) -> QueryResult:
+    def _source_result(cls, inspector: StaleReferences, include_source: bool, path: str, first_line: int, last_line: int, lines: list[str], payload: dict[str, object]) -> QueryResult:
         if include_source:
-            payload["source_start_line"] = first_line
+            payload['source_start_line'] = first_line
             coverage = inspector.source_coverage(path, first_line, last_line)
             lines.extend(coverage.lines())
-            payload["member_read_coverage"] = coverage.to_payload()
-            effect_lines, effect_entries = cls._source_callee_effects(
-                inspector.index, path, first_line, last_line,
-            )
+            payload['member_read_coverage'] = coverage.to_payload()
+            effect_lines, effect_entries = cls._source_callee_effects(inspector.index, path, first_line, last_line)
             if effect_lines:
                 lines.extend(effect_lines)
-                payload["callee_effects"] = effect_entries
+                payload['callee_effects'] = effect_entries
         return QueryResult.from_lines(lines, payload)
-
     @staticmethod
     def _format_member_source(index: RepositoryQueryIndex, source: QuerySourceSnapshot, cls_file: str, m_line: int, include_source: bool) -> tuple[str, int, int, str]:
         if include_source:
@@ -296,22 +218,15 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             numbered = source.source_text.numbered_lines(start_line, end_line)
             return (f'{cls_file}:{start_line}-{end_line} ({end_line - start_line + 1} lines)', start_line, end_line, '\n'.join(numbered))
         return (f'{cls_file}:{m_line}', m_line, m_line, '')
-
     @staticmethod
-    def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]:
-        signatures = owner.member_signatures(name)
-        return [] if len(signatures) < 2 else [f'  declared signatures ({len(signatures)}):', *(f'    {signature}' for signature in signatures)]
-
+    def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]: return [] if len((signatures := owner.member_signatures(name))) < 2 else [f'  declared signatures ({len(signatures)}):', *(f'    {signature}' for signature in signatures)]
     @staticmethod
-    def _member_signature_payload(owner: QueryClassRecord, name: str) -> dict[str, object]:
-        return {"declared_signatures": list(owner.member_signatures(name))}
-
+    def _member_signature_payload(owner: QueryClassRecord, name: str) -> dict[str, object]: return {'declared_signatures': list(owner.member_signatures(name))}
     @staticmethod
     def _collect_subclass_overrides(index: RepositoryQueryIndex, owner_cls: QueryClassRecord, member_name: str) -> list[tuple[QueryClassRecord, ClassMemberTuple]]:
         overrides: list[tuple[QueryClassRecord, ClassMemberTuple]] = [(sub, entry) for sub in index.all_subclasses(owner_cls.fqn) if (entry := sub.member_named(member_name)) is not None]
         overrides.sort(key=lambda item: item[0].fqn)
         return overrides
-
     @staticmethod
     def _group_member_matches_by_family(index: RepositoryQueryIndex, direct_matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]]) -> list[tuple[QueryClassRecord, ClassMemberTuple, list[tuple[QueryClassRecord, ClassMemberTuple]]]]:
         by_fqn = {owner_cls.fqn: (owner_cls, member_row) for owner_cls, member_row, _src in direct_matches}
@@ -324,14 +239,12 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     root_fqn = anc_fqn
                     break
             overrides_by_root.setdefault(root_fqn, [])
-            if owner_cls.fqn != root_fqn:
-                overrides_by_root[root_fqn].append((owner_cls, member_row))
+            if owner_cls.fqn != root_fqn: overrides_by_root[root_fqn].append((owner_cls, member_row))
         groups: list[tuple[QueryClassRecord, ClassMemberTuple, list[tuple[QueryClassRecord, ClassMemberTuple]]]] = []
         for root_fqn in sorted(overrides_by_root):
             root_cls, root_row = by_fqn[root_fqn]
             groups.append((root_cls, root_row, sorted(overrides_by_root[root_fqn], key=lambda item: item[0].fqn)))
         return groups
-
     @classmethod
     def _render_member_result(cls, index: RepositoryQueryIndex, args: argparse.Namespace, requested_cls: QueryClassRecord, owner_cls: QueryClassRecord, member_row: ClassMemberTuple, *, source: QuerySourceSnapshot, owner_source_path: str='', is_external_owner: bool=False, family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]]=()) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
@@ -345,17 +258,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         ref_list = list(index.references_to(f'{owner_cls.fqn}.{m_name}', short_name=''))
         seen_refs = set(ref_list)
         extra_ref_fqns: list[str] = []
-        if requested_cls.fqn != owner_cls.fqn:
-            extra_ref_fqns.append(f'{requested_cls.fqn}.{m_name}')
-        for ov_cls, _ov_row in overrides:
-            extra_ref_fqns.append(f'{ov_cls.fqn}.{m_name}')
+        if requested_cls.fqn != owner_cls.fqn: extra_ref_fqns.append(f'{requested_cls.fqn}.{m_name}')
+        for ov_cls, _ov_row in overrides: extra_ref_fqns.append(f'{ov_cls.fqn}.{m_name}')
         for target_fqn in extra_ref_fqns:
             for r in index.references_to(target_fqn, short_name=''):
                 if r not in seen_refs:
                     seen_refs.add(r)
                     ref_list.append(r)
-        if subtrees:
-            ref_list = [r for r in ref_list if matches_subtrees(index.relpath(r[0]), subtrees)]
+        if subtrees: ref_list = [r for r in ref_list if matches_subtrees(index.relpath(r[0]), subtrees)]
         refs = tuple(ref_list)
         direct_keys = {(r[0], r[1]) for r in refs}
         receiver_label, target_fqns, target_shorts = index.receiver_family_set(str(args.receiver or '') or requested_cls.fqn)
@@ -366,8 +276,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         other_typed_refs: list[tuple[str, int, str, str, str, str]] = []
         other_receiver_counts: Counter[str] = Counter()
         for src_path, lineno, scope, mode, owner_hint, _loop_depth, receiver_type in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)): continue
             if (src_path, lineno) not in direct_keys:
                 bucket = index.classify_receiver(receiver_type, target_fqns, target_shorts)
                 item = (src_path, lineno, scope, mode, owner_hint, receiver_type)
@@ -378,8 +287,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         untyped_refs.sort(key=lambda item: (item[0], item[1]))
         other_typed_refs.sort(key=lambda item: (item[0], item[1]))
         header = f"{('EXTERNAL MEMBER' if is_external_owner else 'MEMBER')} {owner_cls.fqn}.{m_name} [{m_kind}]"
-        if requested_cls.fqn != owner_cls.fqn:
-            header = f'{header} (inherited by {requested_cls.fqn})'
+        if requested_cls.fqn != owner_cls.fqn: header = f'{header} (inherited by {requested_cls.fqn})'
         include_source = bool(args.source) or bool(args.all_sources)
         loc_str, source_start_line, end_line, source_snippet = cls._format_member_source(index, source, cls_file, m_line, include_source)
         limit = args.limit
@@ -393,8 +301,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 lines.append(f'    {ov_cls.fqn}.{ov_row[0]}  [{ov_row[1]}]  ({ov_file}:{ov_row[2]})  :: {ov_row[3]}')
             lines.extend(limit.more(len(overrides), '    '))
         lines.append(f'  direct qualified refs ({len(refs)}{scope_note}):')
-        for r in limit.take(refs):
-            lines.append(f'    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}')
+        for r in limit.take(refs): lines.append(f'    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}')
         lines.extend(limit.more(len(refs), '    '))
         lines.append(f'  attribute refs across repo ({len(attr_refs)} total{scope_note}: {len(typed_refs)} typed match [{receiver_short}], {len(untyped_refs)} untyped / name-only, {len(other_typed_refs)} other typed receivers):')
         typed_only = bool(args.typed_only)
@@ -450,16 +357,11 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 ov_entry['source_start_line'] = ov_start
                 ov_entry['member_read_coverage'] = coverage.to_payload()
             override_payloads.append(ov_entry)
-
-        def _attr_json(rows: Sequence[tuple[str, int, str, str, str, str]]) -> list[dict[str, object]]:
-            return [{'file': index.relpath(a[0]), 'line': a[1], 'scope': a[2], 'mode': a[3], 'owner_hint': a[4], 'receiver_type': a[5]} for a in rows]
+        def _attr_json(rows: Sequence[tuple[str, int, str, str, str, str]]) -> list[dict[str, object]]: return [{'file': index.relpath(a[0]), 'line': a[1], 'scope': a[2], 'mode': a[3], 'owner_hint': a[4], 'receiver_type': a[5]} for a in rows]
         payload: dict[str, object] = {'fqn': f'{owner_cls.fqn}.{m_name}', 'kind': m_kind, 'external_owner': is_external_owner, **cls._member_signature_payload(owner_cls, m_name), 'file': cls_file, 'line': m_line, 'end_line': end_line, 'signature': m_sig, 'in_subtrees': list(subtrees), 'receiver_filter': receiver_label, 'overrides': override_payloads, 'references': [{'file': index.relpath(r[0]), 'line': r[1], 'scope': r[2], 'role': r[3], 'expr': r[4]} for r in refs], 'attribute_references': [{'file': index.relpath(a[0]), 'line': a[1], 'scope': a[2], 'mode': a[3], 'owner_hint': a[4], 'receiver_type': a[5], 'receiver_match': a[6]} for a in attr_refs], 'typed_attribute_references': _attr_json(typed_refs), 'untyped_attribute_references': _attr_json(untyped_refs), 'other_typed_attribute_references': _attr_json(other_typed_refs), 'other_receiver_counts': dict(sorted(other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0])))}
-        if requested_cls.fqn != owner_cls.fqn:
-            payload['inherited_by'] = requested_cls.fqn
-        if include_source:
-            payload['source'] = source_snippet
+        if requested_cls.fqn != owner_cls.fqn: payload['inherited_by'] = requested_cls.fqn
+        if include_source: payload['source'] = source_snippet
         return cls._source_result(inspector, include_source, mod_path, source_start_line, end_line, lines, payload)
-
     @classmethod
     def _render_external_member_result(cls, index: RepositoryQueryIndex, args: argparse.Namespace, requested_ext_cls: QueryClassRecord, owner_ext_cls: QueryClassRecord, member_row: ClassMemberTuple, owner_source_path: str, *, family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]]=()) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
@@ -474,14 +376,12 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         calls_by_path = index.call_sites_by_path
         for mod in index.modules:
             for callee_leaf, _dotted, lineno, _scope, _depth, expr in calls_by_path.get(mod.source_path, ()):
-                if callee_leaf == m_name:
-                    call_expr_by_site[mod.source_path, lineno] = expr
+                if callee_leaf == m_name: call_expr_by_site[mod.source_path, lineno] = expr
         sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]] = defaultdict(list)
         excluded_counter = [0]
         seen_sites: set[tuple[str, int, str]] = set()
         for src_path, lineno, scope, mode, owner_hint, _loop_depth, receiver_type in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)): continue
             bucket: type[_ReceiverClassification] = _TypedMatchReceiver
             if receiver_filter_data is not None:
                 _label, target_fqns, target_shorts = receiver_filter_data
@@ -493,8 +393,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         untyped_sites = len(sites_by_family.get('<untyped>', ()))
         typed_family_count = sum((1 for fam, _rows in ordered_families if fam != '<untyped>'))
         header = f'EXTERNAL MEMBER {owner_ext_cls.fqn}.{m_name} [{m_kind}]'
-        if requested_ext_cls.fqn != owner_ext_cls.fqn:
-            header = f'{header} (inherited by {requested_ext_cls.fqn})'
+        if requested_ext_cls.fqn != owner_ext_cls.fqn: header = f'{header} (inherited by {requested_ext_cls.fqn})'
         loc_str, source_start_line, end_line, source_snippet = cls._format_member_source(index, index.external_module_source_snapshot(owner_ext_cls.owner_module), owner_source_path, m_line, bool(args.source))
         limit = args.limit
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ''
@@ -512,82 +411,47 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             fam_rows.sort(key=lambda item: (item[0], item[1]))
             lines.append(f"    {(fam_key if fam_key == '<untyped>' else fam_key.rsplit('.', 1)[-1])} ({len(fam_rows)})  [{fam_key}]:")
             for s_path, s_line, s_scope, s_mode, s_expr, _s_recv in fam_rows:
-                if limit.full(shown):
-                    break
+                if limit.full(shown): break
                 lines.append(f'      {index.relpath(s_path)}:{s_line}  in {s_scope}  :: {s_expr} [{s_mode}]')
                 shown += 1
-            if limit.full(shown):
-                break
+            if limit.full(shown): break
         lines.extend(ResultLimit.hidden_line(total_sites, shown, '    '))
         if args.source and source_snippet:
             lines.append('  source:')
             lines.extend((f'  {line}' for line in source_snippet.splitlines()))
         payload: dict[str, object] = {'fqn': f'{owner_ext_cls.fqn}.{m_name}', 'kind': m_kind, 'external_owner': True, **cls._member_signature_payload(owner_ext_cls, m_name), 'file': owner_source_path, 'line': m_line, 'end_line': end_line, 'signature': m_sig, 'in_subtrees': list(subtrees), 'repo_subclass_count': len(repo_subs), 'overrides': [{'fqn': f'{ov_cls.fqn}.{ov_row[0]}', 'kind': ov_row[1], 'file': index.relpath(index.module_source_path(ov_cls.owner_module)), 'line': ov_row[2], 'signature': ov_row[3]} for ov_cls, ov_row in overrides], 'total_sites': total_sites, 'untyped_site_count': untyped_sites, 'sites_by_receiver_family': {fam_key: [{'file': index.relpath(r[0]), 'line': r[1], 'scope': r[2], 'mode': r[3], 'expr': r[4], 'receiver_type': r[5]} for r in fam_rows] for fam_key, fam_rows in ordered_families}}
-        if requested_ext_cls.fqn != owner_ext_cls.fqn:
-            payload['inherited_by'] = requested_ext_cls.fqn
-        if args.source:
-            payload['source'] = source_snippet
+        if requested_ext_cls.fqn != owner_ext_cls.fqn: payload['inherited_by'] = requested_ext_cls.fqn
+        if args.source: payload['source'] = source_snippet
         return cls._source_result(StaleReferences(index), args.source, owner_source_path, source_start_line, end_line, lines, payload)
-
     @staticmethod
     def _resolve_mro_member(index: RepositoryQueryIndex, requested_cls: QueryClassRecord, member_name: str) -> tuple[QueryClassRecord, ClassMemberTuple] | None:
         for mro_fqn in index.c3_mro(requested_cls.fqn):
-            if (mro_cls := index.classes_by_fqn.get(mro_fqn)) is None:
-                continue
-            if (entry := mro_cls.member_named(member_name)) is not None:
-                return (mro_cls, entry)
+            if (mro_cls := index.classes_by_fqn.get(mro_fqn)) is None: continue
+            if (entry := mro_cls.member_named(member_name)) is not None: return (mro_cls, entry)
         return None
-
     @classmethod
-    def _ambiguous_members_result(
-        cls,
-        index: RepositoryQueryIndex,
-        target: str,
-        matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]],
-    ) -> QueryResult:
+    def _ambiguous_members_result(cls, index: RepositoryQueryIndex, target: str, matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]]) -> QueryResult:
         repo_matches = [item for item in matches if not item[2]]
         ext_matches = [item for item in matches if item[2]]
-        lines = [f"Multiple class members match {target!r}; qualify with Class.member:"]
+        lines = [f'Multiple class members match {target!r}; qualify with Class.member:']
         ambiguous_items: list[dict[str, object]] = []
-        for root_cls, root_row, overrides in cls._group_member_matches_by_family(
-            index, repo_matches
-        ):
+        for root_cls, root_row, overrides in cls._group_member_matches_by_family(index, repo_matches):
             m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = root_row
             rel_file = index.relpath(index.module_source_path(root_cls.owner_module))
-            fqn = f"{root_cls.fqn}.{m_name}"
-            override_note = ""
+            fqn = f'{root_cls.fqn}.{m_name}'
+            override_note = ''
             if overrides:
-                preview = ", ".join(ov_cls.short_name for ov_cls, _row in overrides[:4])
-                extra = f", +{len(overrides) - 4}" if len(overrides) > 4 else ""
-                override_note = f"  (+{len(overrides)} overrides: {preview}{extra})"
-            lines.append(f"  {fqn}  [{m_kind}]  ({rel_file}:{m_line}){override_note}")
-            ambiguous_items.append(
-                {
-                    "fqn": fqn,
-                    "kind": m_kind,
-                    "file": rel_file,
-                    "line": m_line,
-                    "override_count": len(overrides),
-                    "overrides": [
-                        f"{ov_cls.fqn}.{ov_row[0]}" for ov_cls, ov_row in overrides
-                    ],
-                }
-            )
+                preview = ', '.join((ov_cls.short_name for ov_cls, _row in overrides[:4]))
+                extra = f', +{len(overrides) - 4}' if len(overrides) > 4 else ''
+                override_note = f'  (+{len(overrides)} overrides: {preview}{extra})'
+            lines.append(f'  {fqn}  [{m_kind}]  ({rel_file}:{m_line}){override_note}')
+            ambiguous_items.append({'fqn': fqn, 'kind': m_kind, 'file': rel_file, 'line': m_line, 'override_count': len(overrides), 'overrides': [f'{ov_cls.fqn}.{ov_row[0]}' for ov_cls, ov_row in overrides]})
         for owner_cls, member_row, src_override in ext_matches:
             m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = member_row
-            fqn = f"{owner_cls.fqn}.{m_name}"
-            lines.append(f"  {fqn}  [{m_kind}]  ({src_override}:{m_line}) [external]")
-            ambiguous_items.append(
-                {
-                    "fqn": fqn,
-                    "kind": m_kind,
-                    "file": src_override,
-                    "line": m_line,
-                    "external": True,
-                }
-            )
-        return QueryResult.from_lines(lines, {"ambiguous": ambiguous_items}, exit_code=2)
-
+            fqn = f'{owner_cls.fqn}.{m_name}'
+            lines.append(f'  {fqn}  [{m_kind}]  ({src_override}:{m_line}) [external]')
+            ambiguous_items.append({'fqn': fqn, 'kind': m_kind, 'file': src_override, 'line': m_line, 'external': True})
+        return QueryResult.from_lines(lines, {'ambiguous': ambiguous_items}, exit_code=2)
     @classmethod
     def _execute_method_fallback(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
@@ -623,8 +487,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     if (ext_member_row := anc_ext.member_named(method_name)) is not None and (key := (anc_ext.fqn, ext_member_row[0])) not in seen_ext:
                         seen_ext.add(key)
                         ext_resolved.append((req_ext, anc_ext, ext_member_row, anc_src))
-                    if ext_resolved and ext_resolved[-1][0].fqn == req_ext.fqn:
-                        break
+                    if ext_resolved and ext_resolved[-1][0].fqn == req_ext.fqn: break
             if len(ext_resolved) == 1:
                 req_ext, owner_ext, member_row, ext_src = ext_resolved[0]
                 return cls._render_external_member_result(index, args, req_ext, owner_ext, member_row, ext_src)
@@ -632,27 +495,22 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         member_name = target_name
         direct_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         for owner_cls in sorted(index.classes_by_fqn.values(), key=lambda c: c.fqn):
-            if (entry := owner_cls.member_named(member_name)) is not None:
-                direct_matches.append((owner_cls, entry, ''))
+            if (entry := owner_cls.member_named(member_name)) is not None: direct_matches.append((owner_cls, entry, ''))
         if subtrees and len(direct_matches) > 1 and (scoped_direct := [item for item in direct_matches if matches_subtrees(index.relpath(index.module_source_path(item[0].owner_module)), subtrees)]):
             direct_matches = scoped_direct
         ext_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         seen_ext_fqns: set[str] = set()
         for ext_cls, ext_src in sorted(index.external_base_classes.values(), key=lambda item: item[0].fqn):
-            if ext_cls.fqn in seen_ext_fqns:
-                continue
+            if ext_cls.fqn in seen_ext_fqns: continue
             seen_ext_fqns.add(ext_cls.fqn)
-            if (entry := ext_cls.member_named(member_name)) is not None:
-                ext_matches.append((ext_cls, entry, ext_src))
+            if (entry := ext_cls.member_named(member_name)) is not None: ext_matches.append((ext_cls, entry, ext_src))
         if direct_matches and (not ext_matches) and (len((family_groups := cls._group_member_matches_by_family(index, direct_matches))) == 1):
             root_cls, root_row, overrides = family_groups[0]
             return cls._render_member_result(index, args, root_cls, root_cls, root_row, source=index.module_source_snapshot(root_cls.owner_module), family_overrides=overrides)
         if len(ext_matches) == 1:
             ext_cls, member_row, ext_src = ext_matches[0]
-            if not direct_matches:
-                return cls._render_external_member_result(index, args, ext_cls, ext_cls, member_row, ext_src)
+            if not direct_matches: return cls._render_external_member_result(index, args, ext_cls, ext_cls, member_row, ext_src)
             repo_sub_fqns = {sub.fqn for sub in index.repo_subclasses_of_external_base(ext_cls)}
             if all((owner_cls.fqn in repo_sub_fqns for owner_cls, _row, _src in direct_matches)):
                 return cls._render_external_member_result(index, args, ext_cls, ext_cls, member_row, ext_src, family_overrides=[(owner_cls, row) for owner_cls, row, _src in direct_matches])
-        combined = [*direct_matches, *ext_matches]
-        return cls._ambiguous_members_result(index, target_name, combined) if combined else QueryResult.not_found('symbol', target_name, index.root, suggestions=index.suggest_symbols(target_name))
+        return cls._ambiguous_members_result(index, target_name, combined) if (combined := [*direct_matches, *ext_matches]) else QueryResult.not_found('symbol', target_name, index.root, suggestions=index.suggest_symbols(target_name))

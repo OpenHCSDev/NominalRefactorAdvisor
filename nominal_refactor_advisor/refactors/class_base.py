@@ -1,7 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 import inspect
 from abc import abstractmethod
@@ -9,7 +8,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, TypeVar
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, ParsedModule
 from nominal_refactor_advisor.class_authority_collapse import IntermediateClassAuthorityCollapseProof, RedundantClassAuthorityCollapseProof
@@ -42,66 +40,43 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynt
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
-
 @dataclass(frozen=True, kw_only=True)
 class ClassBaseMutationOperationABC(SourceReprovedOperation):
     """Source-proved mutation of one class declaration's direct bases."""
-
     base_name: str
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _target_identifier, target, node = self.target_node_from_context(snapshot)
-        if not isinstance(node, ast.ClassDef):
-            raise ValueError(f"Target {target.qualname!r} is not a class definition")
-        header_authority = ClassHeaderSpanSourceAuthority(
-            node=node,
-            source=snapshot.sources_by_file_path[target.file_path],
-        )
-        return header_authority.source_edits(
-            self.replacement_header_lines(header_authority),
-            file_path=target.file_path,
-            rationale=self.rationale or f"Update direct bases of {target.qualname!r}.",
-        )
-
+        if not isinstance(node, ast.ClassDef): raise ValueError(f'Target {target.qualname!r} is not a class definition')
+        header_authority = ClassHeaderSpanSourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path])
+        return header_authority.source_edits(self.replacement_header_lines(header_authority), file_path=target.file_path, rationale=self.rationale or f'Update direct bases of {target.qualname!r}.')
     @abstractmethod
     def replacement_header_lines(self, header_authority: ClassHeaderSpanSourceAuthority) -> tuple[str, ...]:
         """Return the leaf operation's complete replacement class header."""
         raise NotImplementedError
 
-
 @dataclass(frozen=True)
 class ClassAuthorityReferenceProof:
     """Prove one generated class-authority reference at a module boundary."""
-
     authority: ResolvedClassTarget
     authority_symbol: str
     projection_module: ParsedModule
     resolver: ModuleClassReferenceResolver
     symbol_table: ModuleSymbolTable
-
     @classmethod
     def from_native_declaration(cls, context: CodemodSelectorContext, declaration: type, projection_path: str) -> ClassAuthorityReferenceProof:
         native = NativeDeclaration(declaration)
         if len((targets := context.source_index.targets_matching_repository_symbol(native.qualified_name))) != 1 or not targets[0].node_kind.is_class:
             raise ValueError(f'Native class authority {native.qualified_name!r} requires one source declaration')
         target = targets[0]
-        if not isinstance((node := context.ast_target_nodes_by_id[target.target_id]), ast.ClassDef):
-            raise ValueError('Native class authority is not a class declaration')
+        if not isinstance((node := context.ast_target_nodes_by_id[target.target_id]), ast.ClassDef): raise ValueError('Native class authority is not a class declaration')
         native.require_source_matches(node)
         return cls.from_context(context, ResolvedClassTarget.from_digest(target, node), projection_path)
-
     @classmethod
     def from_context(cls, context: CodemodSelectorContext, authority: ResolvedClassTarget, projection_path: str) -> ClassAuthorityReferenceProof:
         projection_module = context.parsed_module_for_source_path(projection_path)
         return cls(authority=authority, authority_symbol=authority.required_symbol(context), projection_module=projection_module, resolver=context.class_reference_resolver_for_source_path(projection_path), symbol_table=ModuleSymbolTable(file_path=projection_module.file_path, source=projection_module.source, module=projection_module.module))
-
     @property
-    def unavailable_builtin_names(self) -> frozenset[str]:
-        return frozenset((*self.symbol_table.top_level_names, *self.symbol_table.import_sources_by_name))
-
+    def unavailable_builtin_names(self) -> frozenset[str]: return frozenset((*self.symbol_table.top_level_names, *self.symbol_table.import_sources_by_name))
     def required_import_source(self, context: CodemodSelectorContext) -> str | None:
         authority_name = self.authority.name
         declaration_bindings = self.symbol_table.binding_statements(authority_name)
@@ -110,54 +85,38 @@ class ClassAuthorityReferenceProof:
             if not (len(declaration_bindings) == 1 and isinstance(declaration_bindings[0], ast.ClassDef) and (declaration_bindings[0].lineno == self.authority.line) and (declaration_bindings[0].name == authority_name)) or import_binding is not None:
                 raise ValueError(f'Class authority name {authority_name!r} is rebound')
             return None
-        if declaration_bindings:
-            raise ValueError(f'Class authority name {authority_name!r} is rebound')
-        if self.resolver.symbol_for_reference(ast.Name(id=authority_name, ctx=ast.Load())) == self.authority_symbol:
-            return None
-        if import_binding is not None:
-            raise ValueError(f'Class authority name {authority_name!r} is imported from another declaration')
+        if declaration_bindings: raise ValueError(f'Class authority name {authority_name!r} is rebound')
+        if self.resolver.symbol_for_reference(ast.Name(id=authority_name, ctx=ast.Load())) == self.authority_symbol: return None
+        if import_binding is not None: raise ValueError(f'Class authority name {authority_name!r} is imported from another declaration')
         return context.module_import_graph.required_import_source(importing_file_path=self.projection_module.file_path, imported_file_path=self.authority.file_path, imported_name=authority_name)
 
-
 AddClassBaseOperation = declare_record('AddClassBaseOperation', _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.with_added_base(self.base_name)})
-
-
 RemoveClassBaseOperation = declare_record('RemoveClassBaseOperation', _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.without_base(self.base_name)})
-
-
 ReplaceClassBaseOperation = declare_record('ReplaceClassBaseOperation', [('replacement_base_name', 'str')], _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.with_replaced_base(self.base_name, self.replacement_base_name)})
-
 
 @dataclass(frozen=True, kw_only=True)
 class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
     """Shared source proof for replacing one complete direct-child cohort."""
-
     replacement_base: SourceRewriteTarget
-
     def direct_class_base_source_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         replaced = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         replacement = ResolvedClassTarget.from_rewrite_target(snapshot, self.replacement_base)
         if (replaced_symbol := replaced.required_symbol(snapshot)) == (replacement_symbol := replacement.required_symbol(snapshot)):
             raise ValueError('Direct class-base replacement requires distinct classes')
-        if '.' in replacement.qualname:
-            raise ValueError('Replacement class base must be a top-level declaration')
+        if '.' in replacement.qualname: raise ValueError('Replacement class base must be a top-level declaration')
         if replacement_symbol in snapshot.required_class_family_index.descendant_symbols(replaced_symbol):
             raise ValueError('Direct class-base replacement cannot introduce an inheritance cycle')
-        if not (child_symbols := snapshot.required_class_family_index.children_by_symbol.get(replaced_symbol, ())):
-            raise ValueError('Replaced class base has no direct children')
+        if not (child_symbols := snapshot.required_class_family_index.children_by_symbol.get(replaced_symbol, ())): raise ValueError('Replaced class base has no direct children')
         if len((child_target_ids := ClassFamilyTargetSelector.target_ids_for_symbols(snapshot.source_index, snapshot.required_class_family_index, child_symbols))) != len(child_symbols):
             raise ValueError('Direct-child class targets are incomplete')
         return tuple((edit for child_target_id in child_target_ids for edit in self.child_source_edits(snapshot, replaced_symbol, replacement_symbol, replacement, child_target_id)))
-
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
         return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.replacement_base), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
-
     def child_source_edits(self, snapshot: CodemodSourceSnapshot, replaced_symbol: str, replacement_symbol: str, replacement: ResolvedClassTarget, child_target_id: str) -> tuple[NominalSourceEdit, ...]:
         child_target = snapshot.source_index.target_by_id[child_target_id]
-        if not isinstance((child_node := snapshot.ast_target_nodes_by_id[child_target_id]), ast.ClassDef):
-            raise ValueError('Direct-child source target is not a class')
+        if not isinstance((child_node := snapshot.ast_target_nodes_by_id[child_target_id]), ast.ClassDef): raise ValueError('Direct-child source target is not a class')
         if (indexed_child := snapshot.required_class_family_index.class_for(snapshot.source_index.symbol_for_target(child_target))) is None:
             raise ValueError('Direct-child class is absent from the family index')
         if len(indexed_child.resolved_base_symbols) != declared_nominal_base_count(indexed_child):
@@ -172,68 +131,27 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
             raise ValueError(f'Class header for {child_target.qualname!r} is not reconstructible')
         import_source = ClassAuthorityReferenceProof.from_context(snapshot, replacement, child_target.file_path).required_import_source(snapshot)
         return (*(() if import_source is None else self.required_import_mutations(child_target.file_path, import_source=import_source, default_rationale='Import the replacement class authority.')), *header.source_edits(header.with_replaced_base(ast.unparse(replaced_bases[0]), replacement.name), file_path=child_target.file_path, rationale=self.rationale_text(f'Replace direct base {ast.unparse(replaced_bases[0])!r} with {replacement.name!r}.')))
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (*self.direct_class_base_source_edits(snapshot), *self.post_replacement_edits(snapshot))
+    def post_replacement_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return ()
 
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        return (*self.direct_class_base_source_edits(snapshot), *self.post_replacement_edits(snapshot))
-
-    def post_replacement_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        return ()
-
-
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDirectClassBaseOperation(DirectClassBaseReplacementOperationABC):
-    """Replace one class authority across its complete direct-child cohort."""
-
+ReplaceDirectClassBaseOperation = declare_record('ReplaceDirectClassBaseOperation', _bases=(DirectClassBaseReplacementOperationABC,), kw_only=True)
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseClassAuthorityOperationABC(DirectClassBaseReplacementOperationABC):
     """Replace one displaced class authority, prune obsolete imports, and delete it."""
-
     collapse_proof_type: ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]
     obsolete_import_rationale: ClassVar[str]
     delete_target_rationale: ClassVar[str]
-
-    def post_replacement_edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def post_replacement_edits(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         displaced = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        replacement = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            self.replacement_base,
-        )
-        proof = self.collapse_proof_type.require(
-            snapshot.parsed_modules,
-            snapshot.required_class_family_index,
-            displaced_symbol=displaced.required_symbol(snapshot),
-            replacement_symbol=replacement.required_symbol(snapshot),
-        )
-        return (
-            *(
-                ModuleImportMutation.remove_names(
-                    file_path=displaced.file_path,
-                    module_name=obsolete_import.module_name,
-                    names=(obsolete_import.imported_name,),
-                    rationale=self.rationale_text(self.obsolete_import_rationale),
-                )
-                for obsolete_import in proof.obsolete_imports
-            ),
-            *DeleteTargetOperation(
-                target=self.target,
-                rationale=self.rationale_text(self.delete_target_rationale),
-            ).source_edits(snapshot),
-        )
-
+        replacement = ResolvedClassTarget.from_rewrite_target(snapshot, self.replacement_base)
+        proof = self.collapse_proof_type.require(snapshot.parsed_modules, snapshot.required_class_family_index, displaced_symbol=displaced.required_symbol(snapshot), replacement_symbol=replacement.required_symbol(snapshot))
+        return (*(ModuleImportMutation.remove_names(file_path=displaced.file_path, module_name=obsolete_import.module_name, names=(obsolete_import.imported_name,), rationale=self.rationale_text(self.obsolete_import_rationale)) for obsolete_import in proof.obsolete_imports), *DeleteTargetOperation(target=self.target, rationale=self.rationale_text(self.delete_target_rationale)).source_edits(snapshot))
 
 CollapseRedundantClassAuthorityOperation = declare_record('CollapseRedundantClassAuthorityOperation', [('collapse_proof_type', 'ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]', RedundantClassAuthorityCollapseProof), ('obsolete_import_rationale', 'ClassVar[str]', 'Remove an import used only by the displaced class authority.'), ('delete_target_rationale', 'ClassVar[str]', 'Delete the displaced redundant class authority.')], _bases=(CollapseClassAuthorityOperationABC,), kw_only=True)
-
-
 CollapseIntermediateClassAuthorityOperation = declare_record('CollapseIntermediateClassAuthorityOperation', [('collapse_proof_type', 'ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]', IntermediateClassAuthorityCollapseProof), ('obsolete_import_rationale', 'ClassVar[str]', 'Remove an import used only by the displaced intermediary.'), ('delete_target_rationale', 'ClassVar[str]', 'Delete the behavior-free intermediate class authority.')], _bases=(CollapseClassAuthorityOperationABC,), kw_only=True)
-
-
-_BaseEntryT = TypeVar("_BaseEntryT")
-_INERT_EXTERNAL_BASES = frozenset((NativeMroBase.OBJECT.value, "abc.ABC"))
-
+_BaseEntryT = TypeVar('_BaseEntryT')
+_INERT_EXTERNAL_BASES = frozenset((NativeMroBase.OBJECT.value, 'abc.ABC'))
 
 @dataclass(frozen=True)
 class _MroWinnerShift:
@@ -241,42 +159,32 @@ class _MroWinnerShift:
     member: str
     before_owner: str
     after_owner: str
-    via_super_of: str = ""
-
+    via_super_of: str = ''
     def describe(self) -> str:
         subject_short = self.subject.rpartition('.')[2]
         before_short = self.before_owner.rpartition('.')[2]
         after_short = self.after_owner.rpartition('.')[2]
         return f"`super().{self.member}` in `{self.via_super_of.rpartition('.')[2]}` (via `{subject_short}`) shifts from `{before_short}` to `{after_short}`" if self.via_super_of else f'`{subject_short}.{self.member}` shifts from `{before_short}` to `{after_short}`'
 
-
 _PrunedDescendantTarget = declare_record('_PrunedDescendantTarget', [('symbol', 'str'), ('file_path', 'str'), ('qualname', 'str'), ('node', 'ast.ClassDef'), ('header', 'ClassHeaderSpanSourceAuthority'), ('base_symbols', 'tuple[str, ...]'), ('matching_bases', 'tuple[ast.expr, ...]')], namespace={'dropped_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol != hoisted_symbol)), 'specialized_hoisted_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol == hoisted_symbol and '[' in item)), 'relocated_base_items': lambda self, *, hoisted_symbol, carrying_symbols: _relocate_carrying_bases(self.header.base_items, hoisted_flags=tuple((sym == hoisted_symbol for sym in self.base_symbols)), carrying_flags=tuple((sym in carrying_symbols for sym in self.base_symbols)))})
-
 
 class _SuperCallProbe(ShallowAstNodeProbe):
     """Detect whether an AST expression is a `super(...)` call."""
-
-    def __init__(self) -> None:
-        self.call_id = 0
-
+    def __init__(self) -> None: self.call_id = 0
     def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).identifier == "super":
-            self.call_id = id(node)
-
+        if ExpressionReference.decoded(node.func).identifier == 'super': self.call_id = id(node)
 
 def _super_lookup_collector(_root, root: ast.ClassDef):
     _s__root = root
     (attrs): set[str] = set()
     dynamic = False
     (_attribute_super_ids): set[int] = set()
-
     def _visit(_node):
         nonlocal dynamic
         match _node:
             case ast.ClassDef() as node:
                 if node is _s__root:
-                    for stmt in node.body:
-                        _visit(stmt)
+                    for stmt in node.body: _visit(stmt)
             case ast.Attribute() as node:
                 probe = _SuperCallProbe()
                 probe.visit(node.value)
@@ -285,42 +193,29 @@ def _super_lookup_collector(_root, root: ast.ClassDef):
                     _attribute_super_ids.add(probe.call_id)
                 visit_children(node, _visit)
             case ast.Call() as node:
-                if ExpressionReference.decoded(node.func).identifier == 'super' and id(node) not in _attribute_super_ids:
-                    dynamic = True
+                if ExpressionReference.decoded(node.func).identifier == 'super' and id(node) not in _attribute_super_ids: dynamic = True
                 visit_children(node, _visit)
             case _:
                 visit_children(_node, _visit)
     _visit(_root)
     return (attrs, dynamic)
 
-
 def _relocate_carrying_bases(entries: tuple[_BaseEntryT, ...], *, hoisted_flags: tuple[bool, ...], carrying_flags: tuple[bool, ...]) -> tuple[_BaseEntryT, ...]:
     """Move `target`-carrying bases into `hoisted`'s slot and drop `hoisted` entries."""
-    if (first_hoisted_idx := next((idx for idx, is_hoisted in enumerate(hoisted_flags) if is_hoisted), None)) is None:
-        return entries
+    if (first_hoisted_idx := next((idx for idx, is_hoisted in enumerate(hoisted_flags) if is_hoisted), None)) is None: return entries
     carrying = tuple((entry for idx, entry in enumerate(entries) if carrying_flags[idx] and (not hoisted_flags[idx])))
     return tuple((entry for idx, entry in enumerate(entries) if not hoisted_flags[idx])) if not carrying else (*tuple((entry for idx, entry in enumerate(entries) if idx < first_hoisted_idx and (not carrying_flags[idx]) and (not hoisted_flags[idx]))), *carrying, *tuple((entry for idx, entry in enumerate(entries) if idx > first_hoisted_idx and (not carrying_flags[idx]) and (not hoisted_flags[idx]))))
 
-
-def _mro_member_winners(
-    verdicts: ClassOverlapVerdicts,
-    mro: tuple[str, ...],
-) -> dict[str, tuple[str, ClassBodyDeclaration]]:
+def _mro_member_winners(verdicts: ClassOverlapVerdicts, mro: tuple[str, ...]) -> dict[str, tuple[str, ClassBodyDeclaration]]:
     """Map each scanned member name to its winning `(owner_symbol, declaration)` along `mro`."""
-
     classes = verdicts.bodies.classes_by_symbol
     winners: dict[str, tuple[str, ClassBodyDeclaration]] = {}
     for symbol in mro:
-        if symbol not in classes:
-            continue
+        if symbol not in classes: continue
         for name, declaration in verdicts.bodies.declarations_of(symbol).items():
-            if name == "__slots__":
-                continue
+            if name == '__slots__': continue
             winners.setdefault(name, (symbol, declaration))
     return winners
-
-
-
 
 def _compare_winner_maps(subject: str, before_winners: Mapping[str, tuple[str, ClassBodyDeclaration]], after_winners: Mapping[str, tuple[str, ClassBodyDeclaration]], *, require_no_new_members: bool, names: tuple[str, ...]=(), via_super_of: str='') -> tuple[_MroWinnerShift, ...]:
     candidate_names = names if names else tuple(sorted(before_winners.keys() | after_winners.keys())) if require_no_new_members else tuple(sorted(before_winners.keys()))
@@ -339,7 +234,6 @@ def _compare_winner_maps(subject: str, before_winners: Mapping[str, tuple[str, C
             shifts.append(_MroWinnerShift(subject=subject, member=name, before_owner=was[0], after_owner=becomes[0], via_super_of=via_super_of))
     return tuple(shifts)
 
-
 def _hoist_mro_shifts_for_class(snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, *, subject: str, before_mro: tuple[str, ...], after_mro: tuple[str, ...], hoisted_symbol: str, hoisted_lineage: frozenset[str], super_cache: dict[str, tuple[frozenset[str], bool]]) -> tuple[_MroWinnerShift, ...]:
     """Return every member-lookup or `super()` winner shift introduced on `subject`."""
     already_inherited_hoisted = hoisted_symbol in before_mro
@@ -348,8 +242,7 @@ def _hoist_mro_shifts_for_class(snapshot: CodemodSourceSnapshot, verdicts: Class
     classes = verdicts.bodies.classes_by_symbol
     sources_by_file_path = snapshot.sources_by_file_path
     for before_idx, cls_sym in enumerate(before_mro):
-        if (after_idx := after_positions.get(cls_sym)) is None or (before_tail := before_mro[before_idx + 1:]) == (after_tail := after_mro[after_idx + 1:]):
-            continue
+        if (after_idx := after_positions.get(cls_sym)) is None or (before_tail := before_mro[before_idx + 1:]) == (after_tail := after_mro[after_idx + 1:]): continue
         if (super_info := super_cache.get(cls_sym)) is None:
             if (indexed := classes.get(cls_sym)) is None or indexed.file_path not in sources_by_file_path:
                 super_info = (frozenset(), False)
@@ -359,45 +252,36 @@ def _hoist_mro_shifts_for_class(snapshot: CodemodSourceSnapshot, verdicts: Class
                 super_info = (frozenset(_collector_attrs), _collector_dynamic)
             super_cache[cls_sym] = super_info
         attrs, is_dynamic = super_info
-        if not attrs and (not is_dynamic):
-            continue
+        if not attrs and (not is_dynamic): continue
         shifts.extend(_compare_winner_maps(subject, _mro_member_winners(verdicts, before_tail), _mro_member_winners(verdicts, after_tail), require_no_new_members=already_inherited_hoisted, names=() if is_dynamic else tuple(sorted(attrs)), via_super_of=cls_sym))
     before_positions = {sym: idx for idx, sym in enumerate(before_mro)}
     for hoisted_anc in hoisted_lineage:
-        if hoisted_anc not in before_positions or hoisted_anc not in after_positions or (not verdicts.bodies.declarations_of(hoisted_anc)):
-            continue
+        if hoisted_anc not in before_positions or hoisted_anc not in after_positions or (not verdicts.bodies.declarations_of(hoisted_anc)): continue
         for other in before_mro:
-            if other in classes or other in _INERT_EXTERNAL_BASES:
-                continue
+            if other in classes or other in _INERT_EXTERNAL_BASES: continue
             if (other_after := after_positions.get(other)) is not None and before_positions[hoisted_anc] < before_positions[other] and (other_after < after_positions[hoisted_anc]):
                 shifts.append(_MroWinnerShift(subject=subject, member='<external-mro>', before_owner=hoisted_anc, after_owner=other))
     return tuple(shifts)
 
-
 def _metaclass_ancestors(verdicts: ClassOverlapVerdicts, meta_symbol: str, cache: dict[str, frozenset[str]]) -> frozenset[str]:
     """All ancestor metaclass symbols of `meta_symbol` (including itself and `builtins.type`)."""
-    if (cached := cache.get(meta_symbol)) is not None:
-        return cached
+    if (cached := cache.get(meta_symbol)) is not None: return cached
     ancestors: set[str] = {meta_symbol, 'builtins.type'}
     pending: list[str] = [meta_symbol]
     visited: set[str] = set()
     while pending:
-        if (current := pending.pop()) in visited:
-            continue
+        if (current := pending.pop()) in visited: continue
         visited.add(current)
         ancestors.add(current)
         if (native := native_root_type(current)) is not None:
             ancestors.update((f'{anc.__module__}.{anc.__qualname__}' for anc in inspect.getmro(native) if anc is not object))
             continue
-        if (indexed := verdicts.ancestor(current)) is None:
-            continue
+        if (indexed := verdicts.ancestor(current)) is None: continue
         for base_ref in indexed.base_references:
-            if (base_sym := '.'.join(base_ref.resolved_parts)) not in visited:
-                pending.append(base_sym)
+            if (base_sym := '.'.join(base_ref.resolved_parts)) not in visited: pending.append(base_sym)
     result = frozenset(ancestors)
     cache[meta_symbol] = result
     return result
-
 
 def _metaclass_conflict_for_mro(verdicts: ClassOverlapVerdicts, after_mro: tuple[str, ...], meta_ancestor_cache: dict[str, frozenset[str]]) -> tuple[str, str] | None:
     """Return an incompatible `(meta_a, meta_b)` pair if `after_mro` has no single most-derived metaclass."""
@@ -409,34 +293,26 @@ def _metaclass_conflict_for_mro(verdicts: ClassOverlapVerdicts, after_mro: tuple
                 seen_metas.add(meta_sym)
                 metas.append(meta_sym)
             continue
-        if (indexed := verdicts.ancestor(sym)) is None:
-            continue
+        if (indexed := verdicts.ancestor(sym)) is None: continue
         for ref in indexed.registry_facts.metaclass_references:
-            if (meta_sym := '.'.join(ref.resolved_parts)) == 'builtins.type' or meta_sym in seen_metas:
-                continue
+            if (meta_sym := '.'.join(ref.resolved_parts)) == 'builtins.type' or meta_sym in seen_metas: continue
             seen_metas.add(meta_sym)
             metas.append(meta_sym)
-    if len(metas) <= 1:
-        return None
+    if len(metas) <= 1: return None
     ancestor_sets = {meta: _metaclass_ancestors(verdicts, meta, meta_ancestor_cache) for meta in metas}
     most_derived = max(metas, key=lambda meta: len(ancestor_sets[meta]))
     most_derived_ancestors = ancestor_sets[most_derived]
     return next(((most_derived, meta) for meta in metas if meta not in most_derived_ancestors), None)
 
-
 @dataclass(frozen=True)
 class _HoistDescendants:
     """One descendant selection and edit plan for insertion or inherited-base pruning."""
-
     snapshot: CodemodSourceSnapshot
     target_class: ResolvedClassTarget
     hoisted_class: ResolvedClassTarget
     operation: HoistSharedBaseOperation
-
     @cached_property
-    def symbols(self) -> tuple[str, ...]:
-        return tuple(sorted(self.snapshot.required_class_family_index.descendant_symbols(self.target_class.required_symbol(self.snapshot))))
-
+    def symbols(self) -> tuple[str, ...]: return tuple(sorted(self.snapshot.required_class_family_index.descendant_symbols(self.target_class.required_symbol(self.snapshot))))
     @cached_property
     def pruned_targets(self) -> tuple[_PrunedDescendantTarget, ...]:
         snapshot = self.snapshot
@@ -448,13 +324,11 @@ class _HoistDescendants:
             cls = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=target.file_path, qualname=target.qualname))
             resolver = snapshot.class_reference_resolver_for_source_path(target.file_path)
             base_symbols = tuple((resolver.symbol_for_reference(base) or '' for base in cls.node.bases))
-            if not (matching := tuple((base for base, symbol in zip(cls.node.bases, base_symbols, strict=True) if symbol == hoisted_symbol))):
-                continue
+            if not (matching := tuple((base for base, symbol in zip(cls.node.bases, base_symbols, strict=True) if symbol == hoisted_symbol))): continue
             if not (header := ClassHeaderSpanSourceAuthority(cls.node, snapshot.sources_by_file_path[target.file_path])).can_rewrite:
                 raise ValueError(f'Descendant class header for {target.qualname!r} is not reconstructible')
             pruned.append(_PrunedDescendantTarget(symbol=snapshot.source_index.symbol_for_target(target), file_path=target.file_path, qualname=target.qualname, node=cls.node, header=header, base_symbols=base_symbols, matching_bases=matching))
         return tuple(pruned)
-
     def source_edits(self, relocated_symbols: frozenset[str]) -> tuple[NominalSourceEdit, ...]:
         snapshot = self.snapshot
         target_class = self.target_class
@@ -469,33 +343,14 @@ class _HoistDescendants:
                 removed_nodes.setdefault(pruned.file_path, set()).add(id(base))
                 removed_names.setdefault(pruned.file_path, set()).update(ROOT_NAME_PROJECTION.root_names(base))
             if pruned.symbol in relocated_symbols:
-                kept = pruned.relocated_base_items(
-                    hoisted_symbol=hoisted_symbol, carrying_symbols=carrying_symbols
-                )
-                rationale = self.operation.rationale_text(
-                    f"Relocate {target_class.name!r} into {hoisted_class.name!r}'s base slot "
-                    f"to preserve MRO precedence after hoisting {hoisted_class.name!r} onto "
-                    f"{target_class.name!r}."
-                )
+                kept = pruned.relocated_base_items(hoisted_symbol=hoisted_symbol, carrying_symbols=carrying_symbols)
+                rationale = self.operation.rationale_text(f"Relocate {target_class.name!r} into {hoisted_class.name!r}'s base slot to preserve MRO precedence after hoisting {hoisted_class.name!r} onto {target_class.name!r}.")
             else:
                 kept = pruned.dropped_base_items(hoisted_symbol)
-                rationale = self.operation.rationale_text(
-                    f"Remove redundant direct base {hoisted_class.name!r} now inherited "
-                    f"through {target_class.name!r}."
-                )
-            edits.extend(pruned.header.source_edits(
-                pruned.header.with_base_items(kept), file_path=pruned.file_path, rationale=rationale
-            ))
-        edits.extend(prune_unused_imports_for_removed_nodes(
-            snapshot, removed_root_names_by_file=removed_names, removed_node_ids_by_file=removed_nodes,
-            skip_files=frozenset((target_class.file_path, hoisted_class.file_path)),
-            rationale_for_name=lambda name: self.operation.rationale_text(
-                f"Remove unused import {name!r} after hoisting "
-                f"{hoisted_class.name!r} onto {target_class.name!r}."
-            ),
-        ))
+                rationale = self.operation.rationale_text(f'Remove redundant direct base {hoisted_class.name!r} now inherited through {target_class.name!r}.')
+            edits.extend(pruned.header.source_edits(pruned.header.with_base_items(kept), file_path=pruned.file_path, rationale=rationale))
+        edits.extend(prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file=removed_names, removed_node_ids_by_file=removed_nodes, skip_files=frozenset((target_class.file_path, hoisted_class.file_path)), rationale_for_name=lambda name: self.operation.rationale_text(f'Remove unused import {name!r} after hoisting {hoisted_class.name!r} onto {target_class.name!r}.')))
         return tuple(edits)
-
     def prune_inherited(self) -> tuple[NominalSourceEdit, ...]:
         verdicts = self.snapshot.class_overlap_verdicts
         hoisted_symbol = self.hoisted_class.required_symbol(self.snapshot)
@@ -520,23 +375,17 @@ class _HoistDescendants:
                 )
         return self.source_edits(frozenset())
 
-
 @dataclass(frozen=True, kw_only=True)
 class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
-    """Hoist a capability base onto a common ancestor and prune redundant direct
-    descendant bases and now-unused imports atomically (edit location = 1)."""
-
+    """Hoist a capability base onto a common ancestor and prune redundant direct descendant bases and now-unused imports atomically (edit location = 1)."""
     hoisted_base: SourceRewriteTarget
     prepend: bool = False
-
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
         return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.hoisted_base), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
-
     def _prove_and_plan_descendants(self, snapshot: CodemodSourceSnapshot, *, target_symbol: str, hoisted_symbol: str, pruned_targets: tuple[_PrunedDescendantTarget, ...], all_descendant_symbols: tuple[str, ...]) -> frozenset[str]:
-        """Prove C3 linearization and Paper 1 Theorem 4.17 MRO lookup-winner preservation,
-                            returning pruned descendant symbols that need `target` relocated into `hoisted`'s slot."""
+        """Prove C3 linearization and Paper 1 Theorem 4.17 MRO lookup-winner preservation, returning pruned descendant symbols that need `target` relocated into `hoisted`'s slot."""
         verdicts = snapshot.class_overlap_verdicts
         try:
             current_target_bases = verdicts.bases(target_symbol)
@@ -562,13 +411,11 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 continue
             verifiable_descendants.append(desc_symbol)
             desc_bases_by_symbol[desc_symbol] = desc_bases
-            if desc_symbol in pruned_by_symbol:
-                overrides[desc_symbol] = tuple((base for base in desc_bases if base != hoisted_symbol)) or (NativeMroBase.OBJECT.value,)
+            if desc_symbol in pruned_by_symbol: overrides[desc_symbol] = tuple((base for base in desc_bases if base != hoisted_symbol)) or (NativeMroBase.OBJECT.value,)
         super_cache: dict[str, tuple[frozenset[str], bool]] = {}
         relocated_symbols: set[str] = set()
         for desc_symbol in verifiable_descendants:
-            if desc_symbol not in pruned_by_symbol:
-                continue
+            if desc_symbol not in pruned_by_symbol: continue
             desc_bases = desc_bases_by_symbol[desc_symbol]
             drop_ok = False
             try:
@@ -603,10 +450,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             action_hint = f" Hoist in the opposite direction or remove the shadowed default on {target_symbol.rpartition('.')[2]!r} first." if first.after_owner == target_symbol and first.before_owner == hoisted_symbol else ' Try prepend=True or resolve the conflicting override explicitly.' if not self.prepend else ' Resolve the conflicting override explicitly first.'
             raise NeedsInput(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} changes {len(all_shifts)} MRO lookup(s) (first: {first.describe()}; Paper 1 Theorem 4.17).{action_hint}', NeededInput.PROOF)
         return frozenset(relocated_symbols)
-
     def _relocate_hoisted_above_target_edits(self, snapshot: CodemodSourceSnapshot, *, module: ast.Module, target_idx: int, hoisted_idx: int, target_class: ResolvedClassTarget, hoisted_class: ResolvedClassTarget, target_header: ClassHeaderSpanSourceAuthority, new_target_header: tuple[str, ...]) -> tuple[NominalSourceEdit, ...] | None:
-        """Relocate `hoisted_class` (and any pure intervening dependencies) immediately
-                            above `target_class` when dependency-safe and registration-order-safe."""
+        """Relocate `hoisted_class` (and any pure intervening dependencies) immediately above `target_class` when dependency-safe and registration-order-safe."""
         decl_index = SourceTopLevelDeclarationIndex(source_path=target_class.file_path, module=module)
         between_stmts = tuple(module.body[target_idx:hoisted_idx])
         between_ids = frozenset((id(stmt) for stmt in between_stmts))
@@ -616,38 +461,31 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         moved_names: list[str] = [hoisted_class.name]
         seen_names: set[str] = {hoisted_class.name}
         while pending_names:
-            if (dep_name := pending_names.pop()) in seen_names:
-                continue
+            if (dep_name := pending_names.pop()) in seen_names: continue
             if dep_name == target_class.name or decl_index.declaration_if_unambiguous(dep_name) is None or (not (dep_stmts := bound_between_by_name.get(dep_name, ()))) or any((stmt_index_by_id.get(id(stmt), -1) < target_idx or stmt_index_by_id.get(id(stmt), -1) >= hoisted_idx for stmt in dep_stmts)):
                 return None
             seen_names.add(dep_name)
             moved_names.append(dep_name)
             for next_dep in sorted(DeclarationDependencyProjection.from_declarations(dep_stmts).names - {dep_name} & bound_between_by_name.keys()):
-                if next_dep not in seen_names:
-                    pending_names.append(next_dep)
+                if next_dep not in seen_names: pending_names.append(next_dep)
         moved_decls = tuple(sorted((decl_index.required_declaration(name) for name in moved_names), key=lambda decl: decl.source_spans[0].start_line))
         moved_stmt_ids = frozenset((id(stmt) for decl in moved_decls for stmt in decl.statements))
         verdicts = snapshot.class_overlap_verdicts
         compact_index = verdicts.class_index
         compact_classes = compact_index.classes_by_symbol
         module_name = hoisted_class.required_symbol(snapshot).rpartition('.')[0]
-
         def _registration_ancestors(symbol: str) -> frozenset[str]:
-            if symbol not in compact_classes:
-                return frozenset()
+            if symbol not in compact_classes: return frozenset()
             ancs = (symbol, *compact_index.ancestor_symbols(symbol))
             return frozenset((anc for anc in ancs if anc in compact_classes and (compact_classes[anc].is_registration_authority or (anc in verdicts.bodies.classes_by_symbol and '__init_subclass__' in verdicts.bodies.declarations_of(anc)))))
         moved_reg_ancestors: set[str] = set()
-        for name in moved_names:
-            moved_reg_ancestors.update(_registration_ancestors(f'{module_name}.{name}'))
+        for name in moved_names: moved_reg_ancestors.update(_registration_ancestors(f'{module_name}.{name}'))
         if moved_reg_ancestors:
             skipped_reg_ancestors: set[str] = set()
             for name, stmts in bound_between_by_name.items():
-                if any((id(stmt) in moved_stmt_ids for stmt in stmts)):
-                    continue
+                if any((id(stmt) in moved_stmt_ids for stmt in stmts)): continue
                 skipped_reg_ancestors.update(_registration_ancestors(f'{module_name}.{name}'))
-            if moved_reg_ancestors & skipped_reg_ancestors:
-                return None
+            if moved_reg_ancestors & skipped_reg_ancestors: return None
         target_block = MovedTopLevelDeclarationSource.from_declaration(decl_index.required_declaration(target_class.name), snapshot.sources_by_file_path)
         source = snapshot.sources_by_file_path[target_class.file_path]
         deletions: list[NominalSourceEdit] = []
@@ -663,10 +501,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         inserted_lines = (*(f'{line}\n' for line in combined_source.splitlines()), '\n', '\n')
         header_edits = target_header.source_edits(new_target_header, file_path=target_class.file_path, rationale=self.rationale_text(f'Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}.'))
         return (*deletions, SourceInsertion(file_path=target_class.file_path, insertion_line=target_block.source_start_line, inserted_lines=inserted_lines, leading_boundary=SourceInsertionBoundary.TWO_BLANK_LINES, rationale=rationale), *header_edits)
-
     def _same_file_relocation_edits(self, snapshot: CodemodSourceSnapshot, *, target_class: ResolvedClassTarget, hoisted_class: ResolvedClassTarget, target_header: ClassHeaderSpanSourceAuthority, new_target_header: tuple[str, ...]) -> tuple[NominalSourceEdit, ...]:
-        """Relocate `target_class` below `hoisted_class` or `hoisted_class` above
-                    `target_class` in the same module when dependency-safe."""
+        """Relocate `target_class` below `hoisted_class` or `hoisted_class` above `target_class` in the same module when dependency-safe."""
         module = snapshot.module_nodes_by_file_path[target_class.file_path]
         target_idx = next((i for i, stmt in enumerate(module.body) if stmt is target_class.node), None)
         hoisted_idx = next((i for i, stmt in enumerate(module.body) if stmt is hoisted_class.node), None)
@@ -687,20 +523,16 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         insertion_line = (hoisted_class.node.end_lineno or hoisted_class.node.lineno) + 1
         rationale = self.rationale_text(f'Hoist shared base {hoisted_class.name!r} onto {target_class.name!r} and place {target_class.name!r} below {hoisted_class.name!r}.')
         return (*moved_block.deletion_replacements(rationale=rationale), SourceInsertion(file_path=target_class.file_path, insertion_line=insertion_line, inserted_lines=relocated_lines, leading_boundary=SourceInsertionBoundary.TWO_BLANK_LINES, rationale=rationale))
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         hoisted_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.hoisted_base)
         if (target_symbol := target_class.required_symbol(snapshot)) == (hoisted_symbol := hoisted_class.required_symbol(snapshot)):
             raise ValueError('Hoisting a base onto itself is invalid')
-        if '.' in hoisted_class.qualname:
-            raise ValueError('Hoisted base class must be a top-level declaration')
-        if hoisted_symbol in BASES_READ_AT_CREATION:
-            raise ValueError(f'Cannot hoist creation-time direct base {hoisted_symbol!r} onto {target_symbol!r}')
+        if '.' in hoisted_class.qualname: raise ValueError('Hoisted base class must be a top-level declaration')
+        if hoisted_symbol in BASES_READ_AT_CREATION: raise ValueError(f'Cannot hoist creation-time direct base {hoisted_symbol!r} onto {target_symbol!r}')
         family_index = snapshot.required_class_family_index
         descendants = _HoistDescendants(snapshot, target_class, hoisted_class, self)
-        if hoisted_symbol in family_index.ancestor_symbols(target_symbol):
-            return descendants.prune_inherited()
+        if hoisted_symbol in family_index.ancestor_symbols(target_symbol): return descendants.prune_inherited()
         if hoisted_symbol in family_index.descendant_symbols(target_symbol):
             raise ValueError(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create an inheritance cycle')
         needs_same_file_reorder = target_class.file_path == hoisted_class.file_path and hoisted_class.node.lineno > target_class.node.lineno
@@ -720,17 +552,14 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         hoisted_lineage_symbols = (hoisted_symbol, *family_index.ancestor_symbols(hoisted_symbol))
         target_lineage_symbols = (target_symbol, *family_index.ancestor_symbols(target_symbol))
         declared_family_name = DeclaredFamily.__name__
-
         def _lineage_uses_declared_family(symbols: tuple[str, ...]) -> bool:
             for sym in symbols:
                 if sym.rpartition('.')[2] == declared_family_name or ((cls_info := class_index.class_for(sym)) is not None and any((base.rpartition('.')[2] == declared_family_name for base in cls_info.declared_base_names))):
                     return True
             return False
-
         def _lineage_auto_registers(symbols: tuple[str, ...]) -> bool:
             for sym in symbols:
-                if (cls_info := class_index.class_for(sym)) is not None and (cls_info.declares_autoregister_meta or cls_info.is_registration_authority):
-                    return True
+                if (cls_info := class_index.class_for(sym)) is not None and (cls_info.declares_autoregister_meta or cls_info.is_registration_authority): return True
             return False
         target_keyword_items = target_header.keyword_items
         hoisted_is_declared_family = _lineage_uses_declared_family(hoisted_lineage_symbols)
@@ -738,8 +567,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         target_indexed = class_index.class_for(target_symbol)
         if bool(all_descendants) or (target_indexed is not None and target_indexed.is_abstract):
             if hoisted_is_declared_family and (not target_is_declared_family):
-                if not any((kw.arg == 'declared_name' for kw in target_class.node.keywords)):
-                    target_keyword_items = (*target_keyword_items, 'declared_name=None')
+                if not any((kw.arg == 'declared_name' for kw in target_class.node.keywords)): target_keyword_items = (*target_keyword_items, 'declared_name=None')
             elif not hoisted_is_declared_family:
                 hoisted_registers = _lineage_auto_registers(hoisted_lineage_symbols)
                 target_registers = _lineage_auto_registers(target_lineage_symbols)
@@ -748,19 +576,10 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         new_target_header = target_header.with_items(new_target_base_items, target_keyword_items) if target_keyword_items != target_header.keyword_items else target_header.with_prepended_base(hoisted_base_item) if self.prepend else target_header.with_added_base(hoisted_base_item)
         return (*target_import_edits, *(self._same_file_relocation_edits(snapshot, target_class=target_class, hoisted_class=hoisted_class, target_header=target_header, new_target_header=new_target_header) if needs_same_file_reorder else target_header.source_edits(new_target_header, file_path=target_class.file_path, rationale=self.rationale_text(f'Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}.'))), *descendant_edits)
 
-
-class PartialSiblingCapabilityFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Synthesize a supply-preserving `HoistSharedBaseOperation` making a dedicated
-    sibling capability mixin inherit its shared base (`class Mixin(Base): ...`) and
-    pruning redundant `Base` from every leaf header that repeats `(Base, Mixin)`."""
-
+class PartialSiblingCapabilityFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
+    """Synthesize a supply-preserving `HoistSharedBaseOperation` making a dedicated sibling capability mixin inherit its shared base (`class Mixin(Base): ...`) and pruning redundant `Base` from every leaf header that repeats `(Base, Mixin)`."""
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation('hoisting a shared base onto a partial sibling capability mixin requires source context', (NeededInput.PROOF,))
+        if context is None: return self.rejected_evaluation('hoisting a shared base onto a partial sibling capability mixin requires source context', (NeededInput.PROOF,))
         if len((evidence_items := finding.evidence)) < 2:
             return self.rejected_evaluation('partial sibling capability synthesis requires base and mixin evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
@@ -769,8 +588,7 @@ class PartialSiblingCapabilityFindingRecipeSynthesizer(
         mixin_ev = evidence_items[1]
         base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
         mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
-        if base_sym is None or mixin_sym is None:
-            return self.rejected_evaluation(f'`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source', (NeededInput.PROOF,))
+        if base_sym is None or mixin_sym is None: return self.rejected_evaluation(f'`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source', (NeededInput.PROOF,))
         base_cls = index.classes_by_symbol[base_sym]
         mixin_cls = index.classes_by_symbol[mixin_sym]
         family_index = snapshot.required_class_family_index
@@ -781,15 +599,10 @@ class PartialSiblingCapabilityFindingRecipeSynthesizer(
         operation = HoistSharedBaseOperation(target=SourceRewriteTarget(file_path=mixin_cls.file_path, qualname=mixin_cls.qualname), hoisted_base=SourceRewriteTarget(file_path=base_cls.file_path, qualname=base_cls.qualname))
         return self.prove_operation_for_finding(finding, context, operation, f'Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant `{base_cls.simple_name}` from leaf headers so edit locations drop to 1 without adding the mixin to omitted siblings.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
-
 class _EllipsisConstantProbe(ShallowAstNodeProbe):
     """Whether an expression is the literal ellipsis `...`."""
-
     is_ellipsis: bool = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_ellipsis = node.value is Ellipsis
-
+    def visit_Constant(self, node: ast.Constant) -> None: self.is_ellipsis = node.value is Ellipsis
 
 def _memberless_statement_probe(node: ast.AST) -> bool:
     match node:
@@ -802,28 +615,19 @@ def _memberless_statement_probe(node: ast.AST) -> bool:
         case _:
             return False
 
-
 def _is_memberless_class_node(class_node: ast.ClassDef) -> bool:
     start_idx = 1 if ast.get_docstring(class_node) is not None else 0
     return all((not not _memberless_statement_probe(stmt) for stmt in class_node.body[start_idx:]))
 
-
-
-
 @dataclass(frozen=True, kw_only=True)
 class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
-    """Delete an empty capability marker class that nothing queries, remove it from
-    every subclass base list, and prune now-unused imports atomically."""
-
-    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
-        return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
-
+    """Delete an empty capability marker class that nothing queries, remove it from every subclass base list, and prune now-unused imports atomically."""
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         target_node = target_class.node
         target_symbol = target_class.required_symbol(snapshot)
-        if '.' in target_class.qualname:
-            raise NeedsInput(f'delete_unused_base requires a module-level class; got {target_class.qualname!r}', NeededInput.PROOF)
+        if '.' in target_class.qualname: raise NeedsInput(f'delete_unused_base requires a module-level class; got {target_class.qualname!r}', NeededInput.PROOF)
         if target_node.decorator_list or target_node.keywords:
             raise NeedsInput(f'`{target_class.qualname}` declares decorators or class keywords and is not a plain marker base (to delete an unused decorated class, use `delete_unused_declaration_operation` / `nra codemod delete-unused-declaration`; to drop a redundant base while keeping the class, use `drop_restated_bases_operation`)', NeededInput.PROOF)
         if not _is_memberless_class_node(target_node):
@@ -844,8 +648,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         excluded_ids_by_file: dict[str, set[int]] = {target_class.file_path: {id(target_node)}}
         verdicts = snapshot.class_overlap_verdicts
         for candidate_symbol in sorted(overlap_index.classes_by_symbol):
-            if candidate_symbol == target_symbol or target_symbol not in (candidate_cls := overlap_index.classes_by_symbol[candidate_symbol]).resolved_base_symbols:
-                continue
+            if candidate_symbol == target_symbol or target_symbol not in (candidate_cls := overlap_index.classes_by_symbol[candidate_symbol]).resolved_base_symbols: continue
             if candidate_cls.file_path not in snapshot.sources_by_file_path:
                 raise NeedsInput(f'subclass `{candidate_cls.qualname}` lives outside the indexed source snapshot', NeededInput.PROOF)
             sub_target = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=candidate_cls.file_path, qualname=candidate_cls.qualname))
@@ -880,10 +683,8 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                         continue
                     if identity.imported_name == target_class.name:
                         imported_names.add(binding.name)
-                    elif target_module_name is not None and (attr_ref := identity.attribute_reference_for_symbol(target_module_name, target_class.name)):
-                        check_attr = attr_ref
-                if not (bound_names := frozenset(imported_names)) and (not check_attr):
-                    continue
+                    elif target_module_name is not None and (attr_ref := identity.attribute_reference_for_symbol(target_module_name, target_class.name)): check_attr = attr_ref
+                if not (bound_names := frozenset(imported_names)) and (not check_attr): continue
             collector = _RemainingNameReferenceCollector(target_names=bound_names, excluded_node_ids=excluded_ids, target_attribute=check_attr)
             collector.visit(module)
             if collector.remaining or collector.remaining_attribute_refs:
@@ -892,8 +693,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
             for bound_name in sorted(bound_names):
                 if public_export is not None and bool(public_export.name_references(bound_name)):
                     raise NeedsInput(f'`{target_class.qualname}` is listed in `__all__` in {file_path!r}', NeededInput.SOURCE_CHANGE)
-                if file_path == target_class.file_path:
-                    continue
+                if file_path == target_class.file_path: continue
                 if bound_name in table.explicit_reexport_bound_names:
                     raise NeedsInput(f'`{target_class.qualname}` is explicitly re-exported in {file_path!r}', NeededInput.SOURCE_CHANGE)
                 bindings = table.import_bindings_by_name.get(bound_name, ())
@@ -912,5 +712,3 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                 for scope in dict.fromkeys((binding.request.scope for binding in bindings)):
                     import_cleanup_edits.append(ModuleImportMutation.remove_bound_names(file_path=target_class.file_path, names=(dep_name,), scope=scope, rationale=self.rationale_text(f'Remove import {dep_name!r} used only by deleted marker {target_class.name!r}.')))
         return (*subclass_edits, *import_cleanup_edits, *DeleteTargetOperation(target=self.target, rationale=self.rationale_text(f'Delete unread capability marker {target_class.name!r}.')).source_edits(snapshot))
-
-

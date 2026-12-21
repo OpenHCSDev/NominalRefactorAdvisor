@@ -14,55 +14,34 @@ reason it was selected can be checked.
 """
 
 from __future__ import annotations
-
 import argparse
 import subprocess
 from pathlib import Path
-
 from nominal_refactor_advisor.dependency_invalidation import SourceDependencyGraph
 from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
-
 def _pinned_commit(superproject: Path, ref: str, submodule: Path) -> str:
     """The commit `ref` of `superproject` pins the submodule at, or "" when not a submodule."""
-    listed = subprocess.run(
-        ("git", "-C", str(superproject), "ls-tree", ref, str(submodule.relative_to(superproject))),
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.split()
-    return listed[2] if len(listed) >= 3 and listed[1] == "commit" else ""
-
+    return listed[2] if len((listed := subprocess.run(('git', '-C', str(superproject), 'ls-tree', ref, str(submodule.relative_to(superproject))), capture_output=True, text=True, check=False).stdout.split())) >= 3 and listed[1] == 'commit' else ''
 
 def changed_source_paths(index: RepositoryQueryIndex, ref: str) -> frozenset[str]:
-    """Absolute paths of Python files changed since `ref`, in the root and in every vendored
-    submodule (diffed against the commit `ref` pinned it at)."""
+    """Absolute paths of Python files changed since `ref`, in the root and in every vendored submodule (diffed against the commit `ref` pinned it at)."""
     changed = {str((index.root / path).resolve()) for path in changed_python_paths(index.root, ref)}
     for base in index.vendored_import_bases(index.root):
         repository = base.parent if base.name == 'src' else base
-        if (pinned := _pinned_commit(index.root, ref, repository)):
-            changed |= {str((repository / path).resolve()) for path in changed_python_paths(repository, pinned)}
+        if (pinned := _pinned_commit(index.root, ref, repository)): changed |= {str((repository / path).resolve()) for path in changed_python_paths(repository, pinned)}
     return frozenset(changed)
 
-
 class AffectedQueryVerb(SubtreeScopedQueryVerb):
-    verb_name = "affected"
+    verb_name = 'affected'
     help_text = 'Tests and probes (under --in) whose import closure contains a module changed since --diff-base REF, each with its import chain: the proofs a diff can actually reach'
-
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         super().configure_parser(parser)
-        parser.add_argument(
-            "--diff-base", required=True, metavar="REF", help="Git ref the change is measured from"
-        )
-        parser.add_argument(
-            "--include-local",
-            action="store_true",
-            help="Also follow imports inside functions (default: module-level imports only)",
-        )
-
+        parser.add_argument('--diff-base', required=True, metavar='REF', help='Git ref the change is measured from')
+        parser.add_argument('--include-local', action='store_true', help='Also follow imports inside functions (default: module-level imports only)')
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         changed_paths = changed_source_paths(index, args.diff_base)
@@ -74,7 +53,6 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
             directory = Path(record.source_path).parent
             if (conftest := next((folder for folder in affected_conftests if directory.is_relative_to(folder)), None)) is not None and record.import_name not in reached_from:
                 reached_from[record.import_name] = next((module for module in reached_from if Path(index.modules_by_name[module].source_path) == conftest / 'conftest.py'))
-
         def chain(module: str) -> list[str]:
             path = [module]
             while reached_from.get(path[-1]):

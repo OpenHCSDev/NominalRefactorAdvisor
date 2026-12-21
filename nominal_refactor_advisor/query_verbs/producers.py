@@ -1,55 +1,36 @@
 """Owned factory and external producer lookup verb (`nra query producers`)."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import argparse
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallableDecl, _is_receiver_param_name, is_public_concrete_callable, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
-
-
 ProducerReportRow = declare_record('ProducerReportRow', [('name', 'str')], _bases=(QueryReportRow,))
-
-
 OwnedFactoryRow = declare_record('OwnedFactoryRow', [('kind', 'str'), ('owner', 'str'), ('signature', 'str'), ('caller_count', 'int'), ('consumer_modules', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
-
-
 ExternalProducerRow = declare_record('ExternalProducerRow', [('signature', 'str'), ('called_factories', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
-
-
-
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
-    if '->' not in signature:
-        return False
-    ret_part = signature.rsplit('->', 1)[-1].strip()
-    return False if not ret_part else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
-
+    if '->' not in signature: return False
+    return False if not (ret_part := signature.rsplit('->', 1)[-1].strip()) else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
 
 class ProducersQueryVerb(SubtreeScoped):
-    verb_name = "producers"
+    verb_name = 'producers'
     help_text = 'List every factory/sampler producing a domain type and group callers by consumer module'
-
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Target class name or dotted qualname")
+        parser.add_argument('target', help='Target class name or dotted qualname')
         cls.add_root_argument(parser)
-        cls.add_scope_argument(parser, "Restrict caller/external-producer reporting to relative subtree prefix(es)")
-        ResultLimit.add_argument(parser, default=40, what="Max rows per section")
-
+        cls.add_scope_argument(parser, 'Restrict caller/external-producer reporting to relative subtree prefix(es)')
+        ResultLimit.add_argument(parser, default=40, what='Max rows per section')
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        if not (matches := index.find_classes(args.target)):
-            return QueryResult.not_found('class', args.target, index.root, suggestions=index.suggest_classes(args.target))
-        if len(matches) > 1:
-            return QueryResult.ambiguous_classes(index, args.target, matches, exit_code=1)
+        if not (matches := index.find_classes(args.target)): return QueryResult.not_found('class', args.target, index.root, suggestions=index.suggest_classes(args.target))
+        if len(matches) > 1: return QueryResult.ambiguous_classes(index, args.target, matches, exit_code=1)
         target = matches[0]
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         classes_by_fqn = index.classes_by_fqn
@@ -60,8 +41,7 @@ class ProducersQueryVerb(SubtreeScoped):
         seen_factory_names: set[str] = set()
         factory_meta: list[tuple[str, str, str, str, str]] = []
         for anc_fqn in index.c3_mro(target.fqn):
-            if not (anc_rec := classes_by_fqn.get(anc_fqn)):
-                continue
+            if not (anc_rec := classes_by_fqn.get(anc_fqn)): continue
             anc_mod = modules_by_name.get(anc_rec.owner_module)
             anc_rel = index.relpath(anc_mod.source_path) if anc_mod else anc_rec.owner_module
             for m_name, kind, lineno, sig, is_abs, is_callable in anc_rec.members:
@@ -77,8 +57,7 @@ class ProducersQueryVerb(SubtreeScoped):
         scope_called_factories: dict[tuple[str, str], set[str]] = defaultdict(set)
         for mod in index.modules:
             rel_path = index.relpath(mod.source_path)
-            if subtrees and (not matches_subtrees(rel_path, subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(rel_path, subtrees)): continue
             for callee_leaf, dotted, _ln, scope, _depth, _expr in calls_by_path.get(mod.source_path, ()):
                 if callee_leaf in family_short_names:
                     factory_caller_modules['__init__'][rel_path] += 1
@@ -88,8 +67,7 @@ class ProducersQueryVerb(SubtreeScoped):
                 if callee_leaf in seen_factory_names:
                     owner_part = dotted.rsplit('.', 1)[0] if '.' in dotted else ''
                     if (owner_tail := (owner_part.rsplit('.', 1)[-1] if owner_part else '')) in family_short_names or _is_receiver_param_name(owner_tail):
-                        if _is_receiver_param_name(owner_tail) and mod.import_name != target.owner_module:
-                            continue
+                        if _is_receiver_param_name(owner_tail) and mod.import_name != target.owner_module: continue
                         factory_caller_modules[callee_leaf][rel_path] += 1
                         consumer_module_factories[rel_path][callee_leaf] += 1
                         scope_called_factories[mod.source_path, scope].add(f'{target.short_name}.{callee_leaf}')
@@ -101,21 +79,17 @@ class ProducersQueryVerb(SubtreeScoped):
         external_producers: list[ExternalProducerRow] = []
         for mod in index.modules:
             rel_path = index.relpath(mod.source_path)
-            if subtrees and (not matches_subtrees(rel_path, subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(rel_path, subtrees)): continue
             for sym in mod.symbols:
-                if not sym.declares(CallableDecl):
-                    continue
+                if not sym.declares(CallableDecl): continue
                 if _return_annotation_names_type(sym.call_sig, target.short_name):
                     scope_key = (mod.source_path, f'{mod.import_name}.{sym.local_qualname}')
                     called = tuple(sorted(scope_called_factories.get(scope_key, ())))
                     external_producers.append(ExternalProducerRow(name=sym.fqn, location=f'{rel_path}:{sym.start_line}', signature=sym.call_sig, called_factories=called))
             for cls_rec in mod.classes:
-                if cls_rec.fqn in family_fqns:
-                    continue
+                if cls_rec.fqn in family_fqns: continue
                 for m_name, _kind, lineno, sig, is_abs, is_callable in cls_rec.members:
-                    if not is_callable or is_abs:
-                        continue
+                    if not is_callable or is_abs: continue
                     if _return_annotation_names_type(sig, target.short_name):
                         scope_key = (mod.source_path, f'{mod.import_name}.{cls_rec.local_qualname}.{m_name}')
                         called = tuple(sorted(scope_called_factories.get(scope_key, ())))

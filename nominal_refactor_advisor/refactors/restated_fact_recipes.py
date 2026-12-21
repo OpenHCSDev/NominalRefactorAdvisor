@@ -1,8 +1,5 @@
 """Executable recipes for restated-fact findings whose factoring an operation performs."""
-
 from __future__ import annotations
-
-
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -14,91 +11,47 @@ from nominal_refactor_advisor.refactors.function_operations import InlineForward
 from nominal_refactor_advisor.refactors.sibling_overrides import SiblingOverrideFindingRecipeSynthesizer, sibling_override_candidates
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
-
-class ForwarderInlineFindingRecipeSynthesizer(
-    PrewarmTypeCheckerMixin,
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    NominalBoundaryConcept,
-):
+class ForwarderInlineFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
     """Inline every forward of a facade that proves, one operation each.
 
     The finding's evidence after the facade's own line names each forwarding
     member. A forward the operation refuses stays, and its refusal is the
     recipe's rejection only when no forward proves.
     """
-
     search_nice = 5
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "inlining forwarders requires source context and the forwarding members",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('inlining forwarders requires source context and the forwarding members', (NeededInput.PROOF,))
         proved: list[InlineForwarderOperation] = []
         refused: list[str] = []
         refused_needs: list[NeededInput] = []
         for member in finding.evidence[1:]:
-            operation = InlineForwarderOperation(
-                target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol),
-                rationale=f"Read the held object where {member.symbol} only forwarded to it.",
-            )
+            operation = InlineForwarderOperation(target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol), rationale=f'Read the held object where {member.symbol} only forwarded to it.')
             try:
                 operation.source_edits(context)
             except ValueError as error:
-                refused.append(f"{member.symbol}: {error}")
+                refused.append(f'{member.symbol}: {error}')
                 refused_needs.extend(NeedsInput.needs_of(error))
                 continue
             proved.append(operation)
-        if not proved:
-            return self.rejected_evaluation("; ".join(refused), tuple(refused_needs))
-        recipe = RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-inline-forwarders",
-            reason="Consumers read the held object; the forwards are deleted.",
-        )
-        for operation in proved:
-            recipe = recipe.with_operation(operation)
+        if not proved: return self.rejected_evaluation('; '.join(refused), tuple(refused_needs))
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-inline-forwarders', reason='Consumers read the held object; the forwards are deleted.')
+        for operation in proved: recipe = recipe.with_operation(operation)
         return self.executable_evaluation(recipe)
 
-
-
-
-class AttributeAliasMethodFindingRecipeSynthesizer(
-    PrewarmTypeCheckerMixin,
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    NominalBoundaryConcept,
-):
-    """Inline a lone attribute-alias method/property at every consumer, or lift a
-    repeated alias onto the shared base its declaring classes inherit."""
-
+class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
+    """Inline a lone attribute-alias method/property at every consumer, or lift a repeated alias onto the shared base its declaring classes inherit."""
     search_nice = 5
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('factoring an attribute-alias method requires source context and member evidence', (NeededInput.PROOF,)) if context is None or not finding.evidence else self._evaluate_lone_alias(finding, context) if len(finding.evidence) == 1 else self._evaluate_repeated_alias(finding, context)
-
-    def _evaluate_lone_alias(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
+    def _evaluate_lone_alias(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         member = finding.evidence[0]
-        operation = InlineForwarderOperation(
-            target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol),
-            rationale=f"Read the receiver attribute directly instead of calling alias `{member.symbol}`.",
-        )
+        operation = InlineForwarderOperation(target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol), rationale=f'Read the receiver attribute directly instead of calling alias `{member.symbol}`.')
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=f"Consumers read the aliased attribute directly; `{member.symbol}` is deleted.",
-            ).with_proved_operation(operation, context)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Consumers read the aliased attribute directly; `{member.symbol}` is deleted.').with_proved_operation(operation, context)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
     def _evaluate_repeated_alias(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         evidence_keys = frozenset(((location.file_path, location.symbol) for location in finding.evidence))

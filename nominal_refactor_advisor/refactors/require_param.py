@@ -1,13 +1,10 @@
 """Make an optional parameter required: drop its `None` default and the guards on it."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-
 import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
-
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, LoadContextProbe
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -22,104 +19,62 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_names
 from nominal_refactor_advisor.relocation_observations import spells_none
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-
-
 _NO_DEFAULT: ast.expr = ast.Constant(value=Ellipsis)
 """Stands in for the default a parameter does not declare."""
 
-
 class _IdentityOperator(ForeignAdapter):
     """A comparison operator read as a test of `None` identity."""
-
-    __registry_key__ = "adapts"
-
+    __registry_key__ = 'adapts'
     absent_when_true = ConstantProperty[bool | None](None)
 
-
 _IsOperator = declare_member('_IsOperator', (_IdentityOperator,), adapts=ast.Is, absent_when_true=ConstantProperty[bool | None](True))
-
-
 _IsNotOperator = declare_member('_IsNotOperator', (_IdentityOperator,), adapts=ast.IsNot, absent_when_true=ConstantProperty[bool | None](False))
-
-
-class _OtherOperator(_IdentityOperator):
-    adapts = object
-
+_OtherOperator = declare_member('_OtherOperator', (_IdentityOperator,), adapts=object)
 
 class _NoneTest(ForeignAdapter):
     """An expression read as `param is None` / `param is not None`."""
-
-    __registry_key__ = "adapts"
-
+    __registry_key__ = 'adapts'
     def absent_when_true(self, name: str) -> bool | None:
         """Whether the test is true exactly when `name` is None; None when it is no such test."""
         return None
-
     @property
-    def line(self) -> int:
-        return cast(ast.expr, self.node).lineno
-
+    def line(self) -> int: return cast(ast.expr, self.node).lineno
 
 class _ComparisonTest(_NoneTest):
     adapts = ast.Compare
-
     def absent_when_true(self, name: str) -> bool | None:
         if len((compare := cast(ast.Compare, self.node)).ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])):
             return None
-        operator = _IdentityOperator.decoded(compare.ops[0])
-        return None if operator is None else operator.absent_when_true
+        return None if (operator := _IdentityOperator.decoded(compare.ops[0])) is None else operator.absent_when_true
 
-
-class _OtherTest(_NoneTest):
-    adapts = object
-
-
-def _none_test(node: object) -> _NoneTest:
-    return cast(_NoneTest, _NoneTest.decoded(node))
-
+_OtherTest = declare_member('_OtherTest', (_NoneTest,), adapts=object)
+def _none_test(node: object) -> _NoneTest: return cast(_NoneTest, _NoneTest.decoded(node))
 
 class _Guard(ForeignAdapter):
     """A node read as a conditional whose test may check the parameter."""
-
-    __registry_key__ = "adapts"
-
+    __registry_key__ = 'adapts'
     def absent_when_true(self, name: str) -> bool | None:
         """How the conditional's test reads the parameter; None when it is no guard."""
         return None
-
     def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
         """The edit keeping only the branch where the parameter is present."""
         raise NeedsInput(f'{file_path}: only conditionals are guards', NeededInput.OPERATION)
-
-    def test_node(self) -> ast.expr | None:
-        return None
-
+    def test_node(self) -> ast.expr | None: return None
 
 class _ConditionalGuard(_Guard):
     """Both conditionals carry `test`, `body` and `orelse`."""
-
-    def absent_when_true(self, name: str) -> bool | None:
-        return _none_test(cast(ast.If, self.node).test).absent_when_true(name)
-
-    def test_node(self) -> ast.expr | None:
-        return cast(ast.If, self.node).test
-
+    def absent_when_true(self, name: str) -> bool | None: return _none_test(cast(ast.If, self.node).test).absent_when_true(name)
+    def test_node(self) -> ast.expr | None: return cast(ast.If, self.node).test
     @abstractmethod
-    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
-        ...
-
+    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit: ...
 
 class _IfStatementGuard(_ConditionalGuard):
     adapts = ast.If
-
-    def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
-        absent_when_true: bool, rationale: str,
-    ) -> NominalSourceEdit:
+    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
         guard = cast(ast.If, self.node)
         lines = source.splitlines(keepends=True)
-        if any(lines[nested.lineno - 1].lstrip().startswith("elif") for nested in IfStatement.within(guard.orelse[:1])):
-            raise NeedsInput(f"{file_path}:{guard.lineno} needs its `elif` chain split first", NeededInput.SOURCE_CHANGE)
+        if any((lines[nested.lineno - 1].lstrip().startswith('elif') for nested in IfStatement.within(guard.orelse[:1]))):
+            raise NeedsInput(f'{file_path}:{guard.lineno} needs its `elif` chain split first', NeededInput.SOURCE_CHANGE)
         kept = guard.orelse if absent_when_true else guard.body
         span = geometry.node_line_span(SourceNodeSpan(guard, Include))
         replacement: tuple[str, ...] = blocks.emptied(guard)
@@ -127,18 +82,11 @@ class _IfStatementGuard(_ConditionalGuard):
             first = geometry.node_line_span(SourceNodeSpan(kept[0], Include))
             last = geometry.node_line_span(SourceNodeSpan(kept[-1], Include))
             shift = kept[0].col_offset - guard.col_offset
-            replacement = tuple(
-                line[shift:] if line.strip() else line for line in lines[first.start_line - 1 : last.end_line]
-            )
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=file_path, start_line=span.start_line, end_line=span.end_line,
-            replacement_lines=replacement, rationale=rationale,
-        )
-
+            replacement = tuple((line[shift:] if line.strip() else line for line in lines[first.start_line - 1:last.end_line]))
+        return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=replacement, rationale=rationale)
 
 class _ConditionalExpressionGuard(_ConditionalGuard):
     adapts = ast.IfExp
-
     def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
         if (guard := cast(ast.IfExp, self.node)).lineno != guard.end_lineno:
             raise NeedsInput(f'{file_path}:{guard.lineno} needs the conditional on one line', NeededInput.SOURCE_CHANGE)
@@ -147,108 +95,68 @@ class _ConditionalExpressionGuard(_ConditionalGuard):
         line = source.splitlines(keepends=True)[guard.lineno - 1]
         return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=guard.lineno, end_line=guard.lineno, replacement_lines=(line[:guard.col_offset] + text + line[guard.end_col_offset:],), rationale=rationale)
 
-
-class _NotAGuard(_Guard):
-    adapts = object
-
+_NotAGuard = declare_member('_NotAGuard', (_Guard,), adapts=object)
 
 class _StatementList(ForeignAdapter):
     """A node field read as the statement list it may be."""
-
-    __registry_key__ = "adapts"
-
+    __registry_key__ = 'adapts'
     @property
-    def statements(self) -> tuple[ast.stmt, ...]:
-        return ()
-
+    def statements(self) -> tuple[ast.stmt, ...]: return ()
 
 _ListField = declare_member('_ListField', (_StatementList,), adapts=list, statements=property(lambda self: tuple((cast(ast.stmt, statement) for statement in Statement.within(cast(list[object], self.node))))))
-
-
-class _OtherField(_StatementList):
-    adapts = object
-
+_OtherField = declare_member('_OtherField', (_StatementList,), adapts=object)
 
 @dataclass(frozen=True)
 class StatementBlocks:
     """The statement list each statement of a function sits in."""
-
     block_of: dict[int, tuple[ast.stmt, ...]]
-
     @classmethod
     def of(cls, function: ast.AST) -> StatementBlocks:
         block_of: dict[int, tuple[ast.stmt, ...]] = {}
         for node in ast.walk(function):
             for _field, value in ast.iter_fields(node):
                 statements = cast(_StatementList, _StatementList.decoded(value)).statements
-                block_of.update((id(statement), statements) for statement in statements)
+                block_of.update(((id(statement), statements) for statement in statements))
         return cls(block_of)
-
     def emptied(self, statement: ast.stmt) -> tuple[str, ...]:
         """What replaces a deleted statement: `pass` when its block would be empty."""
         return (f"{' ' * statement.col_offset}pass\n",) if len(self.block_of.get(id(statement), ())) == 1 else ()
 
-
 class _Slot:
     """Where a call passes the parameter."""
-
     @abstractmethod
-    def passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None:
-        """The argument a call gives the parameter, absent when it gives none."""
-
+    def passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None: """The argument a call gives the parameter, absent when it gives none."""
     @abstractmethod
-    def bound(self) -> _Slot:
-        """The slot a bound method call sees, `self` being bound already."""
-
+    def bound(self) -> _Slot: """The slot a bound method call sees, `self` being bound already."""
 
 @dataclass(frozen=True)
 class _PositionalSlot(_Slot):
     index: int
-
     def passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None:
         named = keywords.by_name.get(name)
-        positional = call.args[self.index : self.index + 1]
+        positional = call.args[self.index:self.index + 1]
         return named if named is not None or not positional else positional[0]
-
-    def bound(self) -> _Slot:
-        return _PositionalSlot(self.index - 1)
-
+    def bound(self) -> _Slot: return _PositionalSlot(self.index - 1)
 
 _KeywordOnlySlot = declare_member('_KeywordOnlySlot', (_Slot,), passed=lambda self, call, keywords, name: keywords.by_name.get(name), bound=lambda self: self)
 
-
 class _OptionalAnnotation(ForeignAdapter):
     """An annotation read for the type it holds besides `None`."""
-
-    __registry_key__ = "adapts"
-
-    def present(self, source: str) -> str:
-        return f": {ast.get_source_segment(source, self.node) or ast.unparse(cast(ast.expr, self.node))}"
-
+    __registry_key__ = 'adapts'
+    def present(self, source: str) -> str: return f': {ast.get_source_segment(source, self.node) or ast.unparse(cast(ast.expr, self.node))}'
 
 class _UnionAnnotation(_OptionalAnnotation):
     adapts = ast.BinOp
-
     def present(self, source: str) -> str:
         union = cast(ast.BinOp, self.node)
-        kept = [side for side in (union.left, union.right) if not spells_none(side)]
-        return f": {ast.unparse(kept[0])}" if len(kept) == 1 else super().present(source)
-
+        return f': {ast.unparse(kept[0])}' if len((kept := [side for side in (union.left, union.right) if not spells_none(side)])) == 1 else super().present(source)
 
 class _SubscriptAnnotation(_OptionalAnnotation):
     adapts = ast.Subscript
-
-    def present(self, source: str) -> str:
-        subscript = cast(ast.Subscript, self.node)
-        return f': {ast.unparse(subscript.slice)}' if ExpressionReference.decoded(subscript.value).terminal_name == 'Optional' else super().present(source)
-
+    def present(self, source: str) -> str: return f': {ast.unparse(subscript.slice)}' if ExpressionReference.decoded((subscript := cast(ast.Subscript, self.node)).value).terminal_name == 'Optional' else super().present(source)
 
 _NoAnnotation = declare_member('_NoAnnotation', (_OptionalAnnotation,), adapts=type(None), present=lambda self, source: '')
-
-
-class _OtherAnnotation(_OptionalAnnotation):
-    adapts = object
-
+_OtherAnnotation = declare_member('_OtherAnnotation', (_OptionalAnnotation,), adapts=object)
 
 @dataclass(frozen=True, kw_only=True)
 class RequireParameterOperation(RepositorySourceReprovedOperation):
@@ -260,13 +168,10 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
     arguments over it; when the function reads the parameter's absence any other way;
     when a positional parameter after it keeps a default; or, for a method, when an
     override declares it too."""
-
     parameter_name: str
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_id, target, node = self.target_node_from_context(snapshot)
-        if (function := next(FunctionDefinition.within((node,)), None)) is None:
-            raise NeedsInput(f'{target.qualname!r} is not a function', NeededInput.SOURCE_CHANGE)
+        if (function := next(FunctionDefinition.within((node,)), None)) is None: raise NeedsInput(f'{target.qualname!r} is not a function', NeededInput.SOURCE_CHANGE)
         where = f'{target.file_path}:{function.lineno} `{target.qualname}`'
         slot, argument, default = self._located(function, where)
         source = snapshot.sources_by_file_path[target.file_path]
@@ -274,49 +179,33 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
         blocks = StatementBlocks.of(cast(ast.AST, function))
         rationale = self.rationale_text(f'`{self.parameter_name}` is never None: keep its present branch.')
         edits: list[NominalSourceEdit] = [self._signature_edit(target.file_path, source, argument, default)]
-        for guard, absent_when_true in self._guards(function, where):
-            edits.append(guard.edit(target.file_path, source, geometry, blocks, absent_when_true, rationale))
+        for guard, absent_when_true in self._guards(function, where): edits.append(guard.edit(target.file_path, source, geometry, blocks, absent_when_true, rationale))
         self._require_every_call_passes(snapshot, target.file_path, target.qualname, function, slot)
         return tuple(edits)
-
     def _located(self, function: FunctionDefinition, where: str) -> tuple[_Slot, ast.arg, ast.expr]:
         """Where calls pass the parameter, its node, and its default."""
-
         arguments = function.args
         positional = (*arguments.posonlyargs, *arguments.args)
         defaults = (_NO_DEFAULT,) * (len(positional) - len(arguments.defaults)) + tuple(arguments.defaults)
         for index, (argument, default) in enumerate(zip(positional, defaults)):
             if argument.arg == self.parameter_name:
-                if any(value is not _NO_DEFAULT for value in defaults[index + 1 :]):
-                    raise NeedsInput(
-                        f"{where} needs {self.parameter_name!r} keyword-only or moved after "
-                        "the positional parameters that keep defaults",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                return _PositionalSlot(index), argument, self._none_default(default, where)
+                if any((value is not _NO_DEFAULT for value in defaults[index + 1:])):
+                    raise NeedsInput(f'{where} needs {self.parameter_name!r} keyword-only or moved after the positional parameters that keep defaults', NeededInput.SOURCE_CHANGE)
+                return (_PositionalSlot(index), argument, self._none_default(default, where))
         for argument, keyword_default in zip(arguments.kwonlyargs, arguments.kw_defaults):
-            if argument.arg == self.parameter_name:
-                return _KeywordOnlySlot(), argument, self._none_default(keyword_default or _NO_DEFAULT, where)
-        raise NeedsInput(f"{where} declares no parameter {self.parameter_name!r}", NeededInput.SOURCE_CHANGE)
-
+            if argument.arg == self.parameter_name: return (_KeywordOnlySlot(), argument, self._none_default(keyword_default or _NO_DEFAULT, where))
+        raise NeedsInput(f'{where} declares no parameter {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
     def _none_default(self, default: ast.expr, where: str) -> ast.expr:
-        if not spells_none(default):
-            raise NeedsInput(
-                f"{where}: {self.parameter_name!r} has no `= None` default to remove",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if not spells_none(default): raise NeedsInput(f'{where}: {self.parameter_name!r} has no `= None` default to remove', NeededInput.SOURCE_CHANGE)
         return default
-
     def _signature_edit(self, file_path: str, source: str, argument: ast.arg, default: ast.expr) -> NominalSourceEdit:
         """`p: X | None = None` becomes `p: X`."""
         if argument.lineno != default.end_lineno:
             raise NeedsInput(f'{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line', NeededInput.SOURCE_CHANGE)
         line = source.splitlines(keepends=True)[argument.lineno - 1]
         return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=argument.lineno, end_line=argument.lineno, replacement_lines=(line[:argument.col_offset] + self.parameter_name + cast(_OptionalAnnotation, _OptionalAnnotation.decoded(argument.annotation)).present(source) + line[default.end_col_offset:],), rationale=self.rationale_text(f'`{self.parameter_name}` is required.'))
-
     def _guards(self, function: FunctionDefinition, where: str) -> tuple[tuple[_Guard, bool], ...]:
-        """Every conditional testing the parameter against None; any other read of its
-                absence, or a rebinding of it, refuses."""
+        """Every conditional testing the parameter against None; any other read of its absence, or a rebinding of it, refuses."""
         guards: list[tuple[_Guard, bool]] = []
         tests: set[int] = set()
         nodes = tuple(ast.walk(cast(ast.AST, function)))
@@ -329,10 +218,8 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
             if (test := _none_test(node)).absent_when_true(self.parameter_name) is not None and id(node) not in tests:
                 raise NeedsInput(f'{where} line {test.line} reads whether {self.parameter_name!r} is None outside an `if`; rewrite it first', NeededInput.SOURCE_CHANGE)
         for name in parameter_body_names(cast(ast.FunctionDef, function), self.parameter_name):
-            if not LoadContextProbe.is_load_context(name.ctx):
-                raise NeedsInput(f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
+            if not LoadContextProbe.is_load_context(name.ctx): raise NeedsInput(f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
         return tuple(guards)
-
     def _require_every_call_passes(self, snapshot: CodemodSourceSnapshot, file_path: str, qualname: str, function: FunctionDefinition, slot: _Slot) -> None:
         if '.' in qualname:
             class_qualname, _method = qualname.rsplit('.', 1)
@@ -348,7 +235,5 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
             passed = slot.passed(call, keywords, self.parameter_name)
             if any(StarredArgument.within(call.args)) or (passed is None and keywords.splats):
                 raise NeedsInput(f'{where} splats arguments over {self.parameter_name!r}', NeededInput.PROOF)
-            if passed is None:
-                raise NeedsInput(f'{where} omits {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
-            if spells_none(passed):
-                raise NeedsInput(f'{where} passes None for {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
+            if passed is None: raise NeedsInput(f'{where} omits {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
+            if spells_none(passed): raise NeedsInput(f'{where} passes None for {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)

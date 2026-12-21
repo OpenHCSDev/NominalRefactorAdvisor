@@ -25,13 +25,11 @@ The base's name and docstring are a new identity, so the picker supplies them
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 import builtins
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Self, cast
-
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line, end_column_offsets, end_line_numbers
 from nominal_refactor_advisor.ast_projection import CallKeywords
@@ -48,15 +46,11 @@ from nominal_refactor_advisor.refactors.authority_extraction import SourceDerive
 from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionCandidate, ClassFamilyCollectionMembershipProjection, ClassFamilyCollectionProjection, ClassFamilyCollectionSemanticMirrorRecipeBuilder, ClassFamilyCollectionSite, require_none
 from nominal_refactor_advisor.refactors.class_overlap import DeclaredIntermediateBaseMixin
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
-
-
 HoistedAttribute = declare_record('HoistedAttribute', [('name', 'str'), ('statements', 'tuple[ast.Assign | ast.AnnAssign, ...]')])
-
 
 @dataclass(frozen=True)
 class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     """The proved move declaring one roster's members as a base of their own."""
-
     site: ClassFamilyCollectionSite
     statement: ast.Assign | ast.AnnAssign
     collection: ClassFamilyCollectionProjection
@@ -67,20 +61,16 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     module_path: str
     source_lines: tuple[str, ...]
     hoisted: tuple[HoistedAttribute, ...]
-
     @classmethod
     def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget, base_name: str, docstring: str) -> SubsetFamilyBase:
-        if not base_name.isidentifier():
-            raise NeedsInput(f'`{base_name}` is not a class name: the pick names the base', NeededInput.OWNER_PICK)
-        if not docstring.strip():
-            raise NeedsInput(f'`{base_name}` needs a one-line docstring saying what its members share', NeededInput.OWNER_PICK)
+        if not base_name.isidentifier(): raise NeedsInput(f'`{base_name}` is not a class name: the pick names the base', NeededInput.OWNER_PICK)
+        if not docstring.strip(): raise NeedsInput(f'`{base_name}` needs a one-line docstring saying what its members share', NeededInput.OWNER_PICK)
         site = ClassFamilyCollectionSite.from_context(context, authority_reference, projection_reference)
         proof = site.proof
         statement, collection = cls.roster(site)
         index = proof.class_index
         indexed = tuple((index.class_for(symbol) for symbol in collection.projected_symbols))
-        if any((member is None for member in indexed)):
-            raise ValueError('a roster member has no indexed declaration')
+        if any((member is None for member in indexed)): raise ValueError('a roster member has no indexed declaration')
         members = tuple(sorted((member for member in indexed if member is not None), key=lambda m: m.line))
         if len((paths := {member.file_path for member in members})) != 1:
             raise NeedsInput("the roster's members are declared in more than one module, so no one place declares their base before all of them", NeededInput.SOURCE_CHANGE)
@@ -90,8 +80,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         declared_order = tuple((member.symbol for member in members))
         if not collection.factory.preserves_member_sequence(collection.projected_symbols, declared_order):
             raise NeedsInput(f"`{SingleAssignmentAndValueNameProjection(statement).required_name}` lists its members out of declaration order, and the base's members come in declaration order: the order is its own fact, so reorder the roster or the declarations first", NeededInput.SOURCE_CHANGE)
-        if any(('.' in member.qualname for member in members)):
-            raise ValueError('a roster member is nested in another class')
+        if any(('.' in member.qualname for member in members)): raise ValueError('a roster member is nested in another class')
         cls.require_no_direct_subclass_reads(context, site.authority.name)
         if statement.lineno <= max((member.node.end_lineno or member.line for member in members)):
             raise ValueError("the roster runs before its last member is declared, so the base's members at that point are not all of them")
@@ -105,99 +94,50 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         source_lines = tuple(context.sources_by_file_path[module_path].splitlines())
         insertion_line = statement_start_line(members[0].node)
         return cls(site=site, statement=statement, collection=collection, members=members, member_bases=tuple((cls.authority_base(member, proof.authority_symbol) for member in members)), module_path=module_path, source_lines=source_lines, base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, hoisted=cls.hoisted_attributes(members, tuple((sibling for symbol in proof.class_index.children_by_symbol.get(proof.authority_symbol, ()) if symbol not in declared_order and (sibling := index.class_for(symbol)) is not None)), index, proof.authority_symbol, module, insertion_line))
-
     @staticmethod
-    def roster(
-        site: ClassFamilyCollectionSite,
-    ) -> tuple[ast.Assign | ast.AnnAssign, ClassFamilyCollectionProjection]:
+    def roster(site: ClassFamilyCollectionSite) -> tuple[ast.Assign | ast.AnnAssign, ClassFamilyCollectionProjection]:
         """The one literal naming at least two, and not all, of the family's direct
-        members. A holder that is itself a member counts in the family, so a roster of
-        every other member is a subset: deriving it from the whole family is the other
-        reading, and the pick says which one the roster means."""
-
+            members. A holder that is itself a member counts in the family, so a roster of
+            every other member is a subset: deriving it from the whole family is the other
+            reading, and the pick says which one the roster means."""
         proof = site.proof
         family = frozenset(proof.class_index.children_by_symbol.get(proof.authority_symbol, ()))
-        rosters = tuple(
-            (statement, collection)
-            for statement in site.statements
-            if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None
-            and pair[0] != "__all__"
-            for collection in ClassFamilyCollectionProjection.from_value(
-                pair[1],
-                proof.reference.unavailable_builtin_names,
-                proof.reference.resolver,
-                proof.descendant_symbols,
-            )
-            if len(set(collection.projected_symbols)) == len(collection.projected_symbols) >= 2
-            and frozenset(collection.projected_symbols) < family
-            and proof.holder_symbol not in collection.projected_symbols
-        )
-        if len(rosters) != 1:
-            raise ValueError(
-                f"needs exactly one literal naming some of the `{proof.authority_name}` "
-                f"members; found {len(rosters)}"
-            )
+        rosters = tuple(((statement, collection) for statement in site.statements if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is not None and pair[0] != '__all__' for collection in ClassFamilyCollectionProjection.from_value(pair[1], proof.reference.unavailable_builtin_names, proof.reference.resolver, proof.descendant_symbols) if len(set(collection.projected_symbols)) == len(collection.projected_symbols) >= 2 and frozenset(collection.projected_symbols) < family and (proof.holder_symbol not in collection.projected_symbols)))
+        if len(rosters) != 1: raise ValueError(f'needs exactly one literal naming some of the `{proof.authority_name}` members; found {len(rosters)}')
         statement, collection = rosters[0]
-        return cast(ast.Assign | ast.AnnAssign, statement), collection
-
+        return (cast(ast.Assign | ast.AnnAssign, statement), collection)
     @staticmethod
     def authority_base(member: IndexedClass, authority_symbol: str) -> ast.expr:
-        if authority_symbol not in member.resolved_base_symbols:
-            raise ValueError(
-                f"`{member.simple_name}` is not a direct subclass of the authority"
-            )
-        simple = authority_symbol.rsplit(".", 1)[-1]
-        bases = tuple(
-            base
-            for base in member.node.bases
-            if (declared := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None
-            and declared.rsplit(".", 1)[-1] == simple
-        )
-        if len(bases) != 1:
-            raise ValueError(
-                f"`{member.simple_name}` does not name the authority by exactly one base"
-            )
+        if authority_symbol not in member.resolved_base_symbols: raise ValueError(f'`{member.simple_name}` is not a direct subclass of the authority')
+        simple = authority_symbol.rsplit('.', 1)[-1]
+        bases = tuple((base for base in member.node.bases if (declared := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None and declared.rsplit('.', 1)[-1] == simple))
+        if len(bases) != 1: raise ValueError(f'`{member.simple_name}` does not name the authority by exactly one base')
         return bases[0]
-
     @staticmethod
     def require_no_direct_subclass_reads(context: CodemodSelectorContext, authority_name: str) -> None:
-        """Rebasing the members moves them out of the authority's direct subclasses,
-            so a read of those would lose them; a registry over every descendant keeps them."""
+        """Rebasing the members moves them out of the authority's direct subclasses, so a read of those would lose them; a registry over every descendant keeps them."""
         for path, module in context.module_nodes_by_file_path.items():
             for node in ast.walk(module):
                 match node:
                     case ast.Attribute(attr='__subclasses__', value=value) if ast.unparse(value).rsplit('.', 1)[-1] == authority_name:
                         raise NeedsInput(f'`{authority_name}.__subclasses__()` is read at {path}:{node.lineno}, and the rebased members leave it', NeededInput.SOURCE_CHANGE)
-
     @staticmethod
     def module_bindings(module: ast.Module) -> dict[str, int]:
         """Each name the module binds at its top level, with the line that first binds it."""
-
         bound: dict[str, int] = {}
         for statement in module.body:
             names: tuple[str, ...] = ()
             match statement:
-                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(
-                    name=name
-                ):
+                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                     names = (name,)
                 case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                    names = tuple(
-                        (alias.asname or alias.name).split(".")[0] for alias in aliases
-                    )
+                    names = tuple(((alias.asname or alias.name).split('.')[0] for alias in aliases))
                 case ast.Assign(targets=targets):
-                    names = tuple(
-                        node.id
-                        for target in targets
-                        for node in ast.walk(target)
-                        if isinstance(node, ast.Name)
-                    )
+                    names = tuple((node.id for target in targets for node in ast.walk(target) if isinstance(node, ast.Name)))
                 case ast.AnnAssign(target=ast.Name(id=name)):
                     names = (name,)
-            for name in names:
-                bound.setdefault(name, statement.lineno)
+            for name in names: bound.setdefault(name, statement.lineno)
         return bound
-
     @classmethod
     def hoisted_attributes(
         cls,
@@ -215,13 +155,10 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         hoisted: list[HoistedAttribute] = []
         for name, first in declared[0].items():
             statements = tuple(attributes.get(name) for attributes in declared)
-            if any(statement is None for statement in statements):
-                continue
-            if name.startswith("__"):
-                continue
+            if any(statement is None for statement in statements): continue
+            if name.startswith("__"): continue
             keys = {cls.declaration_key(statement) for statement in statements}
-            if len(keys) != 1:
-                continue
+            if len(keys) != 1: continue
             if name not in slots and any(
                 name in attributes and cls.declaration_key(attributes[name]) in keys
                 for attributes in outside
@@ -240,56 +177,39 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
                 continue
             hoisted.append(HoistedAttribute(name, statements))  # type: ignore[arg-type]
         return tuple(hoisted)
-
     @staticmethod
     def class_attributes(node: ast.ClassDef) -> dict[str, ast.Assign | ast.AnnAssign]:
-        """The plain class attributes a body declares once: `name = value` or
-        `name: T = value`, never a statement the class header shares a line with."""
-
+        """The plain class attributes a body declares once: `name = value` or `name: T = value`, never a statement the class header shares a line with."""
         found: dict[str, ast.Assign | ast.AnnAssign] = {}
         repeated: set[str] = set()
         for statement in node.body:
             match statement:
-                case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(
-                    target=ast.Name(id=name), value=ast.expr()
-                ) if statement.lineno > node.lineno:
-                    if name in found:
-                        repeated.add(name)
+                case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name), value=ast.expr()) if statement.lineno > node.lineno:
+                    if name in found: repeated.add(name)
                     found[name] = statement
         return {name: statement for name, statement in found.items() if name not in repeated}
-
     @staticmethod
     def declaration_key(statement: ast.Assign | ast.AnnAssign) -> str:
         annotation = statement.annotation if isinstance(statement, ast.AnnAssign) else None
         return ast.dump(statement.value) + "|" + (ast.dump(annotation) if annotation else "")
-
     @staticmethod
     def ancestor_attributes(index, authority_symbol: str) -> frozenset[str]:
-        """The names the authority or a scanned ancestor binds in its class body: the
-            slots a member's attribute overrides and lookup reads."""
+        """The names the authority or a scanned ancestor binds in its class body: the slots a member's attribute overrides and lookup reads."""
         names: set[str] = set()
         frontier = [authority_symbol]
         seen: set[str] = set()
         while frontier:
-            if (symbol := frontier.pop()) in seen:
-                continue
+            if (symbol := frontier.pop()) in seen: continue
             seen.add(symbol)
-            if (declaration := index.class_for(symbol)) is None:
-                continue
+            if (declaration := index.class_for(symbol)) is None: continue
             names.update(declaration.member_binding_names)
             frontier.extend(declaration.resolved_base_symbols)
         return frozenset(names)
-
     # ---- rendering
-
     @property
-    def authority_spelling(self) -> str:
-        return ast.unparse(self.member_bases[0])
-
+    def authority_spelling(self) -> str: return ast.unparse(self.member_bases[0])
     @property
-    def body_indent(self) -> str:
-        return ' ' * self.members[0].node.body[0].col_offset
-
+    def body_indent(self) -> str: return ' ' * self.members[0].node.body[0].col_offset
     def base_lines(self) -> tuple[str, ...]:
         lines = list(self.class_header_lines(self.authority_spelling, self.body_indent))
         for attribute in self.hoisted:
@@ -297,7 +217,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
             lines.append('')
             lines.extend(self.source_lines[statement.lineno - 1:statement.end_lineno])
         return (*lines, '', '')
-
     def rebased_header(self, member: IndexedClass, base: ast.expr) -> tuple[int, int, tuple[str, ...]]:
         """The member's header lines, its authority base renamed to the new base."""
         start = statement_start_line(member.node)
@@ -305,137 +224,57 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
             for end_line in end_line_numbers(base):
                 for end_column in end_column_offsets(base):
                     lines = list(self.source_lines[start - 1:end])
-                    if base.lineno != end_line:
-                        raise ValueError(f'`{member.simple_name}` spells its base over several lines')
+                    if base.lineno != end_line: raise ValueError(f'`{member.simple_name}` spells its base over several lines')
                     row = base.lineno - start
                     encoded = lines[row].encode('utf-8')
                     lines[row] = (encoded[:base.col_offset] + self.base_name.encode('utf-8') + encoded[end_column:]).decode('utf-8')
                     return (start, end, tuple(lines))
         raise ValueError(f'`{member.simple_name}` declares its body on its header line')
-
     @staticmethod
-    def physical(lines: tuple[str, ...]) -> tuple[str, ...]:
-        return SourceTargetEditor.source_lines("\n".join(lines))
-
+    def physical(lines: tuple[str, ...]) -> tuple[str, ...]: return SourceTargetEditor.source_lines("\n".join(lines))
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         edits: list[NominalSourceEdit] = []
         for position, (member, base) in enumerate(zip(self.members, self.member_bases)):
             start, end, header = self.rebased_header(member, base)
-            edits.append(
-                SourceSpanReplacement(
-                    file_path=self.module_path,
-                    span=SourceLineSpan(start, end),
-                    replacement_lines=self.physical(
-                        (*self.base_lines(), *header) if position == 0 else header
-                    ),
-                    rationale=rationale,
-                )
-            )
-            removed = tuple(attribute.statements[position] for attribute in self.hoisted)
-            body_left = [
-                statement
-                for statement in member.node.body
-                if statement not in removed
-                and not (
-                    isinstance(statement, ast.Expr)
-                    and isinstance(statement.value, ast.Constant)
-                    and isinstance(statement.value.value, str)
-                    and statement is member.node.body[0]
-                )
-            ]
-            has_docstring = (
-                isinstance(member.node.body[0], ast.Expr)
-                and isinstance(member.node.body[0].value, ast.Constant)
-                and isinstance(member.node.body[0].value.value, str)
-            )
+            edits.append(SourceSpanReplacement(file_path=self.module_path, span=SourceLineSpan(start, end), replacement_lines=self.physical((*self.base_lines(), *header) if position == 0 else header), rationale=rationale))
+            removed = tuple((attribute.statements[position] for attribute in self.hoisted))
+            body_left = [statement for statement in member.node.body if statement not in removed and (not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str) and (statement is member.node.body[0])))]
+            has_docstring = isinstance(member.node.body[0], ast.Expr) and isinstance(member.node.body[0].value, ast.Constant) and isinstance(member.node.body[0].value.value, str)
             for number, statement in enumerate(removed):
                 span = SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno)
-                if number == 0 and not body_left and not has_docstring:
-                    edits.append(
-                        SourceSpanReplacement(
-                            file_path=self.module_path,
-                            span=span,
-                            replacement_lines=self.physical((" " * statement.col_offset + "pass",)),
-                            rationale=rationale,
-                        )
-                    )
+                if number == 0 and (not body_left) and (not has_docstring):
+                    edits.append(SourceSpanReplacement(file_path=self.module_path, span=span, replacement_lines=self.physical((' ' * statement.col_offset + 'pass',)), rationale=rationale))
                 else:
-                    edits.append(
-                        SourceSpanDeletion(file_path=self.module_path, span=span, rationale=rationale)
-                    )
+                    edits.append(SourceSpanDeletion(file_path=self.module_path, span=span, rationale=rationale))
         statement = self.statement
-        value = self.collection.value_source(
-            self.base_name, ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES
-        )
+        value = self.collection.value_source(self.base_name, ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES)
         name = SingleAssignmentAndValueNameProjection(statement).required_name
-        indent = " " * statement.col_offset
-        replacement = (
-            f"{indent}{name}: {ast.unparse(statement.annotation)} = {value}"
-            if isinstance(statement, ast.AnnAssign)
-            else f"{indent}{name} = {value}"
-        )
-        edits.append(
-            SourceSpanReplacement(
-                file_path=self.module_path,
-                span=SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno),
-                replacement_lines=self.physical((replacement,)),
-                rationale=rationale,
-            )
-        )
+        indent = ' ' * statement.col_offset
+        replacement = f'{indent}{name}: {ast.unparse(statement.annotation)} = {value}' if isinstance(statement, ast.AnnAssign) else f'{indent}{name} = {value}'
+        edits.append(SourceSpanReplacement(file_path=self.module_path, span=SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), replacement_lines=self.physical((replacement,)), rationale=rationale))
         return tuple(edits)
 
-
-@dataclass(frozen=True, kw_only=True)
-class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation):
-    """Declare a roster's members as a base of their own and read the roster from it."""
-
-    base_name: str
-    docstring: str
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        move = self.required_move(snapshot)
-        return move.source_edits(
-            self.rationale_text(
-                f"Declare `{self.base_name}` for the members "
-                f"`{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names."
-            )
-        )
-
-    def required_move(self, context: CodemodSelectorContext) -> SubsetFamilyBase:
-        return SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)
-
+DeclareSubsetFamilyBaseOperation = declare_record('DeclareSubsetFamilyBaseOperation', [('base_name', 'str'), ('docstring', 'str')], _bases=(SourceDerivedAuthorityProjectionOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (move := self.required_move(snapshot)).source_edits(self.rationale_text(f'Declare `{self.base_name}` for the members `{SingleAssignmentAndValueNameProjection(move.statement).required_name}` names.')), 'required_move': lambda self, context: SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)})
 
 class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
     """Build the declared-base recipe for a roster whose finding carries a picked base."""
-
     @classmethod
-    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
-        return None if cls._base_pick_for(finding) is None else cls._from_context(finding, context)
-
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return None if cls._base_pick_for(finding) is None else cls._from_context(finding, context)
     @cached_property
     def base_operation(self) -> DeclareSubsetFamilyBaseOperation | None:
         pick = self.base_pick
         return None if self.targets is None or pick is None else DeclareSubsetFamilyBaseOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.projection_target_id), base_name=pick.name, docstring=pick.judgement)
-
     @cached_property
     def refusal(self) -> ValueError | None:
-        if (operation := self.base_operation) is None:
-            return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
+        if (operation := self.base_operation) is None: return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
         try:
             operation.required_move(self)
         except ValueError as error:
             return error
         return None
-
     def recipe(self) -> RefactorRecipe | None:
         operation = self.base_operation
         return None if operation is None or self.targets is None or self.refusal is not None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-declare-subset-family-base', reason="Declare the roster's members as a base of their own.").with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
-
-    def rejection_reason(self) -> str:
-        return "subset family base is available" if self.refusal is None else str(self.refusal)
-
+    def rejection_reason(self) -> str: return 'subset family base is available' if self.refusal is None else str(self.refusal)
 
 __all__ = ('DeclareSubsetFamilyBaseOperation', 'HoistedAttribute', 'SubsetFamilyBase', 'SubsetFamilyBaseRecipeBuilder')

@@ -9,17 +9,13 @@ and prune any now-unused imports of the listed subclasses.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
-
-
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
-
 from metaclass_registry.core import AutoRegisterMeta
-
 from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, SharedRegistryRootBase, statements_without_docstring
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -33,18 +29,13 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by
 from nominal_refactor_advisor.source_location import SourceLineReference
 
-
 def is_effectively_abstract_class(class_index: CompactClassFamilyIndex, indexed_class: CompactIndexedClass) -> bool:
-    """Whether `indexed_class` is abstract either directly (`ABC`/`@abstractmethod`/
-    `declared_name=None`) or by inheriting an unimplemented `@abstractmethod` from a
-    scanned ancestor."""
+    """Whether `indexed_class` is abstract either directly (`ABC`/`@abstractmethod`/ `declared_name=None`) or by inheriting an unimplemented `@abstractmethod` from a scanned ancestor."""
     return class_index.is_effectively_abstract(indexed_class.symbol)
-
 
 def concrete_descendants_of(class_index: CompactClassFamilyIndex, indexed_class: CompactIndexedClass) -> tuple[CompactIndexedClass, ...]:
     """Every scanned descendant of `indexed_class` that is not effectively abstract."""
     return tuple((descendant for symbol in class_index.descendant_symbols(indexed_class.symbol) if (descendant := class_index.class_for(symbol)) is not None if not is_effectively_abstract_class(class_index, descendant)))
-
 
 def _single_return_roster_value(fn: ast.FunctionDef) -> ast.expr | None:
     """Return the single returned expression of a pure roster getter function/method."""
@@ -53,20 +44,16 @@ def _single_return_roster_value(fn: ast.FunctionDef) -> ast.expr | None:
             return value
     return None
 
-
 def _match_roster_statement(stmt: ast.stmt, expected_name: str, roster_line: int) -> tuple[ast.Assign | ast.AnnAssign | ast.FunctionDef, ast.expr] | None:
-    if stmt.lineno != roster_line:
-        return None
+    if stmt.lineno != roster_line: return None
     match stmt:
         case ast.Assign(targets=[ast.Name(id=name)], value=value) if name == expected_name:
             return (stmt, value)
         case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value) if name == expected_name:
             return (stmt, value)
         case ast.FunctionDef(name=name) if name == expected_name:
-            if (returned := _single_return_roster_value(stmt)) is not None:
-                return (stmt, returned)
+            if (returned := _single_return_roster_value(stmt)) is not None: return (stmt, returned)
     return None
-
 
 def _find_roster_assignment(module: ast.Module, roster_name: str, roster_line: int) -> tuple[ast.Assign | ast.AnnAssign | ast.FunctionDef, ast.expr] | None:
     """Locate the module- or class-level assignment or single-return getter for `roster_name`."""
@@ -75,79 +62,41 @@ def _find_roster_assignment(module: ast.Module, roster_name: str, roster_line: i
         for stmt in module.body:
             if isinstance(stmt, ast.ClassDef) and stmt.name == class_name:
                 for body_stmt in stmt.body:
-                    if (matched := _match_roster_statement(body_stmt, attr_name, roster_line)) is not None:
-                        return matched
+                    if (matched := _match_roster_statement(body_stmt, attr_name, roster_line)) is not None: return matched
         return None
     for stmt in module.body:
-        if (matched := _match_roster_statement(stmt, roster_name, roster_line)) is not None:
-            return matched
+        if (matched := _match_roster_statement(stmt, roster_name, roster_line)) is not None: return matched
         if isinstance(stmt, ast.ClassDef):
             for body_stmt in stmt.body:
-                if (matched := _match_roster_statement(body_stmt, roster_name, roster_line)) is not None:
-                    return matched
+                if (matched := _match_roster_statement(body_stmt, roster_name, roster_line)) is not None: return matched
     return None
 
-
-class _LatentRosterContainer(
-    SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta
-):
+class _LatentRosterContainer(SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta):
     """Nominal container kind for a manual concrete-subclass roster literal."""
-
     __registry__: ClassVar[dict[str, type[_LatentRosterContainer]]] = {}
     _registry_root = True
-
     @classmethod
     @abstractmethod
-    def builtin_type(cls) -> type[object]:
-        raise NotImplementedError
-
+    def builtin_type(cls) -> type[object]: raise NotImplementedError
     @classmethod
-    def for_call_name(cls, name: str) -> type[_LatentRosterContainer] | None:
-        return next((member for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=_LatentRosterContainer) if member.builtin_type().__name__ == name), None)
-
+    def for_call_name(cls, name: str) -> type[_LatentRosterContainer] | None: return next((member for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=_LatentRosterContainer) if member.builtin_type().__name__ == name), None)
     @classmethod
-    def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
-        return f'{cls.builtin_type().__name__}({tuple_expr})'
-
+    def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str: return f'{cls.builtin_type().__name__}({tuple_expr})'
     @classmethod
-    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
-        pass
-
+    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None: pass
 
 class _OrderedRosterContainer(_LatentRosterContainer):
     """Ordered roster container whose element order must match declaration order."""
-
     @classmethod
-    def require_order_soundness(
-        cls,
-        roster_name: str,
-        base: ResolvedClassTarget,
-        concrete: Sequence[CompactIndexedClass],
-        element_symbols: Sequence[str],
-    ) -> None:
-        declaration_order = [
-            desc.symbol for desc in sorted(concrete, key=lambda item: item.line)
-        ]
+    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
+        declaration_order = [desc.symbol for desc in sorted(concrete, key=lambda item: item.line)]
         if list(element_symbols) != declaration_order:
-            raise NeedsInput(
-                f"`{roster_name}` lists `{base.qualname}` subclasses in an order that differs "
-                "from their declaration order in "
-                f"{base.file_path}; reorder or use a set/frozenset",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'`{roster_name}` lists `{base.qualname}` subclasses in an order that differs from their declaration order in {base.file_path}; reorder or use a set/frozenset', NeededInput.SOURCE_CHANGE)
 
 _TupleRosterContainer = declare_member('_TupleRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: tuple), wrap=classmethod(lambda cls, tuple_expr, *, is_already_tuple: tuple_expr if is_already_tuple else f'tuple({tuple_expr})'))
-
-
 _ListRosterContainer = declare_member('_ListRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: list))
-
-
 _SetRosterContainer = declare_member('_SetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: set))
-
-
 _FrozensetRosterContainer = declare_member('_FrozensetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: frozenset))
-
 
 def _extract_container_elements(value: ast.expr) -> tuple[type[_LatentRosterContainer], tuple[ast.expr, ...]] | None:
     """Return `(container_type, elements)` for a tuple/list/set/frozenset literal."""
@@ -159,35 +108,25 @@ def _extract_container_elements(value: ast.expr) -> tuple[type[_LatentRosterCont
         case ast.Set(elts=elts):
             return (_SetRosterContainer, tuple(elts))
         case ast.Call(func=ast.Name(id=fn_name), args=[ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts)], keywords=[]):
-            if (container := _LatentRosterContainer.for_call_name(fn_name)) is not None:
-                return (container, tuple(elts))
+            if (container := _LatentRosterContainer.for_call_name(fn_name)) is not None: return (container, tuple(elts))
     return None
-
 
 def _has_declared_family_authority(class_index: CompactClassFamilyIndex, base_indexed: CompactIndexedClass) -> bool:
     for symbol in (base_indexed.symbol, *class_index.ancestor_symbols(base_indexed.symbol)):
-        if (cls := class_index.class_for(symbol)) is None:
-            continue
-        if 'DeclaredFamily' in cls.declared_base_names:
-            return True
+        if (cls := class_index.class_for(symbol)) is None: continue
+        if 'DeclaredFamily' in cls.declared_base_names: return True
     return False
-
 
 def _has_own_autoregister_registry(class_index: CompactClassFamilyIndex, base: ResolvedClassTarget, base_indexed: CompactIndexedClass) -> bool:
-    if '__registry__' not in base.bound_names:
-        return False
+    if '__registry__' not in base.bound_names: return False
     for symbol in (base_indexed.symbol, *class_index.ancestor_symbols(base_indexed.symbol)):
-        if (cls := class_index.class_for(symbol)) is None:
-            continue
-        if cls.declares_autoregister_meta or 'AutoRegisterMeta' in cls.metaclass_names:
-            return True
+        if (cls := class_index.class_for(symbol)) is None: continue
+        if cls.declares_autoregister_meta or 'AutoRegisterMeta' in cls.metaclass_names: return True
     return False
-
 
 @dataclass(frozen=True)
 class LatentRosterDerivationProof:
     """Proof that a manual concrete-subclass roster can be derived from its family authority."""
-
     roster_file_path: str
     roster_name: str
     roster_line: int
@@ -196,16 +135,13 @@ class LatentRosterDerivationProof:
     base_symbol: str
     replacement_expr: str
     import_edits: tuple[NominalSourceEdit, ...]
-
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, roster_file_path: str, roster_name: str, roster_line: int, base_target: SourceRewriteTarget) -> LatentRosterDerivationProof:
         base = ResolvedClassTarget.from_rewrite_target(snapshot, base_target)
         base_symbol = base.required_symbol(snapshot)
         class_index = snapshot.overlap_class_index
-        if (base_indexed := class_index.class_for(base_symbol)) is None:
-            raise NeedsInput(f'base `{base.qualname}` is not in the scanned class index', NeededInput.PROOF)
-        if '.' in base.qualname:
-            raise NeedsInput(f'base `{base.qualname}` is nested; only top-level family bases can be imported cleanly', NeededInput.PROOF)
+        if (base_indexed := class_index.class_for(base_symbol)) is None: raise NeedsInput(f'base `{base.qualname}` is not in the scanned class index', NeededInput.PROOF)
+        if '.' in base.qualname: raise NeedsInput(f'base `{base.qualname}` is nested; only top-level family bases can be imported cleanly', NeededInput.PROOF)
         roster_module = snapshot.parsed_module_for_source_path(roster_file_path)
         if (found := _find_roster_assignment(roster_module.module, roster_name, roster_line)) is None:
             raise NeedsInput(f'roster assignment `{roster_name}` at {roster_file_path}:{roster_line} was not found', NeededInput.PROOF)
@@ -215,8 +151,7 @@ class LatentRosterDerivationProof:
                 raise NeedsInput(f'`{roster_name}` is a mapping roster pairing family members with per-member values; declare the mapped attribute on each family subclass before deriving the map', NeededInput.SOURCE_CHANGE)
             raise NeedsInput(f'`{roster_name}` is not a plain tuple/list/set/frozenset literal', NeededInput.OPERATION)
         container, elements = extracted
-        if len(elements) < 2:
-            raise NeedsInput(f'`{roster_name}` has fewer than 2 entries', NeededInput.PROOF)
+        if len(elements) < 2: raise NeedsInput(f'`{roster_name}` has fewer than 2 entries', NeededInput.PROOF)
         bindings = snapshot.module_binding_proof
         element_symbols: list[str] = []
         seen_symbols: set[str] = set()
@@ -227,12 +162,9 @@ class LatentRosterDerivationProof:
             resolved_symbol: str | None = None
             if witness is not None and witness.qualified_name in class_index.classes_by_symbol:
                 resolved_symbol = witness.qualified_name
-            elif isinstance(element, ast.Name) and len((candidates := class_index.symbols_by_simple_name.get(element.id, ()))) == 1:
-                resolved_symbol = candidates[0]
-            if resolved_symbol is None:
-                raise NeedsInput(f'entry `{ast.unparse(element)}` in `{roster_name}` does not resolve to a unique scanned class', NeededInput.PROOF)
-            if resolved_symbol in seen_symbols:
-                raise NeedsInput(f'`{roster_name}` lists `{resolved_symbol}` more than once', NeededInput.SOURCE_CHANGE)
+            elif isinstance(element, ast.Name) and len((candidates := class_index.symbols_by_simple_name.get(element.id, ()))) == 1: resolved_symbol = candidates[0]
+            if resolved_symbol is None: raise NeedsInput(f'entry `{ast.unparse(element)}` in `{roster_name}` does not resolve to a unique scanned class', NeededInput.PROOF)
+            if resolved_symbol in seen_symbols: raise NeedsInput(f'`{roster_name}` lists `{resolved_symbol}` more than once', NeededInput.SOURCE_CHANGE)
             seen_symbols.add(resolved_symbol)
             element_symbols.append(resolved_symbol)
         concrete = concrete_descendants_of(class_index, base_indexed)
@@ -270,38 +202,11 @@ class LatentRosterDerivationProof:
                 import_edits.append(ModuleImportMutation.from_source(file_path=roster_file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=roster_file_path, imported_file_path=base.file_path, imported_name=base_ref, bound_name=base_ref), rationale=rationale))
         import_edits.extend(imports_only_read_by(roster_module.module, roster_file_path, value_node))
         return cls(roster_file_path=roster_file_path, roster_name=roster_name, roster_line=roster_line, value_node=value_node, base=base, base_symbol=base_symbol, replacement_expr=replacement_expr, import_edits=tuple(import_edits))
-
-    def rationale(self) -> str:
-        return f'Derive `{self.roster_name}` from `{self.base.qualname}` via `{self.replacement_expr}` instead of hand-listing subclasses.'
-
+    def rationale(self) -> str: return f'Derive `{self.roster_name}` from `{self.base.qualname}` via `{self.replacement_expr}` instead of hand-listing subclasses.'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.roster_file_path])
         start, end = geometry.required_node_offsets(self.value_node)
         return (geometry.nominal_edit(file_path=self.roster_file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
 
-
-@dataclass(frozen=True, kw_only=True)
-class DeriveLatentImplementationRosterOperation(RepositorySourceReprovedOperation):
-    """Replace a hand-written concrete-subclass roster with its family's native derivation."""
-
-    operation_key_value: ClassVar[str] = "derive_latent_implementation_roster"
-    target: SourceRewriteTarget
-    roster: SourceLineReference
-    roster_name: str
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
-        proof = LatentRosterDerivationProof.proved(
-            snapshot,
-            self.roster.file_path,
-            self.roster_name,
-            self.roster.line,
-            self.target,
-        )
-        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
-
-
-
+DeriveLatentImplementationRosterOperation = declare_record('DeriveLatentImplementationRosterOperation', [('operation_key_value', 'ClassVar[str]', 'derive_latent_implementation_roster'), ('target', 'SourceRewriteTarget'), ('roster', 'SourceLineReference'), ('roster_name', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := LatentRosterDerivationProof.proved(snapshot, self.roster.file_path, self.roster_name, self.roster.line, self.target)).edits(snapshot, self.rationale_text(proof.rationale()))})
 __all__ = ('DeriveLatentImplementationRosterOperation', 'LatentImplementationRosterFindingRecipeSynthesizer', 'LatentRosterDerivationProof', 'concrete_descendants_of', 'is_effectively_abstract_class')

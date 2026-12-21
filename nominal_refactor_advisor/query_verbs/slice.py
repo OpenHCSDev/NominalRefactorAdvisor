@@ -1,18 +1,15 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import argparse
 import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.codemod_arguments import ExtractArguments
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.query_records import ClassDecl, QueryModuleRecord, QuerySymbolRecord
 from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _FileTargetQueryVerb
-
 
 def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int, used: set[str]) -> str:
     """Derive a clean snake_case target filename from the primary root symbol."""
@@ -20,25 +17,20 @@ def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int,
     snake = re.sub('([A-Z]+)([A-Z][a-z])', '\\1_\\2', snake).lower()
     snake = re.sub('[^a-z0-9_]+', '_', snake).strip('_')
     base = snake or f'{stem}_scc{scc_id}'
-    if (candidate := f'{base}.py') in used:
-        candidate = f'{base}_scc{scc_id}.py'
+    if (candidate := f'{base}.py') in used: candidate = f'{base}_scc{scc_id}.py'
     used.add(candidate)
     return candidate
 
-
 _SliceSccRecord = declare_record('_SliceSccRecord', [('scc_id', 'int'), ('symbols', 'tuple[str, ...]'), ('lines', 'int'), ('external_refs', 'int'), ('deps', 'tuple[int, ...]'), ('is_leaf', 'bool')], slots=True, namespace={'to_payload': lambda self: {'id': self.scc_id, 'symbols': list(self.symbols), 'lines': self.lines, 'external_refs': self.external_refs, 'deps': list(self.deps), 'is_leaf': self.is_leaf}})
-
 
 @dataclass(frozen=True)
 class ModuleDeclarationGraph:
     """A module's slice roots, attached handlers and dependency components."""
-
     symbols: dict[str, QuerySymbolRecord]
     handlers: dict[str, list[QuerySymbolRecord]]
     edges: dict[str, set[str]]
     sccs: list[tuple[str, ...]]
     scc_index: dict[str, int]
-
     @classmethod
     def of(cls, mod: QueryModuleRecord) -> ModuleDeclarationGraph:
         sym_by_name: dict[str, QuerySymbolRecord] = {}
@@ -46,59 +38,33 @@ class ModuleDeclarationGraph:
         for sym in mod.symbols:
             if sym.registered_owner:
                 attached_handlers[sym.registered_owner].append(sym)
-            elif '.' not in sym.local_qualname:
-                sym_by_name[sym.local_qualname] = sym
+            elif '.' not in sym.local_qualname: sym_by_name[sym.local_qualname] = sym
         local_names = frozenset(sym_by_name)
         edges: dict[str, set[str]] = {name: set() for name in local_names}
         for name, sym in sym_by_name.items():
             combined_refs = set(sym.free_names)
-            for handler in attached_handlers.get(name, ()):
-                combined_refs.update(handler.free_names)
+            for handler in attached_handlers.get(name, ()): combined_refs.update(handler.free_names)
             for dep in combined_refs:
-                if dep in local_names and dep != name:
-                    edges[name].add(dep)
+                if dep in local_names and dep != name: edges[name].add(dep)
         sccs = _tarjan_sccs(list(local_names), edges)
         scc_index: dict[str, int] = {name: idx for idx, scc in enumerate(sccs) for name in scc}
         return cls(sym_by_name, dict(attached_handlers), edges, sccs, scc_index)
-
     @property
-    def class_names(self) -> tuple[str, ...]:
-        return tuple(symbol.fqn for symbol in self.symbols.values() if symbol.declares(ClassDecl))
-
+    def class_names(self) -> tuple[str, ...]: return tuple((symbol.fqn for symbol in self.symbols.values() if symbol.declares(ClassDecl)))
 
 class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
-    verb_name = "slice"
-    help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
-    target_help = "Dotted module name or file path"
-
+    verb_name = 'slice'
+    help_text = 'Intra-module declaration SCCs & extractable closures for monolith carving'
+    target_help = 'Dotted module name or file path'
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--min-lines",
-            type=int,
-            default=1,
-            help="Only show SCCs with at least this many total lines (default: 1)",
-        )
-        parser.add_argument(
-            "--full-sccs",
-            action="store_true",
-            help="List every symbol in each SCC instead of truncating after 6",
-        )
-        parser.add_argument(
-            "--emit-plan",
-            action="store_true",
-            help="Emit a JSON plan (`{'steps': [...]}`) of leaf-SCC extractions pipeable into `nra codemod chain --plan -`",
-        )
-        parser.add_argument(
-            "--dest-dir",
-            default=None,
-            help="Destination directory for extracted slice modules when --emit-plan is set (default: source module directory)",
-        )
-
+        parser.add_argument('--min-lines', type=int, default=1, help='Only show SCCs with at least this many total lines (default: 1)')
+        parser.add_argument('--full-sccs', action='store_true', help='List every symbol in each SCC instead of truncating after 6')
+        parser.add_argument('--emit-plan', action='store_true', help="Emit a JSON plan (`{'steps': [...]}`) of leaf-SCC extractions pipeable into `nra codemod chain --plan -`")
+        parser.add_argument('--dest-dir', default=None, help='Destination directory for extracted slice modules when --emit-plan is set (default: source module directory)')
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult:
-        if not (mod := index.find_module(target)):
-            return QueryResult.not_found('module', target, index.root, suggestions=index.suggest_modules(target))
+        if not (mod := index.find_module(target)): return QueryResult.not_found('module', target, index.root, suggestions=index.suggest_modules(target))
         graph = ModuleDeclarationGraph.of(mod)
         sym_by_name = graph.symbols
         attached_handlers = graph.handlers
@@ -110,11 +76,9 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
         mod_prefix = f'{mod.import_name}.'
         refs_by_path = index.references_by_path
         for other in index.modules:
-            if other.import_name == mod.import_name:
-                continue
+            if other.import_name == mod.import_name: continue
             for target_sym, _line, _scope, _role, _expr in refs_by_path.get(other.source_path, ()):
-                if target_sym.startswith(mod_prefix) and (top_sym := target_sym[len(mod_prefix):].split('.', 1)[0]) in local_names:
-                    ext_caller_counts[top_sym] += 1
+                if target_sym.startswith(mod_prefix) and (top_sym := target_sym[len(mod_prefix):].split('.', 1)[0]) in local_names: ext_caller_counts[top_sym] += 1
         rel_file = index.relpath(mod.source_path)
         total_lines = sum((s.stop_line - s.start_line + 1 for s in mod.symbols if s.registered_owner or '.' not in s.local_qualname))
         lines = [f'SLICE {mod.import_name} ({rel_file})', f'  declarations: {len(sym_by_name)} (+{sum((len(v) for v in attached_handlers.values()))} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines']
@@ -148,8 +112,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
             for idx_other, scc_other in enumerate(sccs):
                 for n in scc_other:
                     for tgt in edges.get(n, ()):
-                        if (tgt_idx := scc_index[tgt]) != idx_other:
-                            in_dep_counts[tgt_idx] += 1
+                        if (tgt_idx := scc_index[tgt]) != idx_other: in_dep_counts[tgt_idx] += 1
             leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
             extractable_sccs = sorted(leaf_sccs or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)], key=lambda rec: (-rec.lines, rec.scc_id))
             used_names: set[str] = {src_path.name}

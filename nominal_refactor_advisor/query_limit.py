@@ -9,55 +9,36 @@ once, and each listing asks it.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import argparse
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-
 class ResultLimit(ABC):
     """How many rows of one listing to show."""
-
     @staticmethod
     def parse(text: str) -> ResultLimit:
         """`--limit`'s value: N > 0 shows the first N rows, 0 or less shows every row."""
-        rows = int(text)
-        return FirstRows(rows) if rows > 0 else AllRows()
-
+        return FirstRows(rows) if (rows := int(text)) > 0 else AllRows()
     @classmethod
     def add_argument(cls, parser: argparse.ArgumentParser, *, default: int, what: str) -> None:
         """Declare `--limit` on a verb: `what` names the rows it bounds."""
         parser.add_argument('--limit', type=cls.parse, default=cls.parse(str(default)), metavar='N', help=f'{what} to print (default: {default}; 0 = all)')
-
     @abstractmethod
-    def take[Row](self, rows: Sequence[Row]) -> Sequence[Row]:
-        """The rows this limit shows."""
-
+    def take[Row](self, rows: Sequence[Row]) -> Sequence[Row]: """The rows this limit shows."""
     @abstractmethod
-    def full(self, shown: int) -> bool:
-        """Whether `shown` rows already fill this limit."""
-
+    def full(self, shown: int) -> bool: """Whether `shown` rows already fill this limit."""
     @abstractmethod
-    def within(self, cap: int) -> ResultLimit:
-        """This limit, but never more than `cap` rows unless every row was asked for."""
-
+    def within(self, cap: int) -> ResultLimit: """This limit, but never more than `cap` rows unless every row was asked for."""
     @abstractmethod
-    def or_first(self, rows: int) -> ResultLimit:
-        """This limit, with "every row" read as the first `rows` rows."""
-
+    def or_first(self, rows: int) -> ResultLimit: """This limit, with "every row" read as the first `rows` rows."""
     def more(self, total: int, indent: str) -> list[str]:
         """The line saying how many of `total` rows `take` left out, if any."""
         return self.hidden_line(total, len(self.take(range(total))), indent)
-
     @staticmethod
     def hidden_line(total: int, shown: int, indent: str) -> list[str]:
         """The line saying `total - shown` rows were left out, if any were."""
-        hidden = total - shown
-        return [f"{indent}... +{hidden} more (pass --limit 0 to expand)"] if hidden > 0 else []
-
+        return [f'{indent}... +{hidden} more (pass --limit 0 to expand)'] if (hidden := (total - shown)) > 0 else []
 
 AllRows = declare_record('AllRows', _bases=(ResultLimit,), namespace={'take': lambda self, rows: rows, 'full': lambda self, shown: False, 'within': lambda self, cap: self, 'or_first': lambda self, rows: FirstRows(rows)})
-
-
 FirstRows = declare_record('FirstRows', [('rows', 'int')], _bases=(ResultLimit,), namespace={'take': lambda self, rows: rows[:self.rows], 'full': lambda self, shown: shown >= self.rows, 'within': lambda self, cap: FirstRows(min(self.rows, cap)), 'or_first': lambda self, rows: self})

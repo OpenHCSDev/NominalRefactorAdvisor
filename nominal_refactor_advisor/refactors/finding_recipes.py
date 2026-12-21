@@ -1,6 +1,5 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-
 from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -8,7 +7,6 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
 from typing import ClassVar
-
 from nominal_refactor_advisor.refactors.cases_family import CasesFamily as CasesFamily
 from nominal_refactor_advisor.refactors.class_member_authority import FactorParallelMirroredLeafFamilyOperation
 from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorFindingRecipeStrategy
@@ -33,75 +31,47 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-
 @dataclass(frozen=True)
 class FindingRecipeClassPlan(DataclassJsonReport):
     """One graph-clustered smell class with executable DSL planning context."""
-
     execution_class: RefactorExecutionClass = json_report_field(included=False)
     finding_plan: FindingRecipePlan = json_report_field(included=False)
-
     @json_report_property()
-    def class_id(self) -> str:
-        return self.execution_class.class_id
-
+    def class_id(self) -> str: return self.execution_class.class_id
     @cached_property
     def synthesis_records(self) -> tuple[FindingRecipeSynthesisRecord, ...]:
         finding_ids = frozenset(self.execution_class.finding_ids)
-        return tuple(
-            record
-            for record in self.finding_plan.report.records
-            if record.finding_id in finding_ids
-        )
-
+        return tuple((record for record in self.finding_plan.report.records if record.finding_id in finding_ids))
     @json_report_property()
-    def document(self) -> CodemodPlanDocument:
-        return self.document_from_records(self.synthesis_records)
-
+    def document(self) -> CodemodPlanDocument: return self.document_from_records(self.synthesis_records)
     finding_ids = AliasProperty[tuple[str, ...]]('execution_class.finding_ids')
-
     @property
-    def expected_removed_finding_ids(self) -> tuple[str, ...]:
-        return tuple((record.finding_id for record in self.synthesis_records if record.candidate_recipes))
-
+    def expected_removed_finding_ids(self) -> tuple[str, ...]: return tuple((record.finding_id for record in self.synthesis_records if record.candidate_recipes))
     @staticmethod
-    def document_from_records(records: Iterable[FindingRecipeSynthesisRecord]) -> CodemodPlanDocument:
-        return CodemodPlanDocument(recipes=tuple((recipe for record in records for recipe in record.candidate_recipes)))
-
+    def document_from_records(records: Iterable[FindingRecipeSynthesisRecord]) -> CodemodPlanDocument: return CodemodPlanDocument(recipes=tuple((recipe for record in records for recipe in record.candidate_recipes)))
 
 @dataclass(frozen=True)
 class FindingRecipeClassPlanReport(DataclassJsonReport):
     """Executable plan mode grouped by graph-derived refactor classes."""
-
     execution_plan: RefactorExecutionPlanReport
     finding_plan: FindingRecipePlan = json_report_field(field_name='finding_recipe_plan')
-
     @json_report_cached_property()
-    def classes(self) -> tuple[FindingRecipeClassPlan, ...]:
-        return tuple((FindingRecipeClassPlan(execution_class, self.finding_plan) for execution_class in self.execution_plan.classes))
-
+    def classes(self) -> tuple[FindingRecipeClassPlan, ...]: return tuple((FindingRecipeClassPlan(execution_class, self.finding_plan) for execution_class in self.execution_plan.classes))
     @classmethod
     def from_findings(cls, findings: Iterable[RefactorFinding], *, root: Path, context: CodemodSourceSnapshot, detector_ids: Iterable[str]=()) -> FindingRecipeClassPlanReport:
         finding_tuple = tuple(findings)
         detector_id_set = frozenset(detector_ids)
-        planning_findings = tuple((finding for finding in finding_tuple if not detector_id_set or finding.detector_id in detector_id_set))
-        return cls.from_finding_plan(planning_findings, root=root, finding_plan=codemod_plan_from_findings(planning_findings, selector_context=context))
-
+        return cls.from_finding_plan((planning_findings := tuple((finding for finding in finding_tuple if not detector_id_set or finding.detector_id in detector_id_set))), root=root, finding_plan=codemod_plan_from_findings(planning_findings, selector_context=context))
     @classmethod
     def from_finding_plan(cls, findings: Iterable[RefactorFinding], *, root: Path, finding_plan: FindingRecipePlan) -> FindingRecipeClassPlanReport:
         """Group a precomputed finding-backed recipe plan by execution class."""
         return cls(execution_plan=cls.execution_plan_for_findings(tuple(findings), root), finding_plan=finding_plan)
-
     @classmethod
-    def execution_plan_for_findings(cls, findings: tuple[RefactorFinding, ...], root: Path) -> RefactorExecutionPlanReport:
-        semantic_groups = cls.semantic_descent_finding_groups(findings, root)
-        return build_refactor_execution_plan(list(findings), root) if semantic_groups is None else build_refactor_execution_plan_from_groups(semantic_groups, root)
-
+    def execution_plan_for_findings(cls, findings: tuple[RefactorFinding, ...], root: Path) -> RefactorExecutionPlanReport: return build_refactor_execution_plan(list(findings), root) if (semantic_groups := cls.semantic_descent_finding_groups(findings, root)) is None else build_refactor_execution_plan_from_groups(semantic_groups, root)
     @staticmethod
     def semantic_descent_finding_groups(findings: tuple[RefactorFinding, ...], root: Path) -> tuple[tuple[RefactorFinding, ...], ...] | None:
         semantic_detector_ids = IssueDetector.semantic_mirror_detector_ids()
-        if not (semantic_findings := tuple((finding for finding in findings if finding.detector_id in semantic_detector_ids))):
-            return None
+        if not (semantic_findings := tuple((finding for finding in findings if finding.detector_id in semantic_detector_ids))): return None
         ordinary_findings = tuple((finding for finding in findings if finding.detector_id not in semantic_detector_ids))
         certificate_authority = FindingDescentCertificateAuthority(build_finding_backed_semantic_descent_graph(semantic_findings))
         grouped: dict[tuple[str, str], list[RefactorFinding]] = defaultdict(list)
@@ -110,67 +80,42 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
             grouped[resolved.authority.name, resolved.certificate.missing_derivation_path].append(finding)
         ordinary_groups = FindingRecipeClassPlanReport.ordinary_finding_groups(ordinary_findings, root)
         return (*tuple((tuple(group_findings) for _group_key, group_findings in sorted(grouped.items()))), *ordinary_groups)
-
     @staticmethod
-    def ordinary_finding_groups(
-        findings: tuple[RefactorFinding, ...],
-        root: Path,
-    ) -> tuple[tuple[RefactorFinding, ...], ...]:
-        if not findings:
-            return ()
-        findings_by_id = UniqueIdentityIndexAuthority.declarations_by_handle(
-            findings,
-            lambda finding: finding.stable_id,
-        )
+    def ordinary_finding_groups(findings: tuple[RefactorFinding, ...], root: Path) -> tuple[tuple[RefactorFinding, ...], ...]:
+        if not findings: return ()
+        findings_by_id = UniqueIdentityIndexAuthority.declarations_by_handle(findings, lambda finding: finding.stable_id)
         execution_plan = build_refactor_execution_plan(list(findings), root)
-        return tuple(
-            tuple(
-                findings_by_id[finding_id] for finding_id in execution_class.finding_ids
-            )
-            for execution_class in execution_plan.classes
-        )
-
+        return tuple((tuple((findings_by_id[finding_id] for finding_id in execution_class.finding_ids)) for execution_class in execution_plan.classes))
 
 def codemod_class_plan_from_findings(findings: Iterable[RefactorFinding], *, root: Path, selector_context: CodemodSourceSnapshot, detector_ids: Iterable[str]=()) -> FindingRecipeClassPlanReport:
     """Group executable finding-backed plans by graph-derived refactor class."""
     return FindingRecipeClassPlanReport.from_findings(findings, root=root, context=selector_context, detector_ids=detector_ids)
 
-
 class PrewarmTypeCheckerMixin(FindingRecipeEvaluator):
     """Start and bind the snapshot's type checker once before parallel synthesis forks."""
-
     @classmethod
-    def register_parallel_synthesis(cls, det_id: str, idx: int, *, parallel_indices: list[int], serial_indices: list[int], parallel_detectors: dict[str, type[FindingRecipeEvaluator]]) -> None:
-        serial_indices.append(idx)
-
+    def register_parallel_synthesis(cls, det_id: str, idx: int, *, parallel_indices: list[int], serial_indices: list[int], parallel_detectors: dict[str, type[FindingRecipeEvaluator]]) -> None: serial_indices.append(idx)
     @classmethod
     def prewarm_parallel_synthesis(cls, snapshot: CodemodSourceSnapshot, findings: Sequence[RefactorFinding]) -> None:
         if len(snapshot.parsed_modules) < 16 or not (prewarm_files := frozenset((item.file_path for finding in findings if isinstance(FindingRecipeEvaluator.for_finding(finding), PrewarmTypeCheckerMixin) for item in finding.evidence if item.file_path))):
             return
         snapshot.type_checker.prewarm_files(prewarm_files)
 
-
 class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     """Proof-bearing recipe production inherited by detector declarations."""
-
     target_detector_names: ClassVar[tuple[str, ...]] = ()
     target_detector_classes: ClassVar[tuple[type[IssueDetector], ...]] = ()
-
     @classmethod
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return cls.target_detector_classes if cls.target_detector_classes else tuple((det for detector_id in cls.target_detector_names if (det := IssueDetector.registered_detector_type_for_id(detector_id)) is not None)) if cls.target_detector_names else super().target_detector_types()
-
     @classmethod
     def finding_matches_concept(cls, finding: RefactorFinding, concept_type: type[RefactorConcept], selector_context: CodemodSelectorContext) -> bool:
         """Project one finding through its executable declaration's concept MRO."""
-        evaluator = FindingRecipeEvaluator.for_finding(finding)
-        return False if evaluator is None else evaluator.matches_concept(finding, concept_type, selector_context)
-
+        return False if (evaluator := FindingRecipeEvaluator.for_finding(finding)) is None else evaluator.matches_concept(finding, concept_type, selector_context)
     @classmethod
     def findings_for_concept(cls, findings: Iterable[RefactorFinding], concept_type: type[RefactorConcept], selector_context: CodemodSelectorContext) -> tuple[RefactorFinding, ...]:
         """Return findings whose executable declarations inherit one concept."""
         return tuple((finding for finding in findings if cls.finding_matches_concept(finding, concept_type, selector_context)))
-
     @classmethod
     def findings_by_concepts(cls, findings: Iterable[RefactorFinding], concept_types: Iterable[type[RefactorConcept]], selector_context: CodemodSelectorContext) -> dict[type[RefactorConcept], tuple[RefactorFinding, ...]]:
         """Bucket findings across concepts by evaluating each finding once."""
@@ -178,195 +123,77 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
         buckets: dict[type[RefactorConcept], list[RefactorFinding]] = {concept: [] for concept in concepts}
         matching_by_declaration: dict[type, tuple[type[RefactorConcept], ...]] = {}
         for finding in findings:
-            if (evaluator := FindingRecipeEvaluator.for_finding(finding)) is None:
-                continue
+            if (evaluator := FindingRecipeEvaluator.for_finding(finding)) is None: continue
             declaration = evaluator.evaluation_declaration_for_finding(finding, selector_context)
             if (matched := matching_by_declaration.get(declaration)) is None:
                 matched = tuple((concept for concept in concepts if issubclass(declaration, concept)))
                 matching_by_declaration[declaration] = matched
-            for concept in matched:
-                buckets[concept].append(finding)
+            for concept in matched: buckets[concept].append(finding)
         return {concept: tuple(items) for concept, items in buckets.items()}
-
     @classmethod
     def detector_ids_for_concept(cls, concept_type: type[RefactorConcept]) -> frozenset[str]:
         """Project detector identities through executable declaration MROs."""
         return _cached_detector_ids_for_concept(cls, concept_type, IssueDetector.registered_detector_types())
-
     @classmethod
     def declarations_for_concept(cls, concept_type: type[RefactorConcept]) -> tuple[type[IssueDetector], ...]:
         """The registered detectors declaring this synthesizer for the concept."""
         return _cached_declarations_for_concept(cls, concept_type, IssueDetector.registered_detector_types())
-
     @classmethod
     def scan_policy(cls, policy: PythonSourcePathPolicy, roots: tuple[Path, ...], config: DetectorConfig) -> PythonSourcePathPolicy:
-        """The files a goal of this declaration's concept can read under `roots`:
-            every file `policy` admits, unless the declaration knows its domain."""
+        """The files a goal of this declaration's concept can read under `roots`: every file `policy` admits, unless the declaration knows its domain."""
         return policy
-
     @classmethod
-    def scan_policy_for_concept(
-        cls,
-        concept_type: type[RefactorConcept],
-        policy: PythonSourcePathPolicy,
-        roots: tuple[Path, ...],
-        config: DetectorConfig,
-    ) -> PythonSourcePathPolicy:
-        """The concept's scan: its declarations' domain when they agree on one,
-        every file otherwise."""
-
-        policies = {
-            detector_type.scan_policy(policy, roots, config)
-            for detector_type in cls.declarations_for_concept(concept_type)
-        }
-        return policies.pop() if len(policies) == 1 else policy
-
-    def executable_evaluation(self, recipe: RefactorRecipe) -> ExecutableRecipeEvaluation:
-        return ExecutableRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=type(self))
-
-    def prove_operation_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-        operation: RefactorRecipeOperation,
-        reason: str,
-        *,
-        recipe_id: str | None = None,
-    ) -> FindingRecipeEvaluation:
+    def scan_policy_for_concept(cls, concept_type: type[RefactorConcept], policy: PythonSourcePathPolicy, roots: tuple[Path, ...], config: DetectorConfig) -> PythonSourcePathPolicy:
+        """The concept's scan: its declarations' domain when they agree on one, every file otherwise."""
+        return policies.pop() if len((policies := {detector_type.scan_policy(policy, roots, config) for detector_type in cls.declarations_for_concept(concept_type)})) == 1 else policy
+    def executable_evaluation(self, recipe: RefactorRecipe) -> ExecutableRecipeEvaluation: return ExecutableRecipeEvaluation(executable_recipe=recipe, evaluation_declaration_type=type(self))
+    def prove_operation_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operation: RefactorRecipeOperation, reason: str, *, recipe_id: str | None=None) -> FindingRecipeEvaluation:
         """Prove one operation into a `RefactorRecipe`, mapping `ValueError` to `stopped_evaluation`."""
-
-        resolved_id = (
-            recipe_id
-            if recipe_id is not None
-            else f"{finding.stable_id}-{operation.operation_key()}"
-        )
+        resolved_id = recipe_id if recipe_id is not None else f'{finding.stable_id}-{operation.operation_key()}'
         try:
-            recipe = RefactorRecipe(
-                recipe_id=resolved_id,
-                reason=reason,
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
+            recipe = RefactorRecipe(recipe_id=resolved_id, reason=reason).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
-    def prove_operations_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-        operations: Sequence[RefactorRecipeOperation],
-        reason: str,
-        *,
-        recipe_id: str,
-    ) -> FindingRecipeEvaluation:
+    def prove_operations_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operations: Sequence[RefactorRecipeOperation], reason: str, *, recipe_id: str) -> FindingRecipeEvaluation:
         """Prove a sequence of operations into one `RefactorRecipe`, mapping `ValueError`."""
-
         try:
-            recipe = RefactorRecipe(
-                recipe_id=recipe_id,
-                reason=reason,
-            ).with_proved_operations(operations, context)
-        except ValueError as error:
+            recipe = RefactorRecipe(recipe_id=recipe_id, reason=reason).with_proved_operations(operations, context)
+        except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
     @staticmethod
     def primary_evidence_target(finding: RefactorFinding) -> SourceRewriteTarget:
         """Build a rewrite target from a finding's primary evidence location."""
+        return SourceRewriteTarget(file_path=(primary := finding.evidence[0]).file_path, qualname=primary.symbol)
 
-        primary = finding.evidence[0]
-        return SourceRewriteTarget(
-            file_path=primary.file_path,
-            qualname=primary.symbol,
-        )
-
-
-class PrimaryEvidenceActionKeysMixin:
-    """Derive one conflict key from a finding's primary source witness."""
-
-    action_key_child_subject: ClassVar[str | None] = None
-
-    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
-        evidence = finding.primary_evidence
-        return () if evidence is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, self.primary_action_subject(evidence)),))
-
-    def primary_action_subject(self, evidence: SourceLocation) -> str:
-        """The subject the key names: the witness's symbol, or its declared child."""
-        return evidence.subject_symbol if self.action_key_child_subject is None else FindingRecipeActionKey.child_subject(evidence.subject_symbol, self.action_key_child_subject)
-
+PrimaryEvidenceActionKeysMixin = declare_member('PrimaryEvidenceActionKeysMixin', _annotations={'action_key_child_subject': 'ClassVar[str | None]'}, action_key_child_subject=None, action_keys_for_finding=lambda self, finding: () if (evidence := finding.primary_evidence) is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, self.primary_action_subject(evidence)),)), primary_action_subject=lambda self, evidence: evidence.subject_symbol if self.action_key_child_subject is None else FindingRecipeActionKey.child_subject(evidence.subject_symbol, self.action_key_child_subject))
 
 class PrimaryEvidenceLineActionKeysMixin(PrimaryEvidenceActionKeysMixin):
-    """One conflict key per witnessed line, for findings that name several sites in one
-    symbol."""
-
-    def primary_action_subject(self, evidence: SourceLocation) -> str:
-        return f"{super().primary_action_subject(evidence)}:{evidence.line}"
-
+    """One conflict key per witnessed line, for findings that name several sites in one symbol."""
+    def primary_action_subject(self, evidence: SourceLocation) -> str: return f'{super().primary_action_subject(evidence)}:{evidence.line}'
 
 class FindingEvidenceActionKeysMixin:
     """Derive conflict keys from every source subject carried by a finding."""
-
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         child_subject = finding.metrics.action_key_child_subject()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            sorted(
-                {
-                    (
-                        evidence.file_path,
-                        (
-                            evidence.subject_symbol
-                            if child_subject is None
-                            else FindingRecipeActionKey.child_subject(
-                                evidence.subject_symbol,
-                                child_subject,
-                            )
-                        ),
-                    )
-                    for evidence in finding.evidence
-                }
-            ),
-        )
+        return FindingRecipeActionKey.from_finding_file_subjects(finding, sorted({(evidence.file_path, evidence.subject_symbol if child_subject is None else FindingRecipeActionKey.child_subject(evidence.subject_symbol, child_subject)) for evidence in finding.evidence}))
 
+SingleSourcePathFindingMixin = declare_member('SingleSourcePathFindingMixin', source_path=staticmethod(lambda finding: None if len((file_paths := frozenset((evidence.file_path for evidence in finding.evidence)))) != 1 else next(iter(file_paths))))
 
-class SingleSourcePathFindingMixin:
-    @staticmethod
-    def source_path(finding: RefactorFinding) -> str | None:
-        file_paths = frozenset((evidence.file_path for evidence in finding.evidence))
-        return None if len(file_paths) != 1 else next(iter(file_paths))
-
-
-
-
-
-
-
-
-class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
+class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     """Factor a currently proved parallel leaf family through MI role axes."""
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation('parallel leaf-family factoring requires source context', (NeededInput.PROOF,))
+        if context is None: return self.rejected_evaluation('parallel leaf-family factoring requires source context', (NeededInput.PROOF,))
         if (authority_location := finding.authority_evidence) is None:
             return self.rejected_evaluation('parallel leaf-family finding lacks authority evidence', (NeededInput.PROOF,))
         try:
             authority_target = context.execution_snapshot().required_class_target_for_authority_evidence(authority_location)
-        except ValueError as error:
+        except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-factor-parallel-leaf-family', reason='Move exact role behavior to one authority per role and compose each domain leaf through MRO.').with_operation(FactorParallelMirroredLeafFamilyOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale='')))
 
-
-class DescentFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
+class DescentFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer):
     """Re-prove a descent on the class the finding's authority evidence names.
 
     ``descent_types`` are end states in preference order; each one's own proof
@@ -374,25 +201,19 @@ class DescentFindingRecipeSynthesizer(
     refusal that lists questions is a handback: the same operation becomes
     executable once its ``names`` answer them.
     """
-
     descent_types: ClassVar[tuple[type[Descent], ...]] = ()
     recipe_reason: ClassVar[str]
-
     def resolved_descent_types(self) -> tuple[type[Descent], ...]:
         """The concrete `Descent` operation types tried for one finding."""
         return self.descent_types
-
     def target_evidence(self, finding: RefactorFinding, authority: SourceLocation) -> SourceLocation:
         """The class the descent rewrites; by default the authority itself."""
         return authority
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         descent_types = self.resolved_descent_types()
         keys = '/'.join((descent.operation_key() for descent in descent_types))
-        if context is None:
-            return self.rejected_evaluation(f'{keys} requires source context', (NeededInput.PROOF,))
-        if (authority_location := finding.authority_evidence) is None:
-            return self.rejected_evaluation(f'{keys} finding lacks authority evidence', (NeededInput.PROOF,))
+        if context is None: return self.rejected_evaluation(f'{keys} requires source context', (NeededInput.PROOF,))
+        if (authority_location := finding.authority_evidence) is None: return self.rejected_evaluation(f'{keys} finding lacks authority evidence', (NeededInput.PROOF,))
         try:
             authority = context.required_class_target_for_authority_evidence(authority_location)
             target = context.required_class_target_for_authority_evidence(self.target_evidence(finding, authority_location))
@@ -412,78 +233,29 @@ class DescentFindingRecipeSynthesizer(
         typed_needs = tuple((need for need in needs if need is not NeededInput.UNTYPED))
         return self.rejected_evaluation('; '.join(refusals), typed_needs or tuple(needs))
 
-
-
-
 KeyedMirrorFindingRecipeSynthesizer = declare_member('KeyedMirrorFindingRecipeSynthesizer', (DescentFindingRecipeSynthesizer, ClassFamilyAuthorityConcept), descent_types=(KeyedMirror,), recipe_reason='Delete the enum and its map; the class family they restate answers every lookup and reverse query.')
-
-
-
-
 SourceDesignLeadRecipeSynthesizer = declare_member('SourceDesignLeadRecipeSynthesizer', (FindingRecipeSynthesizer, NominalBoundaryConcept), source_change_reason='this finding requires a domain-level source design change before mechanical refactoring', evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation(self.source_change_reason, (NeededInput.SOURCE_CHANGE,)))
-
-
-class SemanticMirrorFindingRecipeEvaluator(DelegatedRecipeDeclaration):
-    """Evaluate a declared semantic-mirror finding through its metric contract."""
-
-    @classmethod
-    def possible_declaration_types(cls, finding: RefactorFinding) -> tuple[type[object], ...] | None:
-        strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
-        return (cls,) if strategy is None else strategy.possible_declaration_types()
-
-    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
-        strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
-        return () if strategy is None else strategy.action_keys_for_finding(finding)
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
-        return self.rejected_evaluation('semantic mirror metrics have no registered recipe strategy', (NeededInput.OPERATION,)) if strategy is None else strategy.evaluate_mirror_recipe(finding, context)
-
+SemanticMirrorFindingRecipeEvaluator = declare_member('SemanticMirrorFindingRecipeEvaluator', (DelegatedRecipeDeclaration,), possible_declaration_types=classmethod(lambda cls, finding: (cls,) if (strategy := SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)) is None else strategy.possible_declaration_types()), action_keys_for_finding=lambda self, finding: () if (strategy := SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)) is None else strategy.action_keys_for_finding(finding), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('semantic mirror metrics have no registered recipe strategy', (NeededInput.OPERATION,)) if (strategy := SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)) is None else strategy.evaluate_mirror_recipe(finding, context))
 
 class SingleEvidenceSiteFindingRecipeSynthesizer(FindingRecipeSynthesizer):
     """Synthesizer keyed and evaluated from `finding.evidence[0]`."""
-
     missing_context_reason: ClassVar[str] = 'this refactor requires source context and a primary evidence location'
-
-    def action_keys_for_finding(
-        self, finding: RefactorFinding
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        if not finding.evidence:
-            return ()
-        site = finding.evidence[0]
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding, ((site.file_path, site.symbol),)
-        )
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                self.missing_context_reason,
-                (NeededInput.PROOF,),
-            )
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
+        if not finding.evidence: return ()
+        return FindingRecipeActionKey.from_finding_file_subjects(finding, (((site := finding.evidence[0]).file_path, site.symbol),))
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence: return self.rejected_evaluation(self.missing_context_reason, (NeededInput.PROOF,))
         try:
-            recipe = self._recipe_for_evidence_site(
-                finding,
-                finding.evidence[0],
-                context.execution_snapshot(),
-            )
-        except ValueError as error:
+            recipe = self._recipe_for_evidence_site(finding, finding.evidence[0], context.execution_snapshot())
+        except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
     @abstractmethod
-    def _recipe_for_evidence_site(self, finding: RefactorFinding, site: SourceLocation, snapshot: CodemodSourceSnapshot) -> RefactorRecipe:
-        raise NotImplementedError
-
+    def _recipe_for_evidence_site(self, finding: RefactorFinding, site: SourceLocation, snapshot: CodemodSourceSnapshot) -> RefactorRecipe: raise NotImplementedError
 
 @cache
 def _cached_declarations_for_concept(synthesizer_type: type[FindingRecipeSynthesizer], concept_type: type[RefactorConcept], registered_detectors: tuple[type[IssueDetector], ...]) -> tuple[type[IssueDetector], ...]:
     return tuple((detector_type for detector_type in registered_detectors if issubclass(detector_type, synthesizer_type) and issubclass(detector_type, concept_type)))
-
 
 @cache
 def _cached_detector_ids_for_concept(synthesizer_type: type[FindingRecipeSynthesizer], concept_type: type[RefactorConcept], registered_detectors: tuple[type[IssueDetector], ...]) -> frozenset[str]:

@@ -1,10 +1,7 @@
 """Classes that override one inherited method differently and take the same step in it."""
-
 from __future__ import annotations
-
 from collections.abc import Callable
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
@@ -25,13 +22,7 @@ from nominal_refactor_advisor.refactors.sibling_override_steps import _snapshot_
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
-
-class SiblingOverrideStepDetector(
-    CompactClassRepositoryCandidateDetector[SiblingOverrideStepCandidate],
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
+class SiblingOverrideStepDetector(CompactClassRepositoryCandidateDetector[SiblingOverrideStepCandidate], FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     """Two or more classes overriding one inherited method differently, with a step in common.
 
     `SiblingOverrideDetector` finds overrides that are one declaration. Most overrides of a
@@ -65,30 +56,20 @@ class SiblingOverrideStepDetector(
     object under a shared member name is not proved here: a member a common ancestor
     declares is, one each class assigns for itself is the reader's to check.
     """
-
     finding_spec = finding_spec_template(PatternId.SIBLING_OVERRIDE_STEP, 'Classes override one inherited method differently and take the same step in it', "Each class answers the method its ancestor declares in its own way, and a call through the receiver is in every answer, or in every answer but one whose class reads the same member. The ancestor's sequence is written once per class, so a step added to it is added in every override or one class goes without, silently.", "the shared steps in the ancestor's method, calling a hook for what differs", 'overrides of one declaration of a shared ancestor, not one declaration themselves, compared by the member paths each calls on its receiver', (CapabilityTag.MRO_ORDERING,), (ObservationTag.CLASS_FAMILY,))
-
     supports_focused_report_scope = True
-
-    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[SiblingOverrideStepCandidate, ...]:
-        return sibling_override_step_candidates(context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index)), context.projections)
-
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[SiblingOverrideStepCandidate, ...]: return sibling_override_step_candidates(context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index)), context.projections)
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or all(('class ' not in m.source for m in target_modules)):
-            return []
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or all(('class ' not in m.source for m in target_modules)): return []
         target_paths = frozenset((m.file_path for m in target_modules))
         light_projections, class_index, bodies, _aliases = _focused_header_overlap_state(modules)
-        if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))):
-            return []
+        if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))): return []
         verdicts = ClassOverlapVerdicts(light_projections, class_index)
         verdicts.__dict__['bodies'] = bodies
         modules_by_path = {m.file_path: m for m in modules}
-
-        def _load_projections(needed_paths: frozenset[str]) -> tuple[CompactModuleClassProjection, ...]:
-            return tuple((proj for file_path in sorted(needed_paths) if (mod := modules_by_path.get(file_path)) is not None for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
+        def _load_projections(needed_paths: frozenset[str]) -> tuple[CompactModuleClassProjection, ...]: return tuple((proj for file_path in sorted(needed_paths) if (mod := modules_by_path.get(file_path)) is not None for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
         candidates = focused_sibling_override_step_candidates(verdicts, _load_projections, target_symbols)
         return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in candidates], config)
-
     def _finding_for_candidate(self, candidate: SiblingOverrideStepCandidate) -> RefactorFinding:
         classes = ', '.join((f'`{indexed.qualname}`' for indexed, _ in candidate.overriding))
         declaring = candidate.declaring.qualname
@@ -97,7 +78,6 @@ class SiblingOverrideStepDetector(
         omitted = ''.join((f"; `{step.omitting.qualname}` alone does not call `self.{step.call}()`, and it reads `self.{step.call.split('.', 1)[0]}`" for step in candidate.omitted))
         step_count = len(candidate.restated) + len(candidate.omitted)
         return self.build_finding(f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.{(' (Low-leverage 2-sibling 1-step case: only extract if net LOC/AST decreases; do not add template+hook boilerplate for a 1-line expression.)' if len(candidate.overriding) <= 2 and step_count <= 1 else '')}", candidate.evidence, metrics=SiblingOverrideStepMetrics(declaring_symbol=candidate.declaring.symbol, method_name=candidate.name, overrider_count=len(candidate.overriding), step_count=len(candidate.restated) + len(candidate.omitted)))
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation('hoisting a sibling override step needs source context and sibling evidence', (NeededInput.PROOF,))
@@ -109,5 +89,4 @@ class SiblingOverrideStepDetector(
         operation = HoistSiblingOverrideStepOperation(target=source_rewrite_target(candidate.declaring), member_name=candidate.name, hook_name=hook_name)
         return self.prove_operation_for_finding(finding, context, operation, f'Every override of `{candidate.declaring.qualname}.{candidate.name}` shares hoistable step(s); move them once into `{candidate.declaring.qualname}.{candidate.name}` calling `{hook_name}`.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
-
-__all__ = ("OmittedStep", "SiblingOverrideStepCandidate", "SiblingOverrideStepDetector")
+__all__ = ('OmittedStep', 'SiblingOverrideStepCandidate', 'SiblingOverrideStepDetector')

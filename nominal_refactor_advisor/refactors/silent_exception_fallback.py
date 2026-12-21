@@ -19,14 +19,12 @@ When `SilentExceptionFallbackDetector` flags a silent exception handler:
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 import keyword
 import textwrap
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
@@ -40,104 +38,62 @@ from nominal_refactor_advisor.refactors.direct_attribute_access import name_is_s
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-
-_BROAD_EXCEPTION_NAMES = frozenset({"Exception", "BaseException"})
-_IMPORT_EXCEPTION_NAMES = frozenset({"ImportError", "ModuleNotFoundError"})
-
+_BROAD_EXCEPTION_NAMES = frozenset({'Exception', 'BaseException'})
+_IMPORT_EXCEPTION_NAMES = frozenset({'ImportError', 'ModuleNotFoundError'})
 
 def caught_exception_names(handler: ast.ExceptHandler) -> tuple[str, ...]:
-    if handler.type is None:
-        return ("bare except",)
-    nodes = (
-        handler.type.elts if isinstance(handler.type, ast.Tuple) else (handler.type,)
-    )
+    if handler.type is None: return ('bare except',)
+    nodes = handler.type.elts if isinstance(handler.type, ast.Tuple) else (handler.type,)
     names: list[str] = []
     for node in nodes:
         if isinstance(node, ast.Name):
             names.append(node.id)
-        elif isinstance(node, ast.Attribute):
-            names.append(node.attr)
+        elif isinstance(node, ast.Attribute): names.append(node.attr)
     return tuple(names)
 
-
-def _locate_try_and_handler(
-    scope_nodes: Iterable[ast.AST],
-    handler_line: int,
-) -> tuple[ast.Try, ast.ExceptHandler]:
+def _locate_try_and_handler(scope_nodes: Iterable[ast.AST], handler_line: int) -> tuple[ast.Try, ast.ExceptHandler]:
     matches: list[tuple[ast.Try, ast.ExceptHandler]] = []
     seen_ids: set[int] = set()
     for node in scope_nodes:
-        if not isinstance(node, ast.Try) or id(node) in seen_ids:
-            continue
+        if not isinstance(node, ast.Try) or id(node) in seen_ids: continue
         seen_ids.add(id(node))
         for handler in node.handlers:
-            if handler.lineno == handler_line:
-                matches.append((node, handler))
-    if len(matches) != 1:
-        raise NeedsInput(
-            f"expected one `except` handler at line {handler_line}, found {len(matches)}",
-            NeededInput.PROOF,
-        )
+            if handler.lineno == handler_line: matches.append((node, handler))
+    if len(matches) != 1: raise NeedsInput(f'expected one `except` handler at line {handler_line}, found {len(matches)}', NeededInput.PROOF)
     return matches[0]
-
 
 def _scope_for_target(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget) -> tuple[str, ast.Module, str, ast.FunctionDef | ast.AsyncFunctionDef | None, Iterable[ast.AST]]:
     _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
     file_path = digest.file_path
     module_node = snapshot.module_nodes_by_file_path.get(file_path)
     source_text = snapshot.sources_by_file_path.get(file_path)
-    if module_node is None or source_text is None:
-        raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
-    enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
-    return (file_path, module_node, source_text, enclosing_func, walk_function_body_nodes(enclosing_func.body) if enclosing_func is not None else ast.walk(module_node))
+    if module_node is None or source_text is None: raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
+    return (file_path, module_node, source_text, (enclosing_func := (target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)), walk_function_body_nodes(enclosing_func.body) if enclosing_func is not None else ast.walk(module_node))
 
-
-
-
-def _single_attribute_read_hops(
-    stmt: ast.stmt,
-) -> tuple[tuple[ast.expr, str], ...] | None:
+def _single_attribute_read_hops(stmt: ast.stmt) -> tuple[tuple[ast.expr, str], ...] | None:
     """If `stmt` is a single `Name`-rooted attribute read (`return a.b` / `x = a.b`), return `(receiver, attr)` hops."""
-
     attr_expr: ast.Attribute | None = None
     if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Attribute):
         attr_expr = stmt.value
-    elif (
-        isinstance(stmt, ast.Assign)
-        and stmt.targets
-        and all(isinstance(target, ast.Name) for target in stmt.targets)
-        and isinstance(stmt.value, ast.Attribute)
-    ):
+    elif isinstance(stmt, ast.Assign) and stmt.targets and all((isinstance(target, ast.Name) for target in stmt.targets)) and isinstance(stmt.value, ast.Attribute):
         attr_expr = stmt.value
-    elif (
-        isinstance(stmt, ast.AnnAssign)
-        and isinstance(stmt.target, ast.Name)
-        and isinstance(stmt.value, ast.Attribute)
-    ):
-        attr_expr = stmt.value
-    if attr_expr is None:
-        return None
-
+    elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and isinstance(stmt.value, ast.Attribute): attr_expr = stmt.value
+    if attr_expr is None: return None
     hops_reversed: list[tuple[ast.expr, str]] = []
     current: ast.expr = attr_expr
     while isinstance(current, ast.Attribute):
         hops_reversed.append((current.value, current.attr))
         current = current.value
-    if not isinstance(current, ast.Name):
-        return None
+    if not isinstance(current, ast.Name): return None
     hops_reversed.reverse()
     return tuple(hops_reversed)
 
-
 _SingleSpanTryProof = declare_record('_SingleSpanTryProof', [('file_path', 'str'), ('replacement', 'SourceTextSpanReplacement')], namespace={'edits': lambda self, snapshot, rationale: (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)})
-
 
 @dataclass(frozen=True)
 class NarrowImportExceptionProof(_SingleSpanTryProof):
     """Source-reproved narrowing of a broad `except` on a pure-import `try:` block to `ImportError`."""
-
     handler_line: int
-
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> NarrowImportExceptionProof:
         file_path, module_node, source_text, enclosing_func, scope_nodes = _scope_for_target(snapshot, target)
@@ -147,8 +103,7 @@ class NarrowImportExceptionProof(_SingleSpanTryProof):
         if not (bool(try_node.body) and all((isinstance(stmt, (ast.Import, ast.ImportFrom)) for stmt in try_node.body))):
             raise NeedsInput(f'`try` block at {file_path}:{try_node.lineno} executes non-import runtime logic; narrow to the exact failure mode or let the error fail loud', NeededInput.SOURCE_CHANGE)
         for other in try_node.handlers:
-            if other is handler:
-                continue
+            if other is handler: continue
             if set(caught_exception_names(other)) & _IMPORT_EXCEPTION_NAMES:
                 raise NeedsInput(f'`try` block at {file_path}:{try_node.lineno} already handles ImportError separately', NeededInput.SOURCE_CHANGE)
         if name_is_shadowed_in_scope(module_node, enclosing_func, 'ImportError'):
@@ -159,25 +114,19 @@ class NarrowImportExceptionProof(_SingleSpanTryProof):
             replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='ImportError')
         else:
             start, _ = geometry.required_node_offsets(handler)
-            if (line_end := source_text.find('\n', start)) == -1:
-                line_end = len(source_text)
+            if (line_end := source_text.find('\n', start)) == -1: line_end = len(source_text)
             header_slice = source_text[start:line_end]
             if (colon_rel := header_slice.find(':')) == -1 or header_slice[:colon_rel].strip() != 'except':
                 raise NeedsInput(f'could not locate bare `except:` header at {file_path}:{handler_line}', NeededInput.PROOF)
             replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=start + colon_rel + 1, replacement_source='except ImportError:')
         return cls(file_path=file_path, handler_line=handler_line, replacement=replacement)
-
-    def rationale(self) -> str:
-        return f'Narrow broad `except` on pure-import `try` block at line {self.handler_line} to `except ImportError:` so runtime bugs fail loud.'
-
+    def rationale(self) -> str: return f'Narrow broad `except` on pure-import `try` block at line {self.handler_line} to `except ImportError:` so runtime bugs fail loud.'
 
 @dataclass(frozen=True)
 class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
     """Source-reproved unwrapping of an EAFP `except AttributeError:` on a provably bound attribute chain."""
-
     try_line: int
     attr_chain_source: str
-
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> UnwrapProvedAttributeTryProof:
         file_path, _module_node, source_text, _enclosing_func, scope_nodes = _scope_for_target(snapshot, target)
@@ -216,62 +165,17 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
         replace_end = try_end
         next_newline = source_text.find('\n', try_end)
         end_of_last_line = len(source_text) if next_newline == -1 else next_newline
-        if not (trailing := source_text[try_end:end_of_last_line]).strip() or trailing.lstrip().startswith('#'):
-            replace_end = end_of_last_line
+        if not (trailing := source_text[try_end:end_of_last_line]).strip() or trailing.lstrip().startswith('#'): replace_end = end_of_last_line
         replacement = SourceTextSpanReplacement.from_offsets(start_offset=try_start, end_offset=replace_end, replacement_source=replacement_source)
         root_expr = ast.unparse(hops[0][0])
         return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source='.'.join((root_expr, *(attr for _, attr in hops))), replacement=replacement)
+    def rationale(self) -> str: return f'Unwrap provably-present `try`/`except AttributeError` around `{self.attr_chain_source}` at line {self.try_line}.'
 
-    def rationale(self) -> str:
-        return f'Unwrap provably-present `try`/`except AttributeError` around `{self.attr_chain_source}` at line {self.try_line}.'
+NarrowImportExceptionOperation = declare_record('NarrowImportExceptionOperation', [('operation_key_value', 'ClassVar[str]', 'narrow_import_exception'), ('target', 'SourceRewriteTarget'), ('handler_line', 'int')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := NarrowImportExceptionProof.proved(snapshot, self.target, self.handler_line)).edits(snapshot, self.rationale_text(proof.rationale()))})
+UnwrapProvedAttributeTryOperation = declare_record('UnwrapProvedAttributeTryOperation', [('operation_key_value', 'ClassVar[str]', 'unwrap_proved_attribute_try'), ('target', 'SourceRewriteTarget'), ('handler_line', 'int')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := UnwrapProvedAttributeTryProof.proved(snapshot, self.target, self.handler_line)).edits(snapshot, self.rationale_text(proof.rationale()))})
 
-
-@dataclass(frozen=True, kw_only=True)
-class NarrowImportExceptionOperation(RepositorySourceReprovedOperation):
-    """Narrow a broad `except` on a pure-import `try:` block to `except ImportError:`."""
-
-    operation_key_value: ClassVar[str] = "narrow_import_exception"
-    target: SourceRewriteTarget
-    handler_line: int
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
-        proof = NarrowImportExceptionProof.proved(
-            snapshot,
-            self.target,
-            self.handler_line,
-        )
-        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
-
-@dataclass(frozen=True, kw_only=True)
-class UnwrapProvedAttributeTryOperation(RepositorySourceReprovedOperation):
-    """Unwrap an EAFP `except AttributeError:` whose attribute chain is provably bound."""
-
-    operation_key_value: ClassVar[str] = "unwrap_proved_attribute_try"
-    target: SourceRewriteTarget
-    handler_line: int
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
-        proof = UnwrapProvedAttributeTryProof.proved(
-            snapshot,
-            self.target,
-            self.handler_line,
-        )
-        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
-
-class SilentExceptionFallbackFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    PrewarmTypeCheckerMixin,
-    FindingRecipeSynthesizer,
-    NominalBoundaryConcept,
-):
+class SilentExceptionFallbackFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
     """Synthesize pure-import narrowing or proved-attribute unwrapping for `silent_exception_fallback`."""
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation('silent exception fallback synthesis needs source context and evidence locations', (NeededInput.PROOF,))
@@ -292,14 +196,11 @@ class SilentExceptionFallbackFindingRecipeSynthesizer(
             if is_broad:
                 narrow_proof = NarrowImportExceptionProof.proved(snapshot, target, handler_line)
                 narrow_op = NarrowImportExceptionOperation(target=target, handler_line=handler_line)
-                recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{narrow_op.operation_key()}', reason=narrow_proof.rationale()).with_proved_operation(narrow_op, snapshot)
-                return self.executable_evaluation(recipe)
+                return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{narrow_op.operation_key()}', reason=narrow_proof.rationale()).with_proved_operation(narrow_op, snapshot))
             unwrap_proof = UnwrapProvedAttributeTryProof.proved(snapshot, target, handler_line)
             unwrap_op = UnwrapProvedAttributeTryOperation(target=target, handler_line=handler_line)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{unwrap_op.operation_key()}', reason=unwrap_proof.rationale()).with_proved_operation(unwrap_op, snapshot)
-            return self.executable_evaluation(recipe)
+            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{unwrap_op.operation_key()}', reason=unwrap_proof.rationale()).with_proved_operation(unwrap_op, snapshot))
         except ValueError as error:
             return self.stopped_evaluation(error)
-
 
 __all__ = ('NarrowImportExceptionOperation', 'NarrowImportExceptionProof', 'SilentExceptionFallbackFindingRecipeSynthesizer', 'UnwrapProvedAttributeTryOperation', 'UnwrapProvedAttributeTryProof', 'caught_exception_names')

@@ -12,9 +12,7 @@ nothing, so no read through it is reported.
 """
 
 from __future__ import annotations
-
 import argparse
-
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.codemod_composed_imports import ModuleTree, UnresolvedImport
@@ -22,24 +20,18 @@ from nominal_refactor_advisor.query_stale_references import StaleReferences
 from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
 
 class StaleMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
-    verb_name = "stale-members"
+    verb_name = 'stale-members'
     help_text = "Whole-repo reads of members no class of their receiver's family declares (callers left on a renamed, split or deleted member)"
-
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         super().configure_parser(parser)
-        ResultLimit.add_argument(
-            parser, default=0, what="Max stale reads/keywords per section"
-        )
-
+        ResultLimit.add_argument(parser, default=0, what='Max stale reads/keywords per section')
     @staticmethod
     def _unresolved_imports(index: RepositoryQueryIndex) -> tuple[UnresolvedImport, ...]:
-        """Imported names whose target module is indexed (including `--with` siblings)
-                but does not bind that name."""
+        """Imported names whose target module is indexed (including `--with` siblings) but does not bind that name."""
         parsed_modules = tuple((index.module_parsed_source(module_name) for module_name in sorted(index.modules_by_name)))
         tree = ModuleTree(parsed_modules)
         return tuple(sorted([_item for parsed in parsed_modules for _item in tree.unresolved(parsed)], key=lambda item: (item.file_path, item.lineno, item.module, item.name)))
-
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         stale = StaleReferences(index)

@@ -18,12 +18,10 @@ This module owns both:
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -35,72 +33,53 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionFactory
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.class_index import ClassDeclarationIndex
-
-
-
-
 ModuleDottedRoster = declare_record('ModuleDottedRoster', [('file_path', 'str'), ('statement', 'ast.Assign | ast.AnnAssign'), ('name', 'str'), ('qualname', 'str'), ('entries', 'tuple[str, ...]'), ('line', 'int')])
-
 
 def is_dotted_class_string(value: object) -> bool:
     """Whether `value` is a syntactically valid dotted Python symbol path."""
-
-    if not isinstance(value, str) or "." not in value:
-        return False
-    parts = value.split(".")
-    return len(parts) >= 2 and all(part.isidentifier() for part in parts)
-
+    if not isinstance(value, str) or '.' not in value: return False
+    return len((parts := value.split('.'))) >= 2 and all((part.isidentifier() for part in parts))
 
 def extract_dotted_string_roster(value: ast.AST, unavailable_builtin_names: frozenset[str]=frozenset()) -> tuple[str, ...] | None:
     """Extract a `>= 2` string-literal collection whose elements are dotted symbols."""
     for factory in ClassFamilyCollectionFactory:
-        if (elements := factory.elements(value, unavailable_builtin_names)) is None or len(elements) < 2:
-            continue
+        if (elements := factory.elements(value, unavailable_builtin_names)) is None or len(elements) < 2: continue
         strings: list[str] = []
         for element in elements:
             if not (isinstance(element, ast.Constant) and isinstance(element.value, str) and is_dotted_class_string(element.value)):
                 strings = []
                 break
             strings.append(element.value)
-        if len(strings) == len(elements):
-            return tuple(strings)
+        if len(strings) == len(elements): return tuple(strings)
     return None
-
 
 def _assignment_name_and_value(statement: ast.stmt) -> tuple[str, ast.expr] | None:
     return (statement.targets[0].id, statement.value) if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) else (statement.target.id, statement.value) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.value is not None) else None
-
 
 def extract_dotted_class_rosters(module: ParsedModule) -> tuple[ModuleDottedRoster, ...]:
     """Extract top-level and class-body dotted class-name string collections."""
     rosters: list[ModuleDottedRoster] = []
     for statement in module.module.body:
         if isinstance(statement, (ast.Assign, ast.AnnAssign)):
-            if (bound := _assignment_name_and_value(statement)) is None or bound[0] == '__all__':
-                continue
+            if (bound := _assignment_name_and_value(statement)) is None or bound[0] == '__all__': continue
             if (entries := extract_dotted_string_roster(bound[1])) is not None:
                 rosters.append(ModuleDottedRoster(file_path=module.file_path, statement=statement, name=bound[0], qualname=bound[0], entries=entries, line=statement.lineno))
         elif isinstance(statement, ast.ClassDef):
             for body_stmt in statement.body:
-                if not isinstance(body_stmt, (ast.Assign, ast.AnnAssign)) or (bound := _assignment_name_and_value(body_stmt)) is None:
-                    continue
+                if not isinstance(body_stmt, (ast.Assign, ast.AnnAssign)) or (bound := _assignment_name_and_value(body_stmt)) is None: continue
                 if (entries := extract_dotted_string_roster(bound[1])) is not None:
                     rosters.append(ModuleDottedRoster(file_path=module.file_path, statement=body_stmt, name=bound[0], qualname=f'{statement.name}.{bound[0]}', entries=entries, line=body_stmt.lineno))
     return tuple(rosters)
 
-
-_CLASS_NAME_ATTRS = frozenset({"__name__", "__qualname__"})
-
+_CLASS_NAME_ATTRS = frozenset({'__name__', '__qualname__'})
 
 def dotted_name_format_subject(expr: ast.AST) -> ast.expr | None:
-    """Match `f"{x.__module__}.{x.__name__}"`, `f"{x.__module__}.{x.__qualname__}"`,
-    or `x.__module__ + "." + x.__name__` and return the class expression `x`."""
+    """Match `f"{x.__module__}.{x.__name__}"`, `f"{x.__module__}.{x.__qualname__}"`, or `x.__module__ + "." + x.__name__` and return the class expression `x`."""
     if isinstance(expr, ast.JoinedStr) and len(expr.values) == 3:
         first, middle, last = expr.values
         if isinstance(first, ast.FormattedValue) and isinstance(middle, ast.Constant) and (middle.value == '.') and isinstance(last, ast.FormattedValue) and isinstance(first.value, ast.Attribute) and (first.value.attr == '__module__') and isinstance(last.value, ast.Attribute) and (last.value.attr in _CLASS_NAME_ATTRS) and (ast.dump(first.value.value) == ast.dump(last.value.value)):
             return first.value.value
     return expr.left.left.value if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add) and isinstance(expr.left, ast.BinOp) and isinstance(expr.left.op, ast.Add) and isinstance(expr.left.right, ast.Constant) and (expr.left.right.value == '.') and isinstance(expr.left.left, ast.Attribute) and (expr.left.left.attr == '__module__') and isinstance(expr.right, ast.Attribute) and (expr.right.attr in _CLASS_NAME_ATTRS) and (ast.dump(expr.left.left.value) == ast.dump(expr.right.value)) else None
-
 
 def module_compares_roster_against_dotted_names(tree: ast.Module, roster_name: str) -> bool:
     """Whether `tree` compares `roster_name` against dotted `__module__.__name__` strings."""
@@ -116,19 +95,14 @@ def module_compares_roster_against_dotted_names(tree: ast.Module, roster_name: s
                 return True
     return False
 
-
 def most_specific_common_ancestor(class_index: ClassDeclarationIndex, symbols: Sequence[str]) -> str | None:
     """Return the most-specific indexed ancestor shared by every symbol, if any."""
-    if not symbols:
-        return None
+    if not symbols: return None
     common = set(class_index.ancestor_symbols(symbols[0]))
     for symbol in symbols[1:]:
         common &= set(class_index.ancestor_symbols(symbol))
-        if not common:
-            return None
-    specific = [anc for anc in common if not any((other != anc and anc in class_index.ancestor_symbols(other) for other in common))]
-    return None if not specific else sorted(specific, key=lambda sym: (len(class_index.descendant_symbols(sym)), sym))[0]
-
+        if not common: return None
+    return None if not (specific := [anc for anc in common if not any((other != anc and anc in class_index.ancestor_symbols(other) for other in common))]) else sorted(specific, key=lambda sym: (len(class_index.descendant_symbols(sym)), sym))[0]
 
 def minimal_sound_ancestor_cover(class_index: ClassDeclarationIndex, target_symbols: frozenset[str], *, family_root: str | None=None) -> tuple[str, ...]:
     """Compute a minimum-cardinality sound ancestor cover of `target_symbols` in the DAG.
@@ -143,12 +117,9 @@ def minimal_sound_ancestor_cover(class_index: ClassDeclarationIndex, target_symb
     Among equal-coverage sound candidates, the most specific class (fewest total
     descendants) wins, avoiding unnecessary upward lifts to broader mixins.
     """
-    if not target_symbols:
-        return ()
+    if not target_symbols: return ()
     family_ancestors = frozenset((family_root, *class_index.ancestor_symbols(family_root))) if family_root is not None else frozenset()
-
-    def _is_leaf(sym: str) -> bool:
-        return not class_index.children_by_symbol.get(sym)
+    def _is_leaf(sym: str) -> bool: return not class_index.children_by_symbol.get(sym)
     candidate_coverage: dict[str, frozenset[str]] = {}
     candidate_desc_count: dict[str, int] = {}
     for target in target_symbols:
@@ -157,14 +128,11 @@ def minimal_sound_ancestor_cover(class_index: ClassDeclarationIndex, target_symb
         candidate_coverage[target] = covered
         candidate_desc_count[target] = len(desc)
     seen_ancestors: set[str] = set()
-    for target in target_symbols:
-        seen_ancestors.update(class_index.ancestor_symbols(target))
+    for target in target_symbols: seen_ancestors.update(class_index.ancestor_symbols(target))
     for anc in seen_ancestors:
-        if anc in target_symbols or anc in family_ancestors:
-            continue
+        if anc in target_symbols or anc in family_ancestors: continue
         desc = frozenset(class_index.descendant_symbols(anc))
-        if len((covered := (desc & target_symbols))) < 2 or not (leaf_descendants := {d for d in desc if _is_leaf(d)}) or (not leaf_descendants <= target_symbols):
-            continue
+        if len((covered := (desc & target_symbols))) < 2 or not (leaf_descendants := {d for d in desc if _is_leaf(d)}) or (not leaf_descendants <= target_symbols): continue
         candidate_coverage[anc] = covered
         candidate_desc_count[anc] = len(desc)
     candidates = sorted(candidate_coverage, key=lambda sym: (-len(candidate_coverage[sym]), candidate_desc_count[sym], sym))
@@ -180,16 +148,14 @@ def minimal_sound_ancestor_cover(class_index: ClassDeclarationIndex, target_symb
                 if (candidate_desc_count[kept], kept) <= (candidate_desc_count[sym], sym):
                     dominated = True
                     break
-        if not dominated:
-            undominated.append(sym)
+        if not dominated: undominated.append(sym)
     chosen: list[str] = []
     uncovered = set(target_symbols)
     pool = list(undominated)
     while uncovered:
         forced: list[str] = []
         for target in sorted(uncovered):
-            if len((coverers := [c for c in pool if target in candidate_coverage[c]])) == 1 and coverers[0] not in forced:
-                forced.append(coverers[0])
+            if len((coverers := [c for c in pool if target in candidate_coverage[c]])) == 1 and coverers[0] not in forced: forced.append(coverers[0])
         if forced:
             for sym in forced:
                 chosen.append(sym)
@@ -206,14 +172,11 @@ def minimal_sound_ancestor_cover(class_index: ClassDeclarationIndex, target_symb
             pool = [c for c in pool if c != best_sym and candidate_coverage[c] & uncovered]
     return tuple(sorted(chosen))
 
-
 def _exact_min_set_cover(uncovered: set[str], pool: list[str], coverage: dict[str, frozenset[str]]) -> tuple[str, ...]:
     best: list[str] | None = None
-
     def _search(remaining: frozenset[str], chosen: list[str]) -> None:
         nonlocal best
-        if best is not None and len(chosen) >= len(best):
-            return
+        if best is not None and len(chosen) >= len(best): return
         if not remaining:
             best = list(chosen)
             return
@@ -225,19 +188,14 @@ def _exact_min_set_cover(uncovered: set[str], pool: list[str], coverage: dict[st
     _search(frozenset(uncovered), [])
     return tuple(best or ())
 
-
 def _qualname_set_comp_source(expr: ast.AST) -> tuple[str, ast.expr] | None:
     """Match `{f"{k.__module__}.{k.__name__}" for k in <iter>}` -> `(var_name, iter_expr)`."""
-    if not isinstance(expr, ast.SetComp) or len(expr.generators) != 1 or (gen := expr.generators[0]).ifs or gen.is_async or (not isinstance(gen.target, ast.Name)):
-        return None
-    subject = dotted_name_format_subject(expr.elt)
-    return (gen.target.id, gen.iter) if isinstance(subject, ast.Name) and subject.id == gen.target.id else None
-
+    if not isinstance(expr, ast.SetComp) or len(expr.generators) != 1 or (gen := expr.generators[0]).ifs or gen.is_async or (not isinstance(gen.target, ast.Name)): return None
+    return (gen.target.id, gen.iter) if isinstance((subject := dotted_name_format_subject(expr.elt)), ast.Name) and subject.id == gen.target.id else None
 
 def _subclass_or_instance_check(subject: ast.expr, mixin_name: str, *, negated: bool) -> str:
     expr = f'isinstance({ast.unparse(subject.args[0])}, {mixin_name})' if isinstance(subject, ast.Call) and isinstance(subject.func, ast.Name) and (subject.func.id == 'type') and (len(subject.args) == 1) and (not subject.keywords) else f'issubclass({ast.unparse(subject)}, {mixin_name})'
     return f'not {expr}' if negated else expr
-
 
 def _statement_line_offsets(source: str, statement: ast.stmt, *, consume_trailing_blank_lines: bool=False) -> tuple[int, int]:
     lines = source.splitlines(keepends=True)
@@ -248,19 +206,13 @@ def _statement_line_offsets(source: str, statement: ast.stmt, *, consume_trailin
             end_line += 1
     return (sum((len(line) for line in lines[:start_line - 1])), sum((len(line) for line in lines[:end_line])))
 
-
 def _resolve_snapshot_file_path(snapshot: CodemodSourceSnapshot, raw_path: str) -> str:
-    if raw_path in snapshot.sources_by_file_path:
-        return raw_path
+    if raw_path in snapshot.sources_by_file_path: return raw_path
     normalized = raw_path.replace('\\', '/').lstrip('./')
     if len((matches := [path for path in snapshot.sources_by_file_path if path.replace('\\', '/').endswith(f'/{normalized}') or path.replace('\\', '/') == normalized])) == 1:
         return matches[0]
-    if not matches:
-        raise NeedsInput(f'mixin destination `{raw_path}` is not a parsed Python module in this snapshot', NeededInput.OWNER_PICK)
+    if not matches: raise NeedsInput(f'mixin destination `{raw_path}` is not a parsed Python module in this snapshot', NeededInput.OWNER_PICK)
     raise NeedsInput(f'mixin destination `{raw_path}` matched multiple modules: {sorted(matches)}', NeededInput.OWNER_PICK)
-
-
-
 
 @dataclass(frozen=True, kw_only=True)
 class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
@@ -273,19 +225,14 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
     `issubclass(..., mixin_name)` (or `family_membership_call(mixin_name)` for
     collection reads when supplied).
     """
-
     mixin_file_path: str
     mixin_name: str
     docstring: str
     family_membership_call: str | None = None
-
     preflight_passed_message = 'Dotted class roster collapses cleanly onto a capability mixin'
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if not self.mixin_name.isidentifier():
-            raise NeedsInput(f'`{self.mixin_name}` is not a valid Python class name', NeededInput.OWNER_PICK)
-        if not self.docstring.strip():
-            raise NeedsInput(f'`{self.mixin_name}` needs a one-line docstring describing the capability', NeededInput.OWNER_PICK)
+        if not self.mixin_name.isidentifier(): raise NeedsInput(f'`{self.mixin_name}` is not a valid Python class name', NeededInput.OWNER_PICK)
+        if not self.docstring.strip(): raise NeedsInput(f'`{self.mixin_name}` needs a one-line docstring describing the capability', NeededInput.OWNER_PICK)
         roster = self._locate_roster(snapshot)
         index = snapshot.required_class_family_index
         if (unresolved := tuple((entry for entry in roster.entries if entry not in index.classes_by_symbol))):
@@ -300,13 +247,10 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         geometries: dict[str, SourceTextGeometry] = {}
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         import_mutations: list[ModuleImportMutation] = []
-
-        def geometry(file_path: str) -> SourceTextGeometry:
-            return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
+        def geometry(file_path: str) -> SourceTextGeometry: return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
         existing_bindings = ModuleSymbolTable(file_path=mixin_module.file_path, source=mixin_module.source, module=mixin_module.module).binding_statements(self.mixin_name)
         already_declared = len(existing_bindings) == 1 and isinstance(existing_bindings[0], ast.ClassDef)
-        if existing_bindings and (not already_declared):
-            raise NeedsInput(f'`{self.mixin_name}` is already bound to a non-class in {mixin_path}', NeededInput.OWNER_PICK)
+        if existing_bindings and (not already_declared): raise NeedsInput(f'`{self.mixin_name}` is already bound to a non-class in {mixin_path}', NeededInput.OWNER_PICK)
         if not already_declared:
             mixin_source = f'class {self.mixin_name}:\n    {f'''"""{self.docstring.strip().replace('"""', '\\"\\"\\"')}"""'''}\n\n    __slots__ = ()\n'
             anchor_nodes: list[ast.ClassDef] = [cls.node for cls in cover_classes if cls.file_path == mixin_path]
@@ -320,14 +264,12 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
             else:
                 src = mixin_module.source
                 prefix = '\n\n' if src.endswith('\n') else '\n\n\n'
-                if src.endswith('\n\n'):
-                    prefix = '\n'
+                if src.endswith('\n\n'): prefix = '\n'
                 end_offset = len(src)
                 replacements_by_file[mixin_path].append(SourceTextSpanReplacement.from_offsets(start_offset=end_offset, end_offset=end_offset, replacement_source=prefix + mixin_source))
         imported_files: set[str] = {mixin_path}
         for cover_cls in cover_classes:
-            if mixin_symbol in index.ancestor_symbols(cover_cls.symbol) or self.mixin_name in {base.rsplit('.', 1)[-1] for base in cover_cls.declared_base_names}:
-                continue
+            if mixin_symbol in index.ancestor_symbols(cover_cls.symbol) or self.mixin_name in {base.rsplit('.', 1)[-1] for base in cover_cls.declared_base_names}: continue
             if cover_cls.file_path not in imported_files:
                 import_source = snapshot.module_import_graph.required_import_source(importing_file_path=cover_cls.file_path, imported_file_path=mixin_path, imported_name=self.mixin_name)
                 import_mutations.append(ModuleImportMutation.from_source(file_path=cover_cls.file_path, import_source=import_source, rationale=f'Import capability mixin `{self.mixin_name}`.'))
@@ -344,21 +286,18 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         edits: list[NominalSourceEdit] = [geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple(spans), rationale=rationale) for file_path, spans in sorted(replacements_by_file.items()) if spans]
         edits.extend(import_mutations)
         return tuple(edits)
-
     def _locate_roster(self, snapshot: CodemodSourceSnapshot) -> ModuleDottedRoster:
         file_path = self.target.file_path
         qualname = self.target.qualname
         if self.target.target_id is not None and (indexed_target := snapshot.source_index.target_by_id.get(self.target.target_id)) is not None:
             file_path = indexed_target.file_path
             qualname = indexed_target.qualname
-        if file_path is None:
-            raise ValueError('roster_to_capability_mixin requires target file_path or target_id')
+        if file_path is None: raise ValueError('roster_to_capability_mixin requires target file_path or target_id')
         resolved_path = _resolve_snapshot_file_path(snapshot, file_path)
         rosters = extract_dotted_class_rosters(snapshot.parsed_module_for_source_path(resolved_path))
         if len((matched := (tuple((r for r in rosters if r.qualname == qualname or r.name == qualname)) if qualname is not None else tuple((r for r in rosters if r.line == self.target.line)) if self.target.line is not None else rosters))) != 1:
             raise ValueError(f'expected exactly one dotted class roster matching {self.target!r} in {resolved_path}; found {len(matched)}')
         return matched[0]
-
     def _rewrite_roster_module(self, module: ParsedModule, roster: ModuleDottedRoster, geometry: SourceTextGeometry) -> list[SourceTextSpanReplacement]:
         tree = module.module
         roster_name = roster.name
@@ -367,8 +306,7 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         qualname_set_defs: dict[str, tuple[ast.stmt, str, ast.expr]] = {}
         name_uses_by_id: dict[str, list[ast.Name]] = defaultdict(list)
         for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                name_uses_by_id[node.id].append(node)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load): name_uses_by_id[node.id].append(node)
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and (bound := _assignment_name_and_value(node)) is not None and ((comp := _qualname_set_comp_source(bound[1])) is not None):
                 qualname_set_defs[bound[0]] = (node, comp[0], comp[1])
         roster_stmt_node_ids = {id(n) for n in ast.walk(roster_stmt)}
@@ -376,8 +314,7 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         handled_ref_ids: set[int] = set()
         deleted_helper_stmts: set[int] = set()
         for node in ast.walk(tree):
-            if id(node) in roster_stmt_node_ids:
-                continue
+            if id(node) in roster_stmt_node_ids: continue
             if isinstance(node, ast.Compare) and len(node.ops) == 1 and (len(node.comparators) == 1):
                 op = node.ops[0]
                 comp = node.comparators[0]
@@ -391,10 +328,8 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
                 other_side: ast.expr | None = None
                 if isinstance(left, ast.Name) and left.id == roster_name:
                     roster_side, other_side = (left, right)
-                elif isinstance(right, ast.Name) and right.id == roster_name:
-                    roster_side, other_side = (right, left)
-                if roster_side is None or other_side is None:
-                    continue
+                elif isinstance(right, ast.Name) and right.id == roster_name: roster_side, other_side = (right, left)
+                if roster_side is None or other_side is None: continue
                 if (inline_comp := _qualname_set_comp_source(other_side)) is not None:
                     var_name, iter_expr = inline_comp
                     start, end = geometry.required_node_offsets(node)
@@ -410,8 +345,7 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
                     replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'{{{var_name} for {var_name} in {ast.unparse(iter_expr)} if issubclass({var_name}, {self.mixin_name})}}'))
                     handled_ref_ids.add(id(roster_side))
         for ref in name_uses_by_id.get(roster_name, ()):
-            if id(ref) in roster_stmt_node_ids or id(ref) in handled_ref_ids:
-                continue
+            if id(ref) in roster_stmt_node_ids or id(ref) in handled_ref_ids: continue
             if self.family_membership_call is not None:
                 start, end = geometry.required_node_offsets(ref)
                 replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'{self.family_membership_call}({self.mixin_name})'))
@@ -421,6 +355,5 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         r_start, r_end = _statement_line_offsets(geometry.source, roster_stmt, consume_trailing_blank_lines=True)
         replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=r_start, end_offset=r_end, replacement_source=''))
         return replacements
-
 
 __all__ = ('ModuleDottedRoster', 'RosterToCapabilityMixinOperation', 'dotted_name_format_subject', 'extract_dotted_class_rosters', 'extract_dotted_string_roster', 'is_dotted_class_string', 'minimal_sound_ancestor_cover', 'module_compares_roster_against_dotted_names', 'most_specific_common_ancestor')

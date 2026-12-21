@@ -6,7 +6,6 @@ across the split implementation modules.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -15,7 +14,6 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
 from typing import Callable, Generic, TypeAlias, TypeVar, cast
-
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, end_line_numbers, variadic_parameters
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
@@ -51,7 +49,6 @@ from nominal_refactor_advisor.detectors._substrate_support import _class_ancesto
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-
 BaseBundleClassGroups: TypeAlias = dict[tuple[str, ...], list[ast.ClassDef]]
 NamedStringSequenceSpec: TypeAlias = tuple[str, int, tuple[str, ...]]
 NamedStringSequenceSpecs: TypeAlias = tuple[NamedStringSequenceSpec, ...]
@@ -59,96 +56,55 @@ MutableNamedStringSequenceSpecs: TypeAlias = list[NamedStringSequenceSpec]
 NamedStringSequenceSpecsByName: TypeAlias = dict[str, MutableNamedStringSequenceSpecs]
 DerivedQuerySignature: TypeAlias = tuple[str | None, str, str, str]
 DerivedQuerySpecsBySignature: TypeAlias = dict[DerivedQuerySignature, MutableNamedStringSequenceSpecs]
-
-_APPEND_METHOD_NAME = "append"
-
-
-MethodFamilyCandidateItemT = TypeVar("MethodFamilyCandidateItemT", covariant=True)
-
-
-_IMPLICIT_METHOD_PARAMETER_NAMES = frozenset({"self", "cls"})
+_APPEND_METHOD_NAME = 'append'
+MethodFamilyCandidateItemT = TypeVar('MethodFamilyCandidateItemT', covariant=True)
+_IMPLICIT_METHOD_PARAMETER_NAMES = frozenset({'self', 'cls'})
 _SEQUENCE_WRAPPER_CALL_NAMES = BuiltinCallName.sequence_wrapper_names()
-
 
 class HelperSupportProjectionAuthority:
     def common_semantic_key_attr_names(self, concrete_descendants: tuple[IndexedClass, ...]) -> tuple[str, ...]:
         return inheritance_identity_attribute_projection_common_names(tuple((tuple((name for name, value in CLASS_NODE_AUTHORITY.direct_assignments(descendant.node).items() if value is not None)) for descendant in concrete_descendants)))
-
-    def derivable_nominal_root_names(
-        self, shapes: Sequence[NominalAuthorityShape]
-    ) -> tuple[str, ...]:
+    def derivable_nominal_root_names(self, shapes: Sequence[NominalAuthorityShape]) -> tuple[str, ...]:
         root_counts: Counter[str] = Counter()
         for shape in shapes:
-            root_counts.update(
-                (
-                    name
-                    for name in {*shape.declared_base_names, *shape.ancestor_names}
-                    if name not in _IGNORED_ANCESTOR_NAMES and name != shape.class_name
-                )
-            )
-        return sorted_tuple(
-            (root_name for root_name, count in root_counts.items() if count >= 3)
-        )
-
+            root_counts.update((name for name in {*shape.declared_base_names, *shape.ancestor_names} if name not in _IGNORED_ANCESTOR_NAMES and name != shape.class_name))
+        return sorted_tuple((root_name for root_name, count in root_counts.items() if count >= 3))
     def expression_root_names(self, node: ast.AST) -> set[str]:
         roots: set[str] = set()
-
         class Visitor(ast.NodeVisitor):
             def visit_Attribute(self, node: ast.Attribute) -> None:
                 current: ast.AST = node
                 while isinstance(current, ast.Attribute):
                     current = current.value
-                if isinstance(current, ast.Name):
-                    roots.add(current.id)
+                if isinstance(current, ast.Name): roots.add(current.id)
                 self.generic_visit(node)
-
-            def visit_Name(self, node: ast.Name) -> None:
-                roots.add(node.id)
-
+            def visit_Name(self, node: ast.Name) -> None: roots.add(node.id)
         Visitor().visit(node)
         return roots
-
-    def if_returns_none_only(self, node: ast.If) -> bool:
-        return bool(len(node.body) == 1 and isinstance(node.body[0], ast.Return) and StatementValue.of(node.body[0]).compact_value().value_is_none_literal and (not node.orelse))
-
+    def if_returns_none_only(self, node: ast.If) -> bool: return bool(len(node.body) == 1 and isinstance(node.body[0], ast.Return) and StatementValue.of(node.body[0]).compact_value().value_is_none_literal and (not node.orelse))
     def module_string_sequence_assignments(self, module: ParsedModule) -> NamedStringSequenceSpecs:
         return tuple(((binding.name, binding.line, string_items) for binding in SUPPORT_PROJECTION_AUTHORITY.module_named_value_bindings(module) if isinstance(binding.value, (ast.Tuple, ast.List)) if len((string_items := tuple((item.value for item in binding.value.elts if isinstance(item, ast.Constant) and isinstance(item.value, str))))) == len(binding.value.elts) if not len(string_items) < 3))
-
     def queue_pop_target_name(self, statement: ast.stmt, queue_name: str) -> str | None:
         assignment_node = as_ast(statement, ast.Assign)
         assignment = named_call_assignment(assignment_node) if assignment_node else None
         pop_call = attribute_call_match(assignment.call, method_name='pop', owner_type=ast.Name, owner_name=queue_name, single_argument_required=True) if assignment is not None else None
         return None if pop_call is None or constant_value(pop_call.single_argument) != 0 else assignment.target_name
-
     def result_append_args(self, node: ast.FunctionDef | ast.AsyncFunctionDef, result_name: str) -> tuple[ast.AST, ...]:
         return tuple((current.args[0] for current in _walk_nodes(node) if isinstance(current, ast.Call) and isinstance(current.func, ast.Attribute) and (current.func.attr == _APPEND_METHOD_NAME) and isinstance(current.func.value, ast.Name) and (current.func.value.id == result_name) and (len(current.args) == 1)))
-
     def module_level_subject_parameter_name(self, qualname: str, function: NamedFunctionNode) -> str | None:
-        if '.' in qualname or function.name.startswith('__') or function.decorator_list or (not (arguments := _FunctionSignatureView(function).arguments)):
-            return None
-        parameter_name = arguments[0].arg
-        return None if parameter_name in _IMPLICIT_METHOD_PARAMETER_NAMES else parameter_name
-
+        if '.' in qualname or function.name.startswith('__') or function.decorator_list or (not (arguments := _FunctionSignatureView(function).arguments)): return None
+        return None if (parameter_name := arguments[0].arg) in _IMPLICIT_METHOD_PARAMETER_NAMES else parameter_name
     def shared_family_name(self, class_names: Sequence[str]) -> str | None:
-        if not class_names:
-            return None
+        if not class_names: return None
         prefix = class_names[0]
         for name in class_names[1:]:
             while prefix and (not name.startswith(prefix)):
                 prefix = prefix[:-1]
         return prefix or None
 
-
 HELPER_SUPPORT_PROJECTION_AUTHORITY = HelperSupportProjectionAuthority()
 
-
-def _class_direct_constant_string_assignments(node: ast.ClassDef) -> dict[str, str]:
-    return {name: string_value for name, value in CLASS_NODE_AUTHORITY.direct_assignments(node).items() if (string_value := _constant_string(value)) is not None}
-
-
-
-
-
+def _class_direct_constant_string_assignments(node: ast.ClassDef) -> dict[str, str]: return {name: string_value for name, value in CLASS_NODE_AUTHORITY.direct_assignments(node).items() if (string_value := _constant_string(value)) is not None}
 
 def _fragmented_family_authority_candidates(module: ParsedModule) -> tuple[FragmentedFamilyAuthorityCandidate, ...]:
     family_maps: NamedStringSequenceSpecsByName = defaultdict(list)
@@ -160,18 +116,13 @@ def _fragmented_family_authority_candidates(module: ParsedModule) -> tuple[Fragm
         family_maps[family_name].append((binding.name, binding.line, key_names))
     candidates: list[FragmentedFamilyAuthorityCandidate] = []
     for family_name, entries in family_maps.items():
-        if len(entries) < 2:
-            continue
+        if len(entries) < 2: continue
         key_counter: Counter[str] = Counter((key_name for _, _, key_names in entries for key_name in set(key_names)))
-        if len((shared_keys := sorted_tuple((key for key, count in key_counter.items() if count >= 2)))) < 3:
-            continue
+        if len((shared_keys := sorted_tuple((key for key, count in key_counter.items() if count >= 2)))) < 3: continue
         total_keys = sorted_tuple(key_counter)
         ordered_entries = sorted(entries, key=lambda item: item[1])
         candidates.append(FragmentedFamilyAuthorityCandidate(file_path=module.file_path, mapping_names=tuple((item[0] for item in ordered_entries)), line_numbers=tuple((item[1] for item in ordered_entries)), key_family_name=family_name, shared_keys=shared_keys, total_keys=total_keys))
     return tuple(candidates)
-
-
-
 
 def _finding_build_call(method: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.Call | None:
     for node in _walk_nodes(method):
@@ -180,21 +131,7 @@ def _finding_build_call(method: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.C
         return node
     return None
 
-
-def _call_display_name(node: ast.Call) -> str | None:
-    return node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else None
-
-
-def _build_call_keyword_helper_name(
-    build_call: ast.Call, keyword_name: str
-) -> str | None:
-    for keyword in build_call.keywords:
-        if keyword.arg != keyword_name:
-            continue
-        if isinstance(keyword.value, ast.Call):
-            return _call_display_name(keyword.value)
-    return None
-
+def _call_display_name(node: ast.Call) -> str | None: return node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else None
 
 def _candidate_source_name_from_method(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     assigned_calls: dict[str, str] = {}
@@ -202,166 +139,91 @@ def _candidate_source_name_from_method(method: ast.FunctionDef | ast.AsyncFuncti
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance((target := statement.targets[0]), ast.Name) and isinstance(statement.value, ast.Call) and ((call_name := _call_display_name(statement.value)) is not None):
             assigned_calls[target.id] = call_name
         if isinstance(statement, ast.For):
-            if isinstance((iterator := statement.iter), ast.Call):
-                return _call_display_name(iterator)
-            if isinstance(iterator, ast.Name):
-                return assigned_calls.get(iterator.id)
+            if isinstance((iterator := statement.iter), ast.Call): return _call_display_name(iterator)
+            if isinstance(iterator, ast.Name): return assigned_calls.get(iterator.id)
     return None
 
-
 def _finding_assembly_pipeline_candidates_for_class(module: ParsedModule, node: ast.ClassDef) -> Iterable[FindingAssemblyPipelineCandidate]:
-    if not (True if node.name.endswith('Detector') else bool(IssueDetector.detector_family_base_names() & set(CLASS_NODE_AUTHORITY.declared_base_names(node)))) or (method := next((statement for statement in node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == '_findings_for_module'), None)) is None or (build_call := _finding_build_call(method)) is None or ((candidate_source_name := _candidate_source_name_from_method(method)) is None) or ((metrics_type_name := _build_call_keyword_helper_name(build_call, 'metrics')) is None):
+    if not (True if node.name.endswith('Detector') else bool(IssueDetector.detector_family_base_names() & set(CLASS_NODE_AUTHORITY.declared_base_names(node)))) or (method := next((statement for statement in node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == '_findings_for_module'), None)) is None or (build_call := _finding_build_call(method)) is None or ((candidate_source_name := _candidate_source_name_from_method(method)) is None) or ((metrics_type_name := next((_call_display_name(keyword.value) for keyword in build_call.keywords if keyword.arg == 'metrics' if isinstance(keyword.value, ast.Call)), None)) is None):
         return
     yield FindingAssemblyPipelineCandidate(file_path=module.file_path, line=method.lineno, subject_name=node.name, name_family=tuple((item for item in (candidate_source_name, metrics_type_name) if item is not None)), method_name=method.name, candidate_source_name=candidate_source_name, metrics_type_name=metrics_type_name)
 
+def _finding_assembly_pipeline_candidates(module: ParsedModule) -> tuple[FindingAssemblyPipelineCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _finding_assembly_pipeline_candidates_for_class)
 
-def _finding_assembly_pipeline_candidates(module: ParsedModule) -> tuple[FindingAssemblyPipelineCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _finding_assembly_pipeline_candidates_for_class)
+def _delegate_name_from_return(node: ast.AST) -> str | None: return (_call_display_name(inner) if (outer_name := _call_display_name(node)) in _SEQUENCE_WRAPPER_CALL_NAMES and len(node.args) == 1 and isinstance((inner := node.args[0]), ast.Call) else outer_name) if isinstance(node, ast.Call) else None
 
-
-
-
-def _delegate_name_from_return(node: ast.AST) -> str | None:
-    return (_call_display_name(inner) if (outer_name := _call_display_name(node)) in _SEQUENCE_WRAPPER_CALL_NAMES and len(node.args) == 1 and isinstance((inner := node.args[0]), ast.Call) else outer_name) if isinstance(node, ast.Call) else None
-
-
-
-
-def _scope_role_name(node: ast.AST) -> str:
-    return ScopedAstObservation.scope_role_name_from_text(ast.unparse(node))
-
+def _scope_role_name(node: ast.AST) -> str: return ScopedAstObservation.scope_role_name_from_text(ast.unparse(node))
 
 def _guarded_delegator_candidates_for_class(module: ParsedModule, node: ast.ClassDef) -> Iterable[GuardedDelegatorCandidate]:
     if not (True if node.name.endswith('ObservationSpec') else bool({'ObservationShapeSpec', 'FunctionObservationSpec', 'AssignObservationSpec', 'ContextForwardingShapeSpec'} & set(CLASS_NODE_AUTHORITY.declared_base_names(node)))) or CLASS_NODE_AUTHORITY.is_abstract(node):
         return
     guarded_returns: list[tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.If], ast.Return]] = []
     for statement in FunctionDefinition.within(node.body):
-        if statement.name not in {'build_from_function', 'build_from_assign', 'build_from_observation', 'build_from_context'}:
-            continue
+        if statement.name not in {'build_from_function', 'build_from_assign', 'build_from_observation', 'build_from_context'}: continue
         body = statements_without_docstring(statement.body)
         while body and isinstance(body[0], ast.Assign):
             body = body[1:]
-        if len(body) != 2:
-            continue
+        if len(body) != 2: continue
         guard, return_stmt = body
-        if not isinstance(guard, ast.If) or not HELPER_SUPPORT_PROJECTION_AUTHORITY.if_returns_none_only(guard) or (not isinstance(return_stmt, ast.Return)):
-            continue
+        if not isinstance(guard, ast.If) or not HELPER_SUPPORT_PROJECTION_AUTHORITY.if_returns_none_only(guard) or (not isinstance(return_stmt, ast.Return)): continue
         guarded_returns.append(((statement, guard), return_stmt))
     for (statement, guard), returned in StatementValues.keyed(guarded_returns).supplied:
-        if (delegate_name := _delegate_name_from_return(returned.value)) is None:
-            continue
+        if (delegate_name := _delegate_name_from_return(returned.value)) is None: continue
         yield GuardedDelegatorCandidate(file_path=module.file_path, line=statement.lineno, subject_name=node.name, name_family=(guard.test.__class__.__name__, delegate_name, _scope_role_name(guard.test)), method_name=statement.name, guard_role=ScopedAstObservation.guard_role_name_from_text(ast.unparse(guard.test)), delegate_name=delegate_name, scope_role=_scope_role_name(guard.test))
 
-
-def _guarded_delegator_candidates(module: ParsedModule) -> tuple[GuardedDelegatorCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _guarded_delegator_candidates_for_class)
-
-
-def _name_mentions(node: ast.AST, name: str) -> bool:
-    return any((isinstance(current, ast.Name) and current.id == name for current in _walk_nodes(node)))
-
+def _guarded_delegator_candidates(module: ParsedModule) -> tuple[GuardedDelegatorCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _guarded_delegator_candidates_for_class)
+def _name_mentions(node: ast.AST, name: str) -> bool: return any((isinstance(current, ast.Name) and current.id == name for current in _walk_nodes(node)))
 
 def _raised_exception_name(statement: ast.stmt) -> tuple[str, tuple[str, ...]] | None:
-    if not isinstance(statement, ast.Raise) or statement.exc is None:
-        return None
+    if not isinstance(statement, ast.Raise) or statement.exc is None: return None
     if isinstance((exc := statement.exc), ast.Call):
         exc_name = ExpressionReference.decoded(exc.func).terminal_name
         referenced_names = sorted_tuple({current.id for current in _walk_nodes(exc) if isinstance(current, ast.Name)})
-        if exc_name is not None:
-            return (exc_name, referenced_names)
-    exc_name = ExpressionReference.decoded(exc).terminal_name
-    return (exc_name, ()) if exc_name is not None else None
+        if exc_name is not None: return (exc_name, referenced_names)
+    return (exc_name, ()) if (exc_name := ExpressionReference.decoded(exc).terminal_name) is not None else None
 
-
-def _linear_query_signature(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[str, tuple[str, ...], str, str] | None:
+def _linear_query_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, tuple[str, ...], str, str] | None:
     body = statements_without_docstring(node.body)
-    return (
-        Maybe.of(_linear_query_loop(body))
-        .combine(
-            lambda loop: _linear_query_return_expr(
-                loop, cast(ast.Name, loop.target).id
-            ),
-            lambda loop, return_expr: (loop, return_expr),
-        )
-        .combine(
-            lambda _context: _linear_query_raised_exception(body),
-            lambda context, raised: (context[0], context[1], raised),
-        )
-        .combine(
-            lambda context: _linear_query_key_names(
-                node, context[0], context[1], context[2][1]
-            ),
-            lambda context, query_key_names: (
-                (
-                    ast.unparse(context[0].iter),
-                    query_key_names,
-                    ast.unparse(context[1]),
-                    context[2][0],
-                )
-                if query_key_names
-                else None
-            ),
-        )
-        .unwrap_or_none()
-    )
-
+    return Maybe.of(_linear_query_loop(body)).combine(lambda loop: _linear_query_return_expr(loop, cast(ast.Name, loop.target).id), lambda loop, return_expr: (loop, return_expr)).combine(lambda _context: _linear_query_raised_exception(body), lambda context, raised: (context[0], context[1], raised)).combine(lambda context: _linear_query_key_names(node, context[0], context[1], context[2][1]), lambda context, query_key_names: (ast.unparse(context[0].iter), query_key_names, ast.unparse(context[1]), context[2][0]) if query_key_names else None).unwrap_or_none()
 
 def _linear_query_loop(body: list[ast.stmt]) -> ast.For | None:
-    if len(body) < 2:
-        return None
-    loop = next((statement for statement in body if isinstance(statement, ast.For)), None)
-    return None if loop is None or not isinstance(loop.target, ast.Name) else loop
+    if len(body) < 2: return None
+    return None if (loop := next((statement for statement in body if isinstance(statement, ast.For)), None)) is None or not isinstance(loop.target, ast.Name) else loop
 
-
-
-
-def _loop_if_tests(loop: ast.For) -> tuple[ast.expr, ...]:
-    return tuple([node.test for node in iter_ast_nodes(loop, ast.If)])
-
+def _loop_if_tests(loop: ast.For) -> tuple[ast.expr, ...]: return tuple([node.test for node in iter_ast_nodes(loop, ast.If)])
 
 def _linear_query_return_expr(loop: ast.For, result_name: str) -> ast.AST | None:
     return_exprs = StatementValues.of((current for current in _walk_nodes(loop) if isinstance(current, ast.Return))).values
     return None if len(return_exprs) != 1 or not _name_mentions(return_exprs[0], result_name) or (not any((_name_mentions(test, result_name) for test in _loop_if_tests(loop)))) else return_exprs[0]
 
-
 def _linear_query_raised_exception(body: list[ast.stmt]) -> tuple[str, tuple[str, ...]] | None:
-    if (raised := next((_raised_exception_name(statement) for statement in body if _raised_exception_name(statement) is not None), None)) is None:
-        return None
+    if (raised := next((_raised_exception_name(statement) for statement in body if _raised_exception_name(statement) is not None), None)) is None: return None
     exception_name, exception_names = raised
     return None if exception_name not in {'KeyError', 'LookupError', 'ValueError'} else (exception_name, exception_names)
-
 
 def _linear_query_key_names(node: ast.FunctionDef | ast.AsyncFunctionDef, loop: ast.For, return_expr: ast.AST, exception_names: tuple[str, ...]) -> tuple[str, ...]:
     parameter_names = tuple((arg.arg for arg in tuple(node.args.posonlyargs) + tuple(node.args.args) + tuple(node.args.kwonlyargs) if arg.arg not in {'self', 'cls'}))
     if_tests = _loop_if_tests(loop)
     return sorted_tuple((name for name in parameter_names if any((_name_mentions(test, name) for test in if_tests))))
 
-
 def _linear_query_source_owner(qualname: str, source_expression: str) -> str | None:
-    if not HELPER_SUPPORT_PROJECTION_AUTHORITY.expression_root_names(ast.parse(source_expression, mode='eval').body) & _IMPLICIT_METHOD_PARAMETER_NAMES:
-        return None
+    if not HELPER_SUPPORT_PROJECTION_AUTHORITY.expression_root_names(ast.parse(source_expression, mode='eval').body) & _IMPLICIT_METHOD_PARAMETER_NAMES: return None
     owner_name, separator, _method_name = qualname.rpartition('.')
     return owner_name if separator else qualname
-
 
 def _derived_query_index_candidates(module: ParsedModule) -> tuple[DerivedQueryIndexCandidate, ...]:
     grouped: DerivedQuerySpecsBySignature = defaultdict(list)
     for qualname, function in module.syntax_index.named_functions:
-        if (signature := _linear_query_signature(function)) is None:
-            continue
+        if (signature := _linear_query_signature(function)) is None: continue
         source_expression, query_key_names, return_expression, exception_name = signature
         grouped[_linear_query_source_owner(qualname, source_expression), source_expression, return_expression, exception_name].append((qualname, function.lineno, query_key_names))
     candidates: list[DerivedQueryIndexCandidate] = []
     for (_source_owner, source_expression, return_expression, exception_name), entries in grouped.items():
-        if len(entries) < 2:
-            continue
+        if len(entries) < 2: continue
         ordered = sorted_tuple(entries, key=lambda item: (item[1], item[0]))
         query_key_names = sorted_tuple({key_name for _, _, entry_query_key_names in ordered for key_name in entry_query_key_names})
         candidates.append(DerivedQueryIndexCandidate(file_path=module.file_path, line_numbers=tuple((item[1] for item in ordered)), function_names=tuple((item[0] for item in ordered)), source_expression=source_expression, query_key_names=query_key_names, return_expressions=tuple((return_expression for _ in ordered)), exception_names=(exception_name,)))
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.source_expression, item.function_names))
-
 
 def _structural_observation_property_candidates_for_class(module: ParsedModule, node: ast.ClassDef) -> Iterable[StructuralObservationPropertyCandidate]:
     for statement in node.body:
@@ -369,33 +231,24 @@ def _structural_observation_property_candidates_for_class(module: ParsedModule, 
             continue
         yield StructuralObservationPropertyCandidate(file_path=module.file_path, line=statement.lineno, subject_name=node.name, name_family=keyword_names, property_name=statement.name, constructor_name=constructor_name)
 
-
-def _structural_observation_property_candidates(module: ParsedModule) -> tuple[StructuralObservationPropertyCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _structural_observation_property_candidates_for_class)
-
+def _structural_observation_property_candidates(module: ParsedModule) -> tuple[StructuralObservationPropertyCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _structural_observation_property_candidates_for_class)
 
 class MethodProjection:
     def aliases_to_self_attrs(self, method: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
         aliases: dict[str, str] = {}
         for subnode in _walk_nodes(method):
-            if (binding := assigned_named_value_binding(subnode)) is None:
-                continue
+            if (binding := assigned_named_value_binding(subnode)) is None: continue
             attr_name = None
             if (value_attr_name := _self_attr_name(binding.value)) is not None:
                 attr_name = value_attr_name
-            elif (value_name := name_id(binding.value)) is not None:
-                attr_name = aliases.get(value_name)
+            elif (value_name := name_id(binding.value)) is not None: attr_name = aliases.get(value_name)
             if attr_name is None:
                 aliases.pop(binding.name, None)
                 continue
             aliases[binding.name] = attr_name
         return aliases
 
-
 METHOD_PROJECTION = MethodProjection()
-
-
-
 
 def _projection_builder_groups(module: ParsedModule, config: DetectorConfig) -> tuple[tuple[BuilderCallShape, ...], ...]:
     grouped: dict[tuple[str, tuple[str, ...]], list[BuilderCallShape]] = defaultdict(list)
@@ -406,7 +259,6 @@ def _projection_builder_groups(module: ParsedModule, config: DetectorConfig) -> 
     candidates: list[Sequence[BuilderCallShape]] = [sorted_tuple(builders, key=lambda item: (item.file_path, item.lineno)) for builders in grouped.values() if not len(builders) < 3 if min((source_arities := tuple((builder.source_arity for builder in builders)))) == 1 if not max(source_arities) > 2 if not len({builder.value_fingerprint for builder in builders}) < 2 if not len({builder.symbol for builder in builders}) < 2]
     return sorted_tuple(candidates, key=lambda group: (group[0].file_path, group[0].lineno, group[0].callee_name))
 
-
 def _property_alias_hook_groups(module: ParsedModule) -> tuple[PropertyAliasHookGroup, ...]:
     grouped: dict[tuple[str, str, str], list[tuple[str, int]]] = defaultdict(list)
     for node in module.syntax_index.breadth_first_nodes:
@@ -415,29 +267,21 @@ def _property_alias_hook_groups(module: ParsedModule) -> tuple[PropertyAliasHook
         for statement in node.body:
             if not isinstance(statement, ast.FunctionDef) or not any((ExpressionReference.decoded(decorator).terminal_name == 'property' for decorator in statement.decorator_list)) or len(statement.args.args) != 1 or (len((body := statements_without_docstring(statement.body))) != 1) or (not isinstance(body[0], ast.Return)) or (not (isinstance((returned := body[0].value), ast.Attribute) and isinstance(returned.value, ast.Name) and (returned.value.id == 'self'))):
                 continue
-            for base_name in base_names:
-                grouped[base_name, statement.name, returned.attr].append((node.name, statement.lineno))
+            for base_name in base_names: grouped[base_name, statement.name, returned.attr].append((node.name, statement.lineno))
     return tuple((PropertyAliasHookGroup(file_path=module.file_path, base_name=base_name, property_name=property_name, returned_attribute=returned_attribute, class_names=tuple((class_name for class_name, _ in ordered)), line_numbers=tuple((line for _, line in ordered))) for (base_name, property_name, returned_attribute), items in sorted(grouped.items()) if len(items) >= 2 for ordered in [sorted_tuple(items, key=lambda item: (item[1], item[0]))]))
-
 
 def _reflective_self_attribute_candidates_for_class(module: ParsedModule, node: ast.ClassDef) -> Iterable[ReflectiveSelfAttributeCandidate]:
     for statement in FunctionDefinition.within(node.body):
         for subnode in _walk_nodes(statement):
-            if not isinstance(subnode, ast.Call):
-                continue
+            if not isinstance(subnode, ast.Call): continue
             call = BuiltinCall.decoded(subnode)
-            if (arguments := call.getattr_without_default_arguments()) is None:
-                continue
+            if (arguments := call.getattr_without_default_arguments()) is None: continue
             receiver, attribute_name_node = arguments
             attribute_name = _constant_string(attribute_name_node)
-            if not (isinstance(receiver, ast.Name) and receiver.id == 'self' and (attribute_name is not None)):
-                continue
+            if not (isinstance(receiver, ast.Name) and receiver.id == 'self' and (attribute_name is not None)): continue
             yield ReflectiveSelfAttributeCandidate(file_path=module.file_path, line=subnode.lineno, subject_name=node.name, name_family=(attribute_name,), method_name=statement.name, reflective_builtin=call.builtin, attribute_name=attribute_name)
 
-
-def _reflective_self_attribute_candidates(module: ParsedModule) -> tuple[ReflectiveSelfAttributeCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _reflective_self_attribute_candidates_for_class)
-
+def _reflective_self_attribute_candidates(module: ParsedModule) -> tuple[ReflectiveSelfAttributeCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _reflective_self_attribute_candidates_for_class)
 
 def _guarded_wrapper_node_types(node: ast.If) -> tuple[str, ...] | None:
     if not isinstance((test := node.test), ast.UnaryOp) or not isinstance(test.op, ast.Not) or (isinstance_arguments := BuiltinCallName.isinstance_arguments(test.operand)) is None:
@@ -446,30 +290,23 @@ def _guarded_wrapper_node_types(node: ast.If) -> tuple[str, ...] | None:
     node_types = tuple((ast.unparse(item) for item in type_node.elts)) if isinstance(type_node, ast.Tuple) else (ast.unparse(type_node),)
     return tuple((item for item in node_types if item))
 
-
 def _guarded_wrapper_function_candidates(module: ParsedModule) -> NamedStringSequenceSpecs:
     candidates: MutableNamedStringSequenceSpecs = []
     guarded_returns: list[tuple[tuple[ast.FunctionDef, ast.If], ast.Return]] = []
     for statement in module.module.body:
-        if not isinstance(statement, ast.FunctionDef):
-            continue
+        if not isinstance(statement, ast.FunctionDef): continue
         body = statements_without_docstring(statement.body)
         while body and isinstance(body[0], ast.Assign) and (single_assign_target(body[0]) is not None):
-            if not isinstance(body[0].targets[0], ast.Name):
-                break
+            if not isinstance(body[0].targets[0], ast.Name): break
             body = body[1:]
-        if len(body) != 2:
-            continue
+        if len(body) != 2: continue
         guard, return_stmt = body
-        if not isinstance(guard, ast.If) or not HELPER_SUPPORT_PROJECTION_AUTHORITY.if_returns_none_only(guard) or (not isinstance(return_stmt, ast.Return)):
-            continue
+        if not isinstance(guard, ast.If) or not HELPER_SUPPORT_PROJECTION_AUTHORITY.if_returns_none_only(guard) or (not isinstance(return_stmt, ast.Return)): continue
         guarded_returns.append(((statement, guard), return_stmt))
     for (statement, guard), _returned in StatementValues.keyed(guarded_returns).supplied:
-        if not (node_types := _guarded_wrapper_node_types(guard)):
-            continue
+        if not (node_types := _guarded_wrapper_node_types(guard)): continue
         candidates.append((statement.name, statement.lineno, node_types))
     return tuple(candidates)
-
 
 def _guarded_wrapper_spec_pairs(module: ParsedModule) -> tuple[GuardedWrapperSpecPair, ...]:
     wrapper_functions = {function_name: (lineno, node_types) for function_name, lineno, node_types in _guarded_wrapper_function_candidates(module)}
@@ -490,81 +327,61 @@ def _guarded_wrapper_spec_pairs(module: ParsedModule) -> tuple[GuardedWrapperSpe
         node_types = tuple((ast.unparse(item) for item in node_types_node.elts)) if isinstance(node_types_node, ast.Tuple) else (ast.unparse(node_types_node),)
         function_name = referenced_functions[0]
         function_line, function_node_types = wrapper_functions[function_name]
-        if tuple(node_types) != function_node_types:
-            continue
+        if tuple(node_types) != function_node_types: continue
         pairs.append(GuardedWrapperSpecPair(file_path=module.file_path, spec_name=target.id, spec_line=lineno, function_name=function_name, function_line=function_line, constructor_name=constructor_name, node_types=function_node_types))
     return tuple(pairs)
-
 
 def _dynamic_self_field_selection_candidates_for_class(module: ParsedModule, node: ast.ClassDef) -> Iterable[DynamicSelfFieldSelectionCandidate]:
     for statement in FunctionDefinition.within(node.body):
         for subnode in module.syntax_index.function_walks[statement]:
-            if not isinstance(subnode, ast.Call):
-                continue
+            if not isinstance(subnode, ast.Call): continue
             call = BuiltinCall.decoded(subnode)
-            if (arguments := call.attribute_access_arguments()) is None:
-                continue
+            if (arguments := call.attribute_access_arguments()) is None: continue
             receiver, selector_node = arguments
-            if not isinstance(receiver, ast.Name) or receiver.id != 'self' or _constant_string(selector_node) is not None:
-                continue
+            if not isinstance(receiver, ast.Name) or receiver.id != 'self' or _constant_string(selector_node) is not None: continue
             selector_expression = ast.unparse(selector_node)
-            if not any((token in selector_expression for token in ('self.', 'type(self).', 'cls.'))):
-                continue
+            if not any((token in selector_expression for token in ('self.', 'type(self).', 'cls.'))): continue
             yield DynamicSelfFieldSelectionCandidate(file_path=module.file_path, line=subnode.lineno, subject_name=node.name, name_family=(selector_expression,), method_name=statement.name, reflective_builtin=call.builtin, selector_expression=selector_expression)
 
-
-def _dynamic_self_field_selection_candidates(module: ParsedModule) -> tuple[DynamicSelfFieldSelectionCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _dynamic_self_field_selection_candidates_for_class)
-
+def _dynamic_self_field_selection_candidates(module: ParsedModule) -> tuple[DynamicSelfFieldSelectionCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _dynamic_self_field_selection_candidates_for_class)
 
 def _reflective_lookup_shape(node: ast.AST) -> tuple[str, str, ast.AST] | None:
     if isinstance(node, ast.Call):
         call = BuiltinCall.decoded(node)
         if (getattr_args := call.getattr_arguments()) is not None:
             receiver, selector_node = getattr_args
-            if _constant_string(selector_node) is None:
-                return (call.builtin, ast.unparse(receiver), selector_node)
+            if _constant_string(selector_node) is None: return (call.builtin, ast.unparse(receiver), selector_node)
         if (dict_get := attribute_call_match(node, method_name='get', owner_type=ast.Attribute)) is not None and dict_get.owner.attr == '__dict__' and node.args and (_constant_string((selector_node := node.args[0])) is None):
             return ('dict.get', ast.unparse(dict_get.owner.value), selector_node)
     return BuiltinCall.decoded(node.value).namespace_subscript_shape(node.slice) if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) and (_constant_string(node.slice) is None) else None
-
 
 def _string_backed_reflective_nominal_lookup_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[StringBackedReflectiveNominalLookupCandidate, ...]:
     class_defs_by_name = _module_class_defs_by_name(module)
     class_string_assignments = {class_name: _class_direct_constant_string_assignments(node) for class_name, node in class_defs_by_name.items()}
     candidate_map: dict[tuple[str, str, str, str, str], StringBackedReflectiveNominalLookupCandidate] = {}
     for class_name, node in sorted(class_defs_by_name.items()):
-        if len((descendants := CLASS_INDEX_PROJECTION.descendant_names(class_defs_by_name, class_name))) < config.min_reflective_selector_values:
-            continue
+        if len((descendants := CLASS_INDEX_PROJECTION.descendant_names(class_defs_by_name, class_name))) < config.min_reflective_selector_values: continue
         for method in CLASS_NODE_AUTHORITY.methods(node):
             for subnode in _walk_nodes(method):
-                if (lookup_shape := _reflective_lookup_shape(subnode)) is None:
-                    continue
+                if (lookup_shape := _reflective_lookup_shape(subnode)) is None: continue
                 lookup_kind, receiver_expression, selector_node = lookup_shape
                 if (selector_attr_name := _selector_attribute_name(selector_node)) is None or len((concrete_class_names := tuple((descendant for descendant in descendants if selector_attr_name in class_string_assignments[descendant])))) < config.min_reflective_selector_values or len((selector_values := sorted_tuple({class_string_assignments[descendant][selector_attr_name] for descendant in concrete_class_names}))) < config.min_reflective_selector_values:
                     continue
                 candidate_map[class_name, method.name, selector_attr_name, lookup_kind, receiver_expression] = StringBackedReflectiveNominalLookupCandidate(file_path=module.file_path, line=subnode.lineno, class_name=class_name, method_name=method.name, selector_attr_name=selector_attr_name, lookup_kind=lookup_kind, receiver_expression=receiver_expression, concrete_class_names=concrete_class_names, selector_values=selector_values)
     return sorted_tuple(candidate_map.values(), key=lambda item: (item.file_path, item.line, item.class_name, item.method_name))
 
-
 def _param_backed_name(expr: ast.AST, parameter_names: set[str]) -> str | None:
-    if isinstance(expr, ast.Name) and expr.id in parameter_names:
-        return expr.id
+    if isinstance(expr, ast.Name) and expr.id in parameter_names: return expr.id
     if isinstance(expr, ast.IfExp):
         body_name = _param_backed_name(expr.body, parameter_names)
         orelse_name = _param_backed_name(expr.orelse, parameter_names)
-        if body_name is not None and orelse_name is None:
-            return body_name
-        if orelse_name is not None and body_name is None:
-            return orelse_name
-        if body_name == orelse_name:
-            return body_name
+        if body_name is not None and orelse_name is None: return body_name
+        if orelse_name is not None and body_name is None: return orelse_name
+        if body_name == orelse_name: return body_name
     return next(iter(names)) if isinstance(expr, ast.BoolOp) and len((names := {name for value in expr.values for name in (_param_backed_name(value, parameter_names),) if name is not None})) == 1 else None
 
-
 def _class_init_concrete_param_backed_attrs(node: ast.ClassDef) -> dict[str, str]:
-    if (init_method := CLASS_NODE_AUTHORITY.method_named(node, '__init__')) is None:
-        return {}
+    if (init_method := CLASS_NODE_AUTHORITY.method_named(node, '__init__')) is None: return {}
     parameter_type_names = {argument.arg: annotation_type_names(annotation) for argument in (*init_method.args.posonlyargs, *init_method.args.args, *init_method.args.kwonlyargs) for annotation in declared_annotations(argument)}
     parameter_names = set(parameter_type_names)
     attr_type_names: dict[str, str] = {}
@@ -582,27 +399,21 @@ def _class_init_concrete_param_backed_attrs(node: ast.ClassDef) -> dict[str, str
         attr_type_names.setdefault(attr_name, type_names[0])
     return attr_type_names
 
-
-
-
 def _concrete_config_field_probe_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[ConcreteConfigFieldProbeCandidate, ...]:
     class_defs_by_name = _module_class_defs_by_name(module)
     config_field_names = {class_name: {field_name for field_name, _ in HELPER_SYNTAX_PROJECTION_AUTHORITY.typed_field_map(node)} for class_name, node in class_defs_by_name.items()}
     candidates: list[ConcreteConfigFieldProbeCandidate] = []
     for class_name, node in sorted(class_defs_by_name.items()):
-        if not (concrete_config_attrs := _class_init_concrete_param_backed_attrs(node)):
-            continue
+        if not (concrete_config_attrs := _class_init_concrete_param_backed_attrs(node)): continue
         for method in CLASS_NODE_AUTHORITY.methods(node):
             aliases = METHOD_PROJECTION.aliases_to_self_attrs(method)
             grouped_missing_fields: dict[tuple[str, str], set[str]] = defaultdict(set)
             grouped_probe_builtins: dict[tuple[str, str], set[str]] = defaultdict(set)
             grouped_lines: dict[tuple[str, str], int] = {}
             for subnode in _walk_nodes(method):
-                if not isinstance(subnode, ast.Call):
-                    continue
+                if not isinstance(subnode, ast.Call): continue
                 lookup = BuiltinCall.decoded(subnode)
-                if (lookup_args := lookup.attribute_lookup_arguments()) is None:
-                    continue
+                if (lookup_args := lookup.attribute_lookup_arguments()) is None: continue
                 receiver_node, name_node = lookup_args
                 if (probed_field_name := _constant_string(name_node)) is None or (config_attr_name := (_self_attr_name(receiver_node) if isinstance(receiver_node, ast.Attribute) else aliases.get(receiver_node.id) if isinstance(receiver_node, ast.Name) else None)) is None or (config_type_name := concrete_config_attrs.get(config_attr_name)) is None or ((config_node := class_defs_by_name.get(config_type_name)) is None) or (CLASS_NODE_AUTHORITY.method_named(config_node, '__getattr__') is not None) or (not (declared_field_names := config_field_names.get(config_type_name, set()))) or (probed_field_name in declared_field_names):
                     continue
@@ -611,32 +422,20 @@ def _concrete_config_field_probe_candidates(module: ParsedModule, config: Detect
                 grouped_probe_builtins[key].add(lookup.builtin)
                 grouped_lines.setdefault(key, subnode.lineno)
             for (config_attr_name, config_type_name), missing_fields in sorted(grouped_missing_fields.items()):
-                if len(missing_fields) < 2:
-                    continue
+                if len(missing_fields) < 2: continue
                 candidates.append(ConcreteConfigFieldProbeCandidate(file_path=module.file_path, line=grouped_lines[config_attr_name, config_type_name], class_name=class_name, method_name=method.name, config_attr_name=config_attr_name, config_type_name=config_type_name, missing_field_names=sorted_tuple(missing_fields), probe_builtin_names=sorted_tuple(grouped_probe_builtins[config_attr_name, config_type_name])))
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.line, item.class_name, item.method_name))
 
-
 _DECLARATIVE_FAMILY_DEFINITION_BASE_NAMES = frozenset({'SingleShapeFamilyDefinition', 'RegisteredShapeFamilyDefinition', 'RegisteredObservationFamilyDefinition', 'TypedLiteralObservationFamilyDefinition'})
-
 
 def _is_declarative_class_value(node: ast.AST) -> bool:
     return True if isinstance(node, (ast.Name, ast.Attribute, ast.Constant)) else all((_is_declarative_class_value(item) for item in node.elts)) if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else all((key is not None and _is_declarative_class_value(key) and _is_declarative_class_value(value) for key, value in zip(node.keys, node.values, strict=True))) if isinstance(node, ast.Dict) else _is_declarative_class_value(node.func) and all((_is_declarative_class_value(item) for item in node.args)) and (not CallKeywords.of(node.keywords).splats) and all((_is_declarative_class_value(keyword.value) for keyword in node.keywords)) if isinstance(node, ast.Call) else _is_declarative_class_value(node.value) and _is_declarative_class_value(node.slice) if isinstance(node, ast.Subscript) else _is_declarative_class_value(node.operand) if isinstance(node, ast.UnaryOp) else False
 
-
-_ABC_BASE_NAME = "ABC"
+_ABC_BASE_NAME = 'ABC'
 _COMPOSABLE_BASE_NAME_SUFFIXES = (_ABC_BASE_NAME, 'Base', 'Carrier', 'Contract', 'Mixin', 'Template')
-
-
-
-
-
 
 def _contiguous_base_bundles(base_names: tuple[str, ...], *, minimum_width: int=3) -> tuple[tuple[str, ...], ...]:
     return tuple((base_names[start:end] for start in range(len(base_names)) for end in range(start + minimum_width, len(base_names) + 1) if all((name == _ABC_BASE_NAME or name.endswith(_COMPOSABLE_BASE_NAME_SUFFIXES) for name in base_names[start:end]))))
-
-
-
 
 def _maximal_repeated_base_bundle_items(grouped: BaseBundleClassGroups) -> tuple[tuple[tuple[str, ...], tuple[ast.ClassDef, ...]], ...]:
     qualified = tuple(((bundle, sorted_tuple(nodes, key=lambda node: node.lineno)) for bundle, nodes in grouped.items() if len(nodes) >= 3))
@@ -648,12 +447,10 @@ def _maximal_repeated_base_bundle_items(grouped: BaseBundleClassGroups) -> tuple
         maximal.append((bundle, nodes))
     return tuple(maximal)
 
-
 def _repeated_base_bundle_candidates(module: ParsedModule) -> tuple[RepeatedBaseBundleCandidate, ...]:
     grouped: BaseBundleClassGroups = defaultdict(list)
     for node in module.module.body:
-        if not isinstance(node, ast.ClassDef) or not end_line_numbers(node):
-            continue
+        if not isinstance(node, ast.ClassDef) or not end_line_numbers(node): continue
         for bundle in _contiguous_base_bundles(tuple((base_name for base_name in (ExpressionReference.decoded(base).terminal_name for base in node.bases) if base_name is not None))):
             grouped[bundle].append(node)
     candidates: list[RepeatedBaseBundleCandidate] = []
@@ -662,179 +459,96 @@ def _repeated_base_bundle_candidates(module: ParsedModule) -> tuple[RepeatedBase
         candidates.append(RepeatedBaseBundleCandidate(file_path=module.file_path, class_names=tuple((node.name for node in nodes)), line_numbers=line_numbers, base_names=bundle, bundle_width=len(bundle), class_count=len(nodes), line_count=sum(((node.end_lineno or node.lineno) - node.lineno + 1 for node in nodes))))
     return tuple(candidates)
 
-
-def _is_simple_classvar_value(node: ast.AST) -> bool:
-    return True if isinstance(node, (ast.Name, ast.Attribute, ast.Constant)) else all((_is_simple_classvar_value(item) for item in node.elts)) if isinstance(node, ast.Tuple) else False
-
+def _is_simple_classvar_value(node: ast.AST) -> bool: return True if isinstance(node, (ast.Name, ast.Attribute, ast.Constant)) else all((_is_simple_classvar_value(item) for item in node.elts)) if isinstance(node, ast.Tuple) else False
 
 def _registered_surface_roots(node: ast.AST) -> tuple[str, tuple[str, ...]] | None:
     calls: list[ast.Call] = []
-
     def collect_calls(current: ast.AST) -> bool:
-        if (binary := as_ast(current, ast.BinOp)) is not None and isinstance(binary.op, ast.Add):
-            return collect_calls(binary.left) and collect_calls(binary.right)
-        if (call := as_ast(current, ast.Call)) is None:
-            return False
+        if (binary := as_ast(current, ast.BinOp)) is not None and isinstance(binary.op, ast.Add): return collect_calls(binary.left) and collect_calls(binary.right)
+        if (call := as_ast(current, ast.Call)) is None: return False
         calls.append(call)
         return True
-    if not collect_calls(node) or len(calls) < 2:
-        return None
+    if not collect_calls(node) or len(calls) < 2: return None
     accessors = tuple((accessor for call in calls if (accessor := attribute_call_match(call, owner_type=ast.Name, argument_count=0, allow_keywords=False)) is not None))
-    accessor_names = {accessor.attribute.attr for accessor in accessors}
-    return None if len(accessor_names) != 1 else (next(iter(accessor_names)), sorted_tuple((accessor.owner.id for accessor in accessors)))
-
+    return None if len((accessor_names := {accessor.attribute.attr for accessor in accessors})) != 1 else (next(iter(accessor_names)), sorted_tuple((accessor.owner.id for accessor in accessors)))
 
 @dataclass(frozen=True)
 class _RegisteredUnionSurfaceSource:
     owner_name: str
     value: ast.AST
     line: int
-
     @classmethod
     def from_node(cls, node: ast.AST) -> _RegisteredUnionSurfaceSource | None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for statement in statements_without_docstring(node.body):
-                if isinstance(statement, ast.For):
-                    return cls(node.name, statement.iter, statement.lineno)
-                if isinstance(statement, ast.Assign):
-                    return cls(node.name, statement.value, statement.lineno)
+                if isinstance(statement, ast.For): return cls(node.name, statement.iter, statement.lineno)
+                if isinstance(statement, ast.Assign): return cls(node.name, statement.value, statement.lineno)
             return None
-        if not isinstance(node, ast.Assign):
-            return None
-        target_name = name_id(single_item(node.targets))
-        return (
-            None if target_name is None else cls(target_name, node.value, node.lineno)
-        )
-
+        if not isinstance(node, ast.Assign): return None
+        return None if (target_name := name_id(single_item(node.targets))) is None else cls(target_name, node.value, node.lineno)
 
 def _registered_union_surface_candidates_for_node(module: ParsedModule, node: ast.AST, class_defs_by_name: dict[str, ast.ClassDef]) -> Iterable[RegisteredUnionSurfaceCandidate]:
-    if (source := _RegisteredUnionSurfaceSource.from_node(node)) is None or (registered_surface := _registered_surface_roots(source.value)) is None:
-        return
+    if (source := _RegisteredUnionSurfaceSource.from_node(node)) is None or (registered_surface := _registered_surface_roots(source.value)) is None: return
     accessor_name, root_names = registered_surface
-    if len(root_names) < 2:
-        return
+    if len(root_names) < 2: return
     root_nodes = [class_defs_by_name.get(root_name) for root_name in root_names]
     if any((root_node is None for root_node in root_nodes)) or any(((method := CLASS_NODE_AUTHORITY.method_named(cast(ast.ClassDef, root_node), accessor_name)) is None or not _is_classmethod(method) for root_node in root_nodes)):
         return
     yield RegisteredUnionSurfaceCandidate(file_path=module.file_path, line=source.line, owner_name=source.owner_name, accessor_name=accessor_name, root_names=root_names)
 
-
-def _registered_union_surface_candidates(
-    module: ParsedModule,
-) -> tuple[RegisteredUnionSurfaceCandidate, ...]:
-    class_defs_by_name = {
-        node.name: node for node in module.module.body if isinstance(node, ast.ClassDef)
-    }
-    source_nodes: tuple[ast.AST, ...] = (
-        *(function for _, function in module.syntax_index.named_functions),
-        *module.syntax_index.instances_of(ast.Assign),
-    )
-    return tuple(
-        candidate
-        for node in source_nodes
-        for candidate in _registered_union_surface_candidates_for_node(
-            module, node, class_defs_by_name
-        )
-    )
-
+def _registered_union_surface_candidates(module: ParsedModule) -> tuple[RegisteredUnionSurfaceCandidate, ...]:
+    class_defs_by_name = {node.name: node for node in module.module.body if isinstance(node, ast.ClassDef)}
+    source_nodes: tuple[ast.AST, ...] = (*(function for _, function in module.syntax_index.named_functions), *module.syntax_index.instances_of(ast.Assign))
+    return tuple((candidate for node in source_nodes for candidate in _registered_union_surface_candidates_for_node(module, node, class_defs_by_name)))
 
 _CONCRETE_UNION_CONTRACT_IGNORED_BASE_NAMES = frozenset({'ABC', 'ABCMeta', 'Generic', 'Protocol', 'object'})
 _CONCRETE_UNION_FACTORY_ATTRIBUTE_PREFIXES = ('build', 'create', 'from_', 'make')
 
-
 def _annotation_union_members(node: ast.AST) -> tuple[ast.AST, ...]:
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return (*_annotation_union_members(node.left), *_annotation_union_members(node.right))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr): return (*_annotation_union_members(node.left), *_annotation_union_members(node.right))
     if isinstance(node, ast.Subscript):
-        if HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.value) != 'Union':
-            return (node,)
-        if isinstance(node.slice, ast.Tuple):
-            return tuple(node.slice.elts)
-        if isinstance(node.slice, ast.List):
-            return tuple(node.slice.elts)
+        if HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.value) != 'Union': return (node,)
+        if isinstance(node.slice, ast.Tuple): return tuple(node.slice.elts)
+        if isinstance(node.slice, ast.List): return tuple(node.slice.elts)
     return (node,)
-
-
-
 
 def _concrete_class_object_union_member_names(annotation: ast.AST) -> tuple[str, ...]:
     union_members = _annotation_union_members(annotation)
     member_names = tuple((member_name for member in union_members if (member_name := (None if not isinstance(member, ast.Subscript) else None if not TypeWrapper.CLASS_OBJECT.spelled_by(HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(member.value)) else HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(member.slice))) is not None))
     return () if len(member_names) != len(union_members) else tuple(dict.fromkeys(member_names))
 
-
-def _parameter_class_call_attribute_names(
-    function: ast.FunctionDef | ast.AsyncFunctionDef,
-    parameter_name: str,
-) -> tuple[str, ...]:
+def _parameter_class_call_attribute_names(function: ast.FunctionDef | ast.AsyncFunctionDef, parameter_name: str) -> tuple[str, ...]:
     attribute_names: set[str] = set()
-
     class Visitor(ast.NodeVisitor):
         def visit_Call(self, node: ast.Call) -> None:
-            if (
-                isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == parameter_name
-            ):
-                attribute_names.add(node.func.attr)
+            if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and (node.func.value.id == parameter_name): attribute_names.add(node.func.attr)
             self.generic_visit(node)
-
-    Visitor().visit(
-        ast.Module(body=statements_without_docstring(function.body), type_ignores=[])
-    )
+    Visitor().visit(ast.Module(body=statements_without_docstring(function.body), type_ignores=[]))
     return sorted_tuple(attribute_names)
 
-
-
-
 def _base_defines_contract_attributes(class_defs_by_name: dict[str, ast.ClassDef], base_name: str, observed_attribute_names: tuple[str, ...]) -> bool:
-    base_node = class_defs_by_name.get(base_name)
-    return False if base_node is None else all((CLASS_NODE_AUTHORITY.method_named(base_node, attribute_name) is not None for attribute_name in observed_attribute_names))
-
+    return False if (base_node := class_defs_by_name.get(base_name)) is None else all((CLASS_NODE_AUTHORITY.method_named(base_node, attribute_name) is not None for attribute_name in observed_attribute_names))
 
 def _common_contract_base_names(class_defs_by_name: dict[str, ast.ClassDef], ancestor_names_by_class: dict[str, tuple[str, ...]], member_type_names: tuple[str, ...], observed_attribute_names: tuple[str, ...]) -> tuple[str, ...]:
     common_base_names = set.intersection(*tuple((set(CLASS_NODE_AUTHORITY.declared_base_names(class_defs_by_name[member_type_name])) | set(ancestor_names_by_class[member_type_name]) for member_type_name in member_type_names))) - _CONCRETE_UNION_CONTRACT_IGNORED_BASE_NAMES
     return sorted_tuple((base_name for base_name in common_base_names if _base_defines_contract_attributes(class_defs_by_name, base_name, observed_attribute_names)))
 
-
 def _shared_edge_tokens(member_type_names: tuple[str, ...]) -> tuple[str, ...]:
-    if not (token_rows := tuple((CLASS_NAME_ALGEBRA.ordered_tokens(member_type_name) for member_type_name in member_type_names))) or not all(token_rows):
-        return ()
+    if not (token_rows := tuple((CLASS_NAME_ALGEBRA.ordered_tokens(member_type_name) for member_type_name in member_type_names))) or not all(token_rows): return ()
     prefix_tokens: list[str] = []
     for column in zip(*token_rows, strict=False):
-        if len(set(column)) != 1:
-            break
+        if len(set(column)) != 1: break
         prefix_tokens.append(column[0])
     suffix_tokens: list[str] = []
     for column in zip(*tuple((tuple(reversed(row)) for row in token_rows)), strict=False):
-        if len(set(column)) != 1:
-            break
+        if len(set(column)) != 1: break
         suffix_tokens.append(column[0])
     return (*prefix_tokens, *tuple(reversed(suffix_tokens)))
 
-
-def _concrete_union_contract_name(
-    member_type_names: tuple[str, ...],
-    observed_attribute_names: tuple[str, ...],
-) -> str:
+def _concrete_union_contract_name(member_type_names: tuple[str, ...], observed_attribute_names: tuple[str, ...]) -> str:
     edge_tokens = _shared_edge_tokens(member_type_names)
-    base_name = (
-        "".join((token.title() for token in edge_tokens))
-        if edge_tokens
-        else f"{member_type_names[0]}Family"
-    )
-    role_suffix = (
-        "Factory"
-        if any(
-            (
-                attribute_name.startswith(_CONCRETE_UNION_FACTORY_ATTRIBUTE_PREFIXES)
-                for attribute_name in observed_attribute_names
-            )
-        )
-        else "Contract"
-    )
-    return base_name if base_name.endswith(role_suffix) else f"{base_name}{role_suffix}"
-
+    base_name = ''.join((token.title() for token in edge_tokens)) if edge_tokens else f'{member_type_names[0]}Family'
+    return base_name if base_name.endswith((role_suffix := ('Factory' if any((attribute_name.startswith(_CONCRETE_UNION_FACTORY_ATTRIBUTE_PREFIXES) for attribute_name in observed_attribute_names)) else 'Contract'))) else f'{base_name}{role_suffix}'
 
 def _concrete_type_union_contract_candidates_for_function(module: ParsedModule, function_name: str, function: ast.FunctionDef | ast.AsyncFunctionDef, class_defs_by_name: dict[str, ast.ClassDef], ancestor_names_by_class: dict[str, tuple[str, ...]]) -> Iterable[ConcreteTypeUnionContractCandidate]:
     for argument in ParameterAnnotations.of((*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)).annotated:
@@ -843,11 +557,9 @@ def _concrete_type_union_contract_candidates_for_function(module: ParsedModule, 
         common_base_names = _common_contract_base_names(class_defs_by_name, ancestor_names_by_class, member_type_names, observed_attribute_names)
         yield ConcreteTypeUnionContractCandidate(file_path=module.file_path, line=argument.node.lineno, function_name=function_name, parameter_name=argument.arg, member_type_names=member_type_names, observed_attribute_names=observed_attribute_names, suggested_contract_name=common_base_names[0] if common_base_names else _concrete_union_contract_name(member_type_names, observed_attribute_names), common_base_names=common_base_names)
 
-
 def _concrete_type_union_contract_candidates(module: ParsedModule) -> tuple[ConcreteTypeUnionContractCandidate, ...]:
     class_defs_by_name = _module_class_defs_by_name(module)
     return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(module, _concrete_type_union_contract_candidates_for_function, class_defs_by_name, _class_ancestor_name_map({class_name: set(CLASS_NODE_AUTHORITY.declared_base_names(node)) for class_name, node in class_defs_by_name.items()}), sort_key=lambda item: (item.file_path, item.line, item.function_name))
-
 
 _MethodFamilyKey: TypeAlias = tuple[str, tuple[str, ...]]
 _MethodFamilyAxisSpecsByFamily: TypeAlias = dict[_MethodFamilyKey, set[str]]
@@ -856,67 +568,31 @@ _MethodFamilyAxisRowsByFamily: TypeAlias = dict[_MethodFamilyKey, set[_MethodFam
 _MethodFamilyLatticeEdgesByFamily: TypeAlias = dict[_MethodFamilyKey, set[tuple[tuple[str, ...], tuple[str, ...]]]]
 _MethodFamilyMethodPlanKey: TypeAlias = tuple[str, tuple[str, ...]]
 
-
 @dataclass(frozen=True)
 class _MethodFamilyMethodGroupProfile(ResidueHookNamesCarrier):
     shared_statement_count: int
     varying_coordinates: tuple[CompactMethodSemanticCoordinate, ...]
     compression_certificate: CompressionCertificate
-
     @staticmethod
-    def _varying_coordinates(
-        profiles: tuple[CompactClassMethodSemanticProfile, ...],
-    ) -> tuple[CompactMethodSemanticCoordinate, ...]:
-        grouped: dict[
-            tuple[tuple[str, ...], CompactMethodSemanticCoordinateKind],
-            set[str],
-        ] = defaultdict(set)
-        representatives: dict[
-            tuple[tuple[str, ...], CompactMethodSemanticCoordinateKind],
-            CompactMethodSemanticCoordinate,
-        ] = {}
+    def _varying_coordinates(profiles: tuple[CompactClassMethodSemanticProfile, ...]) -> tuple[CompactMethodSemanticCoordinate, ...]:
+        grouped: dict[tuple[tuple[str, ...], CompactMethodSemanticCoordinateKind], set[str]] = defaultdict(set)
+        representatives: dict[tuple[tuple[str, ...], CompactMethodSemanticCoordinateKind], CompactMethodSemanticCoordinate] = {}
         for profile in profiles:
             for coordinate in profile.coordinates:
                 key = (coordinate.path, coordinate.kind)
                 grouped[key].add(coordinate.value)
                 representatives.setdefault(key, coordinate)
-        return tuple(
-            representatives[key]
-            for key, values in sorted(grouped.items(), key=lambda item: item[0])
-            if len(values) >= 2
-        )
-
+        return tuple((representatives[key] for key, values in sorted(grouped.items(), key=lambda item: item[0]) if len(values) >= 2))
     @staticmethod
-    def _residue_names(
-        method_name: str,
-        varying_coordinates: tuple[CompactMethodSemanticCoordinate, ...],
-    ) -> ResidueHookNamesCarrier:
+    def _residue_names(method_name: str, varying_coordinates: tuple[CompactMethodSemanticCoordinate, ...]) -> ResidueHookNamesCarrier:
         names_by_role: dict[MethodFamilyResidueRole, list[str]] = defaultdict(list)
-        for index, coordinate in enumerate(varying_coordinates, start=1):
-            names_by_role[coordinate.kind.residue_role].append(
-                coordinate.kind.residue_name(method_name, index)
-            )
-        return ResidueHookNamesCarrier(
-            classvar_names=tuple(
-                dict.fromkeys(
-                    names_by_role[MethodFamilyResidueRole.CLASS_VARIABLE]
-                )
-            ),
-            property_hook_names=tuple(
-                dict.fromkeys(names_by_role[MethodFamilyResidueRole.PROPERTY_HOOK])
-            ),
-            behavior_hook_names=tuple(
-                dict.fromkeys(names_by_role[MethodFamilyResidueRole.BEHAVIOR_HOOK])
-            ),
-        )
-
+        for index, coordinate in enumerate(varying_coordinates, start=1): names_by_role[coordinate.kind.residue_role].append(coordinate.kind.residue_name(method_name, index))
+        return ResidueHookNamesCarrier(classvar_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.CLASS_VARIABLE])), property_hook_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.PROPERTY_HOOK])), behavior_hook_names=tuple(dict.fromkeys(names_by_role[MethodFamilyResidueRole.BEHAVIOR_HOOK])))
     @classmethod
     def from_class_methods(cls, method_name: str, class_methods: tuple[tuple[CompactIndexedClass, CompactClassMethod], ...]) -> _MethodFamilyMethodGroupProfile | None:
-        if len(class_methods) < 2:
-            return None
+        if len(class_methods) < 2: return None
         methods = tuple((method for _, method in class_methods))
-        if len((statement_counts := {method.statement_count for method in methods})) != 1 or (shared_statement_count := next(iter(statement_counts))) < 3:
-            return None
+        if len((statement_counts := {method.statement_count for method in methods})) != 1 or (shared_statement_count := next(iter(statement_counts))) < 3: return None
         profiles = tuple((method.semantic_profile for method in methods))
         if len({profile.skeleton for profile in profiles}) != 1 or not (varying_coordinates := cls._varying_coordinates(profiles)) or len(varying_coordinates) > max(4, shared_statement_count * 2):
             return None
@@ -924,14 +600,10 @@ class _MethodFamilyMethodGroupProfile(ResidueHookNamesCarrier):
         certificate = ClassFamilyCompressionProfile.from_repeated_method_family(class_count=len({indexed_class.symbol for indexed_class, _ in class_methods}), shared_statement_count=shared_statement_count, hook_count=len(residue_names.property_hook_names) + len(residue_names.behavior_hook_names), classvar_count=len(residue_names.classvar_names)).compression_certificate
         return None if not certificate.pays_rent else cls(shared_statement_count=shared_statement_count, varying_coordinates=varying_coordinates, classvar_names=residue_names.classvar_names, property_hook_names=residue_names.property_hook_names, behavior_hook_names=residue_names.behavior_hook_names, compression_certificate=certificate)
 
-
 _MethodFamilyPlanBaseline = declare_record('_MethodFamilyPlanBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('methods_by_class', 'dict[str, dict[str, CompactClassMethod]]'), ('class_symbols_by_base', 'dict[tuple[str, str], tuple[str, ...]]'), ('plans_by_base', 'dict[tuple[str, str], tuple[_MethodFamilyMethodPlan, ...]]'), ('all_plans', 'tuple[_MethodFamilyMethodPlan, ...]')])
 
-
 @ScanCache.cached
-def _base_method_family_plan_slot() -> list[_MethodFamilyPlanBaseline | None]:
-    return [None]
-
+def _base_method_family_plan_slot() -> list[_MethodFamilyPlanBaseline | None]: return [None]
 
 @dataclass(frozen=True)
 class _MethodFamilyMethodPlan(ClassFamilyWitnessCarrier):
@@ -940,98 +612,38 @@ class _MethodFamilyMethodPlan(ClassFamilyWitnessCarrier):
     profile: _MethodFamilyMethodGroupProfile
     line_numbers: tuple[int, ...]
     line_count: int
-
     @classmethod
     def from_class_methods(cls, base_symbol: str, base_name: str, method_name: str, class_methods: tuple[tuple[CompactIndexedClass, CompactClassMethod], ...]) -> _MethodFamilyMethodPlan | None:
-        if (profile := _MethodFamilyMethodGroupProfile.from_class_methods(method_name, class_methods)) is None:
-            return None
+        if (profile := _MethodFamilyMethodGroupProfile.from_class_methods(method_name, class_methods)) is None: return None
         methods = tuple((method for _, method in class_methods))
         return cls(base_symbol=base_symbol, base_name=base_name, method_name=method_name, profile=profile, class_names=tuple((indexed_class.simple_name for indexed_class, _ in class_methods)), file_paths=tuple((indexed_class.file_path for indexed_class, _ in class_methods)), line_numbers=tuple((method.line for method in methods)), line_count=sum((method.line_count for method in methods)))
-
-    def is_more_specific_than(self, incumbent: _MethodFamilyMethodPlan, class_index: CompactClassFamilyIndex) -> bool:
-        return incumbent.base_symbol in class_index.ancestor_symbols(self.base_symbol)
-
+    def is_more_specific_than(self, incumbent: _MethodFamilyMethodPlan, class_index: CompactClassFamilyIndex) -> bool: return incumbent.base_symbol in class_index.ancestor_symbols(self.base_symbol)
     @classmethod
-    def most_specific(
-        cls,
-        method_plans: Iterable[_MethodFamilyMethodPlan],
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[_MethodFamilyMethodPlan, ...]:
-        plans_by_key: dict[
-            _MethodFamilyMethodPlanKey,
-            list[_MethodFamilyMethodPlan],
-        ] = defaultdict(list)
+    def most_specific(cls, method_plans: Iterable[_MethodFamilyMethodPlan], class_index: CompactClassFamilyIndex) -> tuple[_MethodFamilyMethodPlan, ...]:
+        plans_by_key: dict[_MethodFamilyMethodPlanKey, list[_MethodFamilyMethodPlan]] = defaultdict(list)
         for method_plan in method_plans:
             key = (method_plan.method_name, method_plan.class_names)
             incumbents = plans_by_key[key]
-            if any(
-                incumbent.base_symbol == method_plan.base_symbol
-                or incumbent.is_more_specific_than(method_plan, class_index)
-                for incumbent in incumbents
-            ):
-                continue
-            plans_by_key[key] = [
-                incumbent
-                for incumbent in incumbents
-                if not method_plan.is_more_specific_than(incumbent, class_index)
-            ]
+            if any((incumbent.base_symbol == method_plan.base_symbol or incumbent.is_more_specific_than(method_plan, class_index) for incumbent in incumbents)): continue
+            plans_by_key[key] = [incumbent for incumbent in incumbents if not method_plan.is_more_specific_than(incumbent, class_index)]
             plans_by_key[key].append(method_plan)
-        return tuple(
-            method_plan
-            for method_plan_group in plans_by_key.values()
-            for method_plan in method_plan_group
-        )
-
+        return tuple((method_plan for method_plan_group in plans_by_key.values() for method_plan in method_plan_group))
     @staticmethod
-    def _classes_by_base(
-        class_index: CompactClassFamilyIndex,
-    ) -> dict[tuple[str, str], list[CompactIndexedClass]]:
-        classes_by_base = {
-            (base_symbol, base.simple_name): [
-                indexed_class
-                for descendant_symbol in descendant_symbols
-                if (
-                    indexed_class := class_index.class_for(descendant_symbol)
-                )
-                is not None
-            ]
-            for base_symbol, descendant_symbols in class_index.descendants_by_symbol.items()
-            if (base := class_index.class_for(base_symbol)) is not None
-            and ClassSymbolResolutionAuthority.establishes_nominal_family(
-                base.simple_name
-            )
-        }
+    def _classes_by_base(class_index: CompactClassFamilyIndex) -> dict[tuple[str, str], list[CompactIndexedClass]]:
+        classes_by_base = {(base_symbol, base.simple_name): [indexed_class for descendant_symbol in descendant_symbols if (indexed_class := class_index.class_for(descendant_symbol)) is not None] for base_symbol, descendant_symbols in class_index.descendants_by_symbol.items() if (base := class_index.class_for(base_symbol)) is not None and ClassSymbolResolutionAuthority.establishes_nominal_family(base.simple_name)}
         for indexed_class in class_index.classes_by_symbol.values():
-            resolved_base_names = {
-                base.simple_name
-                for base_symbol in indexed_class.resolved_base_symbols
-                if (base := class_index.class_for(base_symbol)) is not None
-            }
+            resolved_base_names = {base.simple_name for base_symbol in indexed_class.resolved_base_symbols if (base := class_index.class_for(base_symbol)) is not None}
             for base_reference in indexed_class.base_references:
-                if (
-                    ClassSymbolResolutionAuthority.establishes_nominal_family(
-                        base_reference.qualified_name
-                    )
-                    and base_reference.simple_name not in resolved_base_names
-                ):
-                    classes_by_base.setdefault(
-                        (
-                            base_reference.qualified_name,
-                            base_reference.simple_name,
-                        ),
-                        [],
-                    ).append(indexed_class)
+                if ClassSymbolResolutionAuthority.establishes_nominal_family(base_reference.qualified_name) and base_reference.simple_name not in resolved_base_names:
+                    classes_by_base.setdefault((base_reference.qualified_name, base_reference.simple_name), []).append(indexed_class)
         return classes_by_base
-
     @classmethod
     def from_projections(cls, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> tuple[_MethodFamilyMethodPlan, ...]:
         base: _MethodFamilyPlanBaseline | None = None
-        if ScanCache.active() is not None:
-            base = _base_method_family_plan_slot()[0]
+        if ScanCache.active() is not None: base = _base_method_family_plan_slot()[0]
         if base is not None and len(projections) == len(base.by_path):
             changed = [p for p in projections if (old_p := base.by_path.get(p.file_path)) is None or (old_p is not p and old_p != p)]
-            if not changed:
-                return base.all_plans
+            if not changed: return base.all_plans
             if len(changed) <= 64:
                 methods_by_class: dict[str, dict[str, CompactClassMethod]] = dict(base.methods_by_class)
                 dirty_class_symbols: set[str] = set()
@@ -1040,15 +652,12 @@ class _MethodFamilyMethodPlan(ClassFamilyWitnessCarrier):
                     old_classes = {c.symbol: c for c in old_p.classes} if old_p is not None else {}
                     new_classes = {c.symbol: c for c in p.classes}
                     for sym in old_classes.keys() | new_classes.keys():
-                        if old_classes.get(sym) != new_classes.get(sym):
-                            dirty_class_symbols.add(sym)
+                        if old_classes.get(sym) != new_classes.get(sym): dirty_class_symbols.add(sym)
                     old_methods: dict[str, dict[str, CompactClassMethod]] = defaultdict(dict)
                     if old_p is not None:
-                        for m in old_p.class_methods:
-                            old_methods[m.class_symbol][m.method_name] = m
+                        for m in old_p.class_methods: old_methods[m.class_symbol][m.method_name] = m
                     new_methods: dict[str, dict[str, CompactClassMethod]] = defaultdict(dict)
-                    for m in p.class_methods:
-                        new_methods[m.class_symbol][m.method_name] = m
+                    for m in p.class_methods: new_methods[m.class_symbol][m.method_name] = m
                     for sym in old_methods.keys() | new_methods.keys():
                         new_m = new_methods.get(sym)
                         if old_methods.get(sym) != new_m:
@@ -1059,37 +668,31 @@ class _MethodFamilyMethodPlan(ClassFamilyWitnessCarrier):
                                 methods_by_class.pop(sym, None)
                 method_plans: list[_MethodFamilyMethodPlan] = []
                 for (base_symbol, base_name), indexed_classes in cls._classes_by_base(class_index).items():
-                    if len(indexed_classes) < 2:
-                        continue
+                    if len(indexed_classes) < 2: continue
                     base_key = (base_symbol, base_name)
                     cur_symbols = tuple((c.symbol for c in indexed_classes))
                     if base.class_symbols_by_base.get(base_key) == cur_symbols and all((sym not in dirty_class_symbols for sym in cur_symbols)):
-                        if (cached_plans := base.plans_by_base.get(base_key)):
-                            method_plans.extend(cached_plans)
+                        if (cached_plans := base.plans_by_base.get(base_key)): method_plans.extend(cached_plans)
                         continue
                     class_methods_by_name: dict[str, list[tuple[CompactIndexedClass, CompactClassMethod]]] = defaultdict(list)
                     for indexed_class in indexed_classes:
-                        for method_name, method in methods_by_class.get(indexed_class.symbol, {}).items():
-                            class_methods_by_name[method_name].append((indexed_class, method))
+                        for method_name, method in methods_by_class.get(indexed_class.symbol, {}).items(): class_methods_by_name[method_name].append((indexed_class, method))
                     for method_name in sorted(class_methods_by_name):
                         if (method_plan := cls.from_class_methods(base_symbol, base_name, method_name, tuple(class_methods_by_name[method_name]))) is not None:
                             method_plans.append(method_plan)
                 return cls.most_specific(method_plans, class_index)
         methods_by_class = defaultdict(dict)
         for projection in projections:
-            for method in projection.class_methods:
-                methods_by_class[method.class_symbol][method.method_name] = method
+            for method in projection.class_methods: methods_by_class[method.class_symbol][method.method_name] = method
         record_baseline = ScanCache.active() is not None and base is None and (len(projections) >= 20)
         class_symbols_by_base: dict[tuple[str, str], tuple[str, ...]] = {}
         plans_by_base: dict[tuple[str, str], tuple[_MethodFamilyMethodPlan, ...]] = {}
         method_plans = []
         for (base_symbol, base_name), indexed_classes in cls._classes_by_base(class_index).items():
-            if len(indexed_classes) < 2:
-                continue
+            if len(indexed_classes) < 2: continue
             class_methods_by_name = defaultdict(list)
             for indexed_class in indexed_classes:
-                for method_name, method in methods_by_class.get(indexed_class.symbol, {}).items():
-                    class_methods_by_name[method_name].append((indexed_class, method))
+                for method_name, method in methods_by_class.get(indexed_class.symbol, {}).items(): class_methods_by_name[method_name].append((indexed_class, method))
             base_plans: list[_MethodFamilyMethodPlan] = []
             for method_name in sorted(class_methods_by_name):
                 if (method_plan := cls.from_class_methods(base_symbol, base_name, method_name, tuple(class_methods_by_name[method_name]))) is not None:
@@ -1098,144 +701,76 @@ class _MethodFamilyMethodPlan(ClassFamilyWitnessCarrier):
             if record_baseline:
                 base_key = (base_symbol, base_name)
                 class_symbols_by_base[base_key] = tuple((c.symbol for c in indexed_classes))
-                if base_plans:
-                    plans_by_base[base_key] = tuple(base_plans)
+                if base_plans: plans_by_base[base_key] = tuple(base_plans)
         result = cls.most_specific(method_plans, class_index)
         if record_baseline and (slot := _base_method_family_plan_slot())[0] is None:
             slot[0] = _MethodFamilyPlanBaseline(by_path={p.file_path: p for p in projections}, methods_by_class=dict(methods_by_class), class_symbols_by_base=class_symbols_by_base, plans_by_base=plans_by_base, all_plans=result)
         return result
-
     @property
-    def residue_kinds(self) -> tuple[CompactMethodSemanticCoordinateKind, ...]:
-        return tuple((coordinate.kind for coordinate in self.profile.varying_coordinates))
-
+    def residue_kinds(self) -> tuple[CompactMethodSemanticCoordinateKind, ...]: return tuple((coordinate.kind for coordinate in self.profile.varying_coordinates))
     def semantic_overlap_candidate(self, family: _MethodFamilyEvidence) -> SemanticOverlapMethodCandidate:
         return SemanticOverlapMethodCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, method_name=self.method_name, class_names=self.class_names, file_paths=self.file_paths, line_numbers=self.line_numbers, shared_statement_count=self.profile.shared_statement_count, varying_coordinate_count=len(self.profile.varying_coordinates), classvar_names=self.profile.classvar_names, property_hook_names=self.profile.property_hook_names, behavior_hook_names=self.profile.behavior_hook_names, family_method_names=family.method_names, leaf_residue_names=family.leaf_residue_names, residue_declaration_count=family.residue_declaration_count, shared_to_residue_ratio=family.shared_to_residue_ratio, strict_subset_family_specs=family.strict_subset_family_specs, partial_overlap_family_specs=family.partial_overlap_family_specs, lattice_node_count=family.lattice_node_count, lattice_edge_count=family.lattice_edge_count, line_count=self.line_count, compression_certificate=self.profile.compression_certificate)
 
-
 class _MethodPlanEvidenceABC(ABC):
     """Shared projections derived from one or more method-family plans."""
-
     @property
     @abstractmethod
-    def method_plans(self) -> tuple[_MethodFamilyMethodPlan, ...]:
-        raise NotImplementedError
-
+    def method_plans(self) -> tuple[_MethodFamilyMethodPlan, ...]: raise NotImplementedError
     @cached_property
-    def method_names(self) -> tuple[str, ...]:
-        return sorted_tuple((method_plan.method_name for method_plan in self.method_plans))
-
+    def method_names(self) -> tuple[str, ...]: return sorted_tuple((method_plan.method_name for method_plan in self.method_plans))
     @cached_property
-    def classvar_names(self) -> tuple[str, ...]:
-        return sorted_tuple((name for method_plan in self.method_plans for name in method_plan.profile.classvar_names))
-
+    def classvar_names(self) -> tuple[str, ...]: return sorted_tuple((name for method_plan in self.method_plans for name in method_plan.profile.classvar_names))
     @cached_property
-    def property_hook_names(self) -> tuple[str, ...]:
-        return sorted_tuple((name for method_plan in self.method_plans for name in method_plan.profile.property_hook_names))
-
+    def property_hook_names(self) -> tuple[str, ...]: return sorted_tuple((name for method_plan in self.method_plans for name in method_plan.profile.property_hook_names))
     @cached_property
-    def behavior_hook_names(self) -> tuple[str, ...]:
-        return sorted_tuple((name for method_plan in self.method_plans for name in method_plan.profile.behavior_hook_names))
-
+    def behavior_hook_names(self) -> tuple[str, ...]: return sorted_tuple((name for method_plan in self.method_plans for name in method_plan.profile.behavior_hook_names))
     @cached_property
-    def leaf_residue_names(self) -> tuple[str, ...]:
-        return sorted_tuple((*self.classvar_names, *self.property_hook_names, *self.behavior_hook_names))
-
+    def leaf_residue_names(self) -> tuple[str, ...]: return sorted_tuple((*self.classvar_names, *self.property_hook_names, *self.behavior_hook_names))
     @cached_property
-    def residue_declaration_count(self) -> int:
-        return sum((len(method_plan.class_names) * (len(method_plan.profile.classvar_names) + len(method_plan.profile.property_hook_names) + len(method_plan.profile.behavior_hook_names)) for method_plan in self.method_plans))
-
+    def residue_declaration_count(self) -> int: return sum((len(method_plan.class_names) * (len(method_plan.profile.classvar_names) + len(method_plan.profile.property_hook_names) + len(method_plan.profile.behavior_hook_names)) for method_plan in self.method_plans))
     @cached_property
-    def shared_statement_count(self) -> int:
-        return sum((method_plan.profile.shared_statement_count for method_plan in self.method_plans))
-
+    def shared_statement_count(self) -> int: return sum((method_plan.profile.shared_statement_count for method_plan in self.method_plans))
     @cached_property
-    def file_paths(self) -> tuple[str, ...]:
-        return tuple((file_path for method_plan in self.method_plans for file_path in method_plan.file_paths))
-
+    def file_paths(self) -> tuple[str, ...]: return tuple((file_path for method_plan in self.method_plans for file_path in method_plan.file_paths))
     @cached_property
-    def line_numbers(self) -> tuple[int, ...]:
-        return tuple((line_number for method_plan in self.method_plans for line_number in method_plan.line_numbers))
-
+    def line_numbers(self) -> tuple[int, ...]: return tuple((line_number for method_plan in self.method_plans for line_number in method_plan.line_numbers))
     @cached_property
-    def method_symbols(self) -> tuple[str, ...]:
-        return tuple((f'{class_name}.{method_plan.method_name}' for method_plan in self.method_plans for class_name in method_plan.class_names))
-
+    def method_symbols(self) -> tuple[str, ...]: return tuple((f'{class_name}.{method_plan.method_name}' for method_plan in self.method_plans for class_name in method_plan.class_names))
     @cached_property
-    def line_count(self) -> int:
-        return sum(method_plan.line_count for method_plan in self.method_plans)
-
+    def line_count(self) -> int: return sum((method_plan.line_count for method_plan in self.method_plans))
 
 @dataclass(frozen=True)
-class _MethodFamilyEvidence(
-    _MethodPlanEvidenceABC,
-    MethodFamilyLatticeMetricsCarrier,
-    MethodFamilyRelationSpecCarrier,
-):
+class _MethodFamilyEvidence(_MethodPlanEvidenceABC, MethodFamilyLatticeMetricsCarrier, MethodFamilyRelationSpecCarrier):
     """One exact class-family relation and the method plans proving it."""
-
     _method_plans: tuple[_MethodFamilyMethodPlan, ...]
-
     method_plans = AliasProperty[tuple[_MethodFamilyMethodPlan, ...]]('_method_plans')
-
     @property
-    def base_symbol(self) -> str:
-        return self.method_plans[0].base_symbol
-
+    def base_symbol(self) -> str: return self.method_plans[0].base_symbol
     @property
-    def base_name(self) -> str:
-        return self.method_plans[0].base_name
-
+    def base_name(self) -> str: return self.method_plans[0].base_name
     @property
-    def class_names(self) -> tuple[str, ...]:
-        return self.method_plans[0].class_names
-
+    def class_names(self) -> tuple[str, ...]: return self.method_plans[0].class_names
     @cached_property
-    def shared_to_residue_ratio(self) -> float:
-        return self.shared_statement_count / max(self.residue_declaration_count, 1)
-
-    def semantic_overlap_candidates(self) -> tuple[SemanticOverlapMethodCandidate, ...]:
-        return tuple((method_plan.semantic_overlap_candidate(self) for method_plan in self.method_plans))
-
+    def shared_to_residue_ratio(self) -> float: return self.shared_statement_count / max(self.residue_declaration_count, 1)
+    def semantic_overlap_candidates(self) -> tuple[SemanticOverlapMethodCandidate, ...]: return tuple((method_plan.semantic_overlap_candidate(self) for method_plan in self.method_plans))
     @property
-    def group_spec(self) -> str:
-        return f"{'+'.join(self.method_names)}[{','.join(self.class_names)}]"
-
+    def group_spec(self) -> str: return f"{'+'.join(self.method_names)}[{','.join(self.class_names)}]"
     def compression_certificate(self) -> CompressionCertificate | None:
         residue_names = self.leaf_residue_names
-        certificate = CompressionCertificate.from_object_family(
-            manual_object_count=sum(
-                len(self.class_names) * method_plan.profile.shared_statement_count
-                for method_plan in self.method_plans
-            ),
-            replacement_shape=ObjectFamilyShape(
-                shared_objects=("abc_base", "family_template"),
-                per_axis_objects=("residue_declaration",),
-            ),
-            semantic_axes=(*self.class_names, *residue_names),
-            residual_object_count=len(self.class_names) * len(residue_names),
-            provenance_object_count=1,
-            independent_source_count=len(set(self.method_plans[0].file_paths)),
-        )
+        certificate = CompressionCertificate.from_object_family(manual_object_count=sum((len(self.class_names) * method_plan.profile.shared_statement_count for method_plan in self.method_plans)), replacement_shape=ObjectFamilyShape(shared_objects=('abc_base', 'family_template'), per_axis_objects=('residue_declaration',)), semantic_axes=(*self.class_names, *residue_names), residual_object_count=len(self.class_names) * len(residue_names), provenance_object_count=1, independent_source_count=len(set(self.method_plans[0].file_paths)))
         return certificate if certificate.pays_rent else None
-
     def family_candidate(self) -> SemanticOverlapMethodFamilyCandidate | None:
-        if len(self.method_plans) < 2:
-            return None
+        if len(self.method_plans) < 2: return None
         certificate = self.compression_certificate()
         return None if certificate is None else SemanticOverlapMethodFamilyCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=self.class_names, method_names=self.method_names, file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, shared_statement_count=self.shared_statement_count, residue_declaration_count=self.residue_declaration_count, classvar_names=self.classvar_names, property_hook_names=self.property_hook_names, behavior_hook_names=self.behavior_hook_names, leaf_residue_names=self.leaf_residue_names, shared_to_residue_ratio=self.shared_to_residue_ratio, strict_subset_family_specs=self.strict_subset_family_specs, partial_overlap_family_specs=self.partial_overlap_family_specs, lattice_node_count=self.lattice_node_count, lattice_edge_count=self.lattice_edge_count, line_count=self.line_count, compression_certificate=certificate)
-
     def residue_axis_candidate(self) -> SemanticOverlapResidueAxisCandidate | None:
         if len(self.method_plans) < 2 or len((residue_kind_signatures := {method_plan.residue_kinds for method_plan in self.method_plans})) != 1 or (not (residue_kinds := next(iter(residue_kind_signatures)))):
             return None
         axis_names = tuple((f'{index}:{residue_kind}' for index, residue_kind in enumerate(residue_kinds)))
         certificate = factorization_axis_catalog_certificate((FactorizationRow.from_mapping(method_plan.method_name, {axis_name: residue_kind for axis_name, residue_kind in zip(axis_names, residue_kinds)}, source_name='|'.join(sorted_tuple(frozenset(method_plan.file_paths)))) for method_plan in self.method_plans), shared_objects=('residue_axis_catalog',), per_axis_objects=('residue_axis_row',))
         return None if not certificate.pays_rent else SemanticOverlapResidueAxisCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=self.class_names, method_names=self.method_names, residue_kinds=residue_kinds, file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, residue_site_count=len(self.method_plans) * len(residue_kinds), line_count=self.line_count, compression_certificate=certificate)
-
     @staticmethod
-    def _member_spec(method_name: str, class_names: tuple[str, ...]) -> str:
-        return f"{method_name}[{','.join(class_names)}]"
-
+    def _member_spec(method_name: str, class_names: tuple[str, ...]) -> str: return f"{method_name}[{','.join(class_names)}]"
     @classmethod
     def from_method_plans(cls, method_plans: tuple[_MethodFamilyMethodPlan, ...]) -> tuple[_MethodFamilyEvidence, ...]:
         exact_groups: dict[_MethodFamilyKey, list[_MethodFamilyMethodPlan]] = defaultdict(list)
@@ -1256,21 +791,16 @@ class _MethodFamilyEvidence(
             family_classes = set(method_plan.class_names)
             family_class_names = sorted_tuple(family_classes)
             for other_plan in method_plans_by_base[method_plan.base_symbol]:
-                if (other_classes := set(other_plan.class_names)) == family_classes or not (class_intersection := (family_classes & other_classes)):
-                    continue
+                if (other_classes := set(other_plan.class_names)) == family_classes or not (class_intersection := (family_classes & other_classes)): continue
                 other_class_names = sorted_tuple(other_classes)
                 intersection_class_names = sorted_tuple(class_intersection)
                 lattice_nodes_by_family[family_key].update((other_class_names, intersection_class_names))
-                if intersection_class_names != family_class_names:
-                    lattice_edges_by_family[family_key].add((intersection_class_names, family_class_names))
-                if intersection_class_names != other_class_names:
-                    lattice_edges_by_family[family_key].add((intersection_class_names, other_class_names))
+                if intersection_class_names != family_class_names: lattice_edges_by_family[family_key].add((intersection_class_names, family_class_names))
+                if intersection_class_names != other_class_names: lattice_edges_by_family[family_key].add((intersection_class_names, other_class_names))
                 if other_classes < family_classes:
                     subset_rows_by_family[family_key].add((other_plan.method_name, other_class_names))
-                elif not family_classes < other_classes:
-                    overlap_specs_by_family[family_key].add(cls._member_spec(other_plan.method_name, other_class_names))
+                elif not family_classes < other_classes: overlap_specs_by_family[family_key].add(cls._member_spec(other_plan.method_name, other_class_names))
         return tuple((cls(_method_plans=tuple(group), strict_subset_family_specs=subset_specs, partial_overlap_family_specs=overlap_specs, lattice_node_count=len(lattice_nodes_by_family[family_key]), lattice_edge_count=len(lattice_edges_by_family[family_key])) for family_key, group in exact_groups.items() for subset_specs, overlap_specs in (cls._partitioned_axis_specs(subset_rows_by_family[family_key], overlap_specs_by_family[family_key]),)))
-
     @classmethod
     def _partitioned_axis_specs(cls, subset_rows: set[_MethodFamilyAxisRow], overlap_axis_specs: set[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
         nonorthogonal_subset_rows: set[_MethodFamilyAxisRow] = set()
@@ -1278,112 +808,78 @@ class _MethodFamilyEvidence(
         for left_index, left_row in enumerate(subset_row_tuple):
             left_classes = set(left_row[1])
             for right_row in subset_row_tuple[left_index + 1:]:
-                if not left_classes & (right_classes := set(right_row[1])) or left_classes < right_classes or right_classes < left_classes:
-                    continue
+                if not left_classes & (right_classes := set(right_row[1])) or left_classes < right_classes or right_classes < left_classes: continue
                 nonorthogonal_subset_rows.update((left_row, right_row))
         clean_subset_rows = subset_rows - nonorthogonal_subset_rows
         clean_subset_specs = {cls._member_spec(method_name, class_names) for method_name, class_names in clean_subset_rows}
         nonorthogonal_specs = {cls._member_spec(method_name, class_names) for method_name, class_names in nonorthogonal_subset_rows}
         return (sorted_tuple(clean_subset_specs), sorted_tuple(overlap_axis_specs | nonorthogonal_specs))
 
-
 @dataclass(frozen=True)
 class _MethodFamilyBaseEvidence(_MethodPlanEvidenceABC):
     """All proved method families descending from one resolved base symbol."""
-
     base_symbol: str
     families: tuple[_MethodFamilyEvidence, ...]
-
     @classmethod
-    def from_families(
-        cls,
-        families: tuple[_MethodFamilyEvidence, ...],
-    ) -> tuple[_MethodFamilyBaseEvidence, ...]:
+    def from_families(cls, families: tuple[_MethodFamilyEvidence, ...]) -> tuple[_MethodFamilyBaseEvidence, ...]:
         families_by_base: dict[str, list[_MethodFamilyEvidence]] = defaultdict(list)
-        for family in families:
-            families_by_base[family.base_symbol].append(family)
-        return tuple(
-            cls(base_symbol, tuple(base_families))
-            for base_symbol, base_families in families_by_base.items()
-        )
-
+        for family in families: families_by_base[family.base_symbol].append(family)
+        return tuple((cls(base_symbol, tuple(base_families)) for base_symbol, base_families in families_by_base.items()))
     @cached_property
-    def method_plans(self) -> tuple[_MethodFamilyMethodPlan, ...]:
-        return tuple((method_plan for family in self.families for method_plan in family.method_plans))
-
+    def method_plans(self) -> tuple[_MethodFamilyMethodPlan, ...]: return tuple((method_plan for family in self.families for method_plan in family.method_plans))
     @property
-    def base_name(self) -> str:
-        return self.families[0].base_name
-
+    def base_name(self) -> str: return self.families[0].base_name
     @cached_property
-    def class_sets(self) -> tuple[frozenset[str], ...]:
-        return tuple(frozenset(family.class_names) for family in self.families)
-
+    def class_sets(self) -> tuple[frozenset[str], ...]: return tuple((frozenset(family.class_names) for family in self.families))
     @cached_property
     def has_global_structure(self) -> bool:
         for left_index, left_classes in enumerate(self.class_sets):
-            for right_classes in self.class_sets[left_index + 1 :]:
-                if (left_classes & right_classes) and left_classes != right_classes:
-                    return True
+            for right_classes in self.class_sets[left_index + 1:]:
+                if left_classes & right_classes and left_classes != right_classes: return True
         return False
-
     @cached_property
     def lattice_edge_count(self) -> int:
         edges: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
         for left_index, left_classes in enumerate(self.class_sets):
             for right_classes in self.class_sets[left_index + 1:]:
-                if not (intersection := (left_classes & right_classes)):
-                    continue
+                if not (intersection := (left_classes & right_classes)): continue
                 intersection_names = sorted_tuple(intersection)
                 for class_set in (left_classes, right_classes):
-                    if intersection_names != (class_names := sorted_tuple(class_set)):
-                        edges.add((intersection_names, class_names))
+                    if intersection_names != (class_names := sorted_tuple(class_set)): edges.add((intersection_names, class_names))
         return len(edges)
-
     @cached_property
     def certificate(self) -> CompressionCertificate:
         return CompressionCertificate.from_object_family(manual_object_count=sum((len(method_plan.class_names) * method_plan.profile.shared_statement_count for method_plan in self.method_plans)), replacement_shape=ObjectFamilyShape(shared_objects=('inheritance_lattice', 'abc_base'), per_axis_objects=('residue_declaration',)), semantic_axes=(*(method_plan.method_name for method_plan in self.method_plans), *(family.group_spec for family in self.families)), residual_object_count=self.residue_declaration_count, provenance_object_count=len(self.families), independent_source_count=len({class_name for method_plan in self.method_plans for class_name in method_plan.class_names}))
-
     def candidate(self) -> OverlappingInheritanceFamiliesCandidate | None:
-        if len(self.families) < 2 or not self.has_global_structure or (not (certificate := self.certificate).pays_rent):
-            return None
+        if len(self.families) < 2 or not self.has_global_structure or (not (certificate := self.certificate).pays_rent): return None
         class_names = sorted_tuple({class_name for method_plan in self.method_plans for class_name in method_plan.class_names})
         return OverlappingInheritanceFamiliesCandidate(file_path=self.file_paths[0], line=min(self.line_numbers), base_name=self.base_name, class_names=class_names, method_names=self.method_names, family_specs=tuple((family.group_spec for family in self.families)), strict_subset_family_specs=sorted_tuple((axis_spec for family in self.families for axis_spec in family.strict_subset_family_specs)), partial_overlap_family_specs=sorted_tuple((axis_spec for family in self.families for axis_spec in family.partial_overlap_family_specs)), file_paths=self.file_paths, line_numbers=self.line_numbers, method_symbols=self.method_symbols, shared_statement_count=self.shared_statement_count, residue_declaration_count=self.residue_declaration_count, leaf_residue_names=self.leaf_residue_names, lattice_node_count=len({family.class_names for family in self.families} | {sorted_tuple(set(left.class_names) & set(right.class_names)) for left in self.families for right in self.families if set(left.class_names) & set(right.class_names)}), lattice_edge_count=self.lattice_edge_count, line_count=self.line_count, compression_certificate=certificate)
-
 
 @dataclass(frozen=True)
 class CompactMethodFamilyCandidates(Generic[MethodFamilyCandidateItemT]):
     """One runtime candidate family carrying its nominal element type."""
-
     candidate_type: type[MethodFamilyCandidateItemT]
     candidates: tuple[MethodFamilyCandidateItemT, ...]
-
     def __post_init__(self) -> None:
         if not all((isinstance(candidate, self.candidate_type) for candidate in self.candidates)):
             raise TypeError(f'Candidate family violates its {self.candidate_type.__qualname__} declaration')
 
-
 CompactMethodFamilyCandidate: TypeAlias = ExactMethodRoleComponent | ExactLeafMethodAncestorPromotionComponent | SemanticOverlapMethodCandidate | SemanticOverlapMethodFamilyCandidate | OverlappingInheritanceFamiliesCandidate | SemanticOverlapResidueAxisCandidate
-
 
 @dataclass(frozen=True)
 class CompactMethodFamilyContext:
     candidate_families: tuple[CompactMethodFamilyCandidates[CompactMethodFamilyCandidate], ...]
-
     def __post_init__(self) -> None:
         if len((candidate_types := tuple((family.candidate_type for family in self.candidate_families)))) != len(frozenset(candidate_types)):
             raise TypeError(f'{type(self).__name__} requires one family per candidate type')
-
     def candidates_for(self, candidate_type: type[MethodFamilyCandidateItemT]) -> tuple[MethodFamilyCandidateItemT, ...]:
         """Project the unique family carrying the requested nominal type."""
         if len((matching_families := tuple((family for family in self.candidate_families if family.candidate_type is candidate_type)))) != 1:
             raise TypeError(f'{type(self).__name__} declares {len(matching_families)} candidate families for {candidate_type.__module__}.{candidate_type.__qualname__}')
         return cast(tuple[MethodFamilyCandidateItemT, ...], matching_families[0].candidates)
-
     @classmethod
     def from_projections(cls, projections: Sequence[CompactModuleClassProjection], *, class_index: CompactClassFamilyIndex | None=None) -> CompactMethodFamilyContext:
-        if class_index is None:
-            class_index = build_compact_class_family_index(projections)
+        if class_index is None: class_index = build_compact_class_family_index(projections)
         families = _MethodFamilyEvidence.from_method_plans(_MethodFamilyMethodPlan.from_projections(projections, class_index))
         method_candidates_by_key: dict[tuple[str, str, tuple[str, ...]], SemanticOverlapMethodCandidate] = {}
         for family in families:
@@ -1397,39 +893,22 @@ class CompactMethodFamilyContext:
         residue_axis_candidates = sorted_tuple((candidate for family in families if (candidate := family.residue_axis_candidate()) is not None), key=lambda candidate: (candidate.file_path, candidate.line, candidate.base_name, candidate.method_names))
         return cls(candidate_families=(CompactMethodFamilyCandidates(ExactMethodRoleComponent, exact_method_candidates), CompactMethodFamilyCandidates(ExactLeafMethodAncestorPromotionComponent, exact_promotion_builder.proven_components), CompactMethodFamilyCandidates(SemanticOverlapMethodCandidate, method_candidates), CompactMethodFamilyCandidates(SemanticOverlapMethodFamilyCandidate, family_candidates), CompactMethodFamilyCandidates(OverlappingInheritanceFamiliesCandidate, global_candidates), CompactMethodFamilyCandidates(SemanticOverlapResidueAxisCandidate, residue_axis_candidates)))
 
-
-
-
 @dataclass(frozen=True)
 class _FunctionSignatureView:
     function: ast.FunctionDef | ast.AsyncFunctionDef
-
     @property
     def parameter_names(self) -> set[str]:
         names = {arg.arg for arg in self.function.args.posonlyargs}
-        names.update(arg.arg for arg in self.function.args.args)
-        names.update(arg.arg for arg in self.function.args.kwonlyargs)
-        if self.function.args.vararg is not None:
-            names.add(self.function.args.vararg.arg)
-        if self.function.args.kwarg is not None:
-            names.add(self.function.args.kwarg.arg)
+        names.update((arg.arg for arg in self.function.args.args))
+        names.update((arg.arg for arg in self.function.args.kwonlyargs))
+        if self.function.args.vararg is not None: names.add(self.function.args.vararg.arg)
+        if self.function.args.kwarg is not None: names.add(self.function.args.kwarg.arg)
         return names
-
     @property
-    def explicit_parameter_names(self) -> set[str]:
-        return self.parameter_names - _IMPLICIT_METHOD_PARAMETER_NAMES
-
+    def explicit_parameter_names(self) -> set[str]: return self.parameter_names - _IMPLICIT_METHOD_PARAMETER_NAMES
     @property
-    def arguments(self) -> tuple[ast.arg, ...]:
-        return (*self.function.args.posonlyargs, *self.function.args.args, *self.function.args.kwonlyargs)
-
-    def has_parameter(self, parameter_name: str) -> bool:
-        return any((arg.arg == parameter_name for arg in self.function.args.args))
-
-
-def _is_transport_expression(node: ast.AST, *, allowed_roots: set[str]) -> bool:
-    return HELPER_SUPPORT_PROJECTION_AUTHORITY.expression_root_names(node) <= allowed_roots
-
+    def arguments(self) -> tuple[ast.arg, ...]: return (*self.function.args.posonlyargs, *self.function.args.args, *self.function.args.kwonlyargs)
+    def has_parameter(self, parameter_name: str) -> bool: return any((arg.arg == parameter_name for arg in self.function.args.args))
 
 class TransportProjectionAuthority:
     def attribute_path(self, node: ast.AST) -> tuple[str, ...] | None:
@@ -1439,139 +918,78 @@ class TransportProjectionAuthority:
             parts.append(current.attr)
             current = current.value
         return None if not isinstance(current, ast.Name) else (current.id, *reversed(parts))
-
     def call_chain_from_outer_call(self, call: ast.Call) -> tuple[ast.Call, ...]:
         chain = [call]
         current = call
-        while isinstance(current.func, ast.Attribute) and isinstance(
-            current.func.value, ast.Call
-        ):
+        while isinstance(current.func, ast.Attribute) and isinstance(current.func.value, ast.Call):
             current = current.func.value
             chain.append(current)
         return tuple(chain)
-
-    def transported_values(
-        self,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        chain: tuple[ast.Call, ...],
-    ) -> tuple[ast.AST, ...] | None:
-        allowed_roots = (
-            _FunctionSignatureView(function).parameter_names
-            | _IMPLICIT_METHOD_PARAMETER_NAMES
-        )
-        values = _call_chain_transport_values(chain)
-        return (
-            values
-            if values
-            and all(
-                (
-                    _is_transport_expression(value, allowed_roots=allowed_roots)
-                    for value in values
-                )
-            )
-            else None
-        )
-
+    def transported_values(self, function: ast.FunctionDef | ast.AsyncFunctionDef, chain: tuple[ast.Call, ...]) -> tuple[ast.AST, ...] | None:
+        allowed_roots = _FunctionSignatureView(function).parameter_names | _IMPLICIT_METHOD_PARAMETER_NAMES
+        return values if (values := _call_chain_transport_values(chain)) and all((HELPER_SUPPORT_PROJECTION_AUTHORITY.expression_root_names(value) <= allowed_roots for value in values)) else None
     def call_chain_match(self, function: ast.FunctionDef | ast.AsyncFunctionDef, *, min_depth: int=2, exact_depth: int | None=None) -> tuple[tuple[ast.Call, ...], tuple[ast.AST, ...]] | None:
         return Maybe.of(single_return_call(statements_without_docstring(function.body))).map(self.call_chain_from_outer_call).project(lambda chain: chain if len(chain) >= min_depth and (exact_depth is None or len(chain) == exact_depth) else None).with_projection(lambda chain: self.transported_values(function, chain)).unwrap_or_none()
-
     def field_delegate_match(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[ast.Call, ...], tuple[ast.AST, ...]] | None:
         if (call := single_return_call(statements_without_docstring(function.body))) is None or not isinstance(call.func, ast.Attribute) or (path := self.attribute_path(call.func)) is None or (len(path) < 3) or (path[0] not in _IMPLICIT_METHOD_PARAMETER_NAMES):
             return None
-        values = self.transported_values(function, (call,))
-        return None if values is None else ((call,), values)
-
-    def forwarding_match(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[ast.Call, ...], tuple[ast.AST, ...]] | None:
-        return self.call_chain_match(function) or self.field_delegate_match(function)
-
+        return None if (values := self.transported_values(function, (call,))) is None else ((call,), values)
+    def forwarding_match(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[ast.Call, ...], tuple[ast.AST, ...]] | None: return self.call_chain_match(function) or self.field_delegate_match(function)
 
 TRANSPORT_PROJECTION_AUTHORITY = TransportProjectionAuthority()
-
 
 def _call_chain_transport_values(chain: tuple[ast.Call, ...]) -> tuple[ast.AST, ...]:
     values: list[ast.AST] = []
     for call in chain:
         values.extend(call.args)
-        values.extend(keyword.value for keyword in call.keywords)
+        values.extend((keyword.value for keyword in call.keywords))
     return tuple(values)
 
-
 def _pipeline_body_stages(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[PipelineAssemblyStage, ...] | None:
-    if (body := list(function.body)) and is_docstring_statement(body[0]):
-        body = body[1:]
-    if len(body) < 2:
-        return None
+    if (body := list(function.body)) and is_docstring_statement(body[0]): body = body[1:]
+    if len(body) < 2: return None
     stages: list[PipelineAssemblyStage] = []
     for statement in body:
-        if (stage := _pipeline_stage(statement)) is None:
-            return None
+        if (stage := _pipeline_stage(statement)) is None: return None
         stages.append(stage)
     return None if not stages or stages[-1].kind != _PIPELINE_RETURN_STAGE else tuple(stages)
 
-
 _PipelineStageSource = declare_record('_PipelineStageSource', [('kind', 'str'), ('call', 'ast.Call'), ('output_arity', 'int')])
-
 
 def _pipeline_stage_source(statement: ast.stmt) -> _PipelineStageSource | None:
     if (assignment := as_ast(statement, ast.Assign)) is not None:
         call = as_ast(assignment.value, ast.Call)
         output_arity = _assignment_target_arity(single_assign_target(assignment))
         return None if call is None or output_arity is None else _PipelineStageSource(_PIPELINE_ASSIGN_STAGE, call, output_arity)
-    call = return_call(statement)
-    return None if call is None else _PipelineStageSource(_PIPELINE_RETURN_STAGE, call, 0)
-
+    return None if (call := return_call(statement)) is None else _PipelineStageSource(_PIPELINE_RETURN_STAGE, call, 0)
 
 def _pipeline_stage(statement: ast.stmt) -> PipelineAssemblyStage | None:
     source = _pipeline_stage_source(statement)
-    callee_name = (
-        ExpressionReference.decoded(source.call.func).terminal_name
-        if source is not None
-        else None
-    )
-    if source is None or callee_name is None:
-        return None
+    callee_name = ExpressionReference.decoded(source.call.func).terminal_name if source is not None else None
+    if source is None or callee_name is None: return None
     keyword_names = CallKeywords.of(source.call.keywords).names
-    return PipelineAssemblyStage(
-        kind=source.kind,
-        callee_name=callee_name,
-        output_arity=source.output_arity,
-        arg_count=len(source.call.args) + len(keyword_names),
-        keyword_names=keyword_names,
-    )
-
+    return PipelineAssemblyStage(kind=source.kind, callee_name=callee_name, output_arity=source.output_arity, arg_count=len(source.call.args) + len(keyword_names), keyword_names=keyword_names)
 
 _STATIC_OBSERVATION_DETECTOR_BASE_NAMES = frozenset({StaticModulePatternDetector.__name__})
 _STATIC_OBSERVATION_CONTROL_FLOW_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.Match)
 
-
 def _typed_observation_collection_call(method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str] | None:
-    if any((isinstance(child, _STATIC_OBSERVATION_CONTROL_FLOW_NODES) for child in _walk_nodes(method))):
-        return None
+    if any((isinstance(child, _STATIC_OBSERVATION_CONTROL_FLOW_NODES) for child in _walk_nodes(method))): return None
     collection_calls: list[tuple[str, str]] = []
     for child in _walk_nodes(method):
-        if not isinstance(child, ast.Call) or name_id(child.func) != '_collect_typed_family_items' or len(child.args) < 3 or (name_id(child.args[0]) != 'module'):
-            continue
+        if not isinstance(child, ast.Call) or name_id(child.func) != '_collect_typed_family_items' or len(child.args) < 3 or (name_id(child.args[0]) != 'module'): continue
         family_name = name_id(child.args[1])
         observation_type_name = name_id(child.args[2])
-        if family_name is not None and observation_type_name is not None:
-            collection_calls.append((family_name, observation_type_name))
+        if family_name is not None and observation_type_name is not None: collection_calls.append((family_name, observation_type_name))
     return single_item(tuple(collection_calls))
 
-
-
-
 def _static_minimum_evidence_count(node: ast.ClassDef) -> int | None:
-    if (minimum_method := CLASS_NODE_AUTHORITY.method_named(node, '_minimum_evidence')) is None:
-        return 1
-    if (returned := single_item(tuple((child for child in _walk_nodes(minimum_method) if isinstance(child, ast.Return))))) is None:
-        return None
-    value = constant_value(returned.value)
-    return value if isinstance(value, int) and (not isinstance(value, bool)) else None
-
+    if (minimum_method := CLASS_NODE_AUTHORITY.method_named(node, '_minimum_evidence')) is None: return 1
+    if (returned := single_item(tuple((child for child in _walk_nodes(minimum_method) if isinstance(child, ast.Return))))) is None: return None
+    return value if isinstance((value := constant_value(returned.value)), int) and (not isinstance(value, bool)) else None
 
 def _static_summary_expression(module: ParsedModule, node: ast.ClassDef) -> str | None:
     return Maybe.of(CLASS_NODE_AUTHORITY.method_named(node, '_summary')).map(lambda summary_method: tuple((child for child in _walk_nodes(summary_method) if isinstance(child, ast.Return)))).project(single_item).project(lambda returned: returned.value).project(lambda value: module.source_segments.segment_for_node(value) or ast.unparse(value)).unwrap_or_none()
-
 
 def _static_typed_observation_detector_candidates(module: ParsedModule) -> tuple[StaticTypedObservationDetectorCandidate, ...]:
     candidates: list[StaticTypedObservationDetectorCandidate] = []
@@ -1580,43 +998,30 @@ def _static_typed_observation_detector_candidates(module: ParsedModule) -> tuple
             continue
         minimum_evidence = _static_minimum_evidence_count(node)
         summary_expression = _static_summary_expression(module, node)
-        if minimum_evidence is None or summary_expression is None:
-            continue
+        if minimum_evidence is None or summary_expression is None: continue
         family_name, observation_type_name = collection
         candidates.append(StaticTypedObservationDetectorCandidate(file_path=module.file_path, line=node.lineno, class_name=node.name, observation_family_name=family_name, observation_type_name=observation_type_name, minimum_evidence_count=minimum_evidence, summary_expression=summary_expression, line_count=end_lines[0] - node.lineno + 1))
     return tuple(candidates)
-
 
 def _single_payload_parameter_name(method: ast.FunctionDef) -> str | None:
     positional = (*method.args.posonlyargs, *method.args.args)
     payload_names = tuple((argument.arg for argument in positional if argument.arg not in {'self', 'cls'}))
     return None if variadic_parameters(method.args) else single_item(payload_names) if len(payload_names) == 1 else None
 
-
-
-
-def _first_named_call_assignment(statements: Sequence[ast.stmt]) -> NamedCallAssignment | None:
-    assignment = as_ast(single_item(statements[:1]), ast.Assign)
-    return named_call_assignment(assignment) if assignment is not None else None
-
-
-
+def _first_named_call_assignment(statements: Sequence[ast.stmt]) -> NamedCallAssignment | None: return named_call_assignment(assignment) if (assignment := as_ast(single_item(statements[:1]), ast.Assign)) is not None else None
 
 def _typed_candidate_cast_assignment(method: ast.FunctionDef) -> tuple[str, str, str] | None:
     parameter_name = _single_payload_parameter_name(method)
     body = statements_without_docstring(method.body)
     call_assignment = _first_named_call_assignment(body)
-    if parameter_name is None or call_assignment is None:
-        return None
+    if parameter_name is None or call_assignment is None: return None
     cast_call = call_assignment.call
     return None if not (ExpressionReference.decoded(cast_call.func).terminal_name == 'cast' and len(cast_call.args) == 2 and (name_id(cast_call.args[1]) == parameter_name)) or any((isinstance(node, ast.Name) and node.id == parameter_name for statement in body[1:] for node in _walk_nodes(statement))) else (parameter_name, call_assignment.target_name, ast.unparse(cast_call.args[0]))
-
 
 def _typed_candidate_cast_boilerplate_candidates(module: ParsedModule) -> tuple[TypedCandidateCastBoilerplateCandidate, ...]:
     candidates: list[TypedCandidateCastBoilerplateCandidate] = []
     for node in module.module.body:
-        if not isinstance(node, ast.ClassDef) or (detector_shape := ConcreteCandidateDetectorShape.from_class(module, node)) is None:
-            continue
+        if not isinstance(node, ast.ClassDef) or (detector_shape := ConcreteCandidateDetectorShape.from_class(module, node)) is None: continue
         for statement in node.body:
             if not (isinstance(statement, ast.FunctionDef) and statement.name == '_finding_for_candidate') or (cast_assignment := _typed_candidate_cast_assignment(statement)) is None:
                 continue
@@ -1624,91 +1029,48 @@ def _typed_candidate_cast_boilerplate_candidates(module: ParsedModule) -> tuple[
             candidates.append(TypedCandidateCastBoilerplateCandidate(file_path=module.file_path, line=statement.lineno, class_name=node.name, method_name=statement.name, parameter_name=parameter_name, local_name=local_name, candidate_type_name=candidate_type_name, detector_base_name=detector_shape.base_name))
     return tuple(candidates)
 
-
-def _self_finding_spec_build_call(node: ast.AST) -> ast.Call | None:
-    call = as_ast(node, ast.Call)
-    return None if call is None or len(call.args) < 1 or (not _is_self_finding_spec_build_func(call.func)) else None if not _is_self_detector_id_attribute(call.args[0]) else call
-
+def _self_finding_spec_build_call(node: ast.AST) -> ast.Call | None: return None if (call := as_ast(node, ast.Call)) is None or len(call.args) < 1 or (not _is_self_finding_spec_build_func(call.func)) else None if not _is_self_detector_id_attribute(call.args[0]) else call
 
 def _is_self_finding_spec_build_func(node: ast.AST) -> bool:
     build_attr = as_ast(node, ast.Attribute)
     spec_attr = as_ast(build_attr.value if build_attr else None, ast.Attribute)
-    return (
-        build_attr is not None
-        and build_attr.attr == "build"
-        and (spec_attr is not None)
-        and (spec_attr.attr == "finding_spec")
-        and (name_id(spec_attr.value) == "self")
-    )
+    return build_attr is not None and build_attr.attr == 'build' and (spec_attr is not None) and (spec_attr.attr == 'finding_spec') and (name_id(spec_attr.value) == 'self')
 
-
-def _is_self_detector_id_attribute(node: ast.AST) -> bool:
-    detector_id_arg = as_ast(node, ast.Attribute)
-    return (
-        detector_id_arg is not None
-        and detector_id_arg.attr == "detector_id"
-        and (name_id(detector_id_arg.value) == "self")
-    )
-
-
-def _class_declares_detector_id(node: ast.ClassDef) -> bool:
-    return any((isinstance(statement, ast.Assign) and any((name_id(target) == 'detector_id' for target in statement.targets)) for statement in node.body))
-
+def _is_self_detector_id_attribute(node: ast.AST) -> bool: return (detector_id_arg := as_ast(node, ast.Attribute)) is not None and detector_id_arg.attr == 'detector_id' and (name_id(detector_id_arg.value) == 'self')
 
 def _finding_spec_build_boilerplate_class_candidates(module: ParsedModule, node: ast.ClassDef) -> tuple[ClassMethodLineWitnessCandidate, ...]:
-    return () if not _class_declares_detector_id(node) else tuple((ClassMethodLineWitnessCandidate(file_path=module.file_path, line=child.lineno, class_name=node.name, method_name=statement.name) for statement in node.body if isinstance(statement, ast.FunctionDef) for child in _walk_nodes(statement) if _self_finding_spec_build_call(child) is not None))
+    return () if not any((isinstance(statement, ast.Assign) and any((name_id(target) == 'detector_id' for target in statement.targets)) for statement in node.body)) else tuple((ClassMethodLineWitnessCandidate(file_path=module.file_path, line=child.lineno, class_name=node.name, method_name=statement.name) for statement in node.body if isinstance(statement, ast.FunctionDef) for child in _walk_nodes(statement) if _self_finding_spec_build_call(child) is not None))
 
+def _finding_spec_build_boilerplate_candidates(module: ParsedModule) -> tuple[ClassMethodLineWitnessCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _finding_spec_build_boilerplate_class_candidates)
 
-def _finding_spec_build_boilerplate_candidates(module: ParsedModule) -> tuple[ClassMethodLineWitnessCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.ast_node_candidates(module, ast.ClassDef, _finding_spec_build_boilerplate_class_candidates)
-
-
-
-
-ClassShapeT = TypeVar("ClassShapeT")
-BuiltCandidateT = TypeVar("BuiltCandidateT")
+ClassShapeT = TypeVar('ClassShapeT')
+BuiltCandidateT = TypeVar('BuiltCandidateT')
 ClassShapeProjector = Callable[[ast.ClassDef], ClassShapeT | None]
 ClassShapeCandidateFactory = Callable[[ParsedModule, ast.ClassDef, ClassShapeT], BuiltCandidateT]
 
-
 class HelperSyntaxProjectionAuthority:
-    def abstract_method_names(self, node: ast.ClassDef) -> tuple[str, ...]:
-        return sorted_tuple((method.name for method in CLASS_NODE_AUTHORITY.methods(node) if _is_abstract_method(method)))
-
-    def direct_source_attribute_name(self, node: ast.AST, source_name: str) -> str | None:
-        attribute = as_ast(node, ast.Attribute)
-        return None if attribute is None or name_id(attribute.value) != source_name else attribute.attr
-
+    def abstract_method_names(self, node: ast.ClassDef) -> tuple[str, ...]: return sorted_tuple((method.name for method in CLASS_NODE_AUTHORITY.methods(node) if _is_abstract_method(method)))
+    def direct_source_attribute_name(self, node: ast.AST, source_name: str) -> str | None: return None if (attribute := as_ast(node, ast.Attribute)) is None or name_id(attribute.value) != source_name else attribute.attr
     def classvar_assignment_names(self, node: ast.ClassDef) -> tuple[str, ...] | None:
         assigned_names: list[str] = []
         for statement in statements_without_docstring(node.body):
-            if (binding := assigned_named_value_binding(statement)) is None or not _is_simple_classvar_value(binding.value):
-                return None
+            if (binding := assigned_named_value_binding(statement)) is None or not _is_simple_classvar_value(binding.value): return None
             assigned_names.append(binding.name)
         return tuple(assigned_names)
-
-    def class_declares_finding_spec(self, node: ast.ClassDef) -> bool:
-        return any((isinstance(statement, ast.Assign) and any((name_id(target) == 'finding_spec' for target in statement.targets)) for statement in node.body))
-
+    def class_declares_finding_spec(self, node: ast.ClassDef) -> bool: return any((isinstance(statement, ast.Assign) and any((name_id(target) == 'finding_spec' for target in statement.targets)) for statement in node.body))
     def class_shape_candidates(self, module: ParsedModule, shape_projector: ClassShapeProjector[ClassShapeT], candidate_factory: ClassShapeCandidateFactory[ClassShapeT, BuiltCandidateT]) -> tuple[BuiltCandidateT, ...]:
         return tuple((candidate_factory(module, node, shape) for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef) if (shape := shape_projector(node)) is not None))
-
     def annotation_root_name(self, node: ast.AST) -> str | None:
         return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else self.annotation_root_name(node.value) if isinstance(node, ast.Subscript) else self.annotation_root_name(node.left) or self.annotation_root_name(node.right) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) else None
-
-    def class_base_names(self, node: ast.ClassDef) -> tuple[str, ...]:
-        return tuple((base_name for base in node.bases if (base_name := ExpressionReference.decoded(base).terminal_name) is not None))
-
+    def class_base_names(self, node: ast.ClassDef) -> tuple[str, ...]: return tuple((base_name for base in node.bases if (base_name := ExpressionReference.decoded(base).terminal_name) is not None))
     def typed_field_map(self, node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
         typed_fields: dict[str, str] = {}
         for statement in node.body:
             if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
-                if CLASSVAR_ANNOTATION_AUTHORITY.matches(statement.annotation):
-                    continue
+                if CLASSVAR_ANNOTATION_AUTHORITY.matches(statement.annotation): continue
                 typed_fields.setdefault(statement.target.id, ast.unparse(statement.annotation))
                 continue
-            if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) or statement.name != '__init__':
-                continue
+            if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) or statement.name != '__init__': continue
             parameter_annotations = {arg.arg: ast.unparse(arg.annotation) for arg in ParameterAnnotations.of(tuple(statement.args.posonlyargs) + tuple(statement.args.args) + tuple(statement.args.kwonlyargs)).annotated}
             for inner in statement.body:
                 target: ast.AST | None = None
@@ -1723,50 +1085,25 @@ class HelperSyntaxProjectionAuthority:
                     continue
                 typed_fields.setdefault(target.attr, parameter_annotations[value.id])
         return sorted_tuple(typed_fields.items())
-
-    def shared_typed_field_names(
-        self, concrete: NominalAuthorityShape, authority: NominalAuthorityShape
-    ) -> tuple[str, ...]:
+    def shared_typed_field_names(self, concrete: NominalAuthorityShape, authority: NominalAuthorityShape) -> tuple[str, ...]:
         concrete_types = dict(concrete.field_type_map)
-        return tuple(
-            (
-                name
-                for name, annotation_text in authority.field_type_map
-                if concrete_types.get(name) == annotation_text
-            )
-        )
-
-    def simple_attribute_accesses(self, node: ast.AST) -> tuple[tuple[str, str], ...]:
-        return tuple(((current.value.id, current.attr) for current in _walk_nodes(node) if isinstance(current, ast.Attribute) and isinstance(current.value, ast.Name) and (current.value.id not in {'self', 'cls'})))
-
+        return tuple((name for name, annotation_text in authority.field_type_map if concrete_types.get(name) == annotation_text))
+    def simple_attribute_accesses(self, node: ast.AST) -> tuple[tuple[str, str], ...]: return tuple(((current.value.id, current.attr) for current in _walk_nodes(node) if isinstance(current, ast.Attribute) and isinstance(current.value, ast.Name) and (current.value.id not in {'self', 'cls'})))
     def metadata_only_class_assignment_names(self, node: ast.ClassDef) -> tuple[str, ...] | None:
         assigned_names: list[str] = []
         for statement in statements_without_docstring(node.body):
-            if isinstance(statement, ast.Pass):
-                continue
-            if (binding := assigned_named_value_binding(statement)) is None or not _is_declarative_class_value(binding.value):
-                return None
+            if isinstance(statement, ast.Pass): continue
+            if (binding := assigned_named_value_binding(statement)) is None or not _is_declarative_class_value(binding.value): return None
             assigned_names.append(binding.name)
         return tuple(assigned_names)
-
-    def type_name_set(self, node: ast.AST) -> tuple[str, ...]:
-        return (node.id,) if isinstance(node, ast.Name) else (ast.unparse(node),) if isinstance(node, ast.Attribute) else sorted_tuple({type_name for element in node.elts for type_name in self.type_name_set(element)}) if isinstance(node, ast.Tuple) else ()
-
+    def type_name_set(self, node: ast.AST) -> tuple[str, ...]: return (node.id,) if isinstance(node, ast.Name) else (ast.unparse(node),) if isinstance(node, ast.Attribute) else sorted_tuple({type_name for element in node.elts for type_name in self.type_name_set(element)}) if isinstance(node, ast.Tuple) else ()
     def subclasses_root_expression(self, node: ast.AST) -> str | None:
-        if (subclasses_call := (single_named_call_argument(node, call_name=BuiltinCallName.LIST, argument_type=ast.Call) or as_ast(node, ast.Call))) is None:
-            return None
-        match = attribute_call_match(subclasses_call, method_name='__subclasses__', owner_type=ast.AST, argument_count=0)
-        return None if match is None else ast.unparse(match.owner)
-
+        if (subclasses_call := (single_named_call_argument(node, call_name=BuiltinCallName.LIST, argument_type=ast.Call) or as_ast(node, ast.Call))) is None: return None
+        return None if (match := attribute_call_match(subclasses_call, method_name='__subclasses__', owner_type=ast.AST, argument_count=0)) is None else ast.unparse(match.owner)
     def extends_subclasses_queue(self, statement: ast.stmt, queue_name: str, current_name: str) -> bool:
-        if not isinstance(statement, ast.Expr):
-            return False
-        call_match = attribute_call_match(statement.value, method_name='extend', owner_type=ast.Name, argument_count=1)
-        return False if call_match is None or call_match.owner.id != queue_name else self.subclasses_root_expression(call_match.call.args[0]) == current_name
-
-    def parameter_receiver_attribute_names(self, function: ast.FunctionDef | ast.AsyncFunctionDef, parameter_name: str) -> tuple[str, ...]:
-        return sorted_tuple({item.attr for item in _walk_nodes(function) if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and (item.value.id == parameter_name)})
-
+        if not isinstance(statement, ast.Expr): return False
+        return False if (call_match := attribute_call_match(statement.value, method_name='extend', owner_type=ast.Name, argument_count=1)) is None or call_match.owner.id != queue_name else self.subclasses_root_expression(call_match.call.args[0]) == current_name
+    def parameter_receiver_attribute_names(self, function: ast.FunctionDef | ast.AsyncFunctionDef, parameter_name: str) -> tuple[str, ...]: return sorted_tuple({item.attr for item in _walk_nodes(function) if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and (item.value.id == parameter_name)})
     def direct_forwarded_parameter_names(self, call: ast.Call, *, parameter_names: set[str]) -> tuple[str, ...] | None:
         forwarded: list[str] = []
         seen: set[str] = set()
@@ -1777,8 +1114,7 @@ class HelperSyntaxProjectionAuthority:
                     forwarded.append(argument.id)
                 continue
             return None
-        if (keywords := CallKeywords.of(call.keywords)).splats:
-            return None
+        if (keywords := CallKeywords.of(call.keywords)).splats: return None
         for keyword in keywords.named:
             if isinstance(keyword.value, ast.Name) and keyword.value.id in parameter_names:
                 if keyword.value.id not in seen:
@@ -1788,35 +1124,18 @@ class HelperSyntaxProjectionAuthority:
             return None
         return tuple(forwarded)
 
-
 HELPER_SYNTAX_PROJECTION_AUTHORITY = HelperSyntaxProjectionAuthority()
-
-
-
-
-
-
-
 
 def _enum_metadata_table_cases(module: ast.Module) -> dict[str, tuple[str, int]]:
     tables: dict[str, tuple[str, int]] = {}
     for statement in module.body:
         binding = named_value_binding(statement)
         value = as_ast(None if binding is None else binding.value, ast.Dict)
-        if binding is None or value is None:
-            continue
-        enum_key_names = tuple(
-            (
-                key.value.id
-                for key in value.keys
-                if isinstance(key, ast.Attribute) and isinstance(key.value, ast.Name)
-            )
-        )
+        if binding is None or value is None: continue
+        enum_key_names = tuple((key.value.id for key in value.keys if isinstance(key, ast.Attribute) and isinstance(key.value, ast.Name)))
         enum_names = set(enum_key_names)
-        if len(enum_key_names) == len(value.keys) and len(enum_names) == 1:
-            tables[binding.name] = (next(iter(enum_names)), len(value.keys))
+        if len(enum_key_names) == len(value.keys) and len(enum_names) == 1: tables[binding.name] = (next(iter(enum_names)), len(value.keys))
     return tables
-
 
 def _enum_metadata_property_table(method: ast.FunctionDef) -> str | None:
     returned = single_return_value(statements_without_docstring(method.body))
@@ -1824,142 +1143,86 @@ def _enum_metadata_property_table(method: ast.FunctionDef) -> str | None:
     table_name = name_id(None if lookup is None else lookup.value)
     return table_name if any((name_id(decorator) == 'property' for decorator in method.decorator_list)) and lookup is not None and (name_id(lookup.slice) == 'self') else None
 
-
 def _enum_metadata_table_candidates(module: ParsedModule) -> tuple[EnumMetadataTableCandidate, ...]:
     table_cases = _enum_metadata_table_cases(module.module)
     candidates: list[EnumMetadataTableCandidate] = []
     for statement in module.module.body:
-        if not isinstance(statement, ast.ClassDef):
-            continue
+        if not isinstance(statement, ast.ClassDef): continue
         property_tables: dict[str, list[str]] = defaultdict(list)
         for item in statement.body:
-            if isinstance(item, ast.FunctionDef) and (table_name := _enum_metadata_property_table(item)) is not None:
-                property_tables[table_name].append(item.name)
+            if isinstance(item, ast.FunctionDef) and (table_name := _enum_metadata_property_table(item)) is not None: property_tables[table_name].append(item.name)
         for table_name, property_names in property_tables.items():
             enum_name, case_count = table_cases.get(table_name, (None, 0))
             if enum_name == statement.name:
                 candidates.append(EnumMetadataTableCandidate(file_path=module.file_path, line=statement.lineno, class_name=statement.name, table_name=table_name, property_names=tuple(property_names), case_count=case_count))
     return tuple(candidates)
 
-
 carrier_calls: frozenset[str] = frozenset({'Maybe.of', 'project', 'map', 'filter', 'with_projection', 'bind_all'})
-
 excluded_root_names: frozenset[str] = frozenset({'args', 'body', 'items'})
-
 pair_root_names: frozenset[str] = frozenset({'pair', 'pairs', 'call_pair'})
 
-def tuple_index_semantic_opacity_candidate_collector_collect(module: ParsedModule) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
-    return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(module, for_function, sort_key=lambda candidate: (candidate.file_path, candidate.line, candidate.function_name))
+def tuple_index_semantic_opacity_candidate_collector_collect(module: ParsedModule) -> tuple[TupleIndexSemanticOpacityCandidate, ...]: return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(module, for_function, sort_key=lambda candidate: (candidate.file_path, candidate.line, candidate.function_name))
 
-def collect_source(module: SourceModule, syntax_index: NativePythonSyntaxIndex, config: DetectorConfig) -> tuple[TupleIndexSemanticOpacityCandidate, ...] | None:
-    return None if any((token in module.source for token in carrier_calls)) and re.search('\\[[^\\]]*\\d[^\\]]*\\]', module.source) is not None else ()
+def collect_source(module: SourceModule, syntax_index: NativePythonSyntaxIndex, config: DetectorConfig) -> tuple[TupleIndexSemanticOpacityCandidate, ...] | None: return None if any((token in module.source for token in carrier_calls)) and re.search('\\[[^\\]]*\\d[^\\]]*\\]', module.source) is not None else ()
 
-def for_function(
-    module: ParsedModule,
-    qualname: str,
-    function: NamedFunctionNode,
-) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
+def for_function(module: ParsedModule, qualname: str, function: NamedFunctionNode) -> tuple[TupleIndexSemanticOpacityCandidate, ...]:
     body_nodes = walk_function_body_nodes(function.body)
-    carrier_call_names = sorted_tuple(
-        {
-            call_name
-            for node in body_nodes
-            if isinstance(node, ast.Call)
-            for call_name in (ExpressionReference.decoded(node.func).terminal_name,)
-            if call_name in carrier_calls
-        }
-    )
-    index_paths = sorted_tuple(
-        {
-            f"{root}[{']['.join(str(index) for index in indexes)}]"
-            for node in body_nodes
-            if isinstance(node, ast.Subscript)
-            for path in (numeric_subscript_path(node),)
-            if path is not None
-            for root, indexes in (path,)
-            if root not in excluded_root_names
-            if len(indexes) >= 2 or root in pair_root_names
-        }
-    )
+    carrier_call_names = sorted_tuple({call_name for node in body_nodes if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).terminal_name,) if call_name in carrier_calls})
+    index_paths = sorted_tuple({f"{root}[{']['.join((str(index) for index in indexes))}]" for node in body_nodes if isinstance(node, ast.Subscript) for path in (numeric_subscript_path(node),) if path is not None for root, indexes in (path,) if root not in excluded_root_names if len(indexes) >= 2 or root in pair_root_names})
     candidates: list[TupleIndexSemanticOpacityCandidate] = []
     if carrier_call_names and index_paths:
-        candidates.append(
-            TupleIndexSemanticOpacityCandidate(
-                file_path=module.file_path,
-                line=function.lineno,
-                function_name=qualname,
-                index_expressions=index_paths,
-                nested_index_count=len(index_paths),
-                carrier_call_names=carrier_call_names,
-            )
-        )
+        candidates.append(TupleIndexSemanticOpacityCandidate(file_path=module.file_path, line=function.lineno, function_name=qualname, index_expressions=index_paths, nested_index_count=len(index_paths), carrier_call_names=carrier_call_names))
     return tuple(candidates)
 
 def numeric_subscript_path(node: ast.AST) -> tuple[str, tuple[int, ...]] | None:
     indexes: list[int] = []
     current = node
     while isinstance(current, ast.Subscript):
-        if not isinstance(current.slice, ast.Constant) or not isinstance(current.slice.value, int):
-            return None
+        if not isinstance(current.slice, ast.Constant) or not isinstance(current.slice.value, int): return None
         indexes.append(current.slice.value)
         current = current.value
-    root_name = name_id(current)
-    return None if root_name is None else (root_name, tuple(reversed(indexes)))
-
+    return None if (root_name := name_id(current)) is None else (root_name, tuple(reversed(indexes)))
 
 def _dataclass_config_field_names(node: ast.ClassDef) -> tuple[str, ...]:
     return () if not any((name_id(decorator) == 'dataclass' or (isinstance(decorator, ast.Call) and name_id(decorator.func) == 'dataclass') for decorator in node.decorator_list)) else tuple((statement.target.id for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)))
 
-
 def _from_namespace_keyword_names(node: ast.ClassDef) -> tuple[int, tuple[str, ...]] | None:
     for statement in node.body:
-        if not isinstance(statement, ast.FunctionDef) or statement.name != 'from_namespace':
-            continue
+        if not isinstance(statement, ast.FunctionDef) or statement.name != 'from_namespace': continue
         for call in _walk_nodes(statement):
-            if isinstance(call, ast.Call) and name_id(call.func) == 'cls' and (keyword_names := CallKeywords.of(call.keywords).names):
-                return (statement.lineno, keyword_names)
+            if isinstance(call, ast.Call) and name_id(call.func) == 'cls' and (keyword_names := CallKeywords.of(call.keywords).names): return (statement.lineno, keyword_names)
     return None
-
 
 def _argument_spec_field_name(node: ast.AST) -> str | None:
     return Maybe.of(as_ast(node, ast.Call)).filter(lambda call: (name_id(call.func) or '').endswith('ArgumentSpec')).map(lambda call: {keyword.arg: keyword.value for keyword in call.keywords}).combine(lambda keywords: as_ast(keywords.get('flags'), ast.Tuple), lambda keywords, flags: (keywords, flags) if flags.elts else None).combine(lambda context: constant_value(context[1].elts[0]), lambda context, first_flag: (dest_name if isinstance((dest_name := constant_value(context[0].get('dest'))), str) else first_flag.removeprefix('--').replace('-', '_')) if isinstance(first_flag, str) and first_flag.startswith('--') else None).unwrap_or_none()
 
-
 def _cli_argument_spec_fields(module: ParsedModule) -> NamedStringSequenceSpecs:
     return tuple(((binding.name, binding.line, field_names) for statement in module.module.body if not ((binding := named_value_binding(statement)) is None or not isinstance(binding.value, ast.Tuple)) if (field_names := tuple((field_name for field_name in (_argument_spec_field_name(element) for element in binding.value.elts) if field_name is not None)))))
 
-
-def _assignment_target_arity(target: ast.AST) -> int | None:
-    return 1 if isinstance(target, ast.Name) else (None if not target.elts or not all((isinstance(item, ast.Name) for item in target.elts)) else len(target.elts)) if isinstance(target, (ast.Tuple, ast.List)) else None
-
+def _assignment_target_arity(target: ast.AST) -> int | None: return 1 if isinstance(target, ast.Name) else (None if not target.elts or not all((isinstance(item, ast.Name) for item in target.elts)) else len(target.elts)) if isinstance(target, (ast.Tuple, ast.List)) else None
 
 def _result_assembly_pipeline_functions(module: ParsedModule) -> tuple[ResultAssemblyPipelineFunction, ...]:
     functions: list[ResultAssemblyPipelineFunction] = [ResultAssemblyPipelineFunction(file_path=module.file_path, qualname=qualname, lineno=function.lineno, stages=stages) for qualname, function in module.syntax_index.named_functions if (stages := _pipeline_body_stages(function)) is not None]
     return sorted_tuple(functions, key=lambda item: (item.lineno, item.qualname))
-
 
 def _shared_pipeline_tail(left: ResultAssemblyPipelineFunction, right: ResultAssemblyPipelineFunction) -> tuple[PipelineAssemblyStage, ...]:
     shared: list[PipelineAssemblyStage] = []
     left_index = len(left.stages) - 1
     right_index = len(right.stages) - 1
     while left_index >= 0 and right_index >= 0:
-        if (left_stage := left.stages[left_index]).shape_key != right.stages[right_index].shape_key:
-            break
+        if (left_stage := left.stages[left_index]).shape_key != right.stages[right_index].shape_key: break
         shared.append(left_stage)
         left_index -= 1
         right_index -= 1
     return tuple(reversed(shared))
 
-
 def _repeated_result_assembly_pipeline_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[RepeatedResultAssemblyPipelineCandidate, ...]:
-    if len((functions := _result_assembly_pipeline_functions(module))) < 2:
-        return ()
+    if len((functions := _result_assembly_pipeline_functions(module))) < 2: return ()
     grouped_functions: dict[tuple[tuple[object, ...], ...], tuple[tuple[PipelineAssemblyStage, ...], set[ResultAssemblyPipelineFunction]]] = {}
     for left, right in combinations(functions, 2):
         if len((shared_tail := _shared_pipeline_tail(left, right))) < config.min_shared_pipeline_stages or len(shared_tail) >= len(left.stages) or len(shared_tail) >= len(right.stages) or (shared_tail[-1].kind != _PIPELINE_RETURN_STAGE) or (len({stage.callee_name for stage in shared_tail}) < config.min_shared_pipeline_stages - 1):
             continue
-        if (key := tuple((stage.shape_key for stage in shared_tail))) not in grouped_functions:
-            grouped_functions[key] = (shared_tail, set())
+        if (key := tuple((stage.shape_key for stage in shared_tail))) not in grouped_functions: grouped_functions[key] = (shared_tail, set())
         grouped_functions[key][1].update((left, right))
     candidates = [RepeatedResultAssemblyPipelineCandidate(file_path=module.file_path, shared_tail=shared_tail, functions=sorted_tuple(grouped, key=lambda item: (item.lineno, item.qualname))) for shared_tail, grouped in grouped_functions.values() if len(grouped) >= 2]
     filtered_candidates: list[RepeatedResultAssemblyPipelineCandidate] = []
@@ -1970,40 +1233,27 @@ def _repeated_result_assembly_pipeline_candidates(module: ParsedModule, config: 
         filtered_candidates.append(candidate)
     return tuple(filtered_candidates)
 
-
-_SCHEMA_ACCESSOR_FETCH_METHOD_NAMES = frozenset({"required", "optional"})
+_SCHEMA_ACCESSOR_FETCH_METHOD_NAMES = frozenset({'required', 'optional'})
 _SCHEMA_ACCESSOR_MIN_METHODS = 4
 _SCHEMA_ACCESSOR_COPY_CALL_NAMES = BuiltinCallName.schema_accessor_copy_call_names()
-_SCHEMA_ACCESSOR_SELF_NAME = "self"
+_SCHEMA_ACCESSOR_SELF_NAME = 'self'
 
-
-def _schema_accessor_self_fetch_func(call: ast.Call) -> ast.Attribute | None:
-    return Maybe.of(as_ast(call.func, ast.Attribute)).filter(lambda func: isinstance(func.value, ast.Name) and func.value.id == _SCHEMA_ACCESSOR_SELF_NAME).unwrap_or_none()
-
+def _schema_accessor_self_fetch_func(call: ast.Call) -> ast.Attribute | None: return Maybe.of(as_ast(call.func, ast.Attribute)).filter(lambda func: isinstance(func.value, ast.Name) and func.value.id == _SCHEMA_ACCESSOR_SELF_NAME).unwrap_or_none()
 
 def _schema_accessor_fetch_call(value: ast.AST) -> tuple[str, str, str] | None:
     return Maybe.of(as_ast(value, ast.Call)).filter(lambda call: len(call.args) == 1 and (not call.keywords)).combine(_schema_accessor_self_fetch_func, lambda call, func: (call, func)).filter(lambda context: context[1].attr in _SCHEMA_ACCESSOR_FETCH_METHOD_NAMES).combine(lambda context: ExpressionReference.decoded(context[0].args[0]).attribute_chain, lambda context, field_chain: (context[1], field_chain)).filter(lambda context: len(context[1]) >= 2).map(lambda context: (context[0].attr, '.'.join(context[1][:-1]), context[1][-1])).unwrap_or_none()
 
-
-def _node_mentions_name(node: ast.AST, local_name: str) -> bool:
-    return any((isinstance(item, ast.Name) and item.id == local_name for item in _walk_nodes(node)))
-
+def _node_mentions_name(node: ast.AST, local_name: str) -> bool: return any((isinstance(item, ast.Name) and item.id == local_name for item in _walk_nodes(node)))
 
 def _compare_mentions_none(node: ast.Compare, local_name: str) -> bool:
     operands = (node.left, *node.comparators)
-    return _node_mentions_name(node, local_name) and any(
-        CompactValueExpression.project(operand).value_is_none_literal
-        for operand in operands
-    )
-
+    return _node_mentions_name(node, local_name) and any((CompactValueExpression.project(operand).value_is_none_literal for operand in operands))
 
 def _schema_accessor_coercion_kinds(function: ast.FunctionDef | ast.AsyncFunctionDef, local_name: str) -> tuple[str, ...]:
     kinds: set[str] = set()
     for node in _walk_nodes(function):
-        if isinstance(node, ast.Compare) and _compare_mentions_none(node, local_name):
-            kinds.add('none_guard')
-        if not isinstance(node, ast.Call):
-            continue
+        if isinstance(node, ast.Compare) and _compare_mentions_none(node, local_name): kinds.add('none_guard')
+        if not isinstance(node, ast.Call): continue
         if BuiltinCallName.is_isinstance_name((call_name := ExpressionReference.decoded(node.func).terminal_name)) and node.args and _node_mentions_name(node.args[0], local_name):
             kinds.add('runtime_type_guard')
         elif call_name in _SCHEMA_ACCESSOR_COPY_CALL_NAMES and any((_node_mentions_name(argument, local_name) for argument in node.args)):
@@ -2012,41 +1262,31 @@ def _schema_accessor_coercion_kinds(function: ast.FunctionDef | ast.AsyncFunctio
             kinds.add(node.func.attr)
     return tuple(sorted(kinds))
 
-
-
-
 def _schema_accessor_method_row(method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str, str, str, str, int, int] | None:
-    if method.name in _SCHEMA_ACCESSOR_FETCH_METHOD_NAMES or _is_private_symbol_name(method.name):
-        return None
+    if method.name in _SCHEMA_ACCESSOR_FETCH_METHOD_NAMES or _is_private_symbol_name(method.name): return None
     body = statements_without_docstring(list(method.body))
     fetches = tuple(((target.id, *fetch) for target, assigned in StatementValues.keyed(((target, statement) for statement in body if isinstance(statement, ast.Assign | ast.AnnAssign) for target in single_name_targets(statement))).supplied if (fetch := _schema_accessor_fetch_call(assigned.value)) is not None))
-    if len(fetches) != 1:
-        return None
+    if len(fetches) != 1: return None
     local_name, fetch_mode, enum_name, field_name = fetches[0]
     if not (coercion_kinds := _schema_accessor_coercion_kinds(method, local_name)) or not any((_node_mentions_name(returned, local_name) for returned in StatementValues.of((node for node in _walk_nodes(method) if isinstance(node, ast.Return))).values)):
         return None
     line_count = max(1, (method.end_lineno or method.lineno) - method.lineno + 1)
     return (method.name, enum_name, field_name, fetch_mode, '+'.join(coercion_kinds), method.lineno, line_count)
 
-
 def _schema_accessor_axis_system(rows: tuple[tuple[str, str, str, str, str, int, int], ...]) -> FiniteAxisSystem[str, str]:
     return FiniteAxisSystem.from_rows(((method_name, {'method': method_name, 'enum': enum_name, 'field': field_name, 'fetch_mode': fetch_mode, 'coercion': coercion_kind}) for method_name, enum_name, field_name, fetch_mode, coercion_kind, _line, _line_count in rows))
 
-
 def _schema_accessor_family_certificate(*, method_count: int, line_count: int, field_axes: tuple[str, ...], coercion_kind_count: int) -> CompressionCertificate:
     return CompressionCertificate.from_object_family(manual_object_count=max(line_count, method_count * max(coercion_kind_count, 1)), replacement_shape=ObjectFamilyShape.from_roles(('payload_projection_schema', 'typed_payload_projector'), axis=('projection_row',)), semantic_axes=field_axes, residual_object_count=coercion_kind_count)
-
 
 def _schema_accessor_family_candidates(module: ParsedModule) -> tuple[SchemaAccessorFamilyCandidate, ...]:
     candidates: list[SchemaAccessorFamilyCandidate] = []
     for class_node in module.syntax_index.instances_of(ast.ClassDef):
         grouped_rows: dict[str, list[tuple[str, str, str, str, str, int, int]]] = defaultdict(list)
         for method in CLASS_NODE_AUTHORITY.methods(class_node):
-            if (row := _schema_accessor_method_row(method)) is not None:
-                grouped_rows[row[1]].append(row)
+            if (row := _schema_accessor_method_row(method)) is not None: grouped_rows[row[1]].append(row)
         for enum_name, rows in grouped_rows.items():
-            if len(rows) < _SCHEMA_ACCESSOR_MIN_METHODS:
-                continue
+            if len(rows) < _SCHEMA_ACCESSOR_MIN_METHODS: continue
             ordered_rows = tuple(sorted(rows, key=lambda item: (item[5], item[0])))
             if len(frozenset((field_names := tuple((row[2] for row in ordered_rows))))) < _SCHEMA_ACCESSOR_MIN_METHODS or not _schema_accessor_axis_system(ordered_rows).determines(('field',), 'method'):
                 continue
@@ -2058,5 +1298,4 @@ def _schema_accessor_family_candidates(module: ParsedModule) -> tuple[SchemaAcce
             candidates.append(SchemaAccessorFamilyCandidate(file_path=module.file_path, line=class_node.lineno, class_name=class_node.name, enum_name=enum_name, method_names=tuple((row[0] for row in ordered_rows)), field_names=field_names, requirement_modes=tuple((row[3] for row in ordered_rows)), coercion_kinds=coercion_kinds, line_numbers=tuple((row[5] for row in ordered_rows)), line_count=line_count, compression_certificate=certificate))
     return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.class_name, item.enum_name)))
 
-
-__all__ = tuple(name for name in globals() if not name.startswith("__"))
+__all__ = tuple((name for name in globals() if not name.startswith('__')))

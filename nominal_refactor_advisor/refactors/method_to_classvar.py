@@ -1,11 +1,8 @@
 """Turn a method every family member overrides only to return a constant into one class attribute."""
-
 from __future__ import annotations
-
 import ast
 from dataclasses import dataclass
 from typing import cast
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -18,44 +15,31 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty
 from nominal_refactor_advisor.refactors.function_operations import require_none
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
-
-DECORATOR_KINDS = {"property": "property", "classmethod": "classmethod", "abstractmethod": "abstract"}
+DECORATOR_KINDS = {'property': 'property', 'classmethod': 'classmethod', 'abstractmethod': 'abstract'}
 """The decorators a constant method may carry, by the kind each declares."""
-
 
 class _MutableValue(ForeignFamily):
     """A display or comprehension: it builds a fresh object each time it runs."""
-
     members = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
-
 
 class _ComputedValue(ForeignFamily):
     """An expression whose value depends on running it."""
-
     members = (ast.Call, ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.GeneratorExp)
-
 
 @dataclass(frozen=True)
 class _ConstantMethod:
-    """One family member's declaration of the method: it takes only its receiver, and its
-    body returns one value that class creation can evaluate. An abstract declaration
-    (`@abstractmethod`, no value) is the base's alone."""
-
+    """One family member's declaration of the method: it takes only its receiver, and its body returns one value that class creation can evaluate. An abstract declaration (`@abstractmethod`, no value) is the base's alone."""
     file_path: str
     class_node: ast.ClassDef
     method: ast.FunctionDef
     kinds: frozenset[str]
     value: ast.expr | None
-
     @property
-    def where(self) -> str:
-        return f"{self.file_path}:{self.method.lineno}"
-
+    def where(self) -> str: return f'{self.file_path}:{self.method.lineno}'
     @property
     def accessor(self) -> frozenset[str]:
         """How callers reach it: a property is read, a method or classmethod is called."""
         return self.kinds & {'property', 'classmethod'}
-
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, file_path: str, class_node: ast.ClassDef, method: ast.FunctionDef) -> _ConstantMethod:
         where = f'{file_path}:{method.lineno}'
@@ -74,10 +58,8 @@ class _ConstantMethod:
             definition = cls(file_path, class_node, method, frozenset(kinds), returns[0])
             definition._require_constant(snapshot, returns[0])
             return definition
-        if 'abstract' in kinds:
-            return cls(file_path, class_node, method, frozenset(kinds), None)
+        if 'abstract' in kinds: return cls(file_path, class_node, method, frozenset(kinds), None)
         raise NeedsInput(f'{where} `{method.name}` does more than return one value', NeededInput.SOURCE_CHANGE)
-
     def _require_constant(self, snapshot: CodemodSourceSnapshot, value: ast.expr) -> None:
         """The value is a literal, a tuple of them, or a scanned class the file imports or
                 declares before this class: class creation evaluates it once, unchanged. A module
@@ -90,11 +72,8 @@ class _ConstantMethod:
             raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant', NeededInput.SOURCE_CHANGE)
         if (read := sorted({node.id for node in NameExpression.within(nodes)} - classes)):
             raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, not a class bound before this one: if it is a module import, declare the import on the family once and derive the value from it instead', NeededInput.SOURCE_CHANGE)
-
     def _classes_before_class(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
-        """The names the module binds, before this class, to a class the scan declares:
-        an import of one, or a class statement."""
-
+        """The names the module binds, before this class, to a class the scan declares: an import of one, or a class statement."""
         module = snapshot.module_nodes_by_file_path[self.file_path]
         identity = snapshot.parsed_module_for_source_path(self.file_path).module_path_identity
         known = snapshot.required_class_family_index.classes_by_symbol
@@ -102,44 +81,27 @@ class _ConstantMethod:
         collector = ImportSeparatingScopeBindingCollector()
         declared: set[str] = set()
         for statement in module.body:
-            if statement.lineno >= self.class_node.lineno:
-                continue
+            if statement.lineno >= self.class_node.lineno: continue
             collector.visit(statement)
-            declared.update(
-                node.name for node in ClassDefinition.within((statement,)) if f"{module_name}.{node.name}" in known
-            )
-        return frozenset(declared) | frozenset(
-            bound
-            for statement in collector.imports
-            for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(identity)
-            if qualified in known
-        )
-
+            declared.update((node.name for node in ClassDefinition.within((statement,)) if f'{module_name}.{node.name}' in known))
+        return frozenset(declared) | frozenset((bound for statement in collector.imports for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(identity) if qualified in known))
     def require_value(self) -> None:
         """A member below the base states the value: only the base may be abstract."""
-        if self.value is None:
-            raise NeedsInput(f'{self.where} `{self.method.name}` is abstract below the base', NeededInput.SOURCE_CHANGE)
-
-    def _value_text(self, source: str) -> str:
-        return "" if self.value is None else ast.get_source_segment(source, self.value) or ast.unparse(self.value)
-
+        if self.value is None: raise NeedsInput(f'{self.where} `{self.method.name}` is abstract below the base', NeededInput.SOURCE_CHANGE)
+    def _value_text(self, source: str) -> str: return '' if self.value is None else ast.get_source_segment(source, self.value) or ast.unparse(self.value)
     def declaration(self, source: str, declared_type: str) -> str:
         """The base's class-body line: the attribute's type, and its value when it has one."""
         value = self._value_text(source)
         return f"{' ' * self.method.col_offset}{self.method.name}: ClassVar[{declared_type}]{(f' = {value}' if value else '')}\n"
-
     def assignment(self, source: str) -> str:
         """A member's class-body line: its value, in the method's place."""
         return f"{' ' * self.method.col_offset}{self.method.name} = {self._value_text(source)}\n"
-
     def span(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         """The method's lines, decorators included."""
-
         lines = geometry.source.splitlines(keepends=True)
         first = statement_start_line(self.method)
         last = self.method.end_lineno or self.method.lineno
-        return sum(len(line) for line in lines[: first - 1]), sum(len(line) for line in lines[:last])
-
+        return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:last])))
 
 @dataclass(frozen=True, kw_only=True)
 class MethodToClassVarOperation(RepositorySourceReprovedOperation):
@@ -153,10 +115,8 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
     a tuple, or a scanned class bound before its class; no value is
     mutable and none reads a module; every use of a method is a call with no arguments on a family receiver; and
     no string names it while an attribute lookup by name reaches the family."""
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if (qualname := self.target.qualname) is None or '.' not in qualname:
-            raise NeedsInput('method_to_classvar needs a Class.method target', NeededInput.OPERATION)
+        if (qualname := self.target.qualname) is None or '.' not in qualname: raise NeedsInput('method_to_classvar needs a Class.method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, name = qualname.rsplit('.', 1)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
@@ -170,15 +130,13 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         for symbol in sorted(answered_family.descendants):
             declaration = classes[symbol]
             member = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname))
-            if name not in {node.name for node in FunctionDefinition.within(member.node.body)}:
-                continue
+            if name not in {node.name for node in FunctionDefinition.within(member.node.body)}: continue
             definition = _ConstantMethod.of(snapshot, declaration.file_path, member.node, self._declared(member.node, name, declaration.qualname))
             definition.require_value()
             members.append(definition)
         if len({definition.accessor for definition in members}) != 1:
             raise NeedsInput(f'`{qualname}` is a method in some members and a property in others', NeededInput.SOURCE_CHANGE)
-        if len(members) < 2:
-            raise NeedsInput(f'`{qualname}` has no member that overrides it', NeededInput.SOURCE_CHANGE)
+        if len(members) < 2: raise NeedsInput(f'`{qualname}` has no member that overrides it', NeededInput.SOURCE_CHANGE)
         answered = (AnsweredProperty if 'property' in base_definition.accessor else AnsweredMethod)(snapshot, base, base_method)
         require_none(answered)
         replacements: dict[str, list[tuple[tuple[int, int], str]]] = {}
@@ -197,7 +155,6 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         edits: list[NominalSourceEdit] = [SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for (start, end), text in sorted(file_replacements))), rationale=rationale) for file_path, file_replacements in replacements.items()]
         edits.extend(self.required_import_mutations(source_path, import_source='from typing import ClassVar', default_rationale='The base declares the attribute as a `ClassVar`.'))
         return tuple(edits)
-
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> ast.FunctionDef:
         if (method := next((node for node in FunctionDefinition.within(class_node.body) if node.name == name), None)) is None or not isinstance(method, ast.FunctionDef):

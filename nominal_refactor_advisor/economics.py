@@ -8,13 +8,11 @@ detector/test growth with backend savings.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import subprocess
 from time import perf_counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
-
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.analysis import analyze_modules
 from nominal_refactor_advisor.ast_tools import parse_python_modules
@@ -23,61 +21,31 @@ from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.models import CompressionCertificate, ImpactDelta, RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
-
-
 _DEFAULT_SCAN_BUDGET_SECONDS = 600.0
+
 """The proof's scans must fit the budget that binds an agent: its 10-minute tool
 cap. 20 s failed every cold scan (NRA on itself takes 94 s cold, 147 s with
 tests, on 4 cores, 11-08)."""
 
-
 ImpactDeltaClassifier = declare_record('ImpactDeltaClassifier', namespace={'has_positive_impact': lambda self, delta: any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))})
-
-
 IMPACT_DELTA_CLASSIFIER = ImpactDeltaClassifier()
-
 
 def _sum_impacts(impacts: Iterable[ImpactDelta]) -> ImpactDelta:
     total = ImpactDelta()
-    for impact in impacts:
-        total += impact
+    for impact in impacts: total += impact
     return total
 
+def _finding_has_payoff_proof(finding: RefactorFinding) -> bool: return True if (certificate := finding.compression_certificate) is not None and certificate.pays_rent else IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta)
 
-def _finding_has_payoff_proof(finding: RefactorFinding) -> bool:
-    certificate = finding.compression_certificate
-    return True if certificate is not None and certificate.pays_rent else IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta)
+def _is_test_file_path(file_path: str) -> bool: return (normalized := file_path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized or normalized.endswith('_test.py') or normalized.endswith('_tests.py') or normalized.startswith('test_') or ('/test_' in normalized)
 
-
-def _is_test_file_path(file_path: str) -> bool:
-    normalized = file_path.replace("\\", "/")
-    return (
-        normalized.startswith("tests/")
-        or "/tests/" in normalized
-        or normalized.endswith("_test.py")
-        or normalized.endswith("_tests.py")
-        or normalized.startswith("test_")
-        or "/test_" in normalized
-    )
-
-
-def _is_test_only_finding(finding: RefactorFinding) -> bool:
-    return bool(finding.evidence) and all((_is_test_file_path(item.file_path) for item in finding.evidence))
-
-
-def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedProcess:
-    return subprocess.run(['git', '-C', str(start_path), *arguments], check=False, capture_output=True, text=True)
-
-
-def _git_root(start_path: Path) -> Path:
-    result = _run_git_command(start_path, 'rev-parse', '--show-toplevel')
-    return start_path.resolve() if result.returncode != 0 else Path(result.stdout.strip()).resolve()
-
+def _is_test_only_finding(finding: RefactorFinding) -> bool: return bool(finding.evidence) and all((_is_test_file_path(item.file_path) for item in finding.evidence))
+def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedProcess: return subprocess.run(['git', '-C', str(start_path), *arguments], check=False, capture_output=True, text=True)
+def _git_root(start_path: Path) -> Path: return start_path.resolve() if (result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0 else Path(result.stdout.strip()).resolve()
 
 @dataclass(frozen=True)
 class RefactorEvidenceEconomics(DataclassJsonReport):
     """Aggregate the payoff evidence carried by structural findings."""
-
     finding_count: int = 0
     plan_count: int = 0
     evidence_site_count: int = 0
@@ -94,104 +62,36 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
     certified_description_length_savings: int = 0
     evidence_guard_passes: bool = True
     has_long_term_signal: bool = False
-
     @classmethod
-    def from_findings_and_plans(
-        cls,
-        findings: Iterable[RefactorFinding],
-        plans: Iterable[RefactorPlan] = (),
-    ) -> RefactorEvidenceEconomics:
+    def from_findings_and_plans(cls, findings: Iterable[RefactorFinding], plans: Iterable[RefactorPlan]=()) -> RefactorEvidenceEconomics:
         finding_tuple = tuple(findings)
         plan_tuple = tuple(plans)
         collected_certificates: list[CompressionCertificate] = []
-        for finding in finding_tuple:
-            finding.record_compression_certificate(collected_certificates)
+        for finding in finding_tuple: finding.record_compression_certificate(collected_certificates)
         certificates = tuple(collected_certificates)
         plan_outcome = _sum_impacts((plan.outcome for plan in plan_tuple))
-        finding_outcome = _sum_impacts(
-            (finding.metrics.impact_delta for finding in finding_tuple)
-        )
+        finding_outcome = _sum_impacts((finding.metrics.impact_delta for finding in finding_tuple))
         outcome = plan_outcome if plan_tuple else finding_outcome
         if certificates:
-            description_length_before = sum(
-                (certificate.before_description_length for certificate in certificates)
-            )
-            description_length_after = sum(
-                (
-                    certificate.description_cost.description_length
-                    for certificate in certificates
-                )
-            )
-            certified_description_length_savings = sum(
-                (
-                    certificate.certified_description_length_savings
-                    for certificate in certificates
-                )
-            )
+            description_length_before = sum((certificate.before_description_length for certificate in certificates))
+            description_length_after = sum((certificate.description_cost.description_length for certificate in certificates))
+            certified_description_length_savings = sum((certificate.certified_description_length_savings for certificate in certificates))
         else:
             description_length_before = outcome.description_length_before
             description_length_after = outcome.description_length_after
             certified_description_length_savings = outcome.description_length_savings
-
-        unproved = tuple(
-            finding
-            for finding in finding_tuple
-            if not _finding_has_payoff_proof(finding)
-        )
-        proven_finding_count = sum(
-            (1 for finding in finding_tuple if _finding_has_payoff_proof(finding))
-        )
-        loc_payoff_finding_count = sum(
-            (
-                1
-                for finding in finding_tuple
-                if IMPACT_DELTA_CLASSIFIER.has_positive_impact(
-                    finding.metrics.impact_delta
-                )
-            )
-        )
-        semantic_payoff_finding_count = sum(
-            (1 for certificate in certificates if certificate.pays_rent)
-        )
-        evidence_sites = frozenset(
-            (
-                (item.file_path, item.line, item.symbol)
-                for finding in finding_tuple
-                for item in finding.evidence
-            )
-        )
-        return cls(
-            finding_count=len(finding_tuple),
-            plan_count=len(plan_tuple),
-            evidence_site_count=len(evidence_sites),
-            certificate_count=len(certificates),
-            proven_finding_count=proven_finding_count,
-            loc_payoff_finding_count=loc_payoff_finding_count,
-            semantic_payoff_finding_count=semantic_payoff_finding_count,
-            unproved_finding_count=len(unproved),
-            unproved_detector_ids=sorted_tuple(
-                {finding.detector_id for finding in unproved}
-            ),
-            backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc,
-            backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc,
-            description_length_before=description_length_before,
-            description_length_after=description_length_after,
-            certified_description_length_savings=certified_description_length_savings,
-            evidence_guard_passes=not unproved,
-            has_long_term_signal=(
-                outcome.lower_bound_removable_loc > 0
-                or certified_description_length_savings > 0
-            ),
-        )
-
+        unproved = tuple((finding for finding in finding_tuple if not _finding_has_payoff_proof(finding)))
+        proven_finding_count = sum((1 for finding in finding_tuple if _finding_has_payoff_proof(finding)))
+        loc_payoff_finding_count = sum((1 for finding in finding_tuple if IMPACT_DELTA_CLASSIFIER.has_positive_impact(finding.metrics.impact_delta)))
+        semantic_payoff_finding_count = sum((1 for certificate in certificates if certificate.pays_rent))
+        evidence_sites = frozenset(((item.file_path, item.line, item.symbol) for finding in finding_tuple for item in finding.evidence))
+        return cls(finding_count=len(finding_tuple), plan_count=len(plan_tuple), evidence_site_count=len(evidence_sites), certificate_count=len(certificates), proven_finding_count=proven_finding_count, loc_payoff_finding_count=loc_payoff_finding_count, semantic_payoff_finding_count=semantic_payoff_finding_count, unproved_finding_count=len(unproved), unproved_detector_ids=sorted_tuple({finding.detector_id for finding in unproved}), backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc, backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc, description_length_before=description_length_before, description_length_after=description_length_after, certified_description_length_savings=certified_description_length_savings, evidence_guard_passes=not unproved, has_long_term_signal=outcome.lower_bound_removable_loc > 0 or certified_description_length_savings > 0)
 
 TimedScan = declare_record('TimedScan', [('label', 'str'), ('elapsed_seconds', 'float'), ('finding_count', 'int')], kw_only=True)
-
 
 @dataclass(frozen=True, kw_only=True)
 class ScanEconomicsProof(TimedScan, DataclassJsonReport):
     """One timed scan summarized as an economics gate."""
-
     path: str
     scan_budget_seconds: float
     production_finding_count: int
@@ -200,141 +100,79 @@ class ScanEconomicsProof(TimedScan, DataclassJsonReport):
     detector_ids: tuple[str, ...] = field(default_factory=tuple)
     production_detector_ids: tuple[str, ...] = field(default_factory=tuple)
     economics: RefactorEvidenceEconomics = field(default_factory=RefactorEvidenceEconomics)
-
     @classmethod
-    def from_findings_and_plans(
-        cls,
-        *,
-        label: str,
-        path: Path,
-        elapsed_seconds: float,
-        scan_budget_seconds: float,
-        findings: Iterable[RefactorFinding],
-        plans: Iterable[RefactorPlan],
-    ) -> ScanEconomicsProof:
+    def from_findings_and_plans(cls, *, label: str, path: Path, elapsed_seconds: float, scan_budget_seconds: float, findings: Iterable[RefactorFinding], plans: Iterable[RefactorPlan]) -> ScanEconomicsProof:
         finding_tuple = tuple(findings)
         plan_tuple = tuple(plans)
-        production_findings = tuple(
-            (finding for finding in finding_tuple if not _is_test_only_finding(finding))
-        )
-        test_only_findings = tuple(
-            (finding for finding in finding_tuple if _is_test_only_finding(finding))
-        )
-        return cls(
-            label=label,
-            path=str(path),
-            elapsed_seconds=round(elapsed_seconds, 3),
-            scan_budget_seconds=scan_budget_seconds,
-            finding_count=len(finding_tuple),
-            production_finding_count=len(production_findings),
-            test_only_finding_count=len(test_only_findings),
-            plan_count=len(plan_tuple),
-            detector_ids=sorted_tuple(
-                {finding.detector_id for finding in finding_tuple}
-            ),
-            production_detector_ids=sorted_tuple(
-                {finding.detector_id for finding in production_findings}
-            ),
-            economics=RefactorEvidenceEconomics.from_findings_and_plans(
-                finding_tuple, plan_tuple
-            ),
-        )
-
+        production_findings = tuple((finding for finding in finding_tuple if not _is_test_only_finding(finding)))
+        test_only_findings = tuple((finding for finding in finding_tuple if _is_test_only_finding(finding)))
+        return cls(label=label, path=str(path), elapsed_seconds=round(elapsed_seconds, 3), scan_budget_seconds=scan_budget_seconds, finding_count=len(finding_tuple), production_finding_count=len(production_findings), test_only_finding_count=len(test_only_findings), plan_count=len(plan_tuple), detector_ids=sorted_tuple({finding.detector_id for finding in finding_tuple}), production_detector_ids=sorted_tuple({finding.detector_id for finding in production_findings}), economics=RefactorEvidenceEconomics.from_findings_and_plans(finding_tuple, plan_tuple))
     @json_report_property()
-    def scan_budget_passes(self) -> bool:
-        return self.elapsed_seconds <= self.scan_budget_seconds
-
+    def scan_budget_passes(self) -> bool: return self.elapsed_seconds <= self.scan_budget_seconds
     @json_report_property()
-    def production_scan_clean(self) -> bool:
-        return self.production_finding_count == 0
-
+    def production_scan_clean(self) -> bool: return self.production_finding_count == 0
     @json_report_property()
-    def evidence_guard_passes(self) -> bool:
-        return self.economics.evidence_guard_passes
-
+    def evidence_guard_passes(self) -> bool: return self.economics.evidence_guard_passes
     @json_report_property()
-    def proof_passes(self) -> bool:
-        return self.production_scan_clean and self.scan_budget_passes and self.evidence_guard_passes
-
+    def proof_passes(self) -> bool: return self.production_scan_clean and self.scan_budget_passes and self.evidence_guard_passes
     @json_report_property()
     def regression_reasons(self) -> tuple[str, ...]:
         reasons: list[str] = []
-        if not self.production_scan_clean:
-            reasons.append(f"{self.label}_production_findings")
-        if not self.scan_budget_passes:
-            reasons.append(f"{self.label}_scan_budget")
-        if not self.economics.evidence_guard_passes:
-            reasons.append(f"{self.label}_payoff_guard")
+        if not self.production_scan_clean: reasons.append(f'{self.label}_production_findings')
+        if not self.scan_budget_passes: reasons.append(f'{self.label}_scan_budget')
+        if not self.economics.evidence_guard_passes: reasons.append(f'{self.label}_payoff_guard')
         return tuple(reasons)
 
 @dataclass(frozen=True)
 class EconomicsProofReport(DataclassJsonReport):
     """Two-scan proof that separates cleanliness, payoff, timing, and LOC budget."""
-
     package_scan: ScanEconomicsProof
     repository_scan: ScanEconomicsProof
     change_budget: RepositoryChangeBudget
-
     @json_report_property()
-    def proof_passes(self) -> bool:
-        return self.package_scan.proof_passes and self.repository_scan.proof_passes and (self.change_budget.unavailable_reason is None)
-
+    def proof_passes(self) -> bool: return self.package_scan.proof_passes and self.repository_scan.proof_passes and (self.change_budget.unavailable_reason is None)
     @json_report_property()
     def regression_reasons(self) -> tuple[str, ...]:
-        reasons = [
-            *self.package_scan.regression_reasons,
-            *self.repository_scan.regression_reasons,
-        ]
+        reasons = [*self.package_scan.regression_reasons, *self.repository_scan.regression_reasons]
         self.change_budget.record_regression_reasons(reasons)
         return tuple(reasons)
 
 LineChangeBudget = declare_record('LineChangeBudget', [('added', 'int', 0), ('deleted', 'int', 0)], _bases=(DataclassJsonReport,), namespace={'net_added': json_report_property()(lambda self: self.added - self.deleted), 'formatted': lambda self, name: f'{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})'})
 
-
 @dataclass(frozen=True)
 class RepositoryChangeBudget(DataclassJsonReport):
     """Working-tree line budget split by role instead of one misleading total."""
-
     advisor_backend: LineChangeBudget = field(default_factory=LineChangeBudget)
     detectors: LineChangeBudget = field(default_factory=LineChangeBudget)
     tests: LineChangeBudget = field(default_factory=LineChangeBudget)
     docs: LineChangeBudget = field(default_factory=LineChangeBudget)
     generated: LineChangeBudget = field(default_factory=LineChangeBudget)
     other: LineChangeBudget = field(default_factory=LineChangeBudget)
-    compare_ref: str = "HEAD"
+    compare_ref: str = 'HEAD'
     unavailable_reason: str | None = None
-
     def record_regression_reasons(self, reasons: list[str]) -> None:
-        if self.unavailable_reason is not None:
-            reasons.append("change_budget_unavailable")
-
+        if self.unavailable_reason is not None: reasons.append('change_budget_unavailable')
     def markdown_line(self) -> str:
         return f'   - Working-tree change budget unavailable: {self.unavailable_reason}' if self.unavailable_reason is not None else '   - Working-tree change budget: ' + '; '.join((self.advisor_backend.formatted('advisor backend'), self.detectors.formatted('detectors'), self.tests.formatted('tests'), self.docs.formatted('docs'), self.generated.formatted('generated'), self.other.formatted('other')))
-
     @classmethod
-    def unavailable(cls, reason: str, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
-        return cls(compare_ref=compare_ref, unavailable_reason=reason)
-
+    def unavailable(cls, reason: str, *, compare_ref: str='HEAD') -> RepositoryChangeBudget: return cls(compare_ref=compare_ref, unavailable_reason=reason)
     @classmethod
     def from_numstat_rows(cls, rows: Iterable[str], *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
         budgets = {'advisor_backend': LineChangeBudget(), 'detectors': LineChangeBudget(), 'tests': LineChangeBudget(), 'docs': LineChangeBudget(), 'generated': LineChangeBudget(), 'other': LineChangeBudget()}
         for row in rows:
-            if len((parts := row.rstrip('\n').split('\t'))) < 3 or '-' in parts[:2]:
-                continue
+            if len((parts := row.rstrip('\n').split('\t'))) < 3 or '-' in parts[:2]: continue
             added = int(parts[0])
             deleted = int(parts[1])
             category = cls.category_for_path(parts[2])
             current = budgets[category]
             budgets[category] = LineChangeBudget(added=current.added + added, deleted=current.deleted + deleted)
         return cls(compare_ref=compare_ref, **budgets)
-
     @classmethod
     def from_git_diff(cls, start_path: Path, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
         if (repo_result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0:
             return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
         diff_result = _run_git_command(Path(repo_result.stdout.strip()), 'diff', '--numstat', compare_ref)
         return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if diff_result.returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
-
     @staticmethod
     def category_for_path(path: str) -> str:
         normalized = path.replace('\\', '/')
@@ -346,14 +184,12 @@ def _scan_modules_for_proof(label: str, path: Path, modules: ParsedModuleSet, co
     plans = build_refactor_plans(findings, path)
     return ScanEconomicsProof.from_findings_and_plans(label=label, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=scan_budget_seconds, findings=findings, plans=plans)
 
-
 def build_economics_proof_report(root: Path, *, config: DetectorConfig | None=None, compare_ref: str='HEAD', scan_budget_seconds: float | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> EconomicsProofReport:
     """Run the standard proof scans for long-term advisor economics.
 
     Each scan is judged against `scan_budget_seconds`, the proof's own default
     when the caller gives none."""
-    if scan_budget_seconds is None:
-        scan_budget_seconds = _DEFAULT_SCAN_BUDGET_SECONDS
+    if scan_budget_seconds is None: scan_budget_seconds = _DEFAULT_SCAN_BUDGET_SECONDS
     config = config or DetectorConfig()
     repo_root = _git_root(root)
     if not (package_path := (repo_root / 'nominal_refactor_advisor')).exists():

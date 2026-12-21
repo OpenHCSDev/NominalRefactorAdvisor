@@ -1,35 +1,25 @@
 """Follow installed NRA main through the existing build and publication owner."""
-
 from __future__ import annotations
-
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 import shlex
-
 from nominal_refactor_advisor.runtime_install import RuntimeBuild, RuntimeBuildSettings, RuntimePublication, _layout_parser
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeWrite
-
 
 @dataclass(frozen=True)
 class RuntimeUpdateOperation(ABC):
     """Every build, activation and updater configuration shares the host writer."""
-
     layout: RuntimeLayout
     settings: RuntimeBuildSettings
-
     def run(self) -> int:
-        with self.layout.writing() as writer:
-            return self.apply(writer)
-
+        with self.layout.writing() as writer: return self.apply(writer)
     @abstractmethod
     def apply(self, writer: RuntimeWrite) -> int: ...
 
-
 class UpdateRuntime(RuntimeUpdateOperation):
     """One main check/build/activation; failures never move current."""
-
     def apply(self, writer: RuntimeWrite) -> int:
         previous = self.layout.current_ref()
         line, = self.settings.run(['git', 'ls-remote', '--exit-code', '--', previous.manifest.repository, 'refs/heads/main'], cwd=self.layout.home).splitlines()
@@ -44,22 +34,13 @@ class UpdateRuntime(RuntimeUpdateOperation):
         RuntimePublication(self.layout, candidate, self.settings).publish(writer)
         return 0
 
-
 class AutomaticRuntimeUpdates(RuntimeUpdateOperation):
     """A user systemd timer; the journal retains failures and current stays usable."""
-
     interval_seconds = 60
-
     @property
-    def name(self) -> str:
-        return f'{self.layout.application_name}-update'
-
-    def unit(self, suffix: str) -> Path:
-        return self.layout.updates / f'{self.name}.{suffix}'
-
-    def systemctl(self, *arguments: str | Path) -> None:
-        self.settings.run(['systemctl', '--user', *arguments], cwd=self.layout.home)
-
+    def name(self) -> str: return f'{self.layout.application_name}-update'
+    def unit(self, suffix: str) -> Path: return self.layout.updates / f'{self.name}.{suffix}'
+    def systemctl(self, *arguments: str | Path) -> None: self.settings.run(['systemctl', '--user', *arguments], cwd=self.layout.home)
 
 class EnableAutomaticRuntimeUpdates(AutomaticRuntimeUpdates):
     def apply(self, writer: RuntimeWrite) -> int:
@@ -76,13 +57,11 @@ class EnableAutomaticRuntimeUpdates(AutomaticRuntimeUpdates):
         print(f'Automatic NRA updates enabled; journalctl --user -u {self.name}.service')
         return 0
 
-
 class DisableAutomaticRuntimeUpdates(AutomaticRuntimeUpdates):
     def apply(self, writer: RuntimeWrite) -> int:
         # Stop future checks, never an in-flight build or an admitted NRA worker.
         self.systemctl('disable', '--now', f'{self.name}.timer')
         return 0
-
 
 def run_update_argv(argv: Sequence[str]) -> int:
     parser = _layout_parser('Check NRA main and build/activate it without interrupting old work')
@@ -90,5 +69,4 @@ def run_update_argv(argv: Sequence[str]) -> int:
     actions.add_argument('--enable', dest='operation', action='store_const', const=EnableAutomaticRuntimeUpdates)
     actions.add_argument('--disable', dest='operation', action='store_const', const=DisableAutomaticRuntimeUpdates)
     parser.set_defaults(operation=UpdateRuntime)
-    args = parser.parse_args(argv)
-    return args.operation(RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve()), RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)).run()
+    return (args := parser.parse_args(argv)).operation(RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve()), RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)).run()

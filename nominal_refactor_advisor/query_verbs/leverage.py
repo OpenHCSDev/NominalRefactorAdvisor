@@ -1,9 +1,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-
 import shlex
-
 import argparse
 import ast
 import builtins
@@ -19,10 +17,8 @@ from pathlib import Path
 import re
 import sys
 import time
-
 from nominal_refactor_advisor.query import QueryProgress
 from typing import TypeVar, ClassVar
-
 from nominal_refactor_advisor.analysis_scope import AnalysisContextRootResolver
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule
@@ -60,94 +56,55 @@ from nominal_refactor_advisor.query_verbs.slice import ModuleDeclarationGraph, S
 from nominal_refactor_advisor.query_verbs.state_shapes import ConverterChainRow, DtoOverlapCluster, converter_chain_step, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, index_has_project_dataclass
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast, constant_str, is_ast, name_id, sequence_elts
-
-
 _OPEN_COLLAPSE_EXCLUSION_MARKERS: tuple[str, ...] = ('Protocol', 'Interface', 'Plugin', 'Hook', 'Extension', 'Contract', 'API')
 _WRAPPER_COLLAPSE_MARKERS: tuple[str, ...] = ('Mixin', 'Wrapper', 'Helper', 'Bridge', 'Adapter', 'Shim', 'Facade')
 _BUILTIN_EXCEPTION_NAMES: frozenset[str] = frozenset((name for name, obj in vars(builtins).items() if isinstance(obj, type) and issubclass(obj, BaseException)))
 _NON_COLLAPSIBLE_BASE_NAMES: frozenset[str] = frozenset({'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'TypedDict', 'NamedTuple', 'ValidatedScalar', 'WireValue', DeclaredFamily.__name__, 'DeclaredChoice', 'LifecycleState'}) | _REGISTERING_FAMILY_BASE_NAMES | _BUILTIN_EXCEPTION_NAMES
 _REGISTRATION_AUTHORITY_MEMBERS: frozenset[str] = frozenset({'__init_subclass__', '__registry_key__', '__registry_family__', '__registry__', 'validate_module_name'})
 _DEAD_CLASS_SAFE_DECORATORS: frozenset[str] = frozenset({'dataclass', 'final', 'total_ordering', 'runtime_checkable'})
-
-
 CollapseImpactRow = declare_record('CollapseImpactRow', [('location', 'str'), ('estimated_net_loc', 'int'), ('net_classes', 'int')], _bases=(QueryPayload,))
-
 
 @dataclass(frozen=True)
 class ExecutableCollapseRow(CollapseImpactRow):
     """Executable collapse row emitting one `nra codemod chain` step."""
-
     file_path: str
     command: str
-
     @abstractmethod
-    def chain_step(self) -> tuple[str, ...]:
-        """Codemod chain argv tuple for this collapse target."""
-
+    def chain_step(self) -> tuple[str, ...]: """Codemod chain argv tuple for this collapse target."""
 
 ClassCollapseRow = declare_record('ClassCollapseRow', [('cls_fqn', 'str'), ('local_qualname', 'str')], _bases=(ExecutableCollapseRow,))
-
-
 _DATACLASS_GENERATED_DUNDERS: frozenset[str] = frozenset({'__init__', '__repr__', '__eq__', '__hash__', '__setattr__', '__delattr__', '__match_args__'})
-
-
 SingleConsumerCollapseRow = declare_record('SingleConsumerCollapseRow', [('sole_child_fqn', 'str'), ('class_loc', 'int'), ('same_file', 'bool', True), ('external_ref_count', 'int', 0)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-mixin', self.file_path, self.local_qualname)})
-
-
 SingleConsumerCollapseExclusion = declare_record('SingleConsumerCollapseExclusion', [('location', 'str'), ('cls_fqn', 'str'), ('known_child_fqns', 'tuple[str, ...]'), ('external_ref_count', 'int'), ('base_ref_count', 'int'), ('reason', 'str')], _bases=(QueryPayload,), namespace={'line': lambda self: f'    {self.location} {self.cls_fqn}: {self.reason} (external refs={self.external_ref_count}, base refs={self.base_ref_count}, resolved children={len(self.known_child_fqns)})'})
-
-
 SingleConsumerCollapseMap = declare_record('SingleConsumerCollapseMap', [('candidates', 'tuple[SingleConsumerCollapseRow, ...]'), ('excluded', 'tuple[SingleConsumerCollapseExclusion, ...]')], _bases=(QueryPayload,))
-
-
 PhantomAbcCollapseRow = declare_record('PhantomAbcCollapseRow', [('resolution_kind', 'str'), ('owner_fqn', 'str'), ('class_loc', 'int'), ('same_file', 'bool', True)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-phantom-abc', self.file_path, self.local_qualname)})
-
-
 SingleCallerWrapperCollapseRow = declare_record('SingleCallerWrapperCollapseRow', [('caller_scope', 'str'), ('collapse_mode', 'str'), ('class_loc', 'int'), ('confidence_bonus', 'int'), ('same_file', 'bool', True)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-single-caller-wrapper', self.file_path, self.local_qualname)})
-
-
 DeadPrivateMethodCollapseRow = declare_record('DeadPrivateMethodCollapseRow', [('member_name', 'str'), ('method_loc', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('delete-member', self.file_path, self.local_qualname, self.member_name)})
-
 
 def _runtime_value_ref_collector(_root):
     (found): set[str] = set()
-
     def _visit(_node):
         match _node:
             case ast.Name() as node:
                 found.add(node.id)
             case ast.ClassDef() as node:
-                for dec in node.decorator_list:
-                    _visit(dec)
-                for stmt in node.body:
-                    _visit(stmt)
+                for dec in node.decorator_list: _visit(dec)
+                for stmt in node.body: _visit(stmt)
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                for dec in node.decorator_list:
-                    _visit(dec)
-                for default in node.args.defaults:
-                    _visit(default)
+                for dec in node.decorator_list: _visit(dec)
+                for default in node.args.defaults: _visit(default)
                 for kw_default in node.args.kw_defaults:
-                    if kw_default:
-                        _visit(kw_default)
-                for stmt in node.body:
-                    _visit(stmt)
+                    if kw_default: _visit(kw_default)
+                for stmt in node.body: _visit(stmt)
             case ast.AnnAssign() as node:
-                if node.value:
-                    _visit(node.value)
+                if node.value: _visit(node.value)
             case _:
                 visit_children(_node, _visit)
     _visit(_root)
     return found
 
-
-type _LeverageAstCache = tuple[
-    dict[str, tuple[str, ast.Module] | None],
-    dict[str, tuple[str, dict[int, ast.ClassDef]]],
-    dict[str, frozenset[str]],
-]
-
+type _LeverageAstCache = tuple[dict[str, tuple[str, ast.Module] | None], dict[str, tuple[str, dict[int, ast.ClassDef]]], dict[str, frozenset[str]]]
 _ACTIVE_LEVERAGE_AST_SESSION: ContextVar[_LeverageAstCache | None] = ContextVar('_ACTIVE_LEVERAGE_AST_SESSION', default=None)
-
 
 @contextmanager
 def _leverage_ast_session() -> Iterator[_LeverageAstCache]:
@@ -161,14 +118,11 @@ def _leverage_ast_session() -> Iterator[_LeverageAstCache]:
     finally:
         _ACTIVE_LEVERAGE_AST_SESSION.reset(token)
 
-
 def _with_leverage_ast_session[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     @wraps(fn)
     def _wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        with _leverage_ast_session():
-            return fn(*args, **kwargs)
+        with _leverage_ast_session(): return fn(*args, **kwargs)
     return _wrapped
-
 
 def _class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]:
     """Index all ClassDef nodes by 1-based start line."""
@@ -179,31 +133,21 @@ def _class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]:
                 by_line[cls_node.lineno] = cls_node
     return by_line
 
-
 def _collect_runtime_value_refs(tree: ast.AST) -> frozenset[str]:
     """Collect identifier names loaded in runtime value expressions (skipping annotations/bases)."""
-    _collector_found = _runtime_value_ref_collector(tree)
-    return frozenset(_collector_found)
-
+    return frozenset(_runtime_value_ref_collector(tree))
 
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
-
 _PRIVATE_METHOD_MEMBER_KINDS: frozenset[str] = frozenset({'method', *(sub.decorator_name for sub in MethodBindingKind.__subclasses__() if sub.decorator_name)})
-
-
-
 
 def _method_has_only_safe_decorators(decorators: Sequence[ast.expr]) -> bool:
     allowed = frozenset((sub.decorator_name for sub in MethodBindingKind.__subclasses__() if sub.decorator_name))
     for dec in decorators:
-        if len((names := tuple(NameExpression.within((dec,))))) != 1 or names[0].id not in allowed:
-            return False
+        if len((names := tuple(NameExpression.within((dec,))))) != 1 or names[0].id not in allowed: return False
     return True
 
-
 def _module_runtime_value_names(abs_path: str, cache: dict[str, frozenset[str]]) -> frozenset[str]:
-    if (cached := cache.get(abs_path)) is not None:
-        return cached
+    if (cached := cache.get(abs_path)) is not None: return cached
     if (session := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None:
         runtime_cache = session[2]
         if (session_hit := runtime_cache.get(abs_path)) is not None:
@@ -219,58 +163,32 @@ def _module_runtime_value_names(abs_path: str, cache: dict[str, frozenset[str]])
     cache[abs_path] = result
     return result
 
-
 ShadowEnumStrategyCollapseRow = declare_record('ShadowEnumStrategyCollapseRow', [('enum_qualname', 'str'), ('key_attribute', 'str'), ('leaf_count', 'int'), ('total_enum_members', 'int'), ('deleted_class_specs', 'tuple[str, ...]')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-shadow-enum-strategy', self.file_path, self.local_qualname)})
-
-
 WrapperTowerCollapseRow = declare_record('WrapperTowerCollapseRow', [('root_base_name', 'str'), ('intermediate_names', 'tuple[str, ...]'), ('flat_base_names', 'tuple[str, ...]'), ('deleted_class_specs', 'tuple[str, ...]')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-wrapper-tower', self.file_path, self.local_qualname)})
-
-
 PureForwarderRow = declare_record('PureForwarderRow', [('method_name', 'str'), ('target_method', 'str')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('inline-forwarder', self.file_path, self.local_qualname, self.method_name)})
-
-
 HollowSubclassCollapseRow = declare_record('HollowSubclassCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-hollow-subclasses', self.file_path, self.local_qualname, '--targets', *self.target_specs)})
-
-
 HollowEnumCollapseRow = declare_record('HollowEnumCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-hollow-to-enum', self.file_path, self.local_qualname)})
-
-
 StatefulLeafEnumCollapseRow = declare_record('StatefulLeafEnumCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int'), ('total_subclass_count', 'int', 0), ('executable', 'bool', True)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: () if not self.executable else ('collapse-stateful-leaves-to-enum', self.file_path, self.local_qualname, '--targets', *self.target_specs) if self.total_subclass_count > self.subclass_count and self.target_specs else ('collapse-stateful-leaves-to-enum', self.file_path, self.local_qualname)})
-
-
 EnumSwitchPushRow = declare_record('EnumSwitchPushRow', [('command', 'str'), ('enum_fqn', 'str'), ('enum_local_qualname', 'str'), ('enum_file_path', 'str'), ('consumer_file_path', 'str'), ('switch_line', 'int'), ('mode', 'str'), ('enclosing_name', 'str')], _bases=(CollapseImpactRow,), namespace={'chain_step': lambda self: ('push-enum-switch', self.enum_file_path, self.enum_local_qualname, self.consumer_file_path, str(self.switch_line))})
-
-
 NamespaceClassCollapseRow = declare_record('NamespaceClassCollapseRow', [('method_count', 'int'), ('constant_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-namespace-class', self.file_path, self.local_qualname)})
-
-
 ParallelClassMergeRow = declare_record('ParallelClassMergeRow', [('drop_specs', 'tuple[str, ...]'), ('drop_short_names', 'tuple[str, ...]'), ('jaccard', 'float')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('merge-parallel-classes', '--keep', f'{self.file_path}:{self.local_qualname}', '--drop', *self.drop_specs)})
-
-
 ModuleCollapseRow = declare_record('ModuleCollapseRow', [('module_name', 'str')], _bases=(ExecutableCollapseRow,))
-
-
 DeadModuleCollapseRow = declare_record('DeadModuleCollapseRow', [('verb', 'str')], _bases=(ModuleCollapseRow,), namespace={'chain_step': lambda self: (self.verb, self.file_path)})
-
 
 @dataclass(frozen=True)
 class ThinModuleInlineRow(ModuleCollapseRow):
     """Single-importer thin module atomically inlined into its sole owner."""
-
     dest_module: str
     dest_path: str
     symbol_count: int
     allow_internal: bool = False
-
     def chain_step(self) -> tuple[str, ...]:
-        base = ("inline-thin-module", self.file_path, "--into", self.dest_path)
-        return (*base, "--allow-internal") if self.allow_internal else base
-
+        base = ('inline-thin-module', self.file_path, '--into', self.dest_path)
+        return (*base, '--allow-internal') if self.allow_internal else base
 
 @dataclass(frozen=True)
 class LeverageChainPlan(QueryPayload):
     """Unified dependency-ordered net-negative collapse chain plan."""
-
     root: str
     in_subtrees: tuple[str, ...]
     min_net_loc: int
@@ -279,22 +197,13 @@ class LeverageChainPlan(QueryPayload):
     estimated_net_loc: int
     estimated_classes_delta: int
     with_roots: tuple[str, ...] = ()
-
     def to_payload(self) -> dict[str, object]:
-        with_flags = "".join(f" --with {sibling}" for sibling in self.with_roots)
-        return super().to_payload() | {
-            "step_count": len(self.steps),
-            "steps": [list(step) for step in self.steps],
-            "chain_command": (
-                f"nra codemod chain --root {self.root}{with_flags} --skip-unproved --fixpoint --plan -"
-            ),
-        }
-
+        with_flags = ''.join((f' --with {sibling}' for sibling in self.with_roots))
+        return super().to_payload() | {'step_count': len(self.steps), 'steps': [list(step) for step in self.steps], 'chain_command': f'nra codemod chain --root {self.root}{with_flags} --skip-unproved --fixpoint --plan -'}
 
 @dataclass(frozen=True)
 class DispatchSwitchRow(QueryPayload):
     """Fast AST IMPL-1/IMPL-2/IMPL-3 dispatch switch (`>= 3` arms on one subject)."""
-
     pattern_id: str
     location: str
     enclosing_scope: str
@@ -302,27 +211,19 @@ class DispatchSwitchRow(QueryPayload):
     arm_count: int
     span_lines: int
     next_command: str
-
     def chain_step(self, root: Path) -> tuple[str, ...] | None:
-        if self.pattern_id != 'IMPL-3' or ':' not in self.location or (not (scope := self.enclosing_scope)) or (scope == '<module>') or ('<locals>' in scope):
-            return None
+        if self.pattern_id != 'IMPL-3' or ':' not in self.location or (not (scope := self.enclosing_scope)) or (scope == '<module>') or ('<locals>' in scope): return None
         rel_path, line_str = self.location.rsplit(':', 1)
         return ('push-type-switch', str((root / rel_path).resolve()), self.enclosing_scope, line_str)
 
-
 DesignProposal = declare_record('DesignProposal', [('move', 'str'), ('confidence', 'float'), ('summary', 'str')], _bases=(QueryPayload,), namespace={'format_line': lambda self: f'Proposed design (p={self.confidence:.2f}, uncalibrated): {self.summary}', 'for_template_fallback': classmethod(lambda cls, *, executable, common_owner, differing_hooks, caller_count: None if executable or (not common_owner and (not differing_hooks)) else cls(move='hoist_template_to_common_owner', confidence=round(min(0.88, 0.45 + (0.15 if common_owner else 0.0) + 0.08 * min(len(differing_hooks), 3) + 0.04 * min(caller_count, 3)), 2), summary=f"""hoist shared logic{(f' onto {common_owner}' if common_owner else ' into a shared template')}{(f" parameterizing {', '.join(differing_hooks[:3])}" if differing_hooks else '')}"""))})
-
 
 @dataclass(frozen=True, kw_only=True)
 class _ProposedDesignMixin(QueryPayload):
     """Shared optional design-proposal carrier for leverage rows."""
-
     proposed_design: DesignProposal | None = None
-
     def append_proposal_line(self, lines: list[str]) -> None:
-        if self.proposed_design is not None:
-            lines.append(f"      {self.proposed_design.format_line()}")
-
+        if self.proposed_design is not None: lines.append(f'      {self.proposed_design.format_line()}')
 
 def _propose_family_design(base_fqn: str, *, subclass_count: int, thin_leaf_count: int, zero_nominal_leaf_count: int, zero_nominal_leaf_loc: int, nominal_contract_leaf_count: int, dup_method_copies: int, bypass_pair_count: int=0, strict_nominal_leaf_count: int=0, zero_method_count: int=0, single_field_count: int=0, unique_shape_count: int=0, is_registry_generator: bool=False) -> DesignProposal:
     """Compute a heuristic, graph-backed target design and uncalibrated confidence for a class family."""
@@ -364,7 +265,6 @@ def _propose_family_design(base_fqn: str, *, subclass_count: int, thin_leaf_coun
 @dataclass(frozen=True)
 class NetNegativeCollapseItem(CollapseImpactRow, _ProposedDesignMixin):
     """One ranked net-negative collapse or shared-work family target (`classes < 0` or `LOC << 0`)."""
-
     kind: str
     title: str
     detail: str
@@ -374,72 +274,52 @@ class NetNegativeCollapseItem(CollapseImpactRow, _ProposedDesignMixin):
     executable: bool = False
     repeated_statements: int = 0
     source_spans: tuple[str, ...] = ()
-    common_owner: str = ""
+    common_owner: str = ''
     differing_hooks: tuple[str, ...] = ()
     caller_count: int = 0
-
     @property
-    def readiness_label(self) -> str:
-        return "native preview available" if self.executable else "needs design"
-
-    def rank_key(self) -> tuple[bool, int, int, bool, str]:
-        return (bool(self.sibling_refs), self.estimated_net_loc, self.net_classes, self.executable, self.title)
-
+    def readiness_label(self) -> str: return 'native preview available' if self.executable else 'needs design'
+    def rank_key(self) -> tuple[bool, int, int, bool, str]: return (bool(self.sibling_refs), self.estimated_net_loc, self.net_classes, self.executable, self.title)
     def to_payload(self) -> dict[str, object]:
         base = super().to_payload()
-        base["readiness"] = self.readiness_label
-        base["measured_net_loc"] = None
-        base["write_paths"] = None
-        base["estimated_net_loc"] = self.estimated_net_loc
-        base["shared_work_loc"] = -self.estimated_net_loc
-        if not self.executable:
-            base["gross_shared_work_loc"] = -self.estimated_net_loc
-        if self.repeated_statements:
-            base["repeated_statements"] = self.repeated_statements
-        if self.source_spans:
-            base["source_spans"] = list(self.source_spans)
-        if self.common_owner:
-            base["common_owner"] = self.common_owner
-        if self.differing_hooks:
-            base["differing_hooks"] = list(self.differing_hooks)
-        if self.caller_count:
-            base["caller_count"] = self.caller_count
+        base['readiness'] = self.readiness_label
+        base['measured_net_loc'] = None
+        base['write_paths'] = None
+        base['estimated_net_loc'] = self.estimated_net_loc
+        base['shared_work_loc'] = -self.estimated_net_loc
+        if not self.executable: base['gross_shared_work_loc'] = -self.estimated_net_loc
+        if self.repeated_statements: base['repeated_statements'] = self.repeated_statements
+        if self.source_spans: base['source_spans'] = list(self.source_spans)
+        if self.common_owner: base['common_owner'] = self.common_owner
+        if self.differing_hooks: base['differing_hooks'] = list(self.differing_hooks)
+        if self.caller_count: base['caller_count'] = self.caller_count
         return base
-
 
 def _module_reaches(imports_by_module: dict[str, frozenset[str]], start: str, target: str, cache: dict[str, frozenset[str]]) -> bool:
     """True when `start` transitively imports `target` in `imports_by_module`."""
-    if start == target:
-        return True
+    if start == target: return True
     if (reachable := cache.get(start)) is None:
         visited: set[str] = set()
         stack: list[str] = list(imports_by_module.get(start, ()))
         while stack:
-            if (cur := stack.pop()) in visited:
-                continue
+            if (cur := stack.pop()) in visited: continue
             visited.add(cur)
             stack.extend(imports_by_module.get(cur, ()))
         reachable = frozenset(visited)
         cache[start] = reachable
     return target in reachable
 
-
 def _earlier_dataclass_base_blocks_inline(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, sole_child: QueryClassRecord) -> bool:
     """True when `sole_child` inherits a dataclass with fields ahead of `cls_rec` (reordering fields)."""
-    if not any((member[1] in ('field', 'attr') for member in cls_rec.members)) and (not cls_rec.dataclass_fields):
-        return False
+    if not any((member[1] in ('field', 'attr') for member in cls_rec.members)) and (not cls_rec.dataclass_fields): return False
     child_is_dc = bool(sole_child.dataclass_flags and sole_child.dataclass_flags[0])
     mixin_is_dc = bool(cls_rec.dataclass_flags and cls_rec.dataclass_flags[0])
-    if not (child_is_dc or mixin_is_dc):
-        return False
+    if not (child_is_dc or mixin_is_dc): return False
     for base_fqn in sole_child.resolved_bases:
-        if base_fqn == cls_rec.fqn:
-            break
+        if base_fqn == cls_rec.fqn: break
         for anc_fqn in index.c3_mro(base_fqn):
-            if (anc := index.classes_by_fqn.get(anc_fqn)) is not None and anc.dataclass_flags and anc.dataclass_flags[0] and anc.dataclass_fields:
-                return True
+            if (anc := index.classes_by_fqn.get(anc_fqn)) is not None and anc.dataclass_flags and anc.dataclass_flags[0] and anc.dataclass_fields: return True
     return False
-
 
 def _single_consumer_preflight_incompatible(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, sole_child: QueryClassRecord, *, super_methods_by_class: dict[str, set[str]], imports_by_module: dict[str, frozenset[str]], importers_by_fqn: dict[str, set[str]], reach_cache: dict[str, frozenset[str]]) -> bool:
     """Fast indexed mirror of `CollapseSingleConsumerMixinOperation` preflight blockers."""
@@ -447,102 +327,74 @@ def _single_consumer_preflight_incompatible(index: RepositoryQueryIndex, cls_rec
     child_members = sole_child.members
     mixin_has_init = any((member[0] == '__init__' and member[5] for member in mixin_members))
     child_has_init = any((member[0] == '__init__' and member[5] for member in child_members))
-    if mixin_has_init and child_has_init:
-        return True
+    if mixin_has_init and child_has_init: return True
     mixin_method_names = {member[0] for member in mixin_members if member[5]}
     child_method_names = {member[0] for member in child_members if member[5]}
     child_all_member_names = {member[0] for member in child_members}
     other_concrete_methods: set[str] = set()
     for base_fqn in sole_child.resolved_bases:
-        if base_fqn == cls_rec.fqn:
-            continue
+        if base_fqn == cls_rec.fqn: continue
         for anc_fqn in index.c3_mro(base_fqn):
-            if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-                continue
+            if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
             for m in anc.members:
-                if m[5] and (not m[4]):
-                    other_concrete_methods.add(m[0])
+                if m[5] and (not m[4]): other_concrete_methods.add(m[0])
     folded_member_names = {member[0] for member in mixin_members if member[0] != '__slots__' and member[0] not in child_all_member_names and (not (member[4] and member[0] in other_concrete_methods))}
     if (mixin_pos := next((idx for idx, raw_base in enumerate(sole_child.raw_bases) if raw_base.rsplit('.', 1)[-1].split('[', 1)[0] == cls_rec.short_name), 0)) > 0 and folded_member_names:
         resolved_tails = {b.rsplit('.', 1)[-1] for b in sole_child.resolved_bases}
         for raw_base in sole_child.raw_bases[:mixin_pos]:
-            if (tail := raw_base.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in resolved_tails and (tail not in ('object', 'ABC', 'Generic', 'Protocol')):
-                return True
+            if (tail := raw_base.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in resolved_tails and (tail not in ('object', 'ABC', 'Generic', 'Protocol')): return True
     family_fqns = (sole_child.fqn, *(sub.fqn for sub in index.all_subclasses(sole_child.fqn)))
     seen_intervening: set[str] = set()
     for fam_fqn in family_fqns:
         mro = index.c3_mro(fam_fqn)
-        if sole_child.fqn not in mro or cls_rec.fqn not in mro:
-            continue
+        if sole_child.fqn not in mro or cls_rec.fqn not in mro: continue
         child_idx = mro.index(sole_child.fqn)
-        if (mix_idx := mro.index(cls_rec.fqn)) <= child_idx + 1:
-            continue
+        if (mix_idx := mro.index(cls_rec.fqn)) <= child_idx + 1: continue
         for anc_fqn in mro[child_idx + 1:mix_idx]:
-            if anc_fqn in seen_intervening:
-                continue
+            if anc_fqn in seen_intervening: continue
             seen_intervening.add(anc_fqn)
             if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-                if folded_member_names:
-                    return True
+                if folded_member_names: return True
                 continue
             anc_members = {m[0] for m in anc.members}
-            if anc.is_dataclass_class:
-                anc_members.update(_DATACLASS_GENERATED_DUNDERS)
-            if folded_member_names & anc_members:
-                return True
-    if cls_rec.fqn in super_methods_by_class or ((child_super_attrs := super_methods_by_class.get(sole_child.fqn, ())) and mixin_method_names & set(child_super_attrs)):
-        return True
+            if anc.is_dataclass_class: anc_members.update(_DATACLASS_GENERATED_DUNDERS)
+            if folded_member_names & anc_members: return True
+    if cls_rec.fqn in super_methods_by_class or ((child_super_attrs := super_methods_by_class.get(sole_child.fqn, ())) and mixin_method_names & set(child_super_attrs)): return True
     for base_fqn in sole_child.resolved_bases:
-        if base_fqn == cls_rec.fqn:
-            continue
+        if base_fqn == cls_rec.fqn: continue
         for anc_fqn in index.c3_mro(base_fqn):
-            if (sib_super := super_methods_by_class.get(anc_fqn, ())) and mixin_method_names & set(sib_super):
-                return True
-    if any((member[0] in child_method_names and member[1] not in ('method', 'classmethod', 'staticmethod', 'property') for member in mixin_members if member[5])):
-        return True
+            if (sib_super := super_methods_by_class.get(anc_fqn, ())) and mixin_method_names & set(sib_super): return True
+    if any((member[0] in child_method_names and member[1] not in ('method', 'classmethod', 'staticmethod', 'property') for member in mixin_members if member[5])): return True
     mixin_is_dc = bool(cls_rec.dataclass_flags and cls_rec.dataclass_flags[0])
     child_is_dc = bool(sole_child.dataclass_flags and sole_child.dataclass_flags[0])
     if mixin_is_dc and child_is_dc and (cls_rec.dataclass_flags != sole_child.dataclass_flags) or (child_is_dc and (not mixin_is_dc) and any((member[1] in ('field', 'classvar') for member in mixin_members))) or (mixin_is_dc and (not child_is_dc) and (any((member[1] in ('field', 'classvar') for member in child_members)) or any((member[0] in _DATACLASS_GENERATED_DUNDERS for member in child_members)))) or _earlier_dataclass_base_blocks_inline(index, cls_rec, sole_child):
         return True
     child_decs = frozenset(sole_child.decorator_names)
     for dec in cls_rec.decorator_names:
-        if dec.rsplit('.', 1)[-1] == 'dataclass':
-            continue
-        if dec not in child_decs:
-            return True
+        if dec.rsplit('.', 1)[-1] == 'dataclass': continue
+        if dec not in child_decs: return True
     if cls_rec.owner_module != sole_child.owner_module:
-        if _module_reaches(imports_by_module, cls_rec.owner_module, sole_child.owner_module, reach_cache):
-            return True
+        if _module_reaches(imports_by_module, cls_rec.owner_module, sole_child.owner_module, reach_cache): return True
         for importer_mod in importers_by_fqn.get(cls_rec.fqn, ()):
-            if importer_mod == sole_child.owner_module:
-                continue
-            if _module_reaches(imports_by_module, sole_child.owner_module, importer_mod, reach_cache):
-                return True
+            if importer_mod == sole_child.owner_module: continue
+            if _module_reaches(imports_by_module, sole_child.owner_module, importer_mod, reach_cache): return True
     return False
-
-
-
 
 @dataclass(frozen=True)
 class _SiblingReferenceCatalog:
     """Exact cross-repo reference counts per class/module across explicit `--with` siblings."""
-
     class_counts_by_fqn: dict[str, dict[str, int]]
     class_counts_by_short: dict[str, dict[str, int]]
     module_counts: dict[str, dict[str, int]]
     has_explicit_siblings: bool
-
     @classmethod
     def from_siblings(cls, explicit_siblings: Sequence[RepositoryQueryIndex]) -> _SiblingReferenceCatalog:
-        if not explicit_siblings:
-            return cls({}, {}, {}, False)
+        if not explicit_siblings: return cls({}, {}, {}, False)
         by_fqn: dict[str, dict[str, int]] = {}
         by_short: dict[str, dict[str, int]] = {}
         by_mod: dict[str, dict[str, int]] = {}
-
         def _bump(bucket: dict[str, dict[str, int]], key: str, label: str) -> None:
-            if not key:
-                return
+            if not key: return
             per_repo = bucket.setdefault(key, {})
             per_repo[label] = per_repo.get(label, 0) + 1
         for sib in explicit_siblings:
@@ -552,55 +404,37 @@ class _SiblingReferenceCatalog:
                 for _local_name, target_fqn in mod.top_import_bindings:
                     _bump(by_fqn, target_fqn, label)
                     _bump(by_short, target_fqn.rsplit('.', 1)[-1], label)
-                    if '.' in target_fqn:
-                        seen_mods.add(target_fqn.rsplit('.', 1)[0])
-                for imported_mod in seen_mods:
-                    _bump(by_mod, imported_mod, label)
-                for constructed_fqn, *_rest in mod.constructions:
-                    _bump(by_fqn, constructed_fqn, label)
-                for base_fqn in mod.runtime_class_bases:
-                    _bump(by_fqn, base_fqn, label)
+                    if '.' in target_fqn: seen_mods.add(target_fqn.rsplit('.', 1)[0])
+                for imported_mod in seen_mods: _bump(by_mod, imported_mod, label)
+                for constructed_fqn, *_rest in mod.constructions: _bump(by_fqn, constructed_fqn, label)
+                for base_fqn in mod.runtime_class_bases: _bump(by_fqn, base_fqn, label)
             for sib_cls in sib.classes_by_fqn.values():
-                for base_fqn in sib_cls.resolved_bases:
-                    _bump(by_fqn, base_fqn, label)
-                for raw_base in sib_cls.raw_bases:
-                    _bump(by_short, raw_base.rsplit('.', 1)[-1].split('[', 1)[0], label)
+                for base_fqn in sib_cls.resolved_bases: _bump(by_fqn, base_fqn, label)
+                for raw_base in sib_cls.raw_bases: _bump(by_short, raw_base.rsplit('.', 1)[-1].split('[', 1)[0], label)
             for _path, refs in sib.references_by_path.items():
                 for sym_fqn, _line, _scope, _kind, _ctx in refs:
                     _bump(by_fqn, sym_fqn, label)
                     _bump(by_short, sym_fqn.rsplit('.', 1)[-1], label)
         return cls(by_fqn, by_short, by_mod, True)
-
     def for_class(self, cls_fqn: str, short_name: str) -> tuple[int, tuple[str, ...]]:
-        if not self.has_explicit_siblings:
-            return (0, ())
-        per_repo = self.class_counts_by_fqn.get(cls_fqn) or self.class_counts_by_short.get(short_name)
-        return (0, ()) if not per_repo else (sum(per_repo.values()), tuple(sorted(per_repo)))
-
+        if not self.has_explicit_siblings: return (0, ())
+        return (0, ()) if not (per_repo := (self.class_counts_by_fqn.get(cls_fqn) or self.class_counts_by_short.get(short_name))) else (sum(per_repo.values()), tuple(sorted(per_repo)))
     def for_module(self, module_name: str) -> tuple[int, tuple[str, ...]]:
-        if not self.has_explicit_siblings:
-            return (0, ())
-        per_repo = self.module_counts.get(module_name)
-        return (0, ()) if not per_repo else (sum(per_repo.values()), tuple(sorted(per_repo)))
-
+        if not self.has_explicit_siblings: return (0, ())
+        return (0, ()) if not (per_repo := self.module_counts.get(module_name)) else (sum(per_repo.values()), tuple(sorted(per_repo)))
 
 def _class_has_dynamic_registration_hook(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
     """True when `cls_rec` or any ancestor hooks subclass registration or module validation."""
-    if _class_has_non_collapsible_ancestor(index, cls_rec) or cls_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in cls_rec.members)):
-        return True
+    if _class_has_non_collapsible_ancestor(index, cls_rec) or cls_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in cls_rec.members)): return True
     for dec in cls_rec.decorator_names:
-        if dec.rsplit('.', 1)[-1] not in _DEAD_CLASS_SAFE_DECORATORS:
-            return True
+        if dec.rsplit('.', 1)[-1] not in _DEAD_CLASS_SAFE_DECORATORS: return True
     for anc_fqn in index.c3_mro(cls_rec.fqn)[1:]:
         if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is None:
             for ext_rec, _ext_path in index.external_mro(anc_fqn):
-                if ext_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in ext_rec.members)):
-                    return True
+                if ext_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in ext_rec.members)): return True
             continue
-        if anc_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in anc_rec.members)):
-            return True
+        if anc_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in anc_rec.members)): return True
     return False
-
 
 def _classes_using_subclasses_dunder(index: RepositoryQueryIndex) -> tuple[frozenset[str], frozenset[str]]:
     """Return `(class_fqns, short_names)` whose hierarchy discovers leaves via `__subclasses__()`."""
@@ -608,10 +442,8 @@ def _classes_using_subclasses_dunder(index: RepositoryQueryIndex) -> tuple[froze
     short_names: set[str] = set()
     for calls in index.call_sites_by_path.values():
         for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
-            if callee_leaf != '__subclasses__':
-                continue
-            if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper():
-                short_names.add(head)
+            if callee_leaf != '__subclasses__': continue
+            if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper(): short_names.add(head)
             if scope:
                 parts = scope.split('.')
                 for cut in range(len(parts), 0, -1):
@@ -620,7 +452,6 @@ def _classes_using_subclasses_dunder(index: RepositoryQueryIndex) -> tuple[froze
                         short_names.add(index.classes_by_fqn[candidate].short_name)
                         break
     return (frozenset(fqns), frozenset(short_names))
-
 
 def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, sibling_catalog: _SiblingReferenceCatalog, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[NetNegativeCollapseItem]:
     """Find unreferenced non-registered concrete classes with 0 subclasses and 0 callers."""
@@ -636,17 +467,14 @@ def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], sib
             referenced_fqns.add(target_fqn)
             referenced_names_outside_module.setdefault(target_fqn.rsplit('.', 1)[-1], set()).add(mod.import_name)
             referenced_names_outside_module.setdefault(local_name, set()).add(mod.import_name)
-        for constructed_fqn, *_rest in mod.constructions:
-            referenced_fqns.add(constructed_fqn)
-        for _scope, _line, enclosing_fqn in mod.receiver_constructions:
-            referenced_fqns.add(enclosing_fqn)
+        for constructed_fqn, *_rest in mod.constructions: referenced_fqns.add(constructed_fqn)
+        for _scope, _line, enclosing_fqn in mod.receiver_constructions: referenced_fqns.add(enclosing_fqn)
         referenced_fqns.update(mod.runtime_class_bases)
         for _local_sym, imported_target in mod.symbol_local_imports:
             referenced_fqns.add(imported_target)
             referenced_names_outside_module.setdefault(imported_target.rsplit('.', 1)[-1], set()).add(mod.import_name)
     for cls_item in index.classes_by_fqn.values():
-        for raw_base in cls_item.raw_bases:
-            all_raw_base_owners.setdefault(raw_base.rsplit('.', 1)[-1].split('[', 1)[0], set()).add(cls_item.fqn)
+        for raw_base in cls_item.raw_bases: all_raw_base_owners.setdefault(raw_base.rsplit('.', 1)[-1].split('[', 1)[0], set()).add(cls_item.fqn)
     mod_name_by_path = {str(mod.source_path): mod.import_name for mod in index.modules}
     for path, calls in index.call_sites_by_path.items():
         mod_name = mod_name_by_path.get(str(path), '')
@@ -661,14 +489,12 @@ def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], sib
     for _path, refs in index.references_by_path.items():
         for sym_fqn, _line, scope, _kind, _ctx in refs:
             same_module_ref_scopes.setdefault(sym_fqn, set()).add(scope)
-            if '.' in sym_fqn:
-                same_module_ref_scopes.setdefault(sym_fqn.rsplit('.', 1)[0], set()).add(scope)
+            if '.' in sym_fqn: same_module_ref_scopes.setdefault(sym_fqn.rsplit('.', 1)[0], set()).add(scope)
     dynamic_attr_read_names: set[str] = set()
     for path, accesses in index.field_accesses_by_path.items():
         mod_name = mod_name_by_path.get(str(path), '')
         for attr_name, _line, scope, mode, hint, _loop, _receiver, chain in accesses:
-            if mode != 'read' or not attr_name:
-                continue
+            if mode != 'read' or not attr_name: continue
             if 'import_module' in hint or 'import_module' in chain:
                 dynamic_attr_read_names.add(attr_name)
                 continue
@@ -678,11 +504,9 @@ def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], sib
     all_exports_cache: dict[str, frozenset[str]] = {}
     rows: list[NetNegativeCollapseItem] = []
     for cls_rec in index.classes_by_fqn.values():
-        if '.' in cls_rec.local_qualname or cls_rec.owner_module in dead_module_names:
-            continue
+        if '.' in cls_rec.local_qualname or cls_rec.owner_module in dead_module_names: continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
-        if f'{abs_path}:{cls_rec.local_qualname}' in excluded_specs:
-            continue
+        if f'{abs_path}:{cls_rec.local_qualname}' in excluded_specs: continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and (not matches_subtrees(rel, subtrees)) or index.all_subclasses(cls_rec.fqn) or cls_rec.fqn in sibling_used_fqns or (cls_rec.short_name in sibling_used_names) or (cls_rec.fqn in referenced_fqns) or (cls_rec.short_name in dynamic_attr_read_names) or any((owner != cls_rec.fqn for owner in all_raw_base_owners.get(cls_rec.short_name, ()))) or any((mod_name != cls_rec.owner_module for mod_name in referenced_names_outside_module.get(cls_rec.short_name, ()))):
             continue
@@ -695,42 +519,32 @@ def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], sib
         if abs_path not in all_exports_cache:
             parsed_pair = _parse_module_source_safe(abs_path)
             all_exports_cache[abs_path] = _module_all_exported_names(parsed_pair[1]) if parsed_pair is not None else frozenset()
-        if cls_rec.short_name in all_exports_cache[abs_path]:
-            continue
+        if cls_rec.short_name in all_exports_cache[abs_path]: continue
         class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
         sib_refs, sib_repos = sibling_catalog.for_class(cls_rec.fqn, cls_rec.short_name)
         rows.append(NetNegativeCollapseItem(location=f'{rel}:{cls_rec.start_line}', estimated_net_loc=-class_loc, net_classes=-1, kind='dead_class', title=cls_rec.local_qualname, detail=f'unreferenced non-registered class (0 subclasses, 0 callers, {class_loc}L)', next_command=f'nra query symbol {cls_rec.fqn} --root {index.root} --include-tests', sibling_refs=sib_refs, sibling_repos=sib_repos))
     rows.sort(key=lambda row: (row.estimated_net_loc, row.location))
     return rows
 
-
-def _literal_kind(node: ast.expr, enum_names: frozenset[str]) -> str:
-    return 'IMPL-1' if constant_str(node) is not None else 'IMPL-2' if (attr := as_ast(node, ast.Attribute)) is not None and (owner := name_id(attr.value)) and (owner in enum_names or (owner[:1].isupper() and attr.attr.isupper())) else ''
+def _literal_kind(node: ast.expr, enum_names: frozenset[str]) -> str: return 'IMPL-1' if constant_str(node) is not None else 'IMPL-2' if (attr := as_ast(node, ast.Attribute)) is not None and (owner := name_id(attr.value)) and (owner in enum_names or (owner[:1].isupper() and attr.attr.isupper())) else ''
 
 def classify_if_test(test: ast.expr, enum_names: frozenset[str]) -> tuple[str, str] | None:
     if (call := as_ast(test, ast.Call)) is not None:
         return ('IMPL-3', ast.unparse(call.args[0])) if len(call.args) == 2 and (not call.keywords) and (name_id(call.func) == 'isinstance') else None
     if (cmp := as_ast(test, ast.Compare)) is not None:
-        if len(cmp.ops) != 1 or len(cmp.comparators) != 1:
-            return None
+        if len(cmp.ops) != 1 or len(cmp.comparators) != 1: return None
         op, comp = (cmp.ops[0], cmp.comparators[0])
-        if is_ast(op, (ast.Eq, ast.Is)):
-            kind = _literal_kind(comp, enum_names)
-            return (kind, ast.unparse(cmp.left)) if kind else None
+        if is_ast(op, (ast.Eq, ast.Is)): return (kind, ast.unparse(cmp.left)) if (kind := _literal_kind(comp, enum_names)) else None
         if is_ast(op, ast.In):
-            if not (elts := sequence_elts(comp)):
-                return None
-            if len((kinds := {_literal_kind(e, enum_names) for e in elts})) == 1 and '' not in kinds:
-                return (next(iter(kinds)), ast.unparse(cmp.left))
+            if not (elts := sequence_elts(comp)): return None
+            if len((kinds := {_literal_kind(e, enum_names) for e in elts})) == 1 and '' not in kinds: return (next(iter(kinds)), ast.unparse(cmp.left))
         return None
     return first if (bop := as_ast(test, ast.BoolOp)) is not None and is_ast(bop.op, ast.Or) and bop.values and ((first := classify_if_test(bop.values[0], enum_names)) is not None) and all((classify_if_test(val, enum_names) == first for val in bop.values[1:])) else None
 
 def classify_match_pattern(pattern: ast.pattern, enum_names: frozenset[str]) -> str:
     return 'IMPL-3' if is_ast(pattern, ast.MatchClass) else _literal_kind(mv.value, enum_names) if (mv := as_ast(pattern, ast.MatchValue)) is not None else classify_match_pattern(ma.pattern, enum_names) if (ma := as_ast(pattern, ast.MatchAs)) is not None and ma.pattern is not None else first if (mo := as_ast(pattern, ast.MatchOr)) is not None and mo.patterns and (first := classify_match_pattern(mo.patterns[0], enum_names)) and all((classify_match_pattern(pat, enum_names) == first for pat in mo.patterns[1:])) else ''
 
-def sole_elif(orelse: Sequence[ast.stmt], enum_names: frozenset[str]) -> ast.If | None:
-    return as_ast(orelse[0], ast.If) if len(orelse) == 1 else None
-
+def sole_elif(orelse: Sequence[ast.stmt], enum_names: frozenset[str]) -> ast.If | None: return as_ast(orelse[0], ast.If) if len(orelse) == 1 else None
 
 def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names: frozenset[str], scope_spans: tuple[tuple[int, int, str], ...]):
     _rel_path = rel_path
@@ -739,7 +553,6 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
     _scope_spans = scope_spans
     (_consumed_if_ids): set[int] = set()
     (rows): list[DispatchSwitchRow] = []
-
     def _scope_for_line(lineno: int) -> str:
         best_scope = '<module>'
         best_width = 10 ** 9
@@ -748,11 +561,9 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
                 best_width = width
                 best_scope = scope_name
         return best_scope
-
     def _record_switch(*, pattern_id: str, start_line: int, end_line: int, subject: str, arm_count: int) -> None:
         scope = _scope_for_line(start_line)
         rows.append(DispatchSwitchRow(pattern_id=pattern_id, location=f'{_rel_path}:{start_line}', enclosing_scope=scope, subject=subject, arm_count=arm_count, span_lines=max(end_line - start_line + 1, 1), next_command=f'nra codemod push-type-switch --root {_root_str} {_rel_path} {scope} {start_line}' if pattern_id == 'IMPL-3' and scope and (scope != '<module>') and ('<locals>' not in scope) else f'nra query symbol {scope} --root {_root_str} --source'))
-
     def _visit(_node):
         match _node:
             case ast.If() as node:
@@ -761,12 +572,9 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
                     cur: ast.If | None = node
                     end_line = node.end_lineno or node.lineno
                     while cur is not None:
-                        if cur.end_lineno and cur.end_lineno > end_line:
-                            end_line = cur.end_lineno
-                        if (classified := classify_if_test(cur.test, _enum_names)) is not None:
-                            counts[classified] = counts.get(classified, 0) + 1
-                        if (nxt := sole_elif(cur.orelse, _enum_names)) is not None:
-                            _consumed_if_ids.add(id(nxt))
+                        if cur.end_lineno and cur.end_lineno > end_line: end_line = cur.end_lineno
+                        if (classified := classify_if_test(cur.test, _enum_names)) is not None: counts[classified] = counts.get(classified, 0) + 1
+                        if (nxt := sole_elif(cur.orelse, _enum_names)) is not None: _consumed_if_ids.add(id(nxt))
                         cur = nxt
                     if counts:
                         best_key, best_arms = max(counts.items(), key=lambda kv: kv[1])
@@ -777,8 +585,7 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
             case ast.Match() as node:
                 counts: dict[str, int] = {}
                 for case_node in node.cases:
-                    if (pid := classify_match_pattern(case_node.pattern, _enum_names)):
-                        counts[pid] = counts.get(pid, 0) + 1
+                    if (pid := classify_match_pattern(case_node.pattern, _enum_names)): counts[pid] = counts.get(pid, 0) + 1
                 if counts:
                     best_pid, best_arms = max(counts.items(), key=lambda kv: kv[1])
                     if best_arms >= 3:
@@ -789,92 +596,68 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
     _visit(_root)
     return rows
 
-
-
 def _collect_private_name_refs(tree: ast.AST, targets: frozenset[str]) -> set[str]:
     """Collect bare name or string-literal references matching a target name set."""
     found: set[str] = set()
     for node in ast.walk(tree):
         for name_node in NameExpression.within((node,)):
-            if name_node.id in targets:
-                found.add(name_node.id)
-        if (value := _string_constant(node)) is not None and value in targets:
-            found.add(value)
+            if name_node.id in targets: found.add(name_node.id)
+        if (value := _string_constant(node)) is not None and value in targets: found.add(value)
     return found
-
 
 def _find_dead_private_methods(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[DeadPrivateMethodCollapseRow]:
     """Find non-dunder private methods (`_*`) with 0 callers/reads/overrides across the repo & siblings."""
     referenced_private_names: set[str] = set()
-
     def _record_private_from_index(repo_index: RepositoryQueryIndex) -> None:
         for mod in repo_index.modules:
             for local_name, target_fqn in mod.top_import_bindings:
-                if local_name.startswith('_'):
-                    referenced_private_names.add(local_name)
-                if (leaf := target_fqn.rsplit('.', 1)[-1]).startswith('_'):
-                    referenced_private_names.add(leaf)
+                if local_name.startswith('_'): referenced_private_names.add(local_name)
+                if (leaf := target_fqn.rsplit('.', 1)[-1]).startswith('_'): referenced_private_names.add(leaf)
             for _local_sym, imported_target in mod.symbol_local_imports:
-                if (leaf := imported_target.rsplit('.', 1)[-1]).startswith('_'):
-                    referenced_private_names.add(leaf)
+                if (leaf := imported_target.rsplit('.', 1)[-1]).startswith('_'): referenced_private_names.add(leaf)
         for accesses in repo_index.field_accesses_by_path.values():
             for attr_name, *_rest in accesses:
-                if attr_name and attr_name.startswith('_'):
-                    referenced_private_names.add(attr_name)
+                if attr_name and attr_name.startswith('_'): referenced_private_names.add(attr_name)
         for calls in repo_index.call_sites_by_path.values():
             for callee_leaf, dotted, *_rest in calls:
-                if callee_leaf and callee_leaf.startswith('_'):
-                    referenced_private_names.add(callee_leaf)
-                if dotted and '.' in dotted and (tail := dotted.rsplit('.', 1)[-1]).startswith('_'):
-                    referenced_private_names.add(tail)
+                if callee_leaf and callee_leaf.startswith('_'): referenced_private_names.add(callee_leaf)
+                if dotted and '.' in dotted and (tail := dotted.rsplit('.', 1)[-1]).startswith('_'): referenced_private_names.add(tail)
         for refs in repo_index.references_by_path.values():
             for sym_fqn, *_rest in refs:
-                if (leaf := sym_fqn.rsplit('.', 1)[-1]).startswith('_'):
-                    referenced_private_names.add(leaf)
+                if (leaf := sym_fqn.rsplit('.', 1)[-1]).startswith('_'): referenced_private_names.add(leaf)
     _record_private_from_index(index)
-    for sib in siblings:
-        _record_private_from_index(sib)
+    for sib in siblings: _record_private_from_index(sib)
     raw_candidates: list[tuple[QueryClassRecord, str, str, int]] = []
     for cls_rec in index.classes_by_fqn.values():
-        if cls_rec.owner_module in dead_module_names:
-            continue
+        if cls_rec.owner_module in dead_module_names: continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
-        if f'{abs_path}:{cls_rec.local_qualname}' in excluded_specs:
-            continue
+        if f'{abs_path}:{cls_rec.local_qualname}' in excluded_specs: continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
-        if subtrees and (not matches_subtrees(rel, subtrees)) or any((raw.split('[', 1)[0].rsplit('.', 1)[-1] == 'Protocol' for raw in cls_rec.raw_bases)):
-            continue
+        if subtrees and (not matches_subtrees(rel, subtrees)) or any((raw.split('[', 1)[0].rsplit('.', 1)[-1] == 'Protocol' for raw in cls_rec.raw_bases)): continue
         ancestor_members: set[str] = set()
         for anc_fqn in index.c3_mro(cls_rec.fqn)[1:]:
-            if (anc := index.classes_by_fqn.get(anc_fqn)) is not None:
-                ancestor_members.update((m[0] for m in anc.members))
+            if (anc := index.classes_by_fqn.get(anc_fqn)) is not None: ancestor_members.update((m[0] for m in anc.members))
         descendant_members: set[str] = set()
-        for sub_rec in index.all_subclasses(cls_rec.fqn):
-            descendant_members.update((m[0] for m in sub_rec.members))
+        for sub_rec in index.all_subclasses(cls_rec.fqn): descendant_members.update((m[0] for m in sub_rec.members))
         for m_name, m_kind, m_line, *_rest in cls_rec.members:
             if m_kind not in _PRIVATE_METHOD_MEMBER_KINDS or not m_name.startswith('_') or m_name.startswith('__') or (m_name in referenced_private_names) or (m_name in ancestor_members) or (m_name in descendant_members):
                 continue
             raw_candidates.append((cls_rec, rel, m_name, m_line))
-    if not raw_candidates:
-        return []
+    if not raw_candidates: return []
     candidate_names = frozenset((item[2] for item in raw_candidates))
     string_referenced: set[str] = set()
     for src_path in [*(str(mod.source_path) for mod in index.modules), *(str(mod.source_path) for sib in siblings for mod in sib.modules)]:
-        if (parsed := _parse_module_source_safe(src_path)) is None:
-            continue
+        if (parsed := _parse_module_source_safe(src_path)) is None: continue
         src_text, tree = parsed
-        if not any((name in src_text for name in candidate_names)):
-            continue
+        if not any((name in src_text for name in candidate_names)): continue
         string_referenced.update(_collect_private_name_refs(tree, candidate_names))
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[DeadPrivateMethodCollapseRow] = []
     for cls_rec, rel, m_name, m_line in raw_candidates:
-        if m_name in string_referenced:
-            continue
+        if m_name in string_referenced: continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         _src_text, by_line = _load_class_nodes_by_line(abs_path, ast_cache)
-        if (cls_node := by_line.get(cls_rec.start_line)) is None:
-            continue
+        if (cls_node := by_line.get(cls_rec.start_line)) is None: continue
         method_loc = 0
         safe_method = False
         for fn in FunctionDefinition.within(cls_node.body):
@@ -883,18 +666,15 @@ def _find_dead_private_methods(index: RepositoryQueryIndex, subtrees: Sequence[s
                     method_loc = max((fn.end_lineno or fn.lineno) - fn.lineno + 1, 1)
                     safe_method = True
                 break
-        if not safe_method:
-            continue
+        if not safe_method: continue
         rows.append(DeadPrivateMethodCollapseRow(location=f'{rel}:{m_line}', estimated_net_loc=-method_loc, net_classes=0, cls_fqn=cls_rec.fqn, local_qualname=cls_rec.local_qualname, file_path=abs_path, command=f'nra codemod delete-member --root {index.root} {rel} {cls_rec.local_qualname} {m_name}', member_name=m_name, method_loc=method_loc))
     rows.sort(key=lambda row: (row.estimated_net_loc, row.location))
     return rows
 
 def _module_scope_spans(mod: QueryModuleRecord) -> tuple[tuple[int, int, str], ...]:
     spans: list[tuple[int, int, str]] = [(sym.start_line, sym.stop_line, sym.local_qualname) for sym in mod.symbols]
-    for cls_rec in mod.classes:
-        spans.append((cls_rec.start_line, cls_rec.stop_line, cls_rec.local_qualname))
+    for cls_rec in mod.classes: spans.append((cls_rec.start_line, cls_rec.stop_line, cls_rec.local_qualname))
     return tuple(spans)
-
 
 def _find_dispatch_switches(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> list[DispatchSwitchRow]:
     """Fast single-pass AST scan for IMPL-1/IMPL-2/IMPL-3 dispatch switches (`>= 3` arms)."""
@@ -903,12 +683,10 @@ def _find_dispatch_switches(index: RepositoryQueryIndex, subtrees: Sequence[str]
     rows: list[DispatchSwitchRow] = []
     for mod in index.modules:
         rel = index.relpath(mod.source_path)
-        if subtrees and (not matches_subtrees(rel, subtrees)) or (parsed_pair := _parse_module_source_safe(mod.source_path)) is None:
-            continue
+        if subtrees and (not matches_subtrees(rel, subtrees)) or (parsed_pair := _parse_module_source_safe(mod.source_path)) is None: continue
         rows.extend(_dispatch_switch_scanner(parsed_pair[1], rel_path=rel, root_str=root_str, enum_names=enum_names, scope_spans=_module_scope_spans(mod)))
     rows.sort(key=lambda row: (-row.arm_count, -row.span_lines, row.location))
     return rows
-
 
 def _collect_sibling_referenced_symbols(siblings: Sequence[RepositoryQueryIndex]) -> tuple[frozenset[str], frozenset[str]]:
     """Collect every FQN and simple name imported, subclassed, called, or referenced in `--with` sibling repos."""
@@ -929,20 +707,16 @@ def _collect_sibling_referenced_symbols(siblings: Sequence[RepositoryQueryIndex]
             for base in sib_cls.resolved_bases:
                 used_fqns.add(base)
                 used_names.add(base.rsplit('.', 1)[-1])
-            for raw_base in sib_cls.raw_bases:
-                used_names.add(raw_base.rsplit('.', 1)[-1].split('[', 1)[0])
+            for raw_base in sib_cls.raw_bases: used_names.add(raw_base.rsplit('.', 1)[-1].split('[', 1)[0])
         for _path, refs in sib.references_by_path.items():
             for sym_fqn, _line, _scope, _kind, _ctx in refs:
                 used_fqns.add(sym_fqn)
                 used_names.add(sym_fqn.rsplit('.', 1)[-1])
         for calls in sib.call_sites_by_path.values():
             for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
-                if callee_leaf and callee_leaf[0].isupper():
-                    used_names.add(callee_leaf)
-                if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper():
-                    used_names.add(head)
+                if callee_leaf and callee_leaf[0].isupper(): used_names.add(callee_leaf)
+                if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper(): used_names.add(head)
     return (frozenset(used_fqns), frozenset(used_names))
-
 
 def _find_single_consumer_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> SingleConsumerCollapseMap:
     """Find single-owner collapse leads without losing indexed class/member references."""
@@ -953,16 +727,12 @@ def _find_single_consumer_collapses(index: RepositoryQueryIndex, subtrees: Seque
     imports_by_module: dict[str, frozenset[str]] = {}
     reach_cache: dict[str, frozenset[str]] = {}
     for mod in index.modules:
-        for constructed_fqn, *_rest in mod.constructions:
-            constructed_fqns.add(constructed_fqn)
-        for _scope, _line, enclosing_fqn in mod.receiver_constructions:
-            constructed_fqns.add(enclosing_fqn)
+        for constructed_fqn, *_rest in mod.constructions: constructed_fqns.add(constructed_fqn)
+        for _scope, _line, enclosing_fqn in mod.receiver_constructions: constructed_fqns.add(enclosing_fqn)
         constructed_fqns.update(mod.runtime_class_bases)
         imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
-        for _method_scope, _line, cls_fqn, attr_name in mod.super_calls:
-            super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
-        for _local_name, target_fqn in mod.top_import_bindings:
-            importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+        for _method_scope, _line, cls_fqn, attr_name in mod.super_calls: super_methods_by_class.setdefault(cls_fqn, set()).add(attr_name)
+        for _local_name, target_fqn in mod.top_import_bindings: importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
     rows: list[SingleConsumerCollapseRow] = []
     excluded: list[SingleConsumerCollapseExclusion] = []
     for cls_rec in index.classes_by_fqn.values():
@@ -996,22 +766,19 @@ def _find_single_consumer_collapses(index: RepositoryQueryIndex, subtrees: Seque
     excluded.sort(key=lambda row: row.cls_fqn)
     return SingleConsumerCollapseMap(tuple(rows), tuple(excluded))
 
-
 def _with_same_repo_sibling_indexes(index: RepositoryQueryIndex, siblings: Sequence[RepositoryQueryIndex]) -> tuple[RepositoryQueryIndex, ...]:
     """Auto-load disjoint sibling packages in the same repo so scoped `leverage` matches `codemod`."""
     resolved_root = index.root.resolve()
     covered_roots = [resolved_root, *(sib.root.resolve() for sib in siblings)]
     merged: list[RepositoryQueryIndex] = list(siblings)
     for candidate in AnalysisContextRootResolver.context_roots_for_path(resolved_root):
-        if not (resolved := candidate.resolve()).is_dir():
-            continue
+        if not (resolved := candidate.resolve()).is_dir(): continue
         is_covered = False
         for existing in covered_roots:
             if resolved.is_relative_to(existing) or existing.is_relative_to(resolved):
                 is_covered = True
                 break
-        if is_covered:
-            continue
+        if is_covered: continue
         try:
             sib_index = RepositoryQueryIndex.load(resolved)
         except (OSError, ValueError):
@@ -1021,70 +788,53 @@ def _with_same_repo_sibling_indexes(index: RepositoryQueryIndex, siblings: Seque
             covered_roots.append(resolved)
     return tuple(merged)
 
-
 def _class_has_non_collapsible_ancestor(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, *, allow_protocol: bool=False) -> bool:
-    if cls_rec.is_nominal_family or any((member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in cls_rec.members)):
-        return True
+    if cls_rec.is_nominal_family or any((member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in cls_rec.members)): return True
     mro_ancestors = index.c3_mro(cls_rec.fqn)[1:]
     base_names: list[str] = [*cls_rec.resolved_bases, *cls_rec.raw_bases, *mro_ancestors]
     for anc_fqn in mro_ancestors:
         if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is None:
             for ext_rec, _ext_path in index.external_mro(anc_fqn):
-                if ext_rec.is_nominal_family or any((member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in ext_rec.members)):
-                    return True
+                if ext_rec.is_nominal_family or any((member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in ext_rec.members)): return True
                 base_names.append(ext_rec.fqn)
                 base_names.extend(ext_rec.raw_bases)
             continue
-        if anc_rec.is_nominal_family or any((member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in anc_rec.members)):
-            return True
+        if anc_rec.is_nominal_family or any((member[0] in _REGISTRATION_AUTHORITY_MEMBERS for member in anc_rec.members)): return True
         base_names.extend(anc_rec.raw_bases)
         base_names.extend(anc_rec.resolved_bases)
     blocked = _NON_COLLAPSIBLE_BASE_NAMES - {'Protocol'} if allow_protocol else _NON_COLLAPSIBLE_BASE_NAMES
     return any((base.split('[', 1)[0].rsplit('.', 1)[-1] in blocked for base in base_names))
-
 
 def _is_protocol_or_abc_candidate(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> tuple[bool, bool]:
     """Return `(is_protocol, is_abc_like)` matching `CompactIndexedClass.is_abstract`."""
     direct_tails = tuple((raw.split('[', 1)[0].rsplit('.', 1)[-1] for raw in cls_rec.raw_bases))
     return (True, False) if 'Protocol' in direct_tails else (False, True) if 'ABC' in direct_tails or 'ABCMeta' in direct_tails else (False, True) if any((member[4] for member in cls_rec.members)) else (False, False)
 
-
 def _module_reaches_ignoring_edge(imports_by_module: dict[str, frozenset[str]], start: str, target: str, *, ignored_source: str, ignored_dest: str) -> bool:
-    if start == target:
-        return True
+    if start == target: return True
     visited: set[str] = {start}
     stack: list[str] = [nxt for nxt in imports_by_module.get(start, ()) if not (start == ignored_source and nxt == ignored_dest)]
     while stack:
-        if (cur := stack.pop()) == target:
-            return True
-        if cur in visited:
-            continue
+        if (cur := stack.pop()) == target: return True
+        if cur in visited: continue
         visited.add(cur)
         for nxt in imports_by_module.get(cur, ()):
-            if cur == ignored_source and nxt == ignored_dest:
-                continue
-            if nxt not in visited:
-                stack.append(nxt)
+            if cur == ignored_source and nxt == ignored_dest: continue
+            if nxt not in visited: stack.append(nxt)
     return False
-
 
 def _owner_wraps_protocol(index: RepositoryQueryIndex, owner_fqn: str, proto_short_name: str) -> bool:
     """True when `owner_fqn` (or an ancestor) holds a field or `__init__` parameter typed with `proto_short_name`."""
     word_re = re.compile(f'\\b{re.escape(proto_short_name)}\\b')
     for anc_fqn in index.c3_mro(owner_fqn):
-        if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-            continue
+        if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
         for _mname, type_expr, _resolved in anc.member_types:
-            if type_expr and word_re.search(type_expr):
-                return True
+            if type_expr and word_re.search(type_expr): return True
         for _fname, ftype, _default in anc.dataclass_fields:
-            if ftype and word_re.search(ftype):
-                return True
+            if ftype and word_re.search(ftype): return True
         for sig in anc.member_signatures('__init__'):
-            if word_re.search(sig):
-                return True
+            if word_re.search(sig): return True
     return False
-
 
 def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[PhantomAbcCollapseRow]:
     """Find dead, single-implementer, or 0-subclass typing-only ABC/Protocol husks (`-1` class)."""
@@ -1099,33 +849,26 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
     bound_names_by_module: dict[str, set[str]] = {}
     aliased_fqns: set[str] = set()
     for mod in index.modules:
-        for constructed_fqn, *_rest in mod.constructions:
-            constructed_fqns.add(constructed_fqn)
-        for _scope, _line, enclosing_fqn in mod.receiver_constructions:
-            constructed_fqns.add(enclosing_fqn)
+        for constructed_fqn, *_rest in mod.constructions: constructed_fqns.add(constructed_fqn)
+        for _scope, _line, enclosing_fqn in mod.receiver_constructions: constructed_fqns.add(enclosing_fqn)
         constructed_fqns.update(mod.runtime_class_bases)
         imports_by_module[mod.import_name] = frozenset(mod.all_internal_imports)
         bound = bound_names_by_module.setdefault(mod.import_name, set())
         for sym in mod.symbols:
-            if '.' not in sym.local_qualname:
-                bound.add(sym.local_qualname)
+            if '.' not in sym.local_qualname: bound.add(sym.local_qualname)
         is_init_file = Path(mod.source_path).name == '__init__.py'
         for local_name, target_fqn in mod.top_import_bindings:
             bound.add(local_name)
             importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
-            if is_init_file:
-                init_reexported_fqns.add(target_fqn)
-            if local_name != target_fqn.rsplit('.', 1)[-1]:
-                aliased_fqns.add(target_fqn)
+            if is_init_file: init_reexported_fqns.add(target_fqn)
+            if local_name != target_fqn.rsplit('.', 1)[-1]: aliased_fqns.add(target_fqn)
             if (target_mod := (target_fqn.rsplit('.', 1)[0] if '.' in target_fqn else '')):
                 key = (mod.import_name, target_mod)
                 imported_module_counts[key] = imported_module_counts.get(key, 0) + 1
     for calls in index.call_sites_by_path.values():
         for callee_leaf, dotted, _line, _scope, _depth, _expr in calls:
-            if callee_leaf and callee_leaf[0].isupper():
-                called_class_names.add(callee_leaf)
-            if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper():
-                called_class_names.add(head)
+            if callee_leaf and callee_leaf[0].isupper(): called_class_names.add(callee_leaf)
+            if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper(): called_class_names.add(head)
     ref_kinds_by_fqn: dict[str, set[str]] = {}
     non_base_ref_count: dict[str, int] = {}
     non_base_ref_paths: dict[str, set[str]] = {}
@@ -1139,11 +882,9 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
     runtime_refs_cache: dict[str, frozenset[str]] = {}
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     contract_cache: dict[str, tuple[bool, bool, frozenset[str], frozenset[str]]] = {}
-
     def _inspect_contract(rec: QueryClassRecord) -> tuple[bool, bool, frozenset[str], frozenset[str]]:
         """Return `(is_eligible_phantom, is_proto, req_methods, req_attrs)`."""
-        if (cached := contract_cache.get(rec.fqn)) is not None:
-            return cached
+        if (cached := contract_cache.get(rec.fqn)) is not None: return cached
         is_proto, is_abc = _is_protocol_or_abc_candidate(index, rec)
         if not (is_proto or is_abc):
             res: tuple[bool, bool, frozenset[str], frozenset[str]] = (False, False, frozenset(), frozenset())
@@ -1176,62 +917,49 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
         contract_cache[rec.fqn] = res
         return res
     mro_members_cache: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
-
     def _mro_members(fqn: str) -> tuple[frozenset[str], frozenset[str]]:
-        if (cached := mro_members_cache.get(fqn)) is not None:
-            return cached
+        if (cached := mro_members_cache.get(fqn)) is not None: return cached
         all_m: set[str] = set()
         methods: set[str] = set()
         for anc_fqn in index.c3_mro(fqn):
-            if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-                continue
+            if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
             for m_name, m_kind, *_rest in anc.members:
                 all_m.add(m_name)
-                if m_kind in ('method', 'classmethod', 'staticmethod'):
-                    methods.add(m_name)
-            for dc_field in anc.dataclass_fields:
-                all_m.add(dc_field[0])
+                if m_kind in ('method', 'classmethod', 'staticmethod'): methods.add(m_name)
+            for dc_field in anc.dataclass_fields: all_m.add(dc_field[0])
         res = (frozenset(all_m), frozenset(methods))
         mro_members_cache[fqn] = res
         return res
     rows: list[PhantomAbcCollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
-        if '.' in cls_rec.local_qualname:
-            continue
+        if '.' in cls_rec.local_qualname: continue
         rel = index.relpath(index.module_source_path(cls_rec.owner_module))
         if subtrees and (not matches_subtrees(rel, subtrees)) or entry_points.protects(cls_rec.owner_module) or cls_rec.fqn in sibling_used_fqns or (cls_rec.short_name in sibling_used_names) or (cls_rec.fqn in constructed_fqns) or (cls_rec.short_name in called_class_names) or (cls_rec.fqn in aliased_fqns):
             continue
         eligible, is_proto, req_methods, req_attrs = _inspect_contract(cls_rec)
-        if not eligible:
-            continue
+        if not eligible: continue
         all_subs = index.all_subclasses(cls_rec.fqn)
         if 'call' in (ref_kinds := ref_kinds_by_fqn.get(cls_rec.fqn, set())) or any((cls_rec.short_name in _module_runtime_value_names(ref_p, runtime_refs_cache) for ref_p in non_base_ref_paths.get(cls_rec.fqn, ()))):
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
-
         def _append_phantom_row(resolution_kind: str, owner_fqn: str, *, same_file: bool) -> None:
             rows.append(PhantomAbcCollapseRow(location=f'{rel}:{cls_rec.start_line}', estimated_net_loc=-class_loc, net_classes=-1, cls_fqn=cls_rec.fqn, local_qualname=cls_rec.local_qualname, file_path=abs_path, command=f'nra codemod collapse-phantom-abc --root {index.root} {rel} {cls_rec.local_qualname}', resolution_kind=resolution_kind, owner_fqn=owner_fqn, class_loc=class_loc, same_file=same_file))
         if all_subs:
             sub_fqns = frozenset((sub.fqn for sub in all_subs))
-            if len((roots := [sub for sub in all_subs if not any((anc in sub_fqns for anc in index.c3_mro(sub.fqn)[1:]))])) != 1:
-                continue
+            if len((roots := [sub for sub in all_subs if not any((anc in sub_fqns for anc in index.c3_mro(sub.fqn)[1:]))])) != 1: continue
             owner_rec = roots[0]
-            if is_proto and _owner_wraps_protocol(index, owner_rec.fqn, cls_rec.short_name):
-                continue
+            if is_proto and _owner_wraps_protocol(index, owner_rec.fqn, cls_rec.short_name): continue
             subtree_recs = (owner_rec, *index.all_subclasses(owner_rec.fqn))
-            if all((_inspect_contract(sub)[0] for sub in subtree_recs)):
-                continue
+            if all((_inspect_contract(sub)[0] for sub in subtree_recs)): continue
             owner_mod = owner_rec.owner_module
             contract_mod = cls_rec.owner_module
             drop_owner_edge = owner_mod != contract_mod and imported_module_counts.get((owner_mod, contract_mod), 0) == 1 and (owner_mod in importers_by_fqn.get(cls_rec.fqn, ()))
             importers = set(importers_by_fqn.get(cls_rec.fqn, ()))
-            if non_base_ref_count.get(cls_rec.fqn, 0) > 0:
-                importers.add(contract_mod)
+            if non_base_ref_count.get(cls_rec.fqn, 0) > 0: importers.add(contract_mod)
             blocked = False
             for imp_mod in importers:
-                if imp_mod == owner_mod:
-                    continue
+                if imp_mod == owner_mod: continue
                 if owner_rec.short_name in bound_names_by_module.get(imp_mod, ()):
                     if imp_mod not in importers_by_fqn.get(owner_rec.fqn, ()):
                         blocked = True
@@ -1239,12 +967,10 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
                 elif _module_reaches_ignoring_edge(imports_by_module, owner_mod, imp_mod, ignored_source=owner_mod if drop_owner_edge else '', ignored_dest=contract_mod if drop_owner_edge else ''):
                     blocked = True
                     break
-            if blocked:
-                continue
+            if blocked: continue
             _append_phantom_row('single_owner', owner_rec.fqn, same_file=owner_mod == contract_mod)
             continue
-        if 'base' in ref_kinds:
-            continue
+        if 'base' in ref_kinds: continue
         if non_base_ref_count.get(cls_rec.fqn, 0) == 0 and (not importers_by_fqn.get(cls_rec.fqn)):
             _append_phantom_row('dead', '', same_file=True)
             continue
@@ -1254,19 +980,15 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
         if can_structural:
             sat_recs: list[QueryClassRecord] = []
             for cand in index.classes_by_fqn.values():
-                if cand.fqn == cls_rec.fqn or any((raw.split('[', 1)[0].rsplit('.', 1)[-1] == 'Protocol' for raw in cand.raw_bases)):
-                    continue
+                if cand.fqn == cls_rec.fqn or any((raw.split('[', 1)[0].rsplit('.', 1)[-1] == 'Protocol' for raw in cand.raw_bases)): continue
                 cand_all, cand_methods = _mro_members(cand.fqn)
-                if req_all.issubset(cand_all) and req_methods.issubset(cand_methods):
-                    sat_recs.append(cand)
+                if req_all.issubset(cand_all) and req_methods.issubset(cand_methods): sat_recs.append(cand)
             sat_fqns = frozenset((r.fqn for r in sat_recs))
             structural_roots = [r for r in sat_recs if not any((anc in sat_fqns for anc in index.c3_mro(r.fqn)[1:]))]
-        if len(structural_roots) > 1:
-            continue
+        if len(structural_roots) > 1: continue
         if len(structural_roots) == 1:
             owner_rec = structural_roots[0]
-            if is_proto and _owner_wraps_protocol(index, owner_rec.fqn, cls_rec.short_name):
-                continue
+            if is_proto and _owner_wraps_protocol(index, owner_rec.fqn, cls_rec.short_name): continue
             owner_mod = owner_rec.owner_module
             contract_mod = cls_rec.owner_module
             drop_owner_edge = owner_mod != contract_mod and imported_module_counts.get((owner_mod, contract_mod), 0) == 1 and (owner_mod in importers_by_fqn.get(cls_rec.fqn, ()))
@@ -1274,8 +996,7 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
             importers.add(contract_mod)
             blocked = False
             for imp_mod in importers:
-                if imp_mod == owner_mod:
-                    continue
+                if imp_mod == owner_mod: continue
                 if owner_rec.short_name in bound_names_by_module.get(imp_mod, ()):
                     if imp_mod not in importers_by_fqn.get(owner_rec.fqn, ()):
                         blocked = True
@@ -1283,55 +1004,41 @@ def _find_phantom_abc_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
                 elif _module_reaches_ignoring_edge(imports_by_module, owner_mod, imp_mod, ignored_source=owner_mod if drop_owner_edge else '', ignored_dest=contract_mod if drop_owner_edge else ''):
                     blocked = True
                     break
-            if blocked:
-                continue
+            if blocked: continue
             _append_phantom_row('single_owner', owner_rec.fqn, same_file=owner_mod == contract_mod)
             continue
         continue
     rows.sort(key=lambda row: (0 if row.resolution_kind == 'dead' else 1 if row.resolution_kind == 'single_owner' else 2, row.estimated_net_loc, row.cls_fqn))
     return rows
 
-
 def _mro_dataclass_field_map(index: RepositoryQueryIndex, fqn: str) -> dict[str, tuple[bool, str]]:
     """Return `{field_name: (has_default, normalized_type)}` along `fqn`'s MRO."""
     return {fname: (bool(default_text), normalize_type_annotation_text(ftype)) for anc_fqn in reversed(index.c3_mro(fqn)) if (anc := index.classes_by_fqn.get(anc_fqn)) is not None for fname, ftype, default_text in anc.dataclass_fields}
 
+def _mro_member_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]: return frozenset((member[0] for anc_fqn in index.c3_mro(fqn) if (anc := index.classes_by_fqn.get(anc_fqn)) is not None for member in anc.members))
 
-def _mro_member_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]:
-    return frozenset((member[0] for anc_fqn in index.c3_mro(fqn) if (anc := index.classes_by_fqn.get(anc_fqn)) is not None for member in anc.members))
-
-
-def _mro_non_init_callable_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]:
-    return frozenset((member[0] for anc_fqn in index.c3_mro(fqn) if (anc := index.classes_by_fqn.get(anc_fqn)) is not None for member in anc.members if member[5] and member[0] not in _BOILERPLATE_DUNDER_MEMBERS))
-
+def _mro_non_init_callable_names(index: RepositoryQueryIndex, fqn: str) -> frozenset[str]: return frozenset((member[0] for anc_fqn in index.c3_mro(fqn) if (anc := index.classes_by_fqn.get(anc_fqn)) is not None for member in anc.members if member[5] and member[0] not in _BOILERPLATE_DUNDER_MEMBERS))
 
 def _hollow_subclass_config_signature(sub_rec: QueryClassRecord) -> tuple[str, ...] | None:
     """Return sorted config-override names when `sub_rec` is a hollow config-only leaf, else None."""
-    if sub_rec.is_dataclass_class or sub_rec.is_abstract or sub_rec.decorator_names or (not sub_rec.members):
-        return None
+    if sub_rec.is_dataclass_class or sub_rec.is_abstract or sub_rec.decorator_names or (not sub_rec.members): return None
     keys: list[str] = []
     method_count = 0
     for name, kind, _line, decl_text, is_abs, is_callable in sub_rec.members:
-        if is_abs:
-            return None
+        if is_abs: return None
         if is_callable:
-            if kind not in ('property', 'method') or name.startswith('__'):
-                return None
+            if kind not in ('property', 'method') or name.startswith('__'): return None
             method_count += 1
-            if method_count > 1:
-                return None
+            if method_count > 1: return None
             keys.append(name)
         else:
-            if kind not in ('attr', 'classvar') or '=' not in decl_text:
-                return None
+            if kind not in ('attr', 'classvar') or '=' not in decl_text: return None
             keys.append(name)
     return None if not keys else tuple(sorted(keys))
 
-
 def _load_class_nodes_by_line(file_path: Path | str, cache: dict[str, tuple[str, dict[int, ast.ClassDef]]]) -> tuple[str, dict[int, ast.ClassDef]]:
     key = str(file_path)
-    if (cached := cache.get(key)) is not None:
-        return cached
+    if (cached := cache.get(key)) is not None: return cached
     if (session := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None and (session_hit := session[1].get(key)) is not None:
         cache[key] = session_hit
         return session_hit
@@ -1340,15 +1047,12 @@ def _load_class_nodes_by_line(file_path: Path | str, cache: dict[str, tuple[str,
     else:
         source, tree = parsed
         result = (source, _class_defs_by_line(tree))
-    if session is not None:
-        session[1][key] = result
+    if session is not None: session[1][key] = result
     cache[key] = result
     return result
 
-
 def _load_parsed_module_with_classes(file_path: Path | str, cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None]) -> tuple[str, ast.Module, dict[int, ast.ClassDef]] | None:
-    if (key := str(file_path)) in cache:
-        return cache[key]
+    if (key := str(file_path)) in cache: return cache[key]
     if (parsed := _parse_module_source_safe(file_path)) is None:
         cache[key] = None
         return None
@@ -1357,7 +1061,6 @@ def _load_parsed_module_with_classes(file_path: Path | str, cache: dict[str, tup
     cache[key] = result
     return result
 
-
 def _find_namespace_class_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[NamespaceClassCollapseRow]:
     """Find preflight-viable stateless namespace-bag classes collapsible into module functions."""
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
@@ -1365,10 +1068,8 @@ def _find_namespace_class_collapses(index: RepositoryQueryIndex, subtrees: Seque
     importers_by_module: dict[str, set[str]] = {}
     importers_by_symbol_fqn: dict[str, set[str]] = {}
     for mod in index.modules:
-        for imported_mod in mod.all_internal_imports:
-            importers_by_module.setdefault(imported_mod, set()).add(mod.import_name)
-        for _local_name, target_fqn in mod.top_import_bindings:
-            importers_by_symbol_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+        for imported_mod in mod.all_internal_imports: importers_by_module.setdefault(imported_mod, set()).add(mod.import_name)
+        for _local_name, target_fqn in mod.top_import_bindings: importers_by_symbol_fqn.setdefault(target_fqn, set()).add(mod.import_name)
     parsed_cache: dict[str, tuple[str, ast.Module, dict[int, ast.ClassDef]] | None] = {}
     rows: list[NamespaceClassCollapseRow] = []
     for cls_rec in index.classes_by_fqn.values():
@@ -1376,11 +1077,9 @@ def _find_namespace_class_collapses(index: RepositoryQueryIndex, subtrees: Seque
             continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
-        if subtrees and (not matches_subtrees(rel, subtrees)) or (loaded := _load_parsed_module_with_classes(abs_path, parsed_cache)) is None:
-            continue
+        if subtrees and (not matches_subtrees(rel, subtrees)) or (loaded := _load_parsed_module_with_classes(abs_path, parsed_cache)) is None: continue
         src_text, tree, by_line = loaded
-        if (cls_node := by_line.get(cls_rec.start_line)) is None or not (inspection := inspect_namespace_class_node(cls_node)).ok:
-            continue
+        if (cls_node := by_line.get(cls_rec.start_line)) is None or not (inspection := inspect_namespace_class_node(cls_node)).ok: continue
         own_names = frozenset((m.name for m in inspection.members))
         if not namespace_class_refs_are_safe(tree, src_text, class_name=cls_rec.short_name, local_names=frozenset({cls_rec.short_name}), module_aliases=frozenset(), own_member_names=own_names, excluded_node_ids=frozenset({id(cls_node)})):
             continue
@@ -1389,29 +1088,24 @@ def _find_namespace_class_collapses(index: RepositoryQueryIndex, subtrees: Seque
         safe = True
         reexported_by: set[str] = set()
         for imp_mod_name in candidate_importers:
-            if (imp_mod := mod_by_name.get(imp_mod_name)) is None:
-                continue
+            if (imp_mod := mod_by_name.get(imp_mod_name)) is None: continue
             if (imp_loaded := _load_parsed_module_with_classes(imp_mod.source_path, parsed_cache)) is None:
                 safe = False
                 break
             imp_src, imp_tree, _imp_classes = imp_loaded
-            if cls_rec.short_name not in imp_src:
-                continue
+            if cls_rec.short_name not in imp_src: continue
             if (mod_bindings := collect_module_namespace_class_bindings(imp_tree, module_name=imp_mod.import_name, file_path=imp_mod.source_path, source_module=cls_rec.owner_module, class_name=cls_rec.short_name)).refusal:
                 safe = False
                 break
-            if mod_bindings.local_names:
-                reexported_by.add(imp_mod.import_name)
+            if mod_bindings.local_names: reexported_by.add(imp_mod.import_name)
             if (mod_bindings.local_names or mod_bindings.module_aliases) and (not namespace_class_refs_are_safe(imp_tree, imp_src, class_name=cls_rec.short_name, local_names=mod_bindings.local_names, module_aliases=mod_bindings.module_aliases, own_member_names=own_names)):
                 safe = False
                 break
-        if not safe or any((importers_by_symbol_fqn.get(f'{reexp_mod}.{cls_rec.short_name}') for reexp_mod in reexported_by)):
-            continue
+        if not safe or any((importers_by_symbol_fqn.get(f'{reexp_mod}.{cls_rec.short_name}') for reexp_mod in reexported_by)): continue
         est_deleted_loc = max(2 + sum((len(m.strip_decorator_lines) for m in inspection.members)) + (1 if inspection.is_dataclass else 0), 3)
         rows.append(NamespaceClassCollapseRow(location=f'{rel}:{cls_rec.start_line}', estimated_net_loc=-est_deleted_loc, net_classes=-1, cls_fqn=cls_rec.fqn, local_qualname=cls_rec.local_qualname, file_path=abs_path, command=f'nra codemod collapse-namespace-class --root {index.root} {rel} {cls_rec.local_qualname}', method_count=inspection.method_count, constant_count=inspection.constant_count))
     rows.sort(key=lambda row: (row.estimated_net_loc, -row.method_count, row.cls_fqn))
     return rows
-
 
 def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[HollowSubclassCollapseRow]:
     """Find non-family, non-dataclass bases with >= 2 preflight-viable hollow leaf subclasses."""
@@ -1423,13 +1117,11 @@ def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Seque
     for calls in index.call_sites_by_path.values():
         for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
             if callee_leaf == '__subclasses__' or dotted.endswith('.__subclasses__'):
-                if dotted and '.' in dotted:
-                    subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
+                if dotted and '.' in dotted: subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
                 if scope:
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[0])
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[-1])
-            elif callee_leaf:
-                direct_called_names.add(callee_leaf)
+            elif callee_leaf: direct_called_names.add(callee_leaf)
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[HollowSubclassCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
@@ -1439,31 +1131,25 @@ def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Seque
         if any(((anc := index.classes_by_fqn.get(anc_fqn)) is not None and (any((m[0] == '__init_subclass__' and m[5] for m in anc.members)) or anc.short_name in subclasses_dunder_receivers or anc.fqn in subclasses_dunder_receivers) for anc_fqn in base_mro)):
             continue
         base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
-        if subtrees and (not matches_subtrees(base_rel, subtrees)):
-            continue
+        if subtrees and (not matches_subtrees(base_rel, subtrees)): continue
         by_signature: dict[tuple[str, ...], list[QueryClassRecord]] = {}
         for sub_rec in index.all_subclasses(base_rec.fqn):
             if len(sub_rec.raw_bases) != 1 or len(sub_rec.resolved_bases) != 1 or sub_rec.resolved_bases[0] != base_rec.fqn or index.all_subclasses(sub_rec.fqn) or (sub_rec.fqn in sibling_used_fqns) or (sub_rec.short_name in sibling_used_names) or _class_has_non_collapsible_ancestor(index, sub_rec) or (sub_rec.fqn in non_call_ref_fqns) or (sub_rec.fqn not in constructed_fqns and sub_rec.short_name not in direct_called_names) or ((sig := _hollow_subclass_config_signature(sub_rec)) is None):
                 continue
             src_text, by_line = _load_class_nodes_by_line(index.module_source_path(sub_rec.owner_module), ast_cache)
-            if (cls_node := by_line.get(sub_rec.start_line)) is None or not is_hollow_subclass_ast_compatible(cls_node, src_text):
-                continue
+            if (cls_node := by_line.get(sub_rec.start_line)) is None or not is_hollow_subclass_ast_compatible(cls_node, src_text): continue
             by_signature.setdefault(sig, []).append(sub_rec)
-        if not any((len(subs) >= 2 for subs in by_signature.values())):
-            continue
+        if not any((len(subs) >= 2 for subs in by_signature.values())): continue
         uses_subclasses = False
         for anc_fqn in base_mro:
-            if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-                continue
+            if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
             _anc_src, anc_nodes = _load_class_nodes_by_line(index.module_source_path(anc.owner_module), ast_cache)
             if (anc_cls_node := anc_nodes.get(anc.start_line)) is not None and _node_accesses_subclasses_dunder(anc_cls_node):
                 uses_subclasses = True
                 break
-        if uses_subclasses:
-            continue
+        if uses_subclasses: continue
         for _sig, hollow_subs in by_signature.items():
-            if len(hollow_subs) < 2:
-                continue
+            if len(hollow_subs) < 2: continue
             hollow_subs.sort(key=lambda r: r.fqn)
             base_abs = str(index.module_source_path(base_rec.owner_module))
             target_specs = tuple((f'{index.module_source_path(sub.owner_module)}:{sub.local_qualname}' for sub in hollow_subs))
@@ -1473,11 +1159,9 @@ def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Seque
     rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
     return rows
 
-
 _ENUM_PUSH_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _HOLLOW_ENUM_EXCLUDED_BASES: frozenset[str] = _NON_COLLAPSIBLE_BASE_NAMES - {DeclaredFamily.__name__}
 _DECLARED_FAMILY_BLOCKING_CALLS: frozenset[str] = frozenset({'member_named', 'members', 'members_with', 'declared_name', 'declared_names', 'decode', 'encode', 'lookup', 'by_name'})
-
 
 def _find_hollow_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[HollowEnumCollapseRow]:
     """Find stateless hollow subclass hierarchies collapsible into one `Enum` owner (P158)."""
@@ -1487,21 +1171,17 @@ def _find_hollow_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
     for calls in index.call_sites_by_path.values():
         for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
             if callee_leaf == '__subclasses__' or dotted.endswith('.__subclasses__'):
-                if dotted and '.' in dotted:
-                    subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
+                if dotted and '.' in dotted: subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
                 if scope:
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[0])
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[-1])
-            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted:
-                df_api_receivers.add(dotted.split('.', 1)[0])
+            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted: df_api_receivers.add(dotted.split('.', 1)[0])
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[HollowEnumCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
-        if base_rec.is_dataclass_class:
-            continue
+        if base_rec.is_dataclass_class: continue
         base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
-        if subtrees and (not matches_subtrees(base_rel, subtrees)):
-            continue
+        if subtrees and (not matches_subtrees(base_rel, subtrees)): continue
         base_mro = index.c3_mro(base_rec.fqn)
         uses_df = False
         blocked_anc = False
@@ -1525,8 +1205,7 @@ def _find_hollow_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
                     elif rleaf in _HOLLOW_ENUM_EXCLUDED_BASES:
                         blocked_anc = True
                         break
-                if blocked_anc:
-                    break
+                if blocked_anc: break
         if blocked_anc or (base_rec.is_nominal_family and (not uses_df)) or (uses_df and base_rec.short_name in df_api_receivers) or (base_rec.short_name in subclasses_dunder_receivers) or (base_rec.fqn in subclasses_dunder_receivers) or (len((direct_subs := sorted(index.direct_subclasses.get(base_rec.fqn, ()), key=lambda r: r.fqn))) < 2):
             continue
         leaf_recs: list[QueryClassRecord] = []
@@ -1546,12 +1225,10 @@ def _find_hollow_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
                 all_leaves_ok = False
                 break
             leaf_recs.append(sub_rec)
-        if not all_leaves_ok or len(leaf_recs) < 2:
-            continue
+        if not all_leaves_ok or len(leaf_recs) < 2: continue
         base_abs = str(index.module_source_path(base_rec.owner_module))
         base_src, base_nodes = _load_class_nodes_by_line(Path(base_abs), ast_cache)
-        if (base_node := base_nodes.get(base_rec.start_line)) is None:
-            continue
+        if (base_node := base_nodes.get(base_rec.start_line)) is None: continue
         leaf_pairs: list[tuple[ast.ClassDef, str]] = []
         for sub_rec in leaf_recs:
             sub_src, sub_nodes = _load_class_nodes_by_line(Path(str(index.module_source_path(sub_rec.owner_module))), ast_cache)
@@ -1559,14 +1236,12 @@ def _find_hollow_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[
                 all_leaves_ok = False
                 break
             leaf_pairs.append((sub_node, sub_src))
-        if not all_leaves_ok or not is_stateless_hollow_enum_candidate_ast(base_node, base_src, leaf_pairs):
-            continue
+        if not all_leaves_ok or not is_stateless_hollow_enum_candidate_ast(base_node, base_src, leaf_pairs): continue
         target_specs = tuple((f'{index.module_source_path(sub.owner_module)}:{sub.local_qualname}' for sub in leaf_recs))
         est_deleted_loc = sum((max(sub.stop_line - sub.start_line + 1, 2) for sub in leaf_recs))
         rows.append(HollowEnumCollapseRow(location=f'{base_rel}:{base_rec.start_line}', estimated_net_loc=-max(est_deleted_loc + len(leaf_recs) - 4, 2), net_classes=-len(leaf_recs), cls_fqn=base_rec.fqn, local_qualname=base_rec.local_qualname, file_path=base_abs, command=f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base_rec.local_qualname}', target_specs=target_specs, subclass_count=len(leaf_recs)))
     rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
     return rows
-
 
 def _find_stateful_leaf_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, excluded_base_fqns: frozenset[str]=frozenset()) -> list[StatefulLeafEnumCollapseRow]:
     """Find stateful thin-leaf dataclass hierarchies collapsible into one owner + `Enum` tag."""
@@ -1576,21 +1251,17 @@ def _find_stateful_leaf_enum_collapses(index: RepositoryQueryIndex, subtrees: Se
     for calls in index.call_sites_by_path.values():
         for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
             if callee_leaf == '__subclasses__' or dotted.endswith('.__subclasses__'):
-                if dotted and '.' in dotted:
-                    subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
+                if dotted and '.' in dotted: subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
                 if scope:
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[0])
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[-1])
-            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted:
-                df_api_receivers.add(dotted.split('.', 1)[0])
+            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted: df_api_receivers.add(dotted.split('.', 1)[0])
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[StatefulLeafEnumCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
-        if base_rec.fqn in excluded_base_fqns:
-            continue
+        if base_rec.fqn in excluded_base_fqns: continue
         base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
-        if subtrees and (not matches_subtrees(base_rel, subtrees)):
-            continue
+        if subtrees and (not matches_subtrees(base_rel, subtrees)): continue
         base_mro = index.c3_mro(base_rec.fqn)
         uses_df = False
         blocked_anc = False
@@ -1613,36 +1284,29 @@ def _find_stateful_leaf_enum_collapses(index: RepositoryQueryIndex, subtrees: Se
                     elif rleaf in _HOLLOW_ENUM_EXCLUDED_BASES:
                         blocked_anc = True
                         break
-                if blocked_anc:
-                    break
+                if blocked_anc: break
         if blocked_anc or base_rec.fqn in subclasses_dunder_receivers or base_rec.short_name in subclasses_dunder_receivers or (len((direct_subs := sorted(index.direct_subclasses.get(base_rec.fqn, ()), key=lambda r: r.fqn))) < 2):
             continue
         base_uses_df_api = uses_df and (base_rec.short_name in df_api_receivers or base_rec.fqn in df_api_receivers)
         candidate_recs: list[QueryClassRecord] = []
         has_df_api_leaf = False
         for sub_rec in direct_subs:
-            if index.direct_subclasses.get(sub_rec.fqn) or sub_rec.fqn in sibling_used_fqns:
-                continue
-            if uses_df and sub_rec.short_name in df_api_receivers:
-                has_df_api_leaf = True
+            if index.direct_subclasses.get(sub_rec.fqn) or sub_rec.fqn in sibling_used_fqns: continue
+            if uses_df and sub_rec.short_name in df_api_receivers: has_df_api_leaf = True
             candidate_recs.append(sub_rec)
-        if len(candidate_recs) < 2:
-            continue
+        if len(candidate_recs) < 2: continue
         base_abs = str(index.module_source_path(base_rec.owner_module))
         base_src, base_nodes = _load_class_nodes_by_line(Path(base_abs), ast_cache)
-        if (base_node := base_nodes.get(base_rec.start_line)) is None:
-            continue
+        if (base_node := base_nodes.get(base_rec.start_line)) is None: continue
         loaded_recs: list[QueryClassRecord] = []
         leaf_pairs: list[tuple[ast.ClassDef, str]] = []
         for sub_rec in candidate_recs:
             sub_src, sub_nodes = _load_class_nodes_by_line(Path(str(index.module_source_path(sub_rec.owner_module))), ast_cache)
-            if (sub_node := sub_nodes.get(sub_rec.start_line)) is None:
-                continue
+            if (sub_node := sub_nodes.get(sub_rec.start_line)) is None: continue
             loaded_recs.append(sub_rec)
             leaf_pairs.append((sub_node, sub_src))
         qualifying_indices, has_trivial_methods = partition_stateful_thin_leaf_candidates_ast(base_node, base_src, leaf_pairs)
-        if len(qualifying_indices) < 2:
-            continue
+        if len(qualifying_indices) < 2: continue
         leaf_recs = [loaded_recs[i] for i in qualifying_indices]
         is_full_family = len(leaf_recs) == len(direct_subs)
         is_executable = not (base_uses_df_api or has_df_api_leaf)
@@ -1662,33 +1326,26 @@ def _find_stateful_leaf_enum_collapses(index: RepositoryQueryIndex, subtrees: Se
     rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
     return rows
 
-
 def _find_enum_switch_pushes(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[EnumSwitchPushRow]:
     """Find external enum switches (`if`/`elif`/`match`/dict facades) pushable onto their `Enum` owner."""
     enum_records: dict[str, tuple[QueryClassRecord, frozenset[str], str]] = {}
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     for cls_rec in index.classes_by_fqn.values():
         mro = index.c3_mro(cls_rec.fqn)
-        if not (any((anc.rsplit('.', 1)[-1] in _ENUM_PUSH_BASE_NAMES for anc in mro)) or any((b.rsplit('.', 1)[-1] in _ENUM_PUSH_BASE_NAMES for b in cls_rec.raw_bases))):
-            continue
+        if not (any((anc.rsplit('.', 1)[-1] in _ENUM_PUSH_BASE_NAMES for anc in mro)) or any((b.rsplit('.', 1)[-1] in _ENUM_PUSH_BASE_NAMES for b in cls_rec.raw_bases))): continue
         enum_abs = str(index.module_source_path(cls_rec.owner_module))
         _src, nodes_by_line = _load_class_nodes_by_line(Path(enum_abs), ast_cache)
-        if (enum_node := nodes_by_line.get(cls_rec.start_line)) is None or len((members := frozenset(_collect_enum_members(enum_node)))) < 2:
-            continue
+        if (enum_node := nodes_by_line.get(cls_rec.start_line)) is None or len((members := frozenset(_collect_enum_members(enum_node)))) < 2: continue
         enum_records[cls_rec.fqn] = (cls_rec, members, enum_abs)
-    if not enum_records:
-        return []
+    if not enum_records: return []
     consumers_by_enum: dict[str, set[str]] = {}
     for rel_path, refs in index.references_by_path.items():
-        if subtrees and (not matches_subtrees(rel_path, subtrees)):
-            continue
+        if subtrees and (not matches_subtrees(rel_path, subtrees)): continue
         for sym_fqn, _line, _scope, _kind, _ctx in refs:
-            if sym_fqn in enum_records:
-                consumers_by_enum.setdefault(sym_fqn, set()).add(rel_path)
+            if sym_fqn in enum_records: consumers_by_enum.setdefault(sym_fqn, set()).add(rel_path)
     for enum_fqn, (enum_rec, _members, _enum_abs) in enum_records.items():
         enum_rel = index.relpath(index.module_source_path(enum_rec.owner_module))
-        if not subtrees or matches_subtrees(enum_rel, subtrees):
-            consumers_by_enum.setdefault(enum_fqn, set()).add(enum_rel)
+        if not subtrees or matches_subtrees(enum_rel, subtrees): consumers_by_enum.setdefault(enum_fqn, set()).add(enum_rel)
     parsed_tree_cache: dict[str, tuple[str, ast.Module]] = {}
     rows: list[EnumSwitchPushRow] = []
     seen_keys: set[tuple[str, str, int]] = set()
@@ -1699,23 +1356,17 @@ def _find_enum_switch_pushes(index: RepositoryQueryIndex, subtrees: Sequence[str
         for rel_path in sorted(consumer_rels):
             consumer_abs = str((index.root / rel_path).resolve())
             if (cached := parsed_tree_cache.get(consumer_abs)) is None:
-                if (parsed_pair := _parse_module_source_safe(consumer_abs)) is None:
-                    continue
+                if (parsed_pair := _parse_module_source_safe(consumer_abs)) is None: continue
                 cached = parsed_pair
                 parsed_tree_cache[consumer_abs] = cached
             c_src, c_tree = cached
-            if enum_short not in c_src:
-                continue
+            if enum_short not in c_src: continue
             for lead in discover_pushable_enum_switches_in_module(c_tree, c_src, consumer_abs, enum_short, valid_members, skip_line_range=(enum_rec.start_line, enum_rec.stop_line) if consumer_abs == enum_abs else None):
-                if (key := (enum_fqn, consumer_abs, lead.start_line)) in seen_keys:
-                    continue
+                if (key := (enum_fqn, consumer_abs, lead.start_line)) in seen_keys: continue
                 seen_keys.add(key)
                 rows.append(EnumSwitchPushRow(location=f'{rel_path}:{lead.start_line}', estimated_net_loc=lead.estimated_net_loc, net_classes=0, command=f'nra codemod push-enum-switch --root {index.root} {enum_rel} {enum_rec.local_qualname} {rel_path} {lead.start_line}', enum_fqn=enum_fqn, enum_local_qualname=enum_rec.local_qualname, enum_file_path=enum_abs, consumer_file_path=consumer_abs, switch_line=lead.start_line, mode=lead.switch_mode.label, enclosing_name=f'{Path(rel_path).stem}:{lead.start_line}'))
     rows.sort(key=lambda row: (row.estimated_net_loc, row.enum_fqn, row.location))
     return rows
-
-
-
 
 def _is_parallel_merge_subsumed(index: RepositoryQueryIndex, keep_rec: QueryClassRecord, dup_rec: QueryClassRecord, sibling_subclasses: frozenset[str]) -> bool:
     if dup_rec.fqn == keep_rec.fqn or index.all_subclasses(dup_rec.fqn) or dup_rec.fqn in sibling_subclasses or _class_has_non_collapsible_ancestor(index, dup_rec) or (keep_rec.is_dataclass_class != dup_rec.is_dataclass_class):
@@ -1725,23 +1376,18 @@ def _is_parallel_merge_subsumed(index: RepositoryQueryIndex, keep_rec: QueryClas
     if not keep_fields or not dup_fields or ((extra_on_dup := [fname for fname in dup_fields if fname not in keep_fields]) and (not keep_rec.is_dataclass_class or len(extra_on_dup) > 2 or any((not dup_fields[fname][0] for fname in extra_on_dup)))) or any((not has_def and (fname not in dup_fields or dup_fields[fname][0]) for fname, (has_def, _keep_type) in keep_fields.items())):
         return False
     for fname, (_dup_def, dup_type) in dup_fields.items():
-        if (keep_entry := keep_fields.get(fname)) is None:
-            continue
+        if (keep_entry := keep_fields.get(fname)) is None: continue
         _keep_def, keep_type = keep_entry
-        if dup_type and keep_type and (dup_type != keep_type):
-            return False
+        if dup_type and keep_type and (dup_type != keep_type): return False
     keep_members = _mro_member_names(index, keep_rec.fqn)
     return _mro_non_init_callable_names(index, dup_rec.fqn).issubset(keep_members)
-
-
 
 def _find_parallel_class_merges(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], dto_overlaps: Sequence[DtoOverlapCluster], converter_chains: Sequence[ConverterChainRow]) -> list[ParallelClassMergeRow]:
     """Find preflight-viable twin DTO / converter-chain parallel classes to merge."""
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
     ref_counts: dict[str, int] = {}
     for _path, refs in index.references_by_path.items():
-        for sym_name, *_rest in refs:
-            ref_counts[sym_name] = ref_counts.get(sym_name, 0) + 1
+        for sym_name, *_rest in refs: ref_counts[sym_name] = ref_counts.get(sym_name, 0) + 1
     candidate_groups: list[tuple[float, tuple[str, ...]]] = [(dto.jaccard, dto.classes) for dto in dto_overlaps if len(dto.classes) >= 2]
     for conv in converter_chains:
         src_rec = index.classes_by_fqn.get(conv.source_type)
@@ -1752,15 +1398,13 @@ def _find_parallel_class_merges(index: RepositoryQueryIndex, subtrees: Sequence[
     claimed_drops: set[str] = set()
     for jaccard, group_fqns in candidate_groups:
         recs = [rec for fqn in group_fqns if (rec := index.classes_by_fqn.get(fqn)) is not None]
-        if len(recs) < 2:
-            continue
+        if len(recs) < 2: continue
         field_maps = {r.fqn: _mro_dataclass_field_map(index, r.fqn) for r in recs}
         recs.sort(key=lambda r: (-len(field_maps[r.fqn]), -ref_counts.get(r.short_name, 0), r.fqn))
         for pair in select_schema_superset_dto_pairs(index=index, recs=recs, jaccard=jaccard, claimed_drops=claimed_drops, sibling_used_fqns=sibling_used_fqns, sibling_used_names=sibling_used_names, field_map_fn=field_maps, member_names_fn={r.fqn: _mro_member_names(index, r.fqn) for r in recs}, method_names_fn={r.fqn: _mro_non_init_callable_names(index, r.fqn) for r in recs}, non_collapsible_fqns=frozenset((r.fqn for r in recs if _class_has_non_collapsible_ancestor(index, r)))):
             keep_rec = pair.keep_rec
             keep_rel = index.relpath(index.module_source_path(keep_rec.owner_module))
-            if subtrees and (not matches_subtrees(keep_rel, subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(keep_rel, subtrees)): continue
             drops = pair.drop_recs
             keep_abs = str(index.module_source_path(keep_rec.owner_module))
             drop_specs = tuple((f'{index.module_source_path(d.owner_module)}:{d.local_qualname}' for d in drops))
@@ -1770,28 +1414,21 @@ def _find_parallel_class_merges(index: RepositoryQueryIndex, subtrees: Sequence[
     rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.cls_fqn))
     return rows
 
-
 _SAFE_EXTERNAL_MARKER_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
-
 
 def _class_has_opaque_external_base(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
     """True when `cls_rec` or a scanned ancestor inherits an unscanned external base (e.g. `nn.Module`)."""
     for anc_fqn in index.c3_mro(cls_rec.fqn):
         if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-            if (tail := anc_fqn.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in _SAFE_EXTERNAL_MARKER_BASES:
-                return True
+            if (tail := anc_fqn.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in _SAFE_EXTERNAL_MARKER_BASES: return True
             continue
         for raw_base, res_base in zip(anc.raw_bases, anc.resolved_bases):
-            if res_base in index.classes_by_fqn:
-                continue
-            if (tail := raw_base.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in _SAFE_EXTERNAL_MARKER_BASES:
-                return True
+            if res_base in index.classes_by_fqn: continue
+            if (tail := raw_base.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in _SAFE_EXTERNAL_MARKER_BASES: return True
         if len(anc.raw_bases) > len(anc.resolved_bases):
             for raw_base in anc.raw_bases[len(anc.resolved_bases):]:
-                if (tail := raw_base.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in _SAFE_EXTERNAL_MARKER_BASES:
-                    return True
+                if (tail := raw_base.rsplit('.', 1)[-1].split('[', 1)[0]) and tail not in _SAFE_EXTERNAL_MARKER_BASES: return True
     return False
-
 
 def _is_plain_alias_forwarder_ast(cls_node: ast.ClassDef, method_name: str, target_method: str) -> bool:
     """True only when `method_name` is a 1:1 pass-through forwarder to `self.<target_method>`."""
@@ -1800,8 +1437,7 @@ def _is_plain_alias_forwarder_ast(cls_node: ast.ClassDef, method_name: str, targ
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name:
             fn_node = stmt
             break
-    if fn_node is None:
-        return False
+    if fn_node is None: return False
     is_classmethod = False
     is_property = False
     for dec in fn_node.decorator_list:
@@ -1815,22 +1451,18 @@ def _is_plain_alias_forwarder_ast(cls_node: ast.ClassDef, method_name: str, targ
         return False
     stmt = body[0]
     value = stmt.value if isinstance(stmt, (ast.Return, ast.Expr)) else None
-    if isinstance(fn_node, ast.AsyncFunctionDef):
-        value = value.value if isinstance(value, ast.Await) else None
-    if value is None:
-        return False
+    if isinstance(fn_node, ast.AsyncFunctionDef): value = value.value if isinstance(value, ast.Await) else None
+    if value is None: return False
     self_name = args.args[0].arg
     if is_property:
-        if len(args.args) != 1 or args.kwonlyargs:
-            return False
+        if len(args.args) != 1 or args.kwonlyargs: return False
         match value:
             case ast.Attribute(value=ast.Name(id=recv), attr=attr) if recv == self_name and attr == target_method:
                 return True
             case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr=attr), args=[], keywords=[]) if recv == self_name and attr == target_method:
                 return True
         return False
-    if not isinstance(value, ast.Call):
-        return False
+    if not isinstance(value, ast.Call): return False
     match value.func:
         case ast.Attribute(value=ast.Name(id=recv), attr=attr) if recv == self_name and attr == target_method:
             pass
@@ -1840,15 +1472,12 @@ def _is_plain_alias_forwarder_ast(cls_node: ast.ClassDef, method_name: str, targ
     param_set = set(param_names)
     forwarded_names: list[str] = []
     for call_arg in value.args:
-        if not isinstance(call_arg, ast.Name) or call_arg.id not in param_set:
-            return False
+        if not isinstance(call_arg, ast.Name) or call_arg.id not in param_set: return False
         forwarded_names.append(call_arg.id)
     for kw in value.keywords:
-        if kw.arg is None or not isinstance(kw.value, ast.Name) or kw.value.id not in param_set:
-            return False
+        if kw.arg is None or not isinstance(kw.value, ast.Name) or kw.value.id not in param_set: return False
         forwarded_names.append(kw.value.id)
     return len(forwarded_names) == len(param_names) and len(set(forwarded_names)) == len(param_names)
-
 
 def _find_pure_forwarders(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[PureForwarderRow]:
     """Find non-overriding pure 1:1 alias forwarding methods eligible for `inline-forwarder`."""
@@ -1859,50 +1488,38 @@ def _find_pure_forwarders(index: RepositoryQueryIndex, subtrees: Sequence[str], 
             sib_mro = sib.c3_mro(sib_cls.fqn)
             mro_member_owners: dict[str, set[str]] = {}
             for mro_fqn in sib_mro:
-                if (mro_rec := sib.classes_by_fqn.get(mro_fqn)) is None:
-                    continue
-                for member in mro_rec.members:
-                    mro_member_owners.setdefault(member[0], set()).add(mro_fqn)
+                if (mro_rec := sib.classes_by_fqn.get(mro_fqn)) is None: continue
+                for member in mro_rec.members: mro_member_owners.setdefault(member[0], set()).add(mro_fqn)
             for base in sib_cls.resolved_bases:
                 for name, owners in mro_member_owners.items():
-                    if any((owner != base for owner in owners)):
-                        sibling_overridden[base, name] = True
+                    if any((owner != base for owner in owners)): sibling_overridden[base, name] = True
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[PureForwarderRow] = []
     for func_fqn, (target_method, fallback) in index.answered_from.items():
-        if fallback != 'no fallback (an alias)' or '.' not in func_fqn:
-            continue
+        if fallback != 'no fallback (an alias)' or '.' not in func_fqn: continue
         cls_fqn, method_name = func_fqn.rsplit('.', 1)
         if method_name.startswith('__') or (cls_rec := index.classes_by_fqn.get(cls_fqn)) is None or index.method_owner(cls_fqn, method_name, skip_self=True) is not None or _class_has_opaque_external_base(index, cls_rec) or sibling_overridden.get((cls_fqn, method_name), False):
             continue
         has_competing_mro_decl = False
         for sub in index.all_subclasses(cls_fqn):
             for anc_fqn in index.c3_mro(sub.fqn):
-                if anc_fqn == cls_fqn:
-                    continue
+                if anc_fqn == cls_fqn: continue
                 if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is not None and any((member[0] == method_name for member in anc_rec.members)):
                     has_competing_mro_decl = True
                     break
-            if has_competing_mro_decl:
-                break
-        if has_competing_mro_decl:
-            continue
+            if has_competing_mro_decl: break
+        if has_competing_mro_decl: continue
         abs_path = str(index.module_source_path(cls_rec.owner_module))
         rel = index.relpath(abs_path)
-        if subtrees and (not matches_subtrees(rel, subtrees)):
-            continue
+        if subtrees and (not matches_subtrees(rel, subtrees)): continue
         _src_text, by_line = _load_class_nodes_by_line(abs_path, ast_cache)
-        if (cls_node := by_line.get(cls_rec.start_line)) is None or not _is_plain_alias_forwarder_ast(cls_node, method_name, target_method):
-            continue
+        if (cls_node := by_line.get(cls_rec.start_line)) is None or not _is_plain_alias_forwarder_ast(cls_node, method_name, target_method): continue
         start_line, method_loc = symbol_loc_by_key.get((cls_rec.owner_module, f'{cls_rec.local_qualname}.{method_name}'), (cls_rec.start_line, 3))
         rows.append(PureForwarderRow(location=f'{rel}:{start_line}', estimated_net_loc=-method_loc, net_classes=0, cls_fqn=cls_fqn, local_qualname=cls_rec.local_qualname, file_path=abs_path, command=f'nra codemod inline-forwarder --root {index.root} {rel} {cls_rec.local_qualname} {method_name}', method_name=method_name, target_method=target_method))
     rows.sort(key=lambda row: (row.estimated_net_loc, row.cls_fqn, row.method_name))
     return rows
 
-
 BypassLeaf = declare_record('BypassLeaf', [('leaf', 'str'), ('location', 'str'), ('bypasses', 'tuple[str, ...]')], _bases=(QueryPayload,))
-
-
 _THIN_LEAF_MAX_LOC = 15
 _CLASS_DENSE_MIN_CLASSES = 25
 _CLASS_DENSE_MAX_AVG_LOC = 35.0
@@ -1911,13 +1528,8 @@ _ARCH_CROSS_LAYER_MIN_LOC = 100
 _ARCH_FAMILY_MIN_THIN_LEAVES = 6
 _ARCH_FAMILY_MIN_THIN_LOC = 120
 _ARCH_FAMILY_MIN_DUP_METHODS = 4
-
-
 _NominalLeafSplit = declare_record('_NominalLeafSplit', [('zero_nominal_leaf_count', 'int', 0), ('zero_nominal_leaf_loc', 'int', 0), ('nominal_contract_leaf_count', 'int', 0), ('strict_nominal_leaf_count', 'int', 0)], _bases=(QueryPayload,), kw_only=True)
-
-
 ArchitecturalGeneratorRow = declare_record('ArchitecturalGeneratorRow', [('axis', 'str'), ('label', 'str'), ('estimated_loc', 'int'), ('item_count', 'int'), ('class_count', 'int'), ('breakdown', 'str'), ('next_command', 'str')], _bases=(_NominalLeafSplit, _ProposedDesignMixin))
-
 
 @dataclass(frozen=True)
 class BypassRoot(_NominalLeafSplit):
@@ -1928,70 +1540,48 @@ class BypassRoot(_NominalLeafSplit):
     thin_leaf_count: int = 0
     thin_leaf_loc: int = 0
     dup_method_copies: int = 0
-
-    def to_payload(self) -> dict[str, object]:
-        return super().to_payload() | {"leaf_pairs": len(self.leaves)}
-
+    def to_payload(self) -> dict[str, object]: return super().to_payload() | {'leaf_pairs': len(self.leaves)}
 
 _PARALLEL_CONCEPT_SUFFIXES: tuple[str, ...] = ('CliCommand', 'Command', 'Options', 'Result', 'Tool', 'Wire', 'Payload', 'Record', 'Request', 'Response', 'Member', 'Args', 'Event', 'Spec', 'Config', 'State', 'Entry', 'Row', 'Model')
 _PARALLEL_HIERARCHY_MIN_PAIRS = 5
 _PARALLEL_HIERARCHY_MIN_LOC = 60
 _MRO_SPINE_MIN_INTERMEDIATES = 3
 _MRO_SPINE_MIN_LOC = 40
-
-
-_STRICT_NOMINAL_REF_ROLES: frozenset[str] = frozenset({"type_test", "base"})
-_PASS_THROUGH_BLOCKING_ROLES: frozenset[str] = frozenset({"type_test", "call"})
-
-
-def _is_external_ref_site(role: str, ref_path: str, own_path: str) -> bool:
-    return ref_path != own_path and role == "reference"
-
+_STRICT_NOMINAL_REF_ROLES: frozenset[str] = frozenset({'type_test', 'base'})
+_PASS_THROUGH_BLOCKING_ROLES: frozenset[str] = frozenset({'type_test', 'call'})
+def _is_external_ref_site(role: str, ref_path: str, own_path: str) -> bool: return ref_path != own_path and role == 'reference'
 
 def _classify_leaf_nominal_use(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, cache: dict[str, tuple[bool, bool]]) -> tuple[bool, bool]:
     """Classify a class as (strict_nominal, external_ref): type_test/base vs soft cross-module ref."""
-    if (cached := cache.get(cls_rec.fqn)) is not None:
-        return cached
+    if (cached := cache.get(cls_rec.fqn)) is not None: return cached
     strict_nominal = bool(index.all_subclasses(cls_rec.fqn))
     external_ref = strict_nominal
     sub_path = str(index.module_source_path(cls_rec.owner_module))
     for ref_path, ref_line, _scope, role, _expr in index.references_to(cls_rec.fqn, short_name=''):
-        if ref_path == sub_path and cls_rec.start_line <= ref_line <= cls_rec.stop_line:
-            continue
+        if ref_path == sub_path and cls_rec.start_line <= ref_line <= cls_rec.stop_line: continue
         if role in _STRICT_NOMINAL_REF_ROLES:
             strict_nominal = True
             external_ref = True
             break
-        if _is_external_ref_site(role, ref_path, sub_path):
-            external_ref = True
+        if _is_external_ref_site(role, ref_path, sub_path): external_ref = True
     result = (strict_nominal, external_ref)
     cache[cls_rec.fqn] = result
     return result
 
-
-def _concept_stem(short_name: str) -> str:
-    for suffix in _PARALLEL_CONCEPT_SUFFIXES:
-        if short_name.endswith(suffix) and len(short_name) - len(suffix) >= 4:
-            return short_name[: -len(suffix)]
-    return short_name
-
+def _concept_stem(short_name: str) -> str: return next((short_name[:-len(suffix)] for suffix in _PARALLEL_CONCEPT_SUFFIXES if short_name.endswith(suffix) and len(short_name) - len(suffix) >= 4), short_name)
 
 def _is_non_dunder_method(member: tuple[object, ...]) -> bool:
     name = str(member[0])
-    return bool(member[5]) and not (name.startswith("__") and name.endswith("__"))
-
+    return bool(member[5]) and (not (name.startswith('__') and name.endswith('__')))
 
 def _is_public_field(member: tuple[object, ...]) -> bool:
     name = str(member[0])
-    return not bool(member[5]) and not name.startswith("_")
+    return not bool(member[5]) and (not name.startswith('_'))
 
 def _subpackage_key(rel_path: str) -> str:
-    if not (clean := rel_path.split(':', 1)[0].strip().lstrip('./')) or clean.startswith('/') or (not (parts := [p for p in Path(clean).parts if p not in ('', '.')])):
-        return ''
-    if parts[-1].endswith('.py'):
-        parts = parts[:-1]
+    if not (clean := rel_path.split(':', 1)[0].strip().lstrip('./')) or clean.startswith('/') or (not (parts := [p for p in Path(clean).parts if p not in ('', '.')])): return ''
+    if parts[-1].endswith('.py'): parts = parts[:-1]
     return Path(clean).stem if not parts else '/'.join(parts[:3]) if parts[0] == 'src' and len(parts) >= 3 else '/'.join(parts[:2]) if len(parts) >= 2 else parts[0]
-
 
 def _collect_family_tax_and_bypasses(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> tuple[list[BypassRoot], list[ArchitecturalGeneratorRow]]:
     """Measure per-base nominal tax, quotient shapes, and IMPL-13 bypasses in one indexed pass."""
@@ -1999,16 +1589,13 @@ def _collect_family_tax_and_bypasses(index: RepositoryQueryIndex, subtrees: Sequ
     family_generators: list[ArchitecturalGeneratorRow] = []
     nominal_use_cache: dict[str, tuple[bool, bool]] = {}
     for cls_rec in index.classes_by_fqn.values():
-        if len((subclasses := index.all_subclasses(cls_rec.fqn))) < 3:
-            continue
+        if len((subclasses := index.all_subclasses(cls_rec.fqn))) < 3: continue
         scoped_subs: list[QueryClassRecord] = []
         for sub in subclasses:
             rel = index.relpath(index.module_source_path(sub.owner_module))
-            if subtrees and (not matches_subtrees(rel, subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(rel, subtrees)): continue
             scoped_subs.append(sub)
-        if len(scoped_subs) < 3:
-            continue
+        if len(scoped_subs) < 3: continue
         total_loc = 0
         thin_count = 0
         thin_loc = 0
@@ -2028,11 +1615,9 @@ def _collect_family_tax_and_bypasses(index: RepositoryQueryIndex, subtrees: Sequ
             shape_counts[pub_fields, non_dunder_methods] += 1
             if not non_dunder_methods:
                 zero_method_count += 1
-                if len(pub_fields) == 1:
-                    single_field_count += 1
+                if len(pub_fields) == 1: single_field_count += 1
             strict_nom, ext_ref = _classify_leaf_nominal_use(index, sub, nominal_use_cache)
-            if strict_nom:
-                strict_nominal_count += 1
+            if strict_nom: strict_nominal_count += 1
             if sub_loc <= _THIN_LEAF_MAX_LOC and len(non_dunder_methods) <= 1:
                 thin_count += 1
                 thin_loc += sub_loc
@@ -2041,8 +1626,7 @@ def _collect_family_tax_and_bypasses(index: RepositoryQueryIndex, subtrees: Sequ
                 else:
                     zero_nominal_count += 1
                     zero_nominal_loc += sub_loc
-            for mname, digest in sub.method_digests:
-                digest_counts[mname, digest] += 1
+            for mname, digest in sub.method_digests: digest_counts[mname, digest] += 1
         dup_copies = sum((count - 1 for count in digest_counts.values() if count > 1))
         unique_shapes = len(shape_counts)
         is_registry_gen = bool(cls_rec.is_nominal_family or cls_rec.subclass_hook_computes or cls_rec.family_key_spec)
@@ -2051,18 +1635,15 @@ def _collect_family_tax_and_bypasses(index: RepositoryQueryIndex, subtrees: Sequ
         if any((zero_nominal_count >= _ARCH_FAMILY_MIN_THIN_LEAVES and zero_nominal_loc >= _ARCH_FAMILY_MIN_THIN_LOC, dup_copies >= _ARCH_FAMILY_MIN_DUP_METHODS, qualifies_quotient, qualifies_single_field)):
             pct_zero = 100 * zero_nominal_count // thin_count if thin_count else 0
             parts = [f'{len(scoped_subs)} subclasses', f'{total_loc}L total', f'{unique_shapes} shapes', f'{zero_method_count} zero-method', f'{thin_count} thin <={_THIN_LEAF_MAX_LOC}L = {thin_loc}L ({zero_nominal_count} = {zero_nominal_loc}L w/ 0 ext nominal use [{pct_zero}%], {strict_nominal_count} strict type-tested/subclassed)' if thin_count else f'0 thin <={_THIN_LEAF_MAX_LOC}L ({strict_nominal_count} strict type-tested/subclassed)']
-            if dup_copies:
-                parts.append(f'{dup_copies} dup method copies')
+            if dup_copies: parts.append(f'{dup_copies} dup method copies')
             est_loc = max(zero_nominal_loc, dup_copies * 8, zero_method_count * 6 if qualifies_quotient else 0)
             family_generators.append(ArchitecturalGeneratorRow(axis='class_family', label=cls_rec.fqn, estimated_loc=est_loc, item_count=max(zero_nominal_count, zero_method_count), class_count=len(scoped_subs), breakdown=', '.join(parts), next_command=MroQueryVerb.example_command(targets=(cls_rec.fqn,), root_override=str(index.root)), zero_nominal_leaf_count=zero_nominal_count, zero_nominal_leaf_loc=zero_nominal_loc, nominal_contract_leaf_count=nominal_contract_count, strict_nominal_leaf_count=strict_nominal_count, proposed_design=_propose_family_design(cls_rec.fqn, subclass_count=len(scoped_subs), thin_leaf_count=thin_count, zero_nominal_leaf_count=zero_nominal_count, zero_nominal_leaf_loc=zero_nominal_loc, nominal_contract_leaf_count=nominal_contract_count, dup_method_copies=dup_copies, strict_nominal_leaf_count=strict_nominal_count, zero_method_count=zero_method_count, single_field_count=single_field_count, unique_shape_count=unique_shapes, is_registry_generator=is_registry_gen)))
         rows = MroQueryVerb._build_subclass_tree_rows(index, cls_rec.fqn, subclasses)
         leaves: list[BypassLeaf] = []
         for sub, _depth, _parent, _desc, bypasses in rows:
-            if not bypasses:
-                continue
+            if not bypasses: continue
             rel = index.relpath(index.module_source_path(sub.owner_module))
-            if subtrees and (not matches_subtrees(rel, subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(rel, subtrees)): continue
             leaves.append(BypassLeaf(sub.fqn, f'{rel}:{sub.start_line}', bypasses))
         if leaves:
             roots.append(BypassRoot(cls_rec.fqn, tuple(leaves), subclass_count=len(scoped_subs), total_subclass_loc=total_loc, thin_leaf_count=thin_count, thin_leaf_loc=thin_loc, dup_method_copies=dup_copies, zero_nominal_leaf_count=zero_nominal_count, zero_nominal_leaf_loc=zero_nominal_loc, nominal_contract_leaf_count=nominal_contract_count, strict_nominal_leaf_count=strict_nominal_count))
@@ -2072,12 +1653,10 @@ def _collect_family_tax_and_bypasses(index: RepositoryQueryIndex, subtrees: Sequ
     kept_sub_sets: list[frozenset[str]] = []
     for row in family_generators:
         sub_fqns = frozenset((sub.fqn for sub in index.all_subclasses(row.label)))
-        if any((len(sub_fqns & existing) >= 0.85 * min(len(sub_fqns), len(existing)) for existing in kept_sub_sets if sub_fqns and existing)):
-            continue
+        if any((len(sub_fqns & existing) >= 0.85 * min(len(sub_fqns), len(existing)) for existing in kept_sub_sets if sub_fqns and existing)): continue
         deduped_families.append(row)
         kept_sub_sets.append(sub_fqns)
     return (roots, deduped_families)
-
 
 def _find_parallel_hierarchy_generators(index: RepositoryQueryIndex, family_generators: Sequence[ArchitecturalGeneratorRow]) -> list[ArchitecturalGeneratorRow]:
     """Pass #2: Detect disjoint parallel class hierarchies mirroring the same concepts across layers."""
@@ -2101,22 +1680,18 @@ def _find_parallel_hierarchy_generators(index: RepositoryQueryIndex, family_gene
     rows.sort(key=lambda row: (-row.estimated_loc, -row.item_count, row.label))
     return rows
 
-
 def _is_unreferenced_pass_through(index: RepositoryQueryIndex, rec: QueryClassRecord) -> bool:
     own_path = str(index.module_source_path(rec.owner_module))
     return all((not (role in _PASS_THROUGH_BLOCKING_ROLES or _is_external_ref_site(role, ref_path, own_path)) for ref_path, ref_line, _scope, role, _expr in index.references_to(rec.fqn, short_name='') if not (ref_path == own_path and rec.start_line <= ref_line <= rec.stop_line)))
-
 
 def _top_local_ancestor(index: RepositoryQueryIndex, start_fqn: str, exclude_fqn: str) -> str:
     cur = start_fqn
     seen: set[str] = {exclude_fqn}
     while cur in index.classes_by_fqn and cur not in seen:
         seen.add(cur)
-        if not (local_bases := [b for b in index.classes_by_fqn[cur].resolved_bases if b in index.classes_by_fqn]):
-            break
+        if not (local_bases := [b for b in index.classes_by_fqn[cur].resolved_bases if b in index.classes_by_fqn]): break
         cur = local_bases[0]
     return cur
-
 
 def _find_mro_spine_generators(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> list[ArchitecturalGeneratorRow]:
     """Pass #4: Detect unreferenced pass-through or single-child intermediate MRO layers."""
@@ -2124,24 +1699,20 @@ def _find_mro_spine_generators(index: RepositoryQueryIndex, subtrees: Sequence[s
     by_root: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for fqn, rec in index.classes_by_fqn.items():
         rel = index.relpath(index.module_source_path(rec.owner_module))
-        if subtrees and (not matches_subtrees(rel, subtrees)):
-            continue
+        if subtrees and (not matches_subtrees(rel, subtrees)): continue
         local_bases = [b for b in rec.resolved_bases if b in index.classes_by_fqn]
         dsubs = direct_map.get(fqn, ())
-        if not local_bases or not dsubs:
-            continue
+        if not local_bases or not dsubs: continue
         has_methods = any((_is_non_dunder_method(m) for m in rec.members))
         has_fields = any((_is_public_field(m) for m in rec.members))
-        if not (not has_methods and (not has_fields)) and len(dsubs) != 1 or not _is_unreferenced_pass_through(index, rec):
-            continue
+        if not (not has_methods and (not has_fields)) and len(dsubs) != 1 or not _is_unreferenced_pass_through(index, rec): continue
         loc = max(rec.stop_line - rec.start_line + 1, 1)
         root_fqn = _top_local_ancestor(index, local_bases[0], fqn)
         by_root[root_fqn].append((fqn, loc))
     rows: list[ArchitecturalGeneratorRow] = []
     for root_fqn, items in by_root.items():
         total_loc = sum((loc for _fqn, loc in items))
-        if len(items) < _MRO_SPINE_MIN_INTERMEDIATES or total_loc < _MRO_SPINE_MIN_LOC:
-            continue
+        if len(items) < _MRO_SPINE_MIN_INTERMEDIATES or total_loc < _MRO_SPINE_MIN_LOC: continue
         short_root = root_fqn.rsplit('.', 1)[-1]
         examples = ', '.join((fqn.rsplit('.', 1)[-1] for fqn, _loc in items[:4]))
         score = round(min(0.92, 0.55 + 0.25 * min(1.0, len(items) / 15.0) + 0.12 * min(1.0, total_loc / 300.0)), 2)
@@ -2151,7 +1722,6 @@ def _find_mro_spine_generators(index: RepositoryQueryIndex, subtrees: Sequence[s
 
 _SUBSYSTEM_ROLLUP_KINDS: frozenset[str] = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
 
-
 def _build_architectural_generators(index: RepositoryQueryIndex, collapse_items: Sequence[NetNegativeCollapseItem], dto_overlaps: Sequence[DtoOverlapCluster], method_clusters: Sequence[_ParallelMethodCluster], motif_clusters: Sequence[_MotifClusterRow], family_generators: Sequence[ArchitecturalGeneratorRow], subtrees: Sequence[str]=()) -> list[ArchitecturalGeneratorRow]:
     """Roll up local leverage findings into subsystem, cross-layer, and class-family generators."""
     sub_loc: Counter[str] = Counter()
@@ -2159,8 +1729,7 @@ def _build_architectural_generators(index: RepositoryQueryIndex, collapse_items:
     sub_cls: Counter[str] = Counter()
     sub_kinds: dict[str, Counter[str]] = defaultdict(Counter)
     for item in collapse_items:
-        if item.kind not in _SUBSYSTEM_ROLLUP_KINDS or not (pkg := _subpackage_key(item.location)) or (loc := max(-item.estimated_net_loc, 0)) <= 0:
-            continue
+        if item.kind not in _SUBSYSTEM_ROLLUP_KINDS or not (pkg := _subpackage_key(item.location)) or (loc := max(-item.estimated_net_loc, 0)) <= 0: continue
         sub_loc[pkg] += loc
         sub_items[pkg] += 1
         sub_cls[pkg] += max(-item.net_classes, 0)
@@ -2168,13 +1737,10 @@ def _build_architectural_generators(index: RepositoryQueryIndex, collapse_items:
     pair_loc: Counter[tuple[str, str]] = Counter()
     pair_items: Counter[tuple[str, str]] = Counter()
     pair_kinds: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
-
     def _record_cross_layer(kind: str, loc: int, paths: Sequence[str]) -> None:
-        if loc <= 0:
-            return
+        if loc <= 0: return
         pkgs = sorted({pk for p in paths if (pk := _subpackage_key(p))})
-        if len(pkgs) < 2:
-            return
+        if len(pkgs) < 2: return
         capped = pkgs[:3]
         for i in range(len(capped)):
             for j in range(i + 1, len(capped)):
@@ -2185,31 +1751,25 @@ def _build_architectural_generators(index: RepositoryQueryIndex, collapse_items:
     for dto in dto_overlaps:
         dto_paths = [index.relpath(index.module_source_path(rec.owner_module)) for fqn in dto.classes if (rec := index.classes_by_fqn.get(fqn)) is not None]
         _record_cross_layer('dto_overlap', dto.estimated_removable_loc, dto_paths)
-    for contract in method_clusters:
-        _record_cross_layer('unrooted_contract', contract.estimated_removable_loc, [loc for _fqn, loc in contract.members])
-    for motif in motif_clusters:
-        _record_cross_layer('motif', motif.estimated_removable_loc, [loc for _fqn, loc, _callers in motif.members])
+    for contract in method_clusters: _record_cross_layer('unrooted_contract', contract.estimated_removable_loc, [loc for _fqn, loc in contract.members])
+    for motif in motif_clusters: _record_cross_layer('motif', motif.estimated_removable_loc, [loc for _fqn, loc, _callers in motif.members])
     rows: list[ArchitecturalGeneratorRow] = list(family_generators)
     rows.extend(_find_parallel_hierarchy_generators(index, family_generators))
     rows.extend(_find_mro_spine_generators(index, subtrees))
     for pkg, loc in sub_loc.items():
-        if loc < _ARCH_GENERATOR_MIN_LOC or (sub_items[pkg] < 2 and loc < 200):
-            continue
+        if loc < _ARCH_GENERATOR_MIN_LOC or (sub_items[pkg] < 2 and loc < 200): continue
         kind_summary = ', '.join((f'{cnt} {kind}' for kind, cnt in sub_kinds[pkg].most_common(4)))
         rows.append(ArchitecturalGeneratorRow(axis='subsystem', label=pkg, estimated_loc=loc, item_count=sub_items[pkg], class_count=sub_cls[pkg], breakdown=f'{sub_items[pkg]} targets: {kind_summary}', next_command=ParallelPathsQueryVerb.example_command(root_override=str(index.root), in_subtrees=(pkg,))))
     for (pkg_a, pkg_b), loc in pair_loc.items():
-        if loc < _ARCH_CROSS_LAYER_MIN_LOC or pair_items[pkg_a, pkg_b] < 2:
-            continue
+        if loc < _ARCH_CROSS_LAYER_MIN_LOC or pair_items[pkg_a, pkg_b] < 2: continue
         kind_summary = ', '.join((f'{cnt} {kind}' for kind, cnt in pair_kinds[pkg_a, pkg_b].most_common(4)))
         rows.append(ArchitecturalGeneratorRow(axis='cross_layer', label=f'{pkg_a} <-> {pkg_b}', estimated_loc=loc, item_count=pair_items[pkg_a, pkg_b], class_count=0, breakdown=f'{pair_items[pkg_a, pkg_b]} clusters: {kind_summary}', next_command=ParallelPathsQueryVerb.example_command(root_override=str(index.root), in_subtrees=(pkg_a, pkg_b))))
     rows.sort(key=lambda row: (-row.estimated_loc, -row.class_count, row.label))
     return rows
 
-
 @dataclass(frozen=True)
 class LargeModuleRow(QueryPayload):
     """One measured large module; its subtype owns the useful next action."""
-
     lines: int
     declarations: int
     module: str
@@ -2217,107 +1777,72 @@ class LargeModuleRow(QueryPayload):
     scc_count: int
     class_names: tuple[str, ...]
     heading: ClassVar[str]
-
-    def next_command(self, root: Path) -> str:
-        return SliceQueryVerb.example_command(targets=(self.module,), root_override=str(root), min_lines=40)
-
-    def to_payload(self) -> dict[str, object]:
-        return super().to_payload() | {'class_count': len(self.class_names), 'shape': type(self).__name__}
-
+    def next_command(self, root: Path) -> str: return SliceQueryVerb.example_command(targets=(self.module,), root_override=str(root), min_lines=40)
+    def to_payload(self) -> dict[str, object]: return super().to_payload() | {'class_count': len(self.class_names), 'shape': type(self).__name__}
     @staticmethod
     def measured(mod: QueryModuleRecord, rel_file: str, lines: int) -> LargeModuleRow:
         graph = ModuleDeclarationGraph.of(mod)
         values = (lines, sum((1 for sym in mod.symbols if '.' not in sym.local_qualname)), mod.import_name, rel_file, len(graph.sccs), graph.class_names)
         return ClassDenseModule(*values) if len(graph.class_names) >= _CLASS_DENSE_MIN_CLASSES and lines / len(graph.class_names) <= _CLASS_DENSE_MAX_AVG_LOC else MultiSccModule(*values) if len(graph.sccs) > 1 else NoSliceRootsModule(*values) if not graph.sccs else SingleSccClassModule(*values) if graph.class_names else SingleSccModule(*values)
 
-
 ClassDenseModule = declare_member('ClassDenseModule', (LargeModuleRow,), heading='CLASS-DENSE MODULES: collapse nominal class families before slicing', next_command=lambda self, root: ParallelPathsQueryVerb.example_command(root_override=str(root), in_subtrees=(self.file,)))
-
-
-class MultiSccModule(LargeModuleRow):
-    heading = "MULTI-SCC MODULES: slice candidates"
-
-
+MultiSccModule = declare_member('MultiSccModule', (LargeModuleRow,), heading='MULTI-SCC MODULES: slice candidates')
 SingleSccClassModule = declare_member('SingleSccClassModule', (LargeModuleRow,), heading='SINGLE-SCC CLASS MODULES: inspect the class family', next_command=lambda self, root: MroQueryVerb.example_command(targets=(self.class_names[0],), root_override=str(root)))
-
-
-class SingleSccModule(LargeModuleRow):
-    heading = "SINGLE-SCC MODULES: no separate local declaration component"
-
-
-class NoSliceRootsModule(LargeModuleRow):
-    heading = "MODULES WITHOUT LOCAL SLICE ROOTS"
-
+SingleSccModule = declare_member('SingleSccModule', (LargeModuleRow,), heading='SINGLE-SCC MODULES: no separate local declaration component')
+NoSliceRootsModule = declare_member('NoSliceRootsModule', (LargeModuleRow,), heading='MODULES WITHOUT LOCAL SLICE ROOTS')
 
 def _suggest_zoom_out_root(root: Path, subtrees: Sequence[str]) -> Path | None:
     """When scoped to a subpackage or `--in` subtree, return the enclosing source root to zoom out to."""
     resolved = root.resolve()
-    if subtrees:
-        return resolved
+    if subtrees: return resolved
     candidate: Path | None = None
     cur = resolved
     for _ in range(4):
-        if (parent := cur.parent) == cur:
-            break
+        if (parent := cur.parent) == cur: break
         has_repo_marker = (parent / '.git').exists() or (parent / 'pyproject.toml').exists()
         is_src_dir = parent.name == 'src'
-        if (is_pkg_dir := (parent / '__init__.py').is_file()) or is_src_dir:
-            candidate = parent
+        if (is_pkg_dir := (parent / '__init__.py').is_file()) or is_src_dir: candidate = parent
         if has_repo_marker:
             src_dir = parent / 'src'
-            if candidate is None and src_dir.is_dir() and (src_dir != resolved):
-                candidate = src_dir
+            if candidate is None and src_dir.is_dir() and (src_dir != resolved): candidate = src_dir
             break
-        if not (is_pkg_dir or is_src_dir):
-            break
+        if not (is_pkg_dir or is_src_dir): break
         cur = parent
     return candidate
-
 
 def _find_top_monoliths(index: RepositoryQueryIndex, subtrees: Sequence[str], *, min_lines: int) -> list[LargeModuleRow]:
     """Rank large modules and reuse slice's local graph to classify the next action."""
     ranked = []
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and (not matches_subtrees(rel_file, subtrees)):
-            continue
-        if (max_line := max((sym.stop_line for sym in mod.symbols), default=0)) >= min_lines:
-            ranked.append(LargeModuleRow.measured(mod, rel_file, max_line))
+        if subtrees and (not matches_subtrees(rel_file, subtrees)): continue
+        if (max_line := max((sym.stop_line for sym in mod.symbols), default=0)) >= min_lines: ranked.append(LargeModuleRow.measured(mod, rel_file, max_line))
     ranked.sort(key=lambda row: (-row.lines, -row.declarations, row.file))
     return ranked
-
 
 _THIN_MODULE_MAX_LINES = 120
 _THIN_MODULE_MAX_SYMBOLS = 6
 
-
 def _parse_module_source_safe(path: str | Path) -> tuple[str, ast.Module] | None:
     key = str(path)
-    if (session := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None and key in session[0]:
-        return session[0][key]
+    if (session := _ACTIVE_LEVERAGE_AST_SESSION.get()) is not None and key in session[0]: return session[0][key]
     try:
         text = Path(path).read_text(encoding='utf-8')
         tree = ast.parse(text, filename=key)
     except (OSError, SyntaxError, UnicodeDecodeError):
-        if session is not None:
-            session[0][key] = None
+        if session is not None: session[0][key] = None
         return None
     result = (text, tree)
-    if session is not None:
-        session[0][key] = result
+    if session is not None: session[0][key] = result
     return result
-
 
 def _classify_module_tree(tree: ast.Module) -> _TopLevelStatementClassifier:
     classifier = _TopLevelStatementClassifier(allow_docstring=True)
-    for idx, stmt in enumerate(tree.body):
-        classifier.classify(stmt, is_first=(idx == 0))
+    for idx, stmt in enumerate(tree.body): classifier.classify(stmt, is_first=idx == 0)
     return classifier
-
 
 def _top_level_import_id_collector(_roots):
     (ids): set[int] = set()
-
     def _visit(_node):
         match _node:
             case ast.Import() as node:
@@ -2326,52 +1851,36 @@ def _top_level_import_id_collector(_roots):
                 ids.add(id(node))
             case ast.If() as node:
                 if _is_type_checking_guard(node):
-                    for child in node.body:
-                        _visit(child)
+                    for child in node.body: _visit(child)
             case _:
                 visit_children(_node, _visit)
-    for _item in _roots:
-        _visit(_item)
+    for _item in _roots: _visit(_item)
     return ids
-
 
 class _DestSourceImportValidator(ast.NodeVisitor):
     """Verify `dest_tree` only top-level-imports moved names from `source_module` cleanly."""
-
-    def __init__(
-        self,
-        *,
-        top_level_ids: frozenset[int],
-        dest_pkg_parts: tuple[str, ...],
-        source_module: str,
-        moved_names: frozenset[str],
-    ) -> None:
+    def __init__(self, *, top_level_ids: frozenset[int], dest_pkg_parts: tuple[str, ...], source_module: str, moved_names: frozenset[str]) -> None:
         self.top_level_ids = top_level_ids
         self.dest_pkg_parts = dest_pkg_parts
         self.source_module = source_module
-        self.source_pkg, _, self.source_leaf = source_module.rpartition(".")
+        self.source_pkg, _, self.source_leaf = source_module.rpartition('.')
         self.moved_names = moved_names
         self.saw_import = False
         self.ok = True
-
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            if alias.name == self.source_module or alias.name.startswith(f"{self.source_module}."):
-                self.ok = False
-
+            if alias.name == self.source_module or alias.name.startswith(f'{self.source_module}.'): self.ok = False
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level == 0:
             resolved = node.module or ''
         else:
-            if (up := (node.level - 1)) > len(self.dest_pkg_parts):
-                return
+            if (up := (node.level - 1)) > len(self.dest_pkg_parts): return
             base = self.dest_pkg_parts[:len(self.dest_pkg_parts) - up] if up else self.dest_pkg_parts
             resolved = '.'.join((*base, node.module)) if node.module else '.'.join(base)
         if resolved == self.source_pkg and any((a.name == self.source_leaf for a in node.names)):
             self.ok = False
             return
-        if resolved != self.source_module:
-            return
+        if resolved != self.source_module: return
         if id(node) not in self.top_level_ids:
             self.ok = False
             return
@@ -2384,65 +1893,40 @@ class _DestSourceImportValidator(ast.NodeVisitor):
                 self.ok = False
                 return
 
-
-def _dest_imports_source_cleanly(
-    dest_tree: ast.Module,
-    *,
-    dest_module: str,
-    dest_is_package_init: bool,
-    source_module: str,
-    moved_names: frozenset[str],
-) -> bool:
+def _dest_imports_source_cleanly(dest_tree: ast.Module, *, dest_module: str, dest_is_package_init: bool, source_module: str, moved_names: frozenset[str]) -> bool:
     _top_collector_ids = _top_level_import_id_collector(dest_tree.body)
-    parts = tuple(dest_module.split("."))
+    parts = tuple(dest_module.split('.'))
     dest_pkg_parts = parts if dest_is_package_init else parts[:-1]
-    validator = _DestSourceImportValidator(
-        top_level_ids=frozenset(_top_collector_ids),
-        dest_pkg_parts=dest_pkg_parts,
-        source_module=source_module,
-        moved_names=moved_names,
-    )
+    validator = _DestSourceImportValidator(top_level_ids=frozenset(_top_collector_ids), dest_pkg_parts=dest_pkg_parts, source_module=source_module, moved_names=moved_names)
     validator.visit(dest_tree)
     return validator.ok and validator.saw_import
 
-
 def _module_reaches_without_deleted(imports_by_module: dict[str, frozenset[str]], start: str, target: str, *, deleted: str) -> bool:
-    if start == target:
-        return True
+    if start == target: return True
     visited: set[str] = {start, deleted}
     stack: list[str] = [start]
     while stack:
         for nxt in imports_by_module.get(stack.pop(), ()):
-            if nxt == deleted:
-                continue
-            if nxt == target:
-                return True
+            if nxt == deleted: continue
+            if nxt == target: return True
             if nxt not in visited:
                 visited.add(nxt)
                 stack.append(nxt)
     return False
-
 
 def _candidate_path_needles(candidates: Sequence[QueryModuleRecord], root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str, str, str], ...]]:
     """Cheap substring markers for `.py` file or directory paths referencing `candidates`."""
     file_needles: set[str] = set()
     dir_needles: dict[str, tuple[str, str, str]] = {}
     for mod in candidates:
-        if (path := Path(mod.source_path)).name:
-            file_needles.add(path.name)
+        if (path := Path(mod.source_path)).name: file_needles.add(path.name)
         for parent in path.parents:
-            if parent == root or not parent.is_relative_to(root):
-                break
-            if parent.name and (parent_str := str(parent)) not in dir_needles:
-                dir_needles[parent_str] = (f'{parent_str}/', f'{parent.name}/', f'/{parent.name}')
+            if parent == root or not parent.is_relative_to(root): break
+            if parent.name and (parent_str := str(parent)) not in dir_needles: dir_needles[parent_str] = (f'{parent_str}/', f'{parent.name}/', f'/{parent.name}')
     ordered_dirs = tuple(((parent_str, parent_slash, slash_after, slash_before) for parent_str, (parent_slash, slash_after, slash_before) in sorted(dir_needles.items())))
     return (tuple(sorted(file_needles)), ordered_dirs)
 
-
-def _all_consumer_modules(
-    index: RepositoryQueryIndex,
-    siblings: Sequence[RepositoryQueryIndex],
-) -> tuple[QueryModuleRecord, ...]:
+def _all_consumer_modules(index: RepositoryQueryIndex, siblings: Sequence[RepositoryQueryIndex]) -> tuple[QueryModuleRecord, ...]:
     """All modules in `index` plus every `--with`/auto-discovered sibling, deduped by path."""
     seen: set[str] = set()
     out: list[QueryModuleRecord] = []
@@ -2457,10 +1941,8 @@ def _all_consumer_modules(
                 out.append(mod)
     return tuple(out)
 
-
 _DEFAULT_DEAD_MODULE_BUILD_HOOKS: frozenset[str] = frozenset({'hatch_build.py', 'setup.py', 'conftest.py'})
 _DEFAULT_DEAD_MODULE_NON_PROD_DIRS: frozenset[str] = frozenset({'docs', 'examples', 'benchmarks', 'tools'})
-
 
 def _is_default_excluded_dead_module(rel_path: str, subtrees: Sequence[str]) -> bool:
     """Skip build hooks and non-prod trees by default unless explicitly targeted in `subtrees`."""
@@ -2468,31 +1950,24 @@ def _is_default_excluded_dead_module(rel_path: str, subtrees: Sequence[str]) -> 
     parts = normalized.split('/')
     filename = parts[-1] if parts else normalized
     is_non_prod_dir = (parts[0] if len(parts) > 1 else '') in _DEFAULT_DEAD_MODULE_NON_PROD_DIRS
-    if not filename in _DEFAULT_DEAD_MODULE_BUILD_HOOKS and (not is_non_prod_dir):
-        return False
+    if not filename in _DEFAULT_DEAD_MODULE_BUILD_HOOKS and (not is_non_prod_dir): return False
     if subtrees:
         for raw_sub in subtrees:
-            if not (sub := raw_sub.replace('\\', '/').strip('./')):
-                continue
-            if normalized == sub or normalized.startswith(f'{sub}/'):
-                return False
+            if not (sub := raw_sub.replace('\\', '/').strip('./')): continue
+            if normalized == sub or normalized.startswith(f'{sub}/'): return False
     return True
-
 
 def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, want_dead: bool, want_thin: bool, max_thin_lines: int=_THIN_MODULE_MAX_LINES, max_thin_symbols: int=_THIN_MODULE_MAX_SYMBOLS, allow_internal: bool=False) -> tuple[list[DeadModuleCollapseRow], list[ThinModuleInlineRow]]:
     """Fast O(M) indexed discovery of unreached dead modules and single-importer thin modules."""
-    if not want_dead and (not want_thin):
-        return ([], [])
+    if not want_dead and (not want_thin): return ([], [])
     modules_by_name = {mod.import_name: mod for mod in index.modules}
     imports_by_module: dict[str, frozenset[str]] = {mod.import_name: frozenset((imp for imp in mod.internal_imports if imp != mod.import_name)) for mod in index.modules}
     importers_by_module: dict[str, set[str]] = {mod.import_name: set() for mod in index.modules}
     for mod in index.modules:
         for imp in mod.all_internal_imports:
-            if imp != mod.import_name and imp in importers_by_module:
-                importers_by_module[imp].add(mod.import_name)
+            if imp != mod.import_name and imp in importers_by_module: importers_by_module[imp].add(mod.import_name)
         for edge_mod, edge_names, _line, _tc in mod.import_edges:
-            if edge_mod != mod.import_name and edge_mod in importers_by_module:
-                importers_by_module[edge_mod].add(mod.import_name)
+            if edge_mod != mod.import_name and edge_mod in importers_by_module: importers_by_module[edge_mod].add(mod.import_name)
             for name in edge_names:
                 if (candidate := (f'{edge_mod}.{name}' if edge_mod else name)) != mod.import_name and candidate in importers_by_module:
                     importers_by_module[candidate].add(mod.import_name)
@@ -2502,29 +1977,24 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
             for edge_mod, edge_names, _line, _tc in sib_mod.import_edges:
                 sibling_imported.add(edge_mod)
                 for name in edge_names:
-                    if edge_mod:
-                        sibling_imported.add(f'{edge_mod}.{name}')
+                    if edge_mod: sibling_imported.add(f'{edge_mod}.{name}')
     entry_points = ProjectEntryPoints.declared_for((Path(mod.source_path) for mod in index.modules))
     test_collection = TestCollection.declared_for(index.root)
     dead_pre_candidates: list[QueryModuleRecord] = []
     thin_pre_candidates: list[tuple[QueryModuleRecord, QueryModuleRecord]] = []
     for mod in index.modules:
-        if mod.import_name in sibling_imported:
-            continue
+        if mod.import_name in sibling_imported: continue
         rel = index.relpath(mod.source_path)
-        if subtrees and (not matches_subtrees(rel, subtrees)) or is_package_entry_path(mod.source_path) or test_collection.collects(mod.source_path):
-            continue
+        if subtrees and (not matches_subtrees(rel, subtrees)) or is_package_entry_path(mod.source_path) or test_collection.collects(mod.source_path): continue
         importers = importers_by_module.get(mod.import_name, set())
         if want_dead and (not importers):
-            if not entry_points.protects(mod.import_name) and (not _is_default_excluded_dead_module(rel, subtrees)):
-                dead_pre_candidates.append(mod)
+            if not entry_points.protects(mod.import_name) and (not _is_default_excluded_dead_module(rel, subtrees)): dead_pre_candidates.append(mod)
         elif want_thin and len(importers) == 1:
             if (entry_points.protects_entry_point(mod.import_name) if allow_internal else entry_points.protects(mod.import_name)) or (dest_mod := modules_by_name.get(next(iter(importers)))) is None or is_package_entry_path(dest_mod.source_path):
                 continue
             top_syms = [s for s in mod.symbols if '.' not in s.local_qualname]
             within_sym_limit = max_thin_symbols <= 0 or len(top_syms) <= max_thin_symbols
-            if top_syms and within_sym_limit:
-                thin_pre_candidates.append((mod, dest_mod))
+            if top_syms and within_sym_limit: thin_pre_candidates.append((mod, dest_mod))
     walk_roots: set[PackageWalkRoot] = set()
     dead_names = {mod.import_name for mod in dead_pre_candidates}
     root_prefix = index.root.name
@@ -2543,11 +2013,9 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
                 continue
             if dead_names:
                 for cand_name in tuple(dead_names - mentioned_or_walked):
-                    if other.import_name != cand_name and cand_name in other_text:
-                        mentioned_or_walked.add(cand_name)
+                    if other.import_name != cand_name and cand_name in other_text: mentioned_or_walked.add(cand_name)
                 for prefixed_name, cand_name in prefixed_to_dead.items():
-                    if cand_name not in mentioned_or_walked and prefixed_name in other_text:
-                        mentioned_or_walked.add(cand_name)
+                    if cand_name not in mentioned_or_walked and prefixed_name in other_text: mentioned_or_walked.add(cand_name)
             has_walk_marker = 'discovery_package' in other_text or 'walk_packages' in other_text or 'iter_modules' in other_text
             has_dynamic_marker = ModuleReferenceFamily.has_dynamic_import_marker(other_text)
             if not (has_path_marker := ('.py' in other_text and any((name in other_text for name in file_needles)))) and '/' in other_text:
@@ -2557,8 +2025,7 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
                 other_path = Path(other.source_path)
                 cache_context = CollectedFamilyCacheContext.from_source(path=other_path, module_name=other.import_name, source=other_text, family_cache_dir=family_cache_dir)
                 if (ref_facts := cache_context.load_items(ModuleReferenceFamily)) is None:
-                    if (parsed_pair := _parse_module_source_safe(other.source_path)) is None:
-                        continue
+                    if (parsed_pair := _parse_module_source_safe(other.source_path)) is None: continue
                     _cached_src, other_tree = parsed_pair
                     ref_facts = tuple(ModuleReferenceFamily.collect(ParsedModule(path=other_path, module_name=other.import_name, module=other_tree, source=other_text)))
                     cache_context.store_items(ModuleReferenceFamily, ref_facts)
@@ -2572,29 +2039,23 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
                                     unprefixed = named_mod[len(root_dot_prefix):]
                                     dynamically_named.add(unprefixed)
                                     mentioned_or_walked.add(unprefixed)
-                    if has_path_marker and facts.paths:
-                        reached_paths.update(facts.reached_files())
+                    if has_path_marker and facts.paths: reached_paths.update(facts.reached_files())
                     for root in facts.enumerated:
                         walk_roots.add(root)
-                        if (stripped := root.package.lstrip('.')) and stripped != root.package:
-                            walk_roots.add(PackageWalkRoot(package=stripped, recursive=root.recursive))
+                        if (stripped := root.package.lstrip('.')) and stripped != root.package: walk_roots.add(PackageWalkRoot(package=stripped, recursive=root.recursive))
         if (walk_roots or reached_paths) and dead_pre_candidates:
             for cand in dead_pre_candidates:
-                if cand.import_name in mentioned_or_walked:
-                    continue
+                if cand.import_name in mentioned_or_walked: continue
                 if is_file_path_reached(cand.source_path, reached_paths, stop_at=index.root):
                     mentioned_or_walked.add(cand.import_name)
                     continue
-                if any((walk_root.walks(cand.import_name) or walk_root.walks_file_path(cand.source_path) for walk_root in walk_roots)):
-                    mentioned_or_walked.add(cand.import_name)
+                if any((walk_root.walks(cand.import_name) or walk_root.walks_file_path(cand.source_path) for walk_root in walk_roots)): mentioned_or_walked.add(cand.import_name)
     dead_rows: list[DeadModuleCollapseRow] = []
     if dead_pre_candidates:
         for mod in dead_pre_candidates:
-            if mod.import_name in mentioned_or_walked or (parsed_pair := _parse_module_source_safe(mod.source_path)) is None:
-                continue
+            if mod.import_name in mentioned_or_walked or (parsed_pair := _parse_module_source_safe(mod.source_path)) is None: continue
             src_text, tree = parsed_pair
-            if any((ModuleReferenceFamily.is_main_guard(stmt) for stmt in tree.body)) or (classifier := _classify_module_tree(tree)).side_effect_lines:
-                continue
+            if any((ModuleReferenceFamily.is_main_guard(stmt) for stmt in tree.body)) or (classifier := _classify_module_tree(tree)).side_effect_lines: continue
             line_count = max(len(src_text.splitlines()), 2)
             rel = index.relpath(mod.source_path)
             verb = 'dissolve' if not classifier.declarations else 'delete-dead-module'
@@ -2605,11 +2066,9 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
     if thin_pre_candidates:
         hook_ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
         for cls_rec in index.classes_by_fqn.values():
-            if not any((m[0] in CLASS_MODULE_IDENTITY_HOOKS and m[5] for m in cls_rec.members)):
-                continue
+            if not any((m[0] in CLASS_MODULE_IDENTITY_HOOKS and m[5] for m in cls_rec.members)): continue
             _src_text, by_line = _load_class_nodes_by_line(index.module_source_path(cls_rec.owner_module), hook_ast_cache)
-            if (cls_node := by_line.get(cls_rec.start_line)) is not None and class_def_module_identity_hook(cls_node) is not None:
-                module_identity_hook_fqns.add(cls_rec.fqn)
+            if (cls_node := by_line.get(cls_rec.start_line)) is not None and class_def_module_identity_hook(cls_node) is not None: module_identity_hook_fqns.add(cls_rec.fqn)
     dest_ast_cache: dict[str, tuple[str, ast.Module, _TopLevelStatementClassifier] | None] = {}
     for mod, dest_mod in thin_pre_candidates:
         if mod.import_name in dynamically_named or is_file_path_reached(mod.source_path, reached_paths, stop_at=index.root) or (walk_roots and any((walk_root.leaving_reason(mod.import_name, dest_mod.import_name) is not None for walk_root in walk_roots))):
@@ -2623,18 +2082,15 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
                 if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is not None and any((raw_base.split('[', 1)[0].rsplit('.', 1)[-1] in MODULE_IDENTITY_BOUND_BASES for raw_base in anc_rec.raw_bases)):
                     has_module_bound_class = True
                     break
-            if has_module_bound_class:
-                break
-        if has_module_bound_class or (parsed_src := _parse_module_source_safe(mod.source_path)) is None:
-            continue
+            if has_module_bound_class: break
+        if has_module_bound_class or (parsed_src := _parse_module_source_safe(mod.source_path)) is None: continue
         src_text, src_tree = parsed_src
         if max_thin_lines > 0 and len(src_text.splitlines()) > max_thin_lines or any((ModuleReferenceFamily.is_main_guard(stmt) for stmt in src_tree.body)) or (src_cls := _classify_module_tree(src_tree)).side_effect_lines or (not src_cls.declarations) or (declarations_module_global_dependency(src_cls.declarations, same_package=mod.import_name.rpartition('.')[0] == dest_mod.import_name.rpartition('.')[0]) is not None) or (dest_mod.import_name in mod.internal_imports):
             continue
         if dest_mod.source_path not in dest_ast_cache:
             parsed_dest = _parse_module_source_safe(dest_mod.source_path)
             dest_ast_cache[dest_mod.source_path] = None if parsed_dest is None else (parsed_dest[0], parsed_dest[1], _classify_module_tree(parsed_dest[1]))
-        if (dest_entry := dest_ast_cache[dest_mod.source_path]) is None:
-            continue
+        if (dest_entry := dest_ast_cache[dest_mod.source_path]) is None: continue
         _dest_text, dest_tree, dest_cls = dest_entry
         if 'annotations' in src_cls.future_names and 'annotations' not in dest_cls.future_names or (moved_names := frozenset(src_cls.declared_names)) & frozenset(dest_cls.declared_names) or (not _dest_imports_source_cleanly(dest_tree, dest_module=dest_mod.import_name, dest_is_package_init=is_package_entry_path(dest_mod.source_path), source_module=mod.import_name, moved_names=moved_names)) or any((_module_reaches_without_deleted(imports_by_module, imp, dest_mod.import_name, deleted=mod.import_name) for imp in imports_by_module.get(mod.import_name, ()) if imp != dest_mod.import_name)):
             continue
@@ -2644,7 +2100,6 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
         thin_rows.append(ThinModuleInlineRow(location=f'{rel_src}:1', estimated_net_loc=-est_saved, net_classes=0, module_name=mod.import_name, file_path=mod.source_path, command=f"nra codemod inline-thin-module --root {index.root} {rel_src} --into {rel_dest}{(' --allow-internal' if allow_internal else '')}", dest_module=dest_mod.import_name, dest_path=dest_mod.source_path, symbol_count=len(moved_names), allow_internal=allow_internal))
     thin_rows.sort(key=lambda row: (row.estimated_net_loc, row.symbol_count, row.module_name))
     return (dead_rows, thin_rows)
-
 
 def _find_wrapper_tower_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[WrapperTowerCollapseRow]:
     """Find linear compound-name wrapper towers collapsible to flat multiple inheritance."""
@@ -2656,14 +2111,12 @@ def _find_wrapper_tower_collapses(index: RepositoryQueryIndex, subtrees: Sequenc
         source = index.module_source_snapshot(mod.import_name).source_text.text
         cache_context = CollectedFamilyCacheContext.from_source(path=src_path, module_name=mod.import_name, source=source, family_cache_dir=family_cache_dir)
         if (module_projections := cache_context.load_items(CompactModuleClassProjectionFamily)) is None:
-            if (parsed_pair := _parse_module_source_safe(src_path)) is None:
-                continue
+            if (parsed_pair := _parse_module_source_safe(src_path)) is None: continue
             _cached_src, parsed_tree = parsed_pair
             module_projections = tuple(CompactModuleClassProjectionFamily.collect(ParsedModule(path=src_path, module_name=mod.import_name, module=parsed_tree, source=source)))
             cache_context.store_items(CompactModuleClassProjectionFamily, module_projections)
         projs.extend(module_projections)
-    if not projs:
-        return []
+    if not projs: return []
     class_index = build_compact_class_family_index(repository_settled_projections(tuple(projs)))
     verdicts = ClassOverlapVerdicts(tuple(projs), class_index)
     candidates = find_wrapper_tower_candidates(class_index, class_uses=verdicts.uses, declared_c3=verdicts)
@@ -2678,7 +2131,6 @@ def _find_wrapper_tower_collapses(index: RepositoryQueryIndex, subtrees: Sequenc
     rows.sort(key=lambda row: (row.estimated_net_loc, row.net_classes, row.location))
     return rows
 
-
 def _find_single_caller_wrapper_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[SingleCallerWrapperCollapseRow]:
     """Find single-caller delegate/stage/helper wrappers collapsible onto their sole owner or functions."""
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
@@ -2686,30 +2138,22 @@ def _find_single_caller_wrapper_collapses(index: RepositoryQueryIndex, subtrees:
     importers_by_fqn: dict[str, set[str]] = {}
     ctors_by_fqn: dict[str, list[tuple[str, str, int]]] = {}
     for mod in index.modules:
-        for _local_name, target_fqn in mod.top_import_bindings:
-            importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
-        for row in mod.constructions:
-            ctors_by_fqn.setdefault(row[0], []).append((mod.import_name, row[1], row[2]))
+        for _local_name, target_fqn in mod.top_import_bindings: importers_by_fqn.setdefault(target_fqn, set()).add(mod.import_name)
+        for row in mod.constructions: ctors_by_fqn.setdefault(row[0], []).append((mod.import_name, row[1], row[2]))
     calls_by_short_name: dict[str, list[tuple[str, str, int]]] = {}
     for path, calls in index.call_sites_by_path.items():
         path_str = str(path)
-        if not (mod_name := mod_by_path.get(path_str, '')):
-            continue
+        if not (mod_name := mod_by_path.get(path_str, '')): continue
         for callee_leaf, _dotted, line, scope, _depth, _expr in calls:
-            if callee_leaf and callee_leaf[0].isupper():
-                calls_by_short_name.setdefault(callee_leaf, []).append((mod_name, scope, line))
+            if callee_leaf and callee_leaf[0].isupper(): calls_by_short_name.setdefault(callee_leaf, []).append((mod_name, scope, line))
     refs_by_fqn: dict[str, list[tuple[str, int, str, str]]] = {}
     for path, refs in index.references_by_path.items():
         for sym_fqn, line, scope, kind, _ctx in refs:
-            if kind != 'import':
-                refs_by_fqn.setdefault(sym_fqn, []).append((str(path), line, scope, kind))
+            if kind != 'import': refs_by_fqn.setdefault(sym_fqn, []).append((str(path), line, scope, kind))
     parsed_trees: dict[str, tuple[ast.Module, dict[int, ast.ClassDef]]] = {}
-
     def _parsed_file(path_str: str) -> tuple[ast.Module, dict[int, ast.ClassDef]] | None:
-        if (cached := parsed_trees.get(path_str)) is not None:
-            return cached
-        if (parsed_pair := _parse_module_source_safe(path_str)) is None:
-            return None
+        if (cached := parsed_trees.get(path_str)) is not None: return cached
+        if (parsed_pair := _parse_module_source_safe(path_str)) is None: return None
         tree = parsed_pair[1]
         by_line = top_level_class_defs_by_line(tree)
         parsed_trees[path_str] = (tree, by_line)
@@ -2725,50 +2169,40 @@ def _find_single_caller_wrapper_collapses(index: RepositoryQueryIndex, subtrees:
         allowed_caller_mods = importers | {cls_rec.owner_module}
         ctor_map: dict[tuple[str, str, int], None] = {item: None for item in ctors_by_fqn.get(cls_rec.fqn, ())}
         for mod_name, scope, line in calls_by_short_name.get(cls_rec.short_name, ()):
-            if mod_name in allowed_caller_mods and (not (scope == cls_rec.fqn or scope.startswith(f'{cls_rec.fqn}.'))):
-                ctor_map[mod_name, scope, line] = None
-        if not (ctors := list(ctor_map)) or len((caller_scopes := {(m, s) for m, s, _l in ctors})) != 1:
-            continue
+            if mod_name in allowed_caller_mods and (not (scope == cls_rec.fqn or scope.startswith(f'{cls_rec.fqn}.'))): ctor_map[mod_name, scope, line] = None
+        if not (ctors := list(ctor_map)) or len((caller_scopes := {(m, s) for m, s, _l in ctors})) != 1: continue
         caller_mod, caller_scope = next(iter(caller_scopes))
-        if any((imp_mod != caller_mod for imp_mod in importers)):
-            continue
+        if any((imp_mod != caller_mod for imp_mod in importers)): continue
         ext_refs = [r for r in refs_by_fqn.get(cls_rec.fqn, []) if not (r[2] == cls_rec.fqn or r[2].startswith(f'{cls_rec.fqn}.'))]
         caller_path = str(index.module_source_path(caller_mod))
-        if any((r[0] != caller_path for r in ext_refs)):
-            continue
+        if any((r[0] != caller_path for r in ext_refs)): continue
         wrapper_path = str(index.module_source_path(cls_rec.owner_module))
         wrapper_parsed = _parsed_file(wrapper_path)
         caller_parsed = _parsed_file(caller_path)
-        if wrapper_parsed is None or caller_parsed is None:
-            continue
+        if wrapper_parsed is None or caller_parsed is None: continue
         wrapper_tree, wrapper_classes = wrapper_parsed
         caller_tree, _caller_classes = caller_parsed
-        if (wrapper_node := wrapper_classes.get(cls_rec.start_line)) is None:
-            continue
+        if (wrapper_node := wrapper_classes.get(cls_rec.start_line)) is None: continue
         call_lines = tuple(sorted({ln for _m, _s, ln in ctors}))
         if (screened := screen_single_caller_wrapper_candidate(wrapper_node=wrapper_node, wrapper_module_tree=wrapper_tree, caller_tree=caller_tree, caller_lines_of_calls=call_lines, wrapper_simple=cls_rec.short_name)) is None:
             continue
         if (attr_needle := screened.external_attr_needle()):
-            if any((r[1] not in call_lines for r in ext_refs)):
-                continue
+            if any((r[1] not in call_lines for r in ext_refs)): continue
             needle = f'.{attr_needle}'
             has_external_attr = False
             for mod in index.modules:
-                if (mp := str(index.module_source_path(mod.import_name))) == caller_path:
-                    continue
+                if (mp := str(index.module_source_path(mod.import_name))) == caller_path: continue
                 try:
                     mod_text = Path(mp).read_text(encoding='utf-8')
                 except OSError:
                     continue
-                if needle not in mod_text or (parsed_other := _parsed_file(mp)) is None:
-                    continue
+                if needle not in mod_text or (parsed_other := _parsed_file(mp)) is None: continue
                 scanner = _ExternalAttrScanner(attr_needle, ())
                 scanner.visit(parsed_other[0])
                 if scanner.hit_line:
                     has_external_attr = True
                     break
-            if has_external_attr:
-                continue
+            if has_external_attr: continue
         same_file = cls_rec.owner_module == caller_mod
         class_loc = max(cls_rec.stop_line - cls_rec.start_line + 1, 1)
         est_deleted_loc = min(max(class_loc // 6, 4), 18)
@@ -2776,10 +2210,8 @@ def _find_single_caller_wrapper_collapses(index: RepositoryQueryIndex, subtrees:
     rows.sort(key=lambda row: (0 if row.same_file else 1, row.estimated_net_loc, -row.class_loc, row.cls_fqn))
     return rows
 
-
 _SHADOW_ENUM_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag'})
 _SHADOW_ENUM_ALLOWED_ROOT_BASES: frozenset[str] = frozenset({'ABC', 'Generic', 'EnumKeyedStrategyMixin', 'KeyedAutoRegistry', 'object'})
-
 
 def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[ShadowEnumStrategyCollapseRow]:
     """Fast indexed discovery of same-file stateless shadow-enum strategies collapsible onto their Enum."""
@@ -2788,13 +2220,11 @@ def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: 
         if not any((raw_base.split('[', 1)[0].rsplit('.', 1)[-1] in _SHADOW_ENUM_BASE_NAMES for raw_base in cls_rec.raw_bases)) or len((member_names := frozenset((m[0] for m in cls_rec.members if m[1] in ('attr', 'field') and (not m[0].startswith('_')))))) < 2:
             continue
         enums_by_module.setdefault(cls_rec.owner_module, {})[cls_rec.local_qualname] = (cls_rec, member_names)
-    if not enums_by_module:
-        return []
+    if not enums_by_module: return []
     descendants: dict[str, list[QueryClassRecord]] = {}
     for cls_rec in index.classes_by_fqn.values():
         for anc_fqn in index.c3_mro(cls_rec.fqn)[1:]:
-            if anc_fqn in index.classes_by_fqn:
-                descendants.setdefault(anc_fqn, []).append(cls_rec)
+            if anc_fqn in index.classes_by_fqn: descendants.setdefault(anc_fqn, []).append(cls_rec)
     parsed_cache: dict[str, tuple[str, ast.Module] | None] = {}
     candidates: list[tuple[ShadowEnumStrategyCollapseRow, frozenset[str], int]] = []
     for base_fqn, desc_list in descendants.items():
@@ -2804,40 +2234,31 @@ def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: 
         rel_path = index.relpath(src_path)
         if subtrees and (not matches_subtrees(rel_path, subtrees)) or any((raw_base.split('[', 1)[0].rsplit('.', 1)[-1] not in _SHADOW_ENUM_ALLOWED_ROOT_BASES for raw_base in base_rec.raw_bases)) or any((desc.owner_module != base_rec.owner_module for desc in desc_list)) or (len((leaves := [desc for desc in desc_list if not descendants.get(desc.fqn) and (not desc.is_abstract)])) < 2) or any((bool(rec.dataclass_fields) or any((m[0] in ('__init__', '__new__', '__post_init__') for m in rec.members)) for rec in (base_rec, *desc_list))):
             continue
-        if src_path not in parsed_cache:
-            parsed_cache[src_path] = _parse_module_source_safe(src_path)
-        if (parsed := parsed_cache[src_path]) is None:
-            continue
+        if src_path not in parsed_cache: parsed_cache[src_path] = _parse_module_source_safe(src_path)
+        if (parsed := parsed_cache[src_path]) is None: continue
         _src_text, tree = parsed
-        if (exported_all := _module_all_exported_names(tree)) and any((rec.local_qualname in exported_all for rec in (base_rec, *desc_list))):
-            continue
+        if (exported_all := _module_all_exported_names(tree)) and any((rec.local_qualname in exported_all for rec in (base_rec, *desc_list))): continue
         nodes_by_line = {node.lineno: node for node in _ClassDefCollector.collect(tree)}
         enum_lookup = {q: q for q in mod_enums}
         for q in list(mod_enums):
-            if '.' not in q:
-                enum_lookup[q] = q
+            if '.' not in q: enum_lookup[q] = q
         bindings: dict[tuple[str, str], set[str]] = {}
         for leaf in leaves:
-            if (leaf_node := nodes_by_line.get(leaf.start_line)) is None:
-                continue
+            if (leaf_node := nodes_by_line.get(leaf.start_line)) is None: continue
             for attr_name, enum_q, member_name in extract_enum_key_bindings_from_class_node(leaf_node, enum_lookup):
-                if member_name in mod_enums[enum_q][1]:
-                    bindings.setdefault((attr_name, enum_q), set()).add(member_name)
+                if member_name in mod_enums[enum_q][1]: bindings.setdefault((attr_name, enum_q), set()).add(member_name)
         leaf_fqn_set = frozenset((leaf.fqn for leaf in leaves))
         for (attr_name, enum_q), members in bindings.items():
-            if len(members) != len(leaves):
-                continue
+            if len(members) != len(leaves): continue
             total_enum_members = len(mod_enums[enum_q][1])
-            if len(leaves) != total_enum_members and (not (total_enum_members >= 3 and len(leaves) == total_enum_members - 1)):
-                continue
+            if len(leaves) != total_enum_members and (not (total_enum_members >= 3 and len(leaves) == total_enum_members - 1)): continue
             deleted_recs = (base_rec, *desc_list)
             deleted_count = len(deleted_recs)
             est_saved = max(sum((max(rec.line_span[1] - rec.line_span[0] + 1, 3) for rec in deleted_recs)) // 2, deleted_count * 6)
             deleted_specs = tuple((f'{src_path}:{rec.local_qualname}' for rec in deleted_recs))
             row = ShadowEnumStrategyCollapseRow(location=f'{rel_path}:{base_rec.start_line}', estimated_net_loc=-est_saved, net_classes=-deleted_count, cls_fqn=base_rec.fqn, file_path=src_path, local_qualname=base_rec.local_qualname, command=f'nra codemod collapse-shadow-enum-strategy --root {index.root} {rel_path} {base_rec.local_qualname}', enum_qualname=enum_q, key_attribute=attr_name, leaf_count=len(leaves), total_enum_members=total_enum_members, deleted_class_specs=deleted_specs)
             candidates.append((row, leaf_fqn_set, len(index.c3_mro(base_fqn))))
-    if not candidates:
-        return []
+    if not candidates: return []
     by_exact: dict[tuple[frozenset[str], str, str], list[tuple[ShadowEnumStrategyCollapseRow, frozenset[str], int]]] = {}
     for item in candidates:
         row, leaf_set, _depth = item
@@ -2847,22 +2268,18 @@ def _find_shadow_enum_strategy_collapses(index: RepositoryQueryIndex, subtrees: 
     rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
     return rows
 
-
 _FAST_CHAIN_VERBS: frozenset[str] = frozenset({'delete-dead-module', 'dissolve', 'inline-thin-module', 'collapse-phantom-abc', 'collapse-mixin', 'collapse-namespace-class', 'collapse-single-caller-wrapper', 'collapse-wrapper-tower', 'collapse-shadow-enum-strategy', 'collapse-hollow-to-enum', 'collapse-stateful-leaves-to-enum', 'collapse-hollow-subclasses', 'push-enum-switch', 'merge-parallel-classes', 'collapse-converter-chain'})
 _ALL_CHAIN_VERBS: frozenset[str] = _FAST_CHAIN_VERBS | frozenset({'delete-member', 'inline-forwarder', 'adopt-mixin', 'extract-mixin'})
-
 
 def _parse_chain_verbs(raw_verbs: str, *, fast_only: bool, raw_exclude_verbs: str='') -> frozenset[str] | None:
     if fast_only:
         selected = set(_FAST_CHAIN_VERBS)
     elif raw_verbs.strip():
         requested = frozenset((part.strip() for part in raw_verbs.split(',') if part.strip()))
-        if (unknown := sorted(requested - _ALL_CHAIN_VERBS)):
-            raise ValueError(f"unknown --verbs value(s): {', '.join(unknown)} (valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})")
+        if (unknown := sorted(requested - _ALL_CHAIN_VERBS)): raise ValueError(f"unknown --verbs value(s): {', '.join(unknown)} (valid: {', '.join(sorted(_ALL_CHAIN_VERBS))})")
         selected = set(requested)
     else:
-        if not raw_exclude_verbs.strip():
-            return None
+        if not raw_exclude_verbs.strip(): return None
         selected = set(_ALL_CHAIN_VERBS)
     if raw_exclude_verbs.strip():
         excluded = frozenset((part.strip() for part in raw_exclude_verbs.split(',') if part.strip()))
@@ -2871,147 +2288,42 @@ def _parse_chain_verbs(raw_verbs: str, *, fast_only: bool, raw_exclude_verbs: st
         selected.difference_update(excluded)
     return frozenset(selected)
 
-
 _DEFAULT_FULL_MAX_MODULES = 400
-_PhaseT = TypeVar("_PhaseT")
-
-
+_PhaseT = TypeVar('_PhaseT')
 LeveragePhaseTiming = declare_record('LeveragePhaseTiming', [('phase', 'str'), ('elapsed_ms', 'float')])
-
 
 class _LeveragePhaseTimer:
     """Measure and rank wall-clock phase timings during a leverage query run."""
-
-    def __init__(self) -> None:
-        self._timings: list[LeveragePhaseTiming] = []
-
+    def __init__(self) -> None: self._timings: list[LeveragePhaseTiming] = []
     def measure(self, phase: str, fn: Callable[[], _PhaseT]) -> _PhaseT:
-        QueryProgress.phase(f"Resolving leverage: {phase}")
+        QueryProgress.phase(f'Resolving leverage: {phase}')
         started = time.perf_counter()
         result = fn()
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         self._timings.append(LeveragePhaseTiming(phase=phase, elapsed_ms=elapsed_ms))
         return result
-
-    def ranked(self) -> tuple[LeveragePhaseTiming, ...]:
-        return tuple(sorted(self._timings, key=lambda item: (-item.elapsed_ms, item.phase)))
-
-    def total_ms(self) -> float:
-        return sum(item.elapsed_ms for item in self._timings)
-
+    def ranked(self) -> tuple[LeveragePhaseTiming, ...]: return tuple(sorted(self._timings, key=lambda item: (-item.elapsed_ms, item.phase)))
+    def total_ms(self) -> float: return sum((item.elapsed_ms for item in self._timings))
 
 class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVerb):
-    verb_name = "leverage"
+    verb_name = 'leverage'
     help_text = 'First-contact meta-query ranking net-negative code/class deletion levers (bounded fast map by default on large repos >400 modules; pass --full for deep cross-module analyses, --fast-only to force fast mode, --timing for ranked phase timings)'
-
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         cls.add_root_argument(parser)
-        cls.add_scope_argument(parser, "Restrict leverage report to relative subtree prefix (repeatable)")
-        parser.add_argument(
-            "--min-lines",
-            type=int,
-            default=400,
-            help="Minimum line count for monolith candidates (default: 400)",
-        )
-        parser.add_argument(
-            "--min-motif-loc",
-            type=int,
-            default=30,
-            help="Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)",
-        )
-        parser.add_argument(
-            "--min-net-loc",
-            type=int,
-            default=0,
-            help="Minimum estimated LOC reduction for net-negative targets / --emit-chain (default: 0)",
-        )
-        parser.add_argument(
-            "--emit-chain",
-            "--emit-plan",
-            dest="emit_plan",
-            action="store_true",
-            help=(
-                "Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining "
-                "all executable net-negative targets (fast zero-mypy class collapses first, then "
-                "extract-mixin, delete-member, inline-forwarder) pipeable into "
-                "`nra codemod chain --skip-unproved --plan -`"
-            ),
-        )
-        parser.add_argument(
-            "--verbs",
-            default="",
-            help=(
-                "Comma-separated subset of chain verbs for --emit-chain "
-                "(delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,"
-                "collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,"
-                "collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,"
-                "push-enum-switch,push-type-switch,merge-parallel-classes,"
-                "extract-mixin,delete-member,inline-forwarder)"
-            ),
-        )
-        parser.add_argument(
-            "--exclude-verbs",
-            "--exclude-ops",
-            dest="exclude_verbs",
-            default="",
-            help=(
-                "Comma-separated chain verbs to omit from --emit-chain "
-                "(e.g. --exclude-ops inline-forwarder)"
-            ),
-        )
-        parser.add_argument(
-            "--full",
-            action="store_true",
-            help=(
-                f"Run all deep cross-module leverage phases even on large repos "
-                f"(> {_DEFAULT_FULL_MAX_MODULES} modules)"
-            ),
-        )
-        parser.add_argument(
-            "--fast-only",
-            action="store_true",
-            help=(
-                "Restrict report and --emit-chain to fast zero-mypy classitis/module collapse "
-                "targets + IMPL-1/2/3 dispatch switches (skips slow adoption/parallel/monolith scans; "
-                "default --limit 40 in report mode)"
-            ),
-        )
-        parser.add_argument(
-            "--max-thin-lines",
-            type=int,
-            default=_THIN_MODULE_MAX_LINES,
-            help=(
-                f"Maximum line count for inline-thin-module candidates "
-                f"(default: {_THIN_MODULE_MAX_LINES}; 0 = unlimited)"
-            ),
-        )
-        parser.add_argument(
-            "--max-thin-symbols",
-            type=int,
-            default=_THIN_MODULE_MAX_SYMBOLS,
-            help=(
-                f"Maximum top-level declarations for inline-thin-module candidates "
-                f"(default: {_THIN_MODULE_MAX_SYMBOLS}; 0 = unlimited)"
-            ),
-        )
-        parser.add_argument(
-            "--allow-internal",
-            action="store_true",
-            help=(
-                "Allow inline-thin-module to emit modules under [tool.nominal-refactor-advisor] "
-                "public-modules prefixes when verified against --with sibling repos "
-                "(console/gui/manifest entry points stay protected)"
-            ),
-        )
-        parser.add_argument(
-            "--limit",
-            type=ResultLimit.parse,
-            default=None,
-            metavar="N",
-            help="Max items per lever section (default: 8 for full report, 40 for --fast-only report, 60 for --emit-chain; 0 = all)",
-        )
-
+        cls.add_scope_argument(parser, 'Restrict leverage report to relative subtree prefix (repeatable)')
+        parser.add_argument('--min-lines', type=int, default=400, help='Minimum line count for monolith candidates (default: 400)')
+        parser.add_argument('--min-motif-loc', type=int, default=30, help='Minimum estimated removable prod LOC for cross-module motif clusters (default: 30)')
+        parser.add_argument('--min-net-loc', type=int, default=0, help='Minimum estimated LOC reduction for net-negative targets / --emit-chain (default: 0)')
+        parser.add_argument('--emit-chain', '--emit-plan', dest='emit_plan', action='store_true', help="Emit one unified dependency-ordered JSON plan (`{'steps': [...]}`) combining all executable net-negative targets (fast zero-mypy class collapses first, then extract-mixin, delete-member, inline-forwarder) pipeable into `nra codemod chain --skip-unproved --plan -`")
+        parser.add_argument('--verbs', default='', help='Comma-separated subset of chain verbs for --emit-chain (delete-dead-module,dissolve,inline-thin-module,collapse-phantom-abc,collapse-mixin,collapse-namespace-class,collapse-single-caller-wrapper,collapse-wrapper-tower,collapse-shadow-enum-strategy,collapse-hollow-to-enum,collapse-stateful-leaves-to-enum,collapse-hollow-subclasses,push-enum-switch,push-type-switch,merge-parallel-classes,extract-mixin,delete-member,inline-forwarder)')
+        parser.add_argument('--exclude-verbs', '--exclude-ops', dest='exclude_verbs', default='', help='Comma-separated chain verbs to omit from --emit-chain (e.g. --exclude-ops inline-forwarder)')
+        parser.add_argument('--full', action='store_true', help=f'Run all deep cross-module leverage phases even on large repos (> {_DEFAULT_FULL_MAX_MODULES} modules)')
+        parser.add_argument('--fast-only', action='store_true', help='Restrict report and --emit-chain to fast zero-mypy classitis/module collapse targets + IMPL-1/2/3 dispatch switches (skips slow adoption/parallel/monolith scans; default --limit 40 in report mode)')
+        parser.add_argument('--max-thin-lines', type=int, default=_THIN_MODULE_MAX_LINES, help=f'Maximum line count for inline-thin-module candidates (default: {_THIN_MODULE_MAX_LINES}; 0 = unlimited)')
+        parser.add_argument('--max-thin-symbols', type=int, default=_THIN_MODULE_MAX_SYMBOLS, help=f'Maximum top-level declarations for inline-thin-module candidates (default: {_THIN_MODULE_MAX_SYMBOLS}; 0 = unlimited)')
+        parser.add_argument('--allow-internal', action='store_true', help='Allow inline-thin-module to emit modules under [tool.nominal-refactor-advisor] public-modules prefixes when verified against --with sibling repos (console/gui/manifest entry points stay protected)')
+        parser.add_argument('--limit', type=ResultLimit.parse, default=None, metavar='N', help='Max items per lever section (default: 8 for full report, 40 for --fast-only report, 60 for --emit-chain; 0 = all)')
     @classmethod
     @_with_leverage_ast_session
     def collect_chain_plan(cls, index: RepositoryQueryIndex, *, subtrees: Sequence[str]=(), siblings: Sequence[RepositoryQueryIndex]=(), min_net_loc: int=0, limit: ResultLimit=FirstRows(60), exclude_step_keys: frozenset[tuple[str, ...]]=frozenset(), verbs: frozenset[str] | None=None, max_thin_lines: int=_THIN_MODULE_MAX_LINES, max_thin_symbols: int=_THIN_MODULE_MAX_SYMBOLS, allow_internal: bool=False, explicit_with_roots: tuple[str, ...]=()) -> LeverageChainPlan:
@@ -3045,12 +2357,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         dto_overlaps: list[DtoOverlapCluster] = []
         converter_chains: list[ConverterChainRow] = []
         parallel_class_merges: list[ParallelClassMergeRow] = []
-        if wants_merge or wants_mixin_hoist:
-            dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter='')
-        if wants_merge or wants_converter:
-            converter_chains = find_converter_chains(index, normalized_subtrees, target_filter='')
-        if wants_merge:
-            parallel_class_merges = _find_parallel_class_merges(index, normalized_subtrees, siblings, dto_overlaps, converter_chains)
+        if wants_merge or wants_mixin_hoist: dto_overlaps = find_dto_overlap_clusters(index, normalized_subtrees, target_filter='')
+        if wants_merge or wants_converter: converter_chains = find_converter_chains(index, normalized_subtrees, target_filter='')
+        if wants_merge: parallel_class_merges = _find_parallel_class_merges(index, normalized_subtrees, siblings, dto_overlaps, converter_chains)
         shared_grid: SharedDeclarations | None = None
         shared_method_grid: SharedDeclarations | None = None
         shared_member_hoists = []
@@ -3064,24 +2373,19 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             shared_method_hoists = [block for block in shared_method_grid.blocks(1) if block.estimated_net_loc <= hoist_floor]
         candidates: list[tuple[int, int, int, int, str, tuple[str, ...]]] = []
         seen: set[tuple[str, ...]] = set(exclude_step_keys)
-
         def _add_candidate(phase_order: int, step: tuple[str, ...], *, verb: str, net_loc: int, net_classes: int, confidence_bonus: int=0) -> None:
-            if not step or verb not in allowed_verbs or -net_loc < min_loc or (step in seen):
-                return
+            if not step or verb not in allowed_verbs or -net_loc < min_loc or (step in seen): return
             seen.add(step)
             candidates.append((phase_order, max(-net_loc, 0) + confidence_bonus, net_loc, net_classes, verb, step))
-        for dead in dead_modules:
-            _add_candidate(0, dead.chain_step(), verb=dead.verb, net_loc=dead.estimated_net_loc, net_classes=dead.net_classes, confidence_bonus=18)
+        for dead in dead_modules: _add_candidate(0, dead.chain_step(), verb=dead.verb, net_loc=dead.estimated_net_loc, net_classes=dead.net_classes, confidence_bonus=18)
         phase1_dropped_specs: set[str] = set()
-        for thin in thin_module_inlines:
-            _add_candidate(1, thin.chain_step(), verb='inline-thin-module', net_loc=thin.estimated_net_loc, net_classes=0, confidence_bonus=14)
+        for thin in thin_module_inlines: _add_candidate(1, thin.chain_step(), verb='inline-thin-module', net_loc=thin.estimated_net_loc, net_classes=0, confidence_bonus=14)
         for ph in phantom_abc_collapses:
             conf_bonus = 14 if ph.resolution_kind == 'dead' else 12 if ph.same_file else 8
             _add_candidate(1, ph.chain_step(), verb='collapse-phantom-abc', net_loc=ph.estimated_net_loc, net_classes=ph.net_classes, confidence_bonus=conf_bonus)
             phase1_dropped_specs.add(f'{ph.file_path}:{ph.local_qualname}')
         for sc in single_consumer_collapses:
-            if f'{sc.file_path}:{sc.local_qualname}' in phase1_dropped_specs:
-                continue
+            if f'{sc.file_path}:{sc.local_qualname}' in phase1_dropped_specs: continue
             conf_bonus = (10 if sc.same_file else 0) + (6 if sc.external_ref_count == 0 else 0)
             _add_candidate(1, sc.chain_step(), verb='collapse-mixin', net_loc=sc.estimated_net_loc, net_classes=sc.net_classes, confidence_bonus=conf_bonus)
             phase1_dropped_specs.add(f'{sc.file_path}:{sc.local_qualname}')
@@ -3098,50 +2402,41 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             _add_candidate(1, se.chain_step(), verb='collapse-shadow-enum-strategy', net_loc=se.estimated_net_loc, net_classes=se.net_classes, confidence_bonus=15)
             phase1_dropped_specs.update(se.deleted_class_specs)
         for he in hollow_enum_collapses:
-            if f'{he.file_path}:{he.local_qualname}' in phase1_dropped_specs:
-                continue
+            if f'{he.file_path}:{he.local_qualname}' in phase1_dropped_specs: continue
             _add_candidate(1, he.chain_step(), verb='collapse-hollow-to-enum', net_loc=he.estimated_net_loc, net_classes=he.net_classes, confidence_bonus=14)
             phase1_dropped_specs.add(f'{he.file_path}:{he.local_qualname}')
             phase1_dropped_specs.update(he.target_specs)
         for sl in stateful_leaf_enum_collapses:
-            if not sl.executable or f'{sl.file_path}:{sl.local_qualname}' in phase1_dropped_specs or (not (sl_step := sl.chain_step())):
-                continue
+            if not sl.executable or f'{sl.file_path}:{sl.local_qualname}' in phase1_dropped_specs or (not (sl_step := sl.chain_step())): continue
             _add_candidate(1, sl_step, verb='collapse-stateful-leaves-to-enum', net_loc=sl.estimated_net_loc, net_classes=sl.net_classes, confidence_bonus=13)
             phase1_dropped_specs.add(f'{sl.file_path}:{sl.local_qualname}')
             phase1_dropped_specs.update(sl.target_specs)
         for hc in hollow_subclass_collapses:
-            if f'{hc.file_path}:{hc.local_qualname}' in phase1_dropped_specs:
-                continue
+            if f'{hc.file_path}:{hc.local_qualname}' in phase1_dropped_specs: continue
             _add_candidate(1, hc.chain_step(), verb='collapse-hollow-subclasses', net_loc=hc.estimated_net_loc, net_classes=hc.net_classes, confidence_bonus=12)
             phase1_dropped_specs.update(hc.target_specs)
-        for esp in enum_switch_pushes:
-            _add_candidate(1, esp.chain_step(), verb='push-enum-switch', net_loc=esp.estimated_net_loc, net_classes=0, confidence_bonus=10)
+        for esp in enum_switch_pushes: _add_candidate(1, esp.chain_step(), verb='push-enum-switch', net_loc=esp.estimated_net_loc, net_classes=0, confidence_bonus=10)
         for tsw in type_switch_pushes:
-            if (step := tsw.chain_step(index.root)) is None:
-                continue
+            if (step := tsw.chain_step(index.root)) is None: continue
             _add_candidate(1, step, verb='push-type-switch', net_loc=-max(tsw.span_lines - 2, 1), net_classes=0, confidence_bonus=9)
         for pm in parallel_class_merges:
             _add_candidate(1, pm.chain_step(), verb='merge-parallel-classes', net_loc=pm.estimated_net_loc, net_classes=pm.net_classes, confidence_bonus=12)
             phase1_dropped_specs.update(pm.drop_specs)
         for dm in dead_private_methods:
-            if f'{dm.file_path}:{dm.local_qualname}' in phase1_dropped_specs:
-                continue
+            if f'{dm.file_path}:{dm.local_qualname}' in phase1_dropped_specs: continue
             _add_candidate(3, dm.chain_step(), verb='delete-member', net_loc=dm.estimated_net_loc, net_classes=0, confidence_bonus=8)
         if 'collapse-converter-chain' in allowed_verbs and converter_chains:
             has_proj = index_has_project_dataclass(index)
             for conv in converter_chains:
-                if (conv_step := converter_chain_step(index, conv, has_project_dataclass=has_proj)) is None:
-                    continue
+                if (conv_step := converter_chain_step(index, conv, has_project_dataclass=has_proj)) is None: continue
                 _add_candidate(1, conv_step, verb='collapse-converter-chain', net_loc=-max(conv.estimated_removable_loc, 1), net_classes=0, confidence_bonus=13)
         if wants_mixin_hoist and dto_overlaps:
             for dto, dto_verb, dto_step in dto_overlap_hoist_steps(index, dto_overlaps, import_cache={}, used_names={record.local_qualname.rsplit('.', 1)[-1] for record in index.classes_by_fqn.values()}):
-                if any((spec in phase1_dropped_specs for spec in dto_step)):
-                    continue
+                if any((spec in phase1_dropped_specs for spec in dto_step)): continue
                 is_adopt = dto_verb == 'adopt-mixin'
                 _add_candidate(2, dto_step, verb=dto_verb, net_loc=-((len(dto.classes) - 1) * max(len(dto.shared_fields), 3) - (0 if is_adopt else 3)), net_classes=0 if is_adopt else 1, confidence_bonus=10 if is_adopt else 4)
         for grid, hoist_blocks in ((shared_grid, shared_member_hoists), (shared_method_grid, shared_method_hoists)):
-            if grid is None or not hoist_blocks:
-                continue
+            if grid is None or not hoist_blocks: continue
             for block, raw_step in grid.chain_step_pairs(hoist_blocks, limit=limit):
                 step_tuple = tuple(raw_step)
                 if (from_specs := (step_tuple[step_tuple.index('--from') + 1].split(',') if '--from' in step_tuple and step_tuple.index('--from') + 1 < len(step_tuple) else ())) and sum((1 for spec in from_specs if spec not in phase1_dropped_specs)) < 2:
@@ -3150,11 +2445,9 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 is_adopt = step_verb == 'adopt-mixin'
                 _add_candidate(2, step_tuple, verb=step_verb, net_loc=block.estimated_net_loc - (3 if is_adopt else 0), net_classes=0 if is_adopt else 1, confidence_bonus=10 if is_adopt else 0)
         for zero_row in zero_caller_list:
-            if zero_row.unresolved_external_bases or (cls_rec := index.classes_by_fqn.get(zero_row.capability_fqn)) is None:
-                continue
+            if zero_row.unresolved_external_bases or (cls_rec := index.classes_by_fqn.get(zero_row.capability_fqn)) is None: continue
             _add_candidate(3, ('delete-member', str(index.module_source_path(cls_rec.owner_module)), cls_rec.local_qualname, zero_row.method), verb='delete-member', net_loc=-8, net_classes=0)
-        for fwd in pure_forwarders:
-            _add_candidate(4, fwd.chain_step(), verb='inline-forwarder', net_loc=fwd.estimated_net_loc, net_classes=0)
+        for fwd in pure_forwarders: _add_candidate(4, fwd.chain_step(), verb='inline-forwarder', net_loc=fwd.estimated_net_loc, net_classes=0)
         candidates.sort(key=lambda item: (item[2], item[3], -item[1], item[0], item[5]))
         selected = sorted(limit.take(candidates), key=lambda item: (item[0], -item[1], item[5]))
         breakdown: dict[str, int] = {'delete-dead-module': 0, 'dissolve': 0, 'inline-thin-module': 0, 'collapse-phantom-abc': 0, 'collapse-mixin': 0, 'collapse-namespace-class': 0, 'collapse-single-caller-wrapper': 0, 'collapse-wrapper-tower': 0, 'collapse-shadow-enum-strategy': 0, 'collapse-hollow-to-enum': 0, 'collapse-stateful-leaves-to-enum': 0, 'collapse-hollow-subclasses': 0, 'push-enum-switch': 0, 'push-type-switch': 0, 'merge-parallel-classes': 0, 'collapse-converter-chain': 0, 'delete-member': 0, 'inline-forwarder': 0, 'adopt-mixin': 0, 'extract-mixin': 0}
@@ -3167,15 +2460,10 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             est_net_loc += net_loc
             est_classes_delta += net_classes
         return LeverageChainPlan(root=str(index.root), in_subtrees=normalized_subtrees, min_net_loc=min_loc, steps=tuple(steps), step_breakdown=breakdown, estimated_net_loc=est_net_loc, estimated_classes_delta=est_classes_delta, with_roots=with_roots)
-
     @classmethod
-    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult:
-        return cls._execute(index, args, siblings=siblings)
-
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult: return cls._execute(index, args, siblings=siblings)
     @classmethod
-    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        return cls._execute(index, args)
-
+    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult: return cls._execute(index, args)
     @classmethod
     @_with_leverage_ast_session
     def _execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]=()) -> QueryResult:
@@ -3253,10 +2541,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         parallel_paths_cmd = ParallelPathsQueryVerb.example_command(root_override=str(index.root), in_subtrees=tuple(args.in_subtrees))
         adoption_cmd = AdoptionMatrixQueryVerb.example_command(root_override=str(index.root), consumer_subtrees=','.join(subtrees) if subtrees else ())
         collapse_items: list[NetNegativeCollapseItem] = []
-
         def _add_collapse(kind: str, title: str, location: str, estimated_net_loc: int, net_classes: int, detail: str, next_command: str, *, sibling_refs: int=0, sibling_repos: tuple[str, ...]=(), executable: bool | None=None, repeated_statements: int=0, source_spans: tuple[str, ...]=(), common_owner: str='', differing_hooks: tuple[str, ...]=(), caller_count: int=0, proposed_design: DesignProposal | None=None) -> None:
-            if -estimated_net_loc < min_net_loc:
-                return
+            if -estimated_net_loc < min_net_loc: return
             is_codemod = next_command.lstrip().startswith('nra codemod ')
             resolved_exec = is_codemod if executable is None else executable and is_codemod
             collapse_items.append(NetNegativeCollapseItem(location, estimated_net_loc, net_classes, kind, title, detail, next_command, sibling_refs=sibling_refs, sibling_repos=sibling_repos, executable=resolved_exec, repeated_statements=repeated_statements, source_spans=source_spans, common_owner=common_owner, differing_hooks=differing_hooks, caller_count=caller_count, proposed_design=proposed_design or DesignProposal.for_template_fallback(executable=resolved_exec, common_owner=common_owner, differing_hooks=differing_hooks, caller_count=caller_count)))
@@ -3267,8 +2553,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             sib_refs, sib_repos = sibling_catalog.for_module(thin.module_name)
             _add_collapse('inline_thin_module', f'{thin.module_name} -> {thin.dest_module}', thin.location, thin.estimated_net_loc, 0, f'single-importer thin module ({thin.symbol_count} decl(s) -> sole owner)', thin.command, sibling_refs=sib_refs, sibling_repos=sib_repos)
         for dc in dead_classes:
-            if -dc.estimated_net_loc >= min_net_loc:
-                collapse_items.append(dc)
+            if -dc.estimated_net_loc >= min_net_loc: collapse_items.append(dc)
         for dm in dead_private_methods:
             sib_refs, sib_repos = sibling_catalog.for_class(dm.cls_fqn, dm.local_qualname.rsplit('.', 1)[-1])
             _add_collapse('delete_dead_private_method', f'{dm.local_qualname}.{dm.member_name}', dm.location, dm.estimated_net_loc, 0, f'unreferenced private method (0 callers, {dm.method_loc}L)', dm.command, sibling_refs=sib_refs, sibling_repos=sib_repos)
@@ -3297,8 +2582,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         dto_used_names = {rec.short_name for rec in index.classes_by_fqn.values()}
         proved_dto_steps = {id(dto_item): (verb, step) for dto_item, verb, step in dto_overlap_hoist_steps(index, dto_overlaps, import_cache=dto_import_cache, used_names=dto_used_names)}
         for dto in dto_overlaps:
-            if dto.estimated_removable_loc <= 0:
-                continue
+            if dto.estimated_removable_loc <= 0: continue
             short_types = ', '.join((c.rsplit('.', 1)[-1] for c in dto.classes[:4]))
             if (proved_dto := proved_dto_steps.get(id(dto))) is not None:
                 dto_verb, dto_step = proved_dto
@@ -3311,8 +2595,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 dto_exec = False
             _add_collapse('dto_overlap', short_types, dto.location, -dto.estimated_removable_loc, dto_net_classes, f'jaccard={dto.jaccard:.2f}, {len(dto.shared_fields)} shared fields', dto_cmd, executable=dto_exec)
         for conv in converter_chains:
-            if conv.estimated_removable_loc <= 0:
-                continue
+            if conv.estimated_removable_loc <= 0: continue
             if conv.chain_step():
                 conv_next = f'nra codemod collapse-converter-chain --root {index.root} {index.relpath(conv.file_path)} {conv.local_qualname}'
                 conv_detail = f"proved: {conv.source_type} -> {conv.target_type.rsplit('.', 1)[-1]} ({len(conv.copied_fields)} copied fields)"
@@ -3324,14 +2607,12 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             sib_refs, sib_repos = sibling_catalog.for_class(ph.cls_fqn, ph.local_qualname.rsplit('.', 1)[-1])
             _add_collapse('collapse_phantom_abc', f"{ph.local_qualname} -> {ph.owner_fqn.rsplit('.', 1)[-1]}" if ph.owner_fqn else f'{ph.local_qualname} (dead)' if ph.resolution_kind == 'dead' else f'{ph.local_qualname} -> Any', ph.location, ph.estimated_net_loc, ph.net_classes, f'phantom ABC/Protocol husk ({ph.resolution_kind}, {ph.class_loc}L)', ph.command, sibling_refs=sib_refs, sibling_repos=sib_repos)
         for sc in single_consumer_collapses:
-            if f'{sc.file_path}:{sc.local_qualname}' in phantom_specs:
-                continue
+            if f'{sc.file_path}:{sc.local_qualname}' in phantom_specs: continue
             sib_refs, sib_repos = sibling_catalog.for_class(sc.cls_fqn, sc.local_qualname.rsplit('.', 1)[-1])
             _add_collapse('collapse_mixin', f"{sc.cls_fqn.rsplit('.', 1)[-1]} -> {sc.sole_child_fqn.rsplit('.', 1)[-1]}", sc.location, sc.estimated_net_loc, sc.net_classes, f'single-consumer base/wrapper ({sc.class_loc}L folded into sole owner)', sc.command, sibling_refs=sib_refs, sibling_repos=sib_repos)
         dead_class_locations = frozenset((dc.location for dc in dead_classes))
         for nc in namespace_class_collapses:
-            if nc.location in dead_class_locations:
-                continue
+            if nc.location in dead_class_locations: continue
             sib_refs, sib_repos = sibling_catalog.for_class(nc.cls_fqn, nc.local_qualname.rsplit('.', 1)[-1])
             _add_collapse('collapse_namespace_class', nc.local_qualname, nc.location, nc.estimated_net_loc, nc.net_classes, f'stateless namespace class ({nc.method_count} method(s)' + (f', {nc.constant_count} const(s)' if nc.constant_count else '') + ' -> module functions)', nc.command, sibling_refs=sib_refs, sibling_repos=sib_repos)
         for sw in single_caller_wrappers:
@@ -3404,7 +2685,6 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 lines.append(f'      Inspect: {gen.next_command}')
         lines.append('')
         lines.append(f'1. NET-NEGATIVE COLLAPSE TARGETS — DO THESE FIRST (ranked by -net LOC, -cls tiebreaker; {len(collapse_items)} total: {spec_total} needs design, {exec_total} native previews available):')
-
         def _render_collapse_row(item: NetNegativeCollapseItem) -> None:
             cls_tag = f'{item.net_classes:+d} cls, ' if item.net_classes < 0 else ''
             sib_tag = (f" [siblings={item.sibling_refs}: {', '.join(item.sibling_repos)}]" if item.sibling_refs else ' [siblings=0]') if sibling_catalog.has_explicit_siblings else ''
@@ -3415,30 +2695,22 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 size_tag = f'{cls_tag}~{-item.estimated_net_loc} shared LOC'
                 action_label = 'Inspect'
             meta_parts: list[str] = []
-            if item.repeated_statements:
-                meta_parts.append(f'stmts={item.repeated_statements}')
-            if item.common_owner:
-                meta_parts.append(f'owner={item.common_owner}')
-            if item.source_spans:
-                meta_parts.append(f"spans=[{', '.join(item.source_spans[:3])}]")
-            if item.differing_hooks:
-                meta_parts.append(f"hooks=[{', '.join(item.differing_hooks[:3])}]")
-            if item.caller_count:
-                meta_parts.append(f'callers={item.caller_count}')
+            if item.repeated_statements: meta_parts.append(f'stmts={item.repeated_statements}')
+            if item.common_owner: meta_parts.append(f'owner={item.common_owner}')
+            if item.source_spans: meta_parts.append(f"spans=[{', '.join(item.source_spans[:3])}]")
+            if item.differing_hooks: meta_parts.append(f"hooks=[{', '.join(item.differing_hooks[:3])}]")
+            if item.caller_count: meta_parts.append(f'callers={item.caller_count}')
             meta_str = f" ({'; '.join(meta_parts)})" if meta_parts else ''
             lines.append(f'  [{item.readiness_label}] [{item.kind}] {size_tag}  {item.title} ({item.location}){sib_tag}{meta_str} — {item.detail}')
             item.append_proposal_line(lines)
             lines.append(f'      {action_label}: {item.next_command}')
         if fast_only:
-            for item in shown.take(collapse_items):
-                _render_collapse_row(item)
+            for item in shown.take(collapse_items): _render_collapse_row(item)
         else:
-            for item in shown.take(design_items):
-                _render_collapse_row(item)
+            for item in shown.take(design_items): _render_collapse_row(item)
             if proved_items:
                 lines.append(f"  [native preview available] {exec_total} unproved fast target(s) (~{proved_total_net_loc:+d} total net LOC{(f', {proved_total_net_cls:+d} cls' if proved_total_net_cls < 0 else '')}) -> {fast_chain_cmd}")
-                for item in proved_headline_items:
-                    _render_collapse_row(item)
+                for item in proved_headline_items: _render_collapse_row(item)
         lines.append('')
         lines.append(f'2. IMPL-1/2/3 DISPATCH SWITCHES — FAST AST LEAD FRONTIER ({len(dispatch_switches)} switch(es), >= 3 arms):')
         for sw_row in shown.take(dispatch_switches):
@@ -3472,10 +2744,8 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                 dup_note = f', {root.dup_method_copies} dup method copies' if root.dup_method_copies else ''
                 zero_note = f' [{root.zero_nominal_leaf_count} = {root.zero_nominal_leaf_loc}L w/ 0 ext nominal use]' if root.thin_leaf_count else ''
                 lines.append(f"  {root.base}: {len(root.leaves)} leaf pairs{(f' ({root.subclass_count} subclasses, {root.total_subclass_loc}L total, {root.thin_leaf_count} thin <={_THIN_LEAF_MAX_LOC}L = {root.thin_leaf_loc}L{zero_note}{dup_note})' if root.subclass_count else '')}; examples=[{examples}]")
-            if bypasses:
-                lines.append('  Next: ' + MroQueryVerb.example_command(targets=(bypasses[0].base,), root_override=str(index.root)))
-            for monolith in monoliths:
-                module_groups.setdefault(type(monolith), []).append(monolith)
+            if bypasses: lines.append('  Next: ' + MroQueryVerb.example_command(targets=(bypasses[0].base,), root_override=str(index.root)))
+            for monolith in monoliths: module_groups.setdefault(type(monolith), []).append(monolith)
             lines.append('')
             lines.append(f'6. LARGE MODULES >= {min_lines}L (class-dense modules need family collapse; multi-SCC modules are ~0 net LOC file carves) ({len(monoliths)}):')
             for shape, members in module_groups.items():

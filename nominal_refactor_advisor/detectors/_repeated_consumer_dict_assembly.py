@@ -10,14 +10,12 @@ assembly contract that belongs on one method of the owning family (Paper1 Thm 4.
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, NonNestedScopeVisitor, ParsedModule, PythonSourcePathPolicy
@@ -34,22 +32,16 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import as_ast, name_id
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-
-_ZERO_ARG_PUBLIC_METHOD_CALL_RE = re.compile(r"\.\s*[A-Za-z]\w*\s*\(\s*\)")
-_COLLECTION_WRAPPERS = frozenset({"list", "tuple", "set", "frozenset"})
-_MUTATING_COLLECTION_METHODS = frozenset({"append", "extend"})
+_ZERO_ARG_PUBLIC_METHOD_CALL_RE = re.compile('\\.\\s*[A-Za-z]\\w*\\s*\\(\\s*\\)')
+_COLLECTION_WRAPPERS = frozenset({'list', 'tuple', 'set', 'frozenset'})
+_MUTATING_COLLECTION_METHODS = frozenset({'append', 'extend'})
 _GENERIC_EXTRACTION_METHODS = frozenset({'copy', 'keys', 'values', 'items', 'get', 'pop', 'to', 'cpu', 'cuda', 'detach', 'float', 'int', 'bool', 'str', 'strip', 'lower', 'upper', 'split', 'join', 'format', 'encode', 'decode'})
 _STDLIB_NON_EXTRACTION_BASES = frozenset({'object', 'ABC', 'Protocol', 'Generic', 'Enum', 'StrEnum', 'IntEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'TypeError', 'KeyError', 'LookupError', 'NamedTuple', 'TypedDict', 'dict', 'list', 'tuple', 'set', 'frozenset'})
 _MIN_CONSUMER_FUNCTIONS = 3
 _MIN_CONSUMER_MODULES = 2
 _MIN_SCHEMA_KEYS = 2
-
-
 ConsumerDictAssemblySite = declare_record('ConsumerDictAssemblySite', [('enclosing_class_symbol', 'str'), ('owners', 'tuple[ProbeOwner, ...]'), ('target_key', 'str')], _bases=(RestatingSite,))
-
-
 ConsumerDictAssemblyModule = declare_record('ConsumerDictAssemblyModule', [('sites', 'tuple[ConsumerDictAssemblySite, ...]')], _bases=(RestatingSiteModule,))
-
 
 def _receiver_chain_visitor_fn(_target: ast.AST) -> tuple[bool, str, list[str]]:
     match _target:
@@ -57,35 +49,21 @@ def _receiver_chain_visitor_fn(_target: ast.AST) -> tuple[bool, str, list[str]]:
             return (True, root_name, [])
         case ast.Attribute(value=inner_val, attr=attr):
             is_simple, root_name, attr_steps = _receiver_chain_visitor_fn(inner_val)
-            if is_simple:
-                return (True, root_name, [*attr_steps, attr])
-    return (False, "", [])
+            if is_simple: return (True, root_name, [*attr_steps, attr])
+    return (False, '', [])
 
-
-def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None:
-    node = as_ast(node, ast.Attribute)
-    return None if node is None else ((node.value, node.attr))
-
-
-
-
-def _starred_value_visitor_probe(node: ast.AST) -> ast.expr | None:
-    node = as_ast(node, ast.Starred)
-    return None if node is None else (node.value)
-
+def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None: return None if (node := as_ast(node, ast.Attribute)) is None else (node.value, node.attr)
+def _starred_value_visitor_probe(node: ast.AST) -> ast.expr | None: return None if (node := as_ast(node, ast.Starred)) is None else node.value
 
 def _raw_method_call_extractor(expr: ast.AST, imported: frozenset[str], self_param: str) -> tuple[ast.expr, str] | None:
     _imported = imported
     _self_param = self_param
     (_extraction): tuple[ast.expr, str] | None = None
-
     def _visit_sequence_elts(elements: list[ast.expr]) -> None:
         for element in elements:
             if (starred := _starred_value_visitor_probe(element)) is not None:
                 _visit(starred)
-                if _extraction is not None:
-                    return
-
+                if _extraction is not None: return
     def _visit(_node):
         nonlocal _extraction
         match _node:
@@ -97,25 +75,20 @@ def _raw_method_call_extractor(expr: ast.AST, imported: frozenset[str], self_par
                         if _chain_is_simple and _chain_root_name not in _imported and (not (_self_param and _chain_root_name == _self_param and (not _chain_attr_steps))):
                             _extraction = (receiver, method_name)
                             return
-                if len(node.args) == 1 and (not node.keywords) and ((name_id(node.func) or '') in _COLLECTION_WRAPPERS):
-                    _visit(node.args[0])
+                if len(node.args) == 1 and (not node.keywords) and ((name_id(node.func) or '') in _COLLECTION_WRAPPERS): _visit(node.args[0])
             case ast.IfExp() as node:
                 _visit(node.body)
-                if _extraction is None:
-                    _visit(node.orelse)
+                if _extraction is None: _visit(node.orelse)
             case ast.List() as node:
                 _visit_sequence_elts(node.elts)
             case ast.Tuple() as node:
                 _visit_sequence_elts(node.elts)
             case ast.GeneratorExp() as node:
-                if len(node.generators) == 1:
-                    _visit(node.generators[0].iter)
+                if len(node.generators) == 1: _visit(node.generators[0].iter)
             case ast.ListComp() as node:
-                if len(node.generators) == 1:
-                    _visit(node.generators[0].iter)
+                if len(node.generators) == 1: _visit(node.generators[0].iter)
     _visit(expr)
     return _extraction
-
 
 def _binding_target_key_visitor_fn(node: ast.AST, self_param: str) -> tuple[str, str]:
     _key: str = ''
@@ -129,16 +102,11 @@ def _binding_target_key_visitor_fn(node: ast.AST, self_param: str) -> tuple[str,
                 _self_attr = node.attr
     return (_key, _self_attr)
 
-
 class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
     """Fast precheck: True iff a function body contains a >=2-string-key Dict literal."""
-
-    def __init__(self) -> None:
-        self.found = False
-
+    def __init__(self) -> None: self.found = False
     def visit_Dict(self, node: ast.Dict) -> None:
-        if self.found:
-            return
+        if self.found: return
         if len(node.keys) >= _MIN_SCHEMA_KEYS:
             key_strings: set[str] = set()
             valid = True
@@ -155,7 +123,6 @@ class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
                 return
         self.generic_visit(node)
 
-
 def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolver_factory: Callable[[], ProbeOwnerResolver], imported: frozenset[str], symbol: str, enclosing_class_symbol: str, self_param: str):
     _parsed_module = parsed_module
     _resolver_factory = resolver_factory
@@ -166,24 +133,17 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
     (_self_attr_rhs): dict[str, ast.expr] = {}
     (_extracted_vars): dict[str, tuple[ast.expr, str]] = {}
     (sites): list[ConsumerDictAssemblySite] = []
-
     def _record_binding(target: ast.expr, value: ast.expr) -> None:
         key, self_attr = _binding_target_key_visitor_fn(target, _self_param)
-        if not key:
-            return
-        if self_attr and self_attr not in _self_attr_rhs:
-            _self_attr_rhs[self_attr] = value
-        if (extracted := _raw_method_call_extractor(value, _imported, _self_param)) is not None:
-            _extracted_vars[key] = extracted
-
+        if not key: return
+        if self_attr and self_attr not in _self_attr_rhs: _self_attr_rhs[self_attr] = value
+        if (extracted := _raw_method_call_extractor(value, _imported, _self_param)) is not None: _extracted_vars[key] = extracted
     def _owners_for(receiver: ast.expr) -> tuple[ProbeOwner, ...]:
         resolver = _resolver_factory()
         owners: list[ProbeOwner] = [resolver.owner(receiver)]
         _key, self_attr = _binding_target_key_visitor_fn(receiver, _self_param)
-        if self_attr and self_attr in _self_attr_rhs:
-            owners.append(resolver.owner(_self_attr_rhs[self_attr]))
+        if self_attr and self_attr in _self_attr_rhs: owners.append(resolver.owner(_self_attr_rhs[self_attr]))
         return tuple(owners)
-
     def _visit(_node):
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -191,8 +151,7 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
             case ast.ClassDef():
                 pass
             case ast.Assign() as node:
-                if len(node.targets) == 1:
-                    _record_binding(node.targets[0], node.value)
+                if len(node.targets) == 1: _record_binding(node.targets[0], node.value)
                 _visit(node.value)
             case ast.AnnAssign() as node:
                 for value in optional_values(node):
@@ -201,8 +160,7 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
             case ast.Call() as node:
                 if len(node.args) == 1 and (not node.keywords) and ((matched := _attr_callee_visitor_probe(node.func)) is not None) and (matched[1] in _MUTATING_COLLECTION_METHODS):
                     key, _self_attr = _binding_target_key_visitor_fn(matched[0], _self_param)
-                    if key and (extracted := _raw_method_call_extractor(node.args[0], _imported, _self_param)) is not None:
-                        _extracted_vars[key] = extracted
+                    if key and (extracted := _raw_method_call_extractor(node.args[0], _imported, _self_param)) is not None: _extracted_vars[key] = extracted
                 visit_children(node, _visit)
             case ast.Dict() as node:
                 if len(node.keys) >= _MIN_SCHEMA_KEYS:
@@ -221,22 +179,18 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
                         for key_str, value_node in zip(key_strings, node.values):
                             if (extracted := _raw_method_call_extractor(value_node, _imported, _self_param)) is None:
                                 ref_key, _self_attr = _binding_target_key_visitor_fn(value_node, _self_param)
-                                if ref_key in _extracted_vars:
-                                    extracted = _extracted_vars[ref_key]
+                                if ref_key in _extracted_vars: extracted = _extracted_vars[ref_key]
                             if extracted is not None:
                                 receiver, method_name = extracted
                                 sites.append(ConsumerDictAssemblySite(file_path=_parsed_module.file_path, lineno=node.lineno, symbol=_symbol, group=method_name, detail=schema_keys, enclosing_class_symbol=_enclosing_class_symbol, owners=_owners_for(receiver), target_key=key_str))
                 visit_children(node, _visit)
             case _:
                 visit_children(_node, _visit)
-    for _item in _roots:
-        _visit(_item)
+    for _item in _roots: _visit(_item)
     return sites
-
 
 class _ModuleFunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Walk classes and functions in one module to run ``_FunctionDictAssemblyVisitor`` per scope."""
-
     def __init__(self, parsed_module: ParsedModule) -> None:
         self._parsed_module = parsed_module
         self._resolver: ProbeOwnerResolver | None = None
@@ -244,24 +198,18 @@ class _ModuleFunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._class_stack: list[str] = []
         self._fn_stack: list[str] = []
         self.sites: list[ConsumerDictAssemblySite] = []
-
     def _get_resolver(self) -> ProbeOwnerResolver:
-        if self._resolver is None:
-            self._resolver = ProbeOwnerResolver.of(self._parsed_module)
+        if self._resolver is None: self._resolver = ProbeOwnerResolver.of(self._parsed_module)
         return self._resolver
-
     def _get_imported(self) -> frozenset[str]:
-        if self._imported is None:
-            self._imported = frozenset(imported_module_names(self._parsed_module))
+        if self._imported is None: self._imported = frozenset(imported_module_names(self._parsed_module))
         return self._imported
-
     def _scan_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._fn_stack.append(node.name)
         dict_probe = _FunctionHasSchemaDictProbe()
         for statement in node.body:
             dict_probe.visit(statement)
-            if dict_probe.found:
-                break
+            if dict_probe.found: break
         if dict_probe.found:
             qual_parts = [*self._class_stack, *self._fn_stack]
             symbol = f"{self._parsed_module.module_name}.{'.'.join(qual_parts)}"
@@ -269,25 +217,18 @@ class _ModuleFunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
             params = (*node.args.posonlyargs, *node.args.args)
             _body_visitor_sites = _function_dict_assembly_visitor(node.body, parsed_module=self._parsed_module, resolver_factory=self._get_resolver, imported=self._get_imported(), symbol=symbol, enclosing_class_symbol=enclosing_class, self_param=params[0].arg if self._class_stack and params else '')
             self.sites.extend(_body_visitor_sites)
-        for statement in node.body:
-            self.visit(statement)
+        for statement in node.body: self.visit(statement)
         self._fn_stack.pop()
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_stack.append(node.name)
         self.generic_visit(node)
         self._class_stack.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scan_function(node)
-
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._scan_function(node)
 
 class ConsumerDictAssemblyFamily(RestatingSiteFamily[ConsumerDictAssemblyModule]):
     """Per-module projection collecting consumer raw-extraction + dict-assembly sites."""
-
     item_type = ConsumerDictAssemblyModule
     focused_report_local_only = False
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ConsumerDictAssemblySite]:
         if PythonSourcePathPolicy.is_test_path(parsed_module.path) or '{' not in (source := parsed_module.source) or ':' not in source or ('(' not in source) or ('.' not in source):
@@ -296,22 +237,14 @@ class ConsumerDictAssemblyFamily(RestatingSiteFamily[ConsumerDictAssemblyModule]
         collector.visit(parsed_module.module)
         yield from collector.sites
 
-
 def _owning_family_root(symbol: str, index: CompactClassFamilyIndex) -> str:
     """Return the highest scanned ancestor of ``symbol`` when unique, else ``symbol``."""
     ancestors = [anc for anc in index.ancestor_symbols(symbol) if anc in index.classes_by_symbol]
-    roots = [anc for anc in ancestors if not any((parent in index.classes_by_symbol for parent in index.ancestor_symbols(anc)))]
-    return roots[0] if len(roots) == 1 else symbol
+    return roots[0] if len((roots := [anc for anc in ancestors if not any((parent in index.classes_by_symbol for parent in index.ancestor_symbols(anc)))])) == 1 else symbol
 
-
-class RepeatedConsumerDictAssemblyDetector(
-    CompactClassIndexMultiProjectionDetector,
-    IssueDetector,
-):
+class RepeatedConsumerDictAssemblyDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
     """Detect repeated consumer extraction + multi-key dict assembly outside one owned family."""
-
     supports_focused_report_scope = True
-
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         target_sites = tuple((site for item in scope_context.target_items_by_family.get(ConsumerDictAssemblyFamily, ()) if isinstance(item, ConsumerDictAssemblyModule) for site in item.sites))
@@ -319,14 +252,12 @@ class RepeatedConsumerDictAssemblyDetector(
         classes = class_index.classes_by_symbol
         target_paths = scope_context.target_file_paths
         target_roots = {sym for sym, indexed in classes.items() if indexed.file_path in target_paths and _owning_family_root(sym, class_index) == sym}
-        if not target_sites and (not target_roots):
-            return {}
+        if not target_sites and (not target_roots): return {}
         target_methods = {site.group for site in target_sites}
         needs_full_scan = False
         for root in target_roots:
             for sym in (root, *class_index.descendant_symbols(root)):
-                if (indexed := classes.get(sym)) is None:
-                    continue
+                if (indexed := classes.get(sym)) is None: continue
                 if not indexed.base_resolution_is_complete and any((base.rpartition('.')[2] not in _STDLIB_NON_EXTRACTION_BASES for base in indexed.unresolved_base_names)):
                     needs_full_scan = True
                     break
@@ -337,38 +268,30 @@ class RepeatedConsumerDictAssemblyDetector(
                             break
                         continue
                     for method_name in anc_indexed.method_names:
-                        if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS:
-                            target_methods.add(method_name)
-                if needs_full_scan:
-                    break
+                        if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS: target_methods.add(method_name)
+                if needs_full_scan: break
                 for method_name in indexed.method_names:
-                    if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS:
-                        target_methods.add(method_name)
-            if needs_full_scan:
-                break
+                    if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS: target_methods.add(method_name)
+            if needs_full_scan: break
         if needs_full_scan:
             req_mods = set(scope_context.target_module_names)
             file_path_by_mod = scope_context.file_path_by_mod
             for mod_name, source in scope_context.sources_by_mod.items():
                 if mod_name in req_mods or '{' not in source or ':' not in source or ((file_path := file_path_by_mod.get(mod_name, '')) and PythonSourcePathPolicy.is_test_path(Path(file_path))):
                     continue
-                if _ZERO_ARG_PUBLIC_METHOD_CALL_RE.search(source) is not None:
-                    req_mods.add(mod_name)
+                if _ZERO_ARG_PUBLIC_METHOD_CALL_RE.search(source) is not None: req_mods.add(mod_name)
             return {ConsumerDictAssemblyFamily: frozenset(req_mods)}
-        if not target_methods:
-            return {}
+        if not target_methods: return {}
         call_tokens = tuple((f'.{method}' for method in target_methods))
         req_mods = set(scope_context.target_module_names)
         file_path_by_mod = scope_context.file_path_by_mod
         for mod_name, source in scope_context.sources_by_mod.items():
             if mod_name in req_mods or '{' not in source or ':' not in source or ((file_path := file_path_by_mod.get(mod_name, '')) and PythonSourcePathPolicy.is_test_path(Path(file_path))):
                 continue
-            if any((token in source for token in call_tokens)):
-                req_mods.add(mod_name)
+            if any((token in source for token in call_tokens)): req_mods.add(mod_name)
         return {ConsumerDictAssemblyFamily: frozenset(req_mods)}
     module_projection_families = (ConsumerDictAssemblyFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.REPEATED_CONSUMER_DICT_ASSEMBLY, 'Consumers repeatedly extract raw state from one family and assemble identical dicts (IMPL-12)', 'Three or more consumer functions across multiple modules outside an owned class family call the same zero-argument extraction method on that family and hand-assemble dictionaries with the same multi-key literal schema. Policy changes to that assembled schema then require editing every consumer in lockstep (Paper1 Theorem 4.6 / IMPL-12 / BOUND-2).', 'one assembly method on the owning class family replacing every consumer dict literal', "three or more external consumers across at least two modules assembling the same multi-key dict schema from one family's extraction method", (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
-
     def _findings_from_modules(self, modules: Sequence[ConsumerDictAssemblyModule], typing: DeclaredReceiverTyping, context: CompactClassFamilyIndex) -> list[RefactorFinding]:
         scanned = context.classes_by_symbol
         grouped: dict[tuple[str, str, tuple[str, ...], str], dict[tuple[str, str], SourceLocation]] = defaultdict(dict)
@@ -377,27 +300,22 @@ class RepeatedConsumerDictAssemblyDetector(
                 if not (resolved_symbols := {sym for owner in site.owners for sym in owner.instance_class_symbols(typing) if sym in scanned}) or len((family_roots := {_owning_family_root(sym, context) for sym in resolved_symbols})) != 1:
                     continue
                 family_root = next(iter(family_roots))
-                if site.enclosing_class_symbol in frozenset((family_root, *context.descendant_symbols(family_root), *context.ancestor_symbols(family_root))):
-                    continue
+                if site.enclosing_class_symbol in frozenset((family_root, *context.descendant_symbols(family_root), *context.ancestor_symbols(family_root))): continue
                 group_key = (family_root, site.group, site.detail, site.target_key)
                 fn_key = (site.file_path, site.symbol)
                 loc = site.location
-                if (prev := grouped[group_key].get(fn_key)) is None or loc.line < prev.line:
-                    grouped[group_key][fn_key] = loc
+                if (prev := grouped[group_key].get(fn_key)) is None or loc.line < prev.line: grouped[group_key][fn_key] = loc
         findings: list[RefactorFinding] = []
         for (family_root, method_name, schema_keys, target_key), consumer_map in sorted(grouped.items()):
-            if len(consumer_map) < _MIN_CONSUMER_FUNCTIONS or len((distinct_modules := {fp for fp, _sym in consumer_map})) < _MIN_CONSUMER_MODULES:
-                continue
+            if len(consumer_map) < _MIN_CONSUMER_FUNCTIONS or len((distinct_modules := {fp for fp, _sym in consumer_map})) < _MIN_CONSUMER_MODULES: continue
             root_info = scanned[family_root]
             authority_loc = SourceLocation(root_info.file_path, root_info.line, root_info.qualname)
             consumers = tuple((consumer_map[k] for k in sorted(consumer_map, key=lambda item: (consumer_map[item].file_path, consumer_map[item].line))))
             keys_display = ', '.join((repr(key) for key in schema_keys))
             findings.append(self.build_finding(f'{len(consumers)} consumer(s) across {len(distinct_modules)} module(s) extract `.{method_name}()` from `{root_info.qualname}` and assemble dict schema {{{keys_display}}} (key `{target_key}`). Move this assembly onto `{root_info.qualname}` so every consumer calls one entrypoint instead of restating the dictionary layout (IMPL-12 / BOUND-2).', (*consumers, authority_loc), authority_evidence=authority_loc))
         return findings
-
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: CompactClassFamilyIndex, config: DetectorConfig) -> list[RefactorFinding]:
         projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         return self._findings_from_modules(ConsumerDictAssemblyFamily.modules_in(projections_by_family), DeclaredReceiverTyping.from_projections(projections, context), context)
-
 
 __all__ = ('ConsumerDictAssemblyFamily', 'ConsumerDictAssemblyModule', 'ConsumerDictAssemblySite', 'RepeatedConsumerDictAssemblyDetector')

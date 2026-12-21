@@ -16,7 +16,6 @@ report every uncovered consumer reference or entry-point target.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 import importlib.metadata as importlib_metadata
 import json
@@ -28,7 +27,6 @@ from dataclasses import dataclass
 from functools import cache, lru_cache, singledispatch
 from pathlib import Path
 from urllib.parse import unquote, urlparse
-
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
@@ -40,80 +38,51 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-
-_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
 _MAX_SIBLING_PARENT_ENTRIES = 64
 _MAX_REPORTED_REFERENCES = 12
 _GENERIC_ENTRY_POINT_GROUPS: frozenset[str] = frozenset({'console_scripts', 'gui_scripts'})
 _SKIPPED_CONSUMER_DIRS: frozenset[str] = frozenset({'__pycache__', 'build', 'dist', 'docs', 'node_modules', 'test', 'tests', 'venv'})
-
-
-def _requirement_name(spec: str) -> str | None:
-    match = _REQ_NAME_RE.match(spec)
-    return None if match is None else distribution_name(match.group(1))
-
+def _requirement_name(spec: str) -> str | None: return None if (match := _REQ_NAME_RE.match(spec)) is None else distribution_name(match.group(1))
 
 def _is_test_path(file_path: str | Path) -> bool:
     path = Path(file_path)
-    if any(part in {"test", "tests"} for part in path.parts):
-        return True
-    stem = path.stem
-    return stem.startswith("test_") or stem.endswith("_test")
+    if any((part in {'test', 'tests'} for part in path.parts)): return True
+    return (stem := path.stem).startswith('test_') or stem.endswith('_test')
 
-
-def _is_skipped_consumer_name(name: str) -> bool:
-    return True if name in _SKIPPED_CONSUMER_DIRS else name.startswith('.') or name.endswith('.egg-info')
-
+def _is_skipped_consumer_name(name: str) -> bool: return True if name in _SKIPPED_CONSUMER_DIRS else name.startswith('.') or name.endswith('.egg-info')
 
 @singledispatch
-def _nonempty_str(value: object) -> str | None:
-    return None
-
+def _nonempty_str(value: object) -> str | None: return None
 
 @_nonempty_str.register
-def _nonempty_str_from_str(value: str) -> str | None:
-    return value.strip() or None
-
+def _nonempty_str_from_str(value: str) -> str | None: return value.strip() or None
 
 @singledispatch
-def _as_mapping(value: object) -> Mapping[str, object]:
-    return {}
-
+def _as_mapping(value: object) -> Mapping[str, object]: return {}
 
 @_as_mapping.register
-def _as_mapping_from_dict(value: dict) -> Mapping[str, object]:
-    return value
-
+def _as_mapping_from_dict(value: dict) -> Mapping[str, object]: return value
 
 def _toml_table(data: Mapping[str, object], *path: str) -> Mapping[str, object]:
     current: Mapping[str, object] = data
     for key in path:
-        if not (current := _as_mapping(current.get(key))):
-            return {}
+        if not (current := _as_mapping(current.get(key))): return {}
     return current
 
-
 @singledispatch
-def _str_sequence(value: object) -> tuple[str, ...]:
-    return ()
-
+def _str_sequence(value: object) -> tuple[str, ...]: return ()
 
 @_str_sequence.register
-def _str_sequence_from_list(value: list) -> tuple[str, ...]:
-    return tuple(text for item in value if (text := _nonempty_str(item)) is not None)
-
+def _str_sequence_from_list(value: list) -> tuple[str, ...]: return tuple((text for item in value if (text := _nonempty_str(item)) is not None))
 
 def _load_pyproject(pyproject_path: Path) -> Mapping[str, object]:
     try:
-        return _as_mapping(tomllib.loads(pyproject_path.read_text(encoding="utf-8")))
+        return _as_mapping(tomllib.loads(pyproject_path.read_text(encoding='utf-8')))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
 
-
-def _project_name_from_pyproject(data: Mapping[str, object]) -> str | None:
-    raw = _nonempty_str(_toml_table(data, "project").get("name"))
-    return distribution_name(raw) if raw is not None else None
-
+def _project_name_from_pyproject(data: Mapping[str, object]) -> str | None: return distribution_name(raw) if (raw := _nonempty_str(_toml_table(data, 'project').get('name'))) is not None else None
 
 def _entry_points_from_pyproject(data: Mapping[str, object]) -> tuple[tuple[str, str, str], ...]:
     entries: list[tuple[str, str, str]] = []
@@ -121,77 +90,56 @@ def _entry_points_from_pyproject(data: Mapping[str, object]) -> tuple[tuple[str,
         for ep_name, ep_value in _toml_table(data, 'project', section).items():
             name_str = _nonempty_str(ep_name)
             val_str = _nonempty_str(ep_value)
-            if name_str is not None and val_str is not None:
-                entries.append((group, name_str, val_str))
+            if name_str is not None and val_str is not None: entries.append((group, name_str, val_str))
     for group, raw_mapping in _toml_table(data, 'project', 'entry-points').items():
-        if (group_str := _nonempty_str(group)) is None:
-            continue
+        if (group_str := _nonempty_str(group)) is None: continue
         for ep_name, ep_value in _as_mapping(raw_mapping).items():
             name_str = _nonempty_str(ep_name)
             val_str = _nonempty_str(ep_value)
-            if name_str is not None and val_str is not None:
-                entries.append((group_str, name_str, val_str))
+            if name_str is not None and val_str is not None: entries.append((group_str, name_str, val_str))
     return tuple(entries)
-
 
 def _declared_dependencies_from_pyproject(data: Mapping[str, object]) -> frozenset[str]:
     deps: set[str] = set()
-
     def _add_spec_list(values: object) -> None:
         for item in _str_sequence(values):
-            if (name := _requirement_name(item)) is not None:
-                deps.add(name)
+            if (name := _requirement_name(item)) is not None: deps.add(name)
     _add_spec_list(_toml_table(data, 'project').get('dependencies'))
-    for group_deps in _toml_table(data, 'project', 'optional-dependencies').values():
-        _add_spec_list(group_deps)
-    for group_deps in _toml_table(data, 'dependency-groups').values():
-        _add_spec_list(group_deps)
+    for group_deps in _toml_table(data, 'project', 'optional-dependencies').values(): _add_spec_list(group_deps)
+    for group_deps in _toml_table(data, 'dependency-groups').values(): _add_spec_list(group_deps)
     for table_path in (('tool', 'uv', 'sources'), ('tool', 'poetry', 'dependencies')):
         for key in _toml_table(data, *table_path):
-            if (key_str := _nonempty_str(key)) is not None:
-                deps.add(distribution_name(key_str))
+            if (key_str := _nonempty_str(key)) is not None: deps.add(distribution_name(key_str))
     return frozenset(deps)
 
-
 def _enclosing_repo_root(path: Path) -> Path | None:
-    if (cursor := lexical_absolute_path(path)).is_file() or cursor.suffix == '.py':
-        cursor = cursor.parent
+    if (cursor := lexical_absolute_path(path)).is_file() or cursor.suffix == '.py': cursor = cursor.parent
     return next((candidate for candidate in (cursor, *cursor.parents) if (candidate / 'pyproject.toml').is_file() or (candidate / '.git').exists()), None)
 
-
 def _git_main_checkout_root(repo_root: Path) -> Path:
-    if not (git_marker := (repo_root / '.git')).is_file():
-        return repo_root
+    if not (git_marker := (repo_root / '.git')).is_file(): return repo_root
     try:
         first_line = git_marker.read_text(encoding='utf-8').splitlines()[0].strip()
     except (OSError, IndexError):
         return repo_root
-    if not first_line.startswith('gitdir:'):
-        return repo_root
+    if not first_line.startswith('gitdir:'): return repo_root
     gitdir = Path(first_line.partition(':')[2].strip())
-    gitdir = gitdir.resolve() if gitdir.is_absolute() else (repo_root / gitdir).resolve()
-    return gitdir.parent.parent.parent if gitdir.parent.name == 'worktrees' and gitdir.parent.parent.name == '.git' else repo_root
-
+    return gitdir.parent.parent.parent if (gitdir := (gitdir.resolve() if gitdir.is_absolute() else (repo_root / gitdir).resolve())).parent.name == 'worktrees' and gitdir.parent.parent.name == '.git' else repo_root
 
 def _source_roots_for_checkout(checkout_root: Path) -> tuple[Path, ...]:
     if (src_dir := (checkout_root / 'src')).is_dir():
         roots = [src_dir]
         for extra in ('tools', 'scripts', 'stack'):
-            if (candidate := (checkout_root / extra)).is_dir():
-                roots.append(candidate)
+            if (candidate := (checkout_root / extra)).is_dir(): roots.append(candidate)
         return tuple(roots)
     return (checkout_root,)
 
-
-def _is_scannable_python_file(entry: Path, seen: set[Path]) -> bool:
-    return False if entry.suffix != '.py' or entry in seen else not _is_test_path(entry)
-
+def _is_scannable_python_file(entry: Path, seen: set[Path]) -> bool: return False if entry.suffix != '.py' or entry in seen else not _is_test_path(entry)
 
 def _iter_consumer_python_files(roots: tuple[Path, ...]) -> Iterator[Path]:
     seen: set[Path] = set()
     for root in roots:
-        if not root.exists():
-            continue
+        if not root.exists(): continue
         if root.is_file():
             if _is_scannable_python_file(root, seen):
                 seen.add(root)
@@ -205,27 +153,20 @@ def _iter_consumer_python_files(roots: tuple[Path, ...]) -> Iterator[Path]:
             except OSError:
                 continue
             for entry in entries:
-                if _is_skipped_consumer_name(entry.name):
-                    continue
+                if _is_skipped_consumer_name(entry.name): continue
                 if entry.is_dir():
-                    if entry != root and (entry / ".git").exists():
-                        continue
+                    if entry != root and (entry / '.git').exists(): continue
                     stack.append(entry)
                 elif entry.is_file() and _is_scannable_python_file(entry, seen):
                     seen.add(entry)
                     yield entry
 
-
 CrossRepoConsumerReference = declare_record('CrossRepoConsumerReference', [('consumer_repo', 'str'), ('reason', 'str'), ('with_hint', 'str')], _bases=(ModuleNameSite, DataclassJsonReport), namespace={'format_reference': lambda self: f"[{self.consumer_repo}] {(f'{self.file_path}:{self.lineno}' if self.lineno > 0 else self.file_path)} ({self.reason})"})
-
-
 CrossRepoConsumers = declare_record('CrossRepoConsumers', [('references', 'tuple[CrossRepoConsumerReference, ...]')], _bases=(DataclassJsonReport,))
-
 
 @dataclass(frozen=True)
 class SiblingConsumerRepository(ABC):
     """One external consumer repository linked by workspace, sibling checkout, or local venv."""
-
     project_name: str
     display_name: str
     repo_root: Path
@@ -233,29 +174,19 @@ class SiblingConsumerRepository(ABC):
     entry_points: tuple[tuple[str, str, str], ...]
     top_packages: frozenset[str]
     with_hint: str
-
     @abstractmethod
-    def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository:
-        ...
-
+    def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository: ...
     @property
     @abstractmethod
     def entry_point_location(self) -> str: ...
-
     @abstractmethod
-    def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
-        ...
-
-    def build_reference(self, *, module: str, name: str, file_path: str, lineno: int, reason: str) -> CrossRepoConsumerReference:
-        return CrossRepoConsumerReference(module=module, name=name, file_path=file_path, lineno=lineno, consumer_repo=self.display_name, reason=reason, with_hint=self.with_hint)
-
+    def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool: ...
+    def build_reference(self, *, module: str, name: str, file_path: str, lineno: int, reason: str) -> CrossRepoConsumerReference: return CrossRepoConsumerReference(module=module, name=name, file_path=file_path, lineno=lineno, consumer_repo=self.display_name, reason=reason, with_hint=self.with_hint)
 
 @dataclass(frozen=True)
 class CheckoutConsumerRepository(SiblingConsumerRepository):
     """A consumer repository located on disk as a local checkout or workspace member."""
-
     pyproject_location: str
-
     @classmethod
     def from_checkout(cls, checkout_root: Path, *, data: Mapping[str, object] | None=None, own_pyproject_only: bool=False) -> CheckoutConsumerRepository:
         resolved = lexical_absolute_path(checkout_root)
@@ -265,62 +196,45 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
         source_roots = () if own_pyproject_only else _source_roots_for_checkout(resolved)
         with_target = '' if own_pyproject_only else str(source_roots[0] if source_roots else resolved)
         return cls(project_name=project_name, display_name=f'{project_name} pyproject.toml' if own_pyproject_only else project_name, repo_root=resolved, source_roots=source_roots, entry_points=_entry_points_from_pyproject(parsed), top_packages=frozenset() if own_pyproject_only else _top_packages_for_checkout(source_roots), with_hint=with_target, pyproject_location=str(pyproject_path))
-
-    def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository:
-        return self
-
+    def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository: return self
     entry_point_location = AliasProperty[str]('pyproject_location')
-
     def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
         return True if self.project_name in covered_project_names else any((self.repo_root == covered or self.repo_root.is_relative_to(covered) or covered.is_relative_to(self.repo_root) for covered in covered_repos))
 
-
 InstalledConsumerRepository = declare_record('InstalledConsumerRepository', _bases=(SiblingConsumerRepository,), namespace={'preferred_over': lambda self, existing: existing, 'entry_point_location': property(lambda self: f'{self.project_name} entry-points'), 'is_covered': lambda self, covered_project_names, covered_repos, covered_top_packages: True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)})
-
 
 def _top_packages_for_checkout(source_roots: tuple[Path, ...]) -> frozenset[str]:
     packages: set[str] = set()
     for root in source_roots:
-        if not root.is_dir():
-            continue
+        if not root.is_dir(): continue
         try:
             entries = tuple(root.iterdir())
         except OSError:
             continue
         for entry in entries:
-            if _is_skipped_consumer_name((name := entry.name)) or not name.isidentifier():
-                continue
-            if entry.is_dir() and (entry / '__init__.py').is_file():
-                packages.add(name)
+            if _is_skipped_consumer_name((name := entry.name)) or not name.isidentifier(): continue
+            if entry.is_dir() and (entry / '__init__.py').is_file(): packages.add(name)
     return frozenset(packages)
-
 
 def _explicit_consumer_paths(repo_root: Path, data: Mapping[str, object]) -> tuple[Path, ...]:
     paths: list[Path] = []
     nra_cfg = _toml_table(data, 'tool', 'nominal-refactor-advisor')
     for key in ('consumer-repos', 'consumer_repos'):
         for item in _str_sequence(nra_cfg.get(key)):
-            if (candidate := lexical_absolute_path(repo_root / item)).is_dir():
-                paths.append(candidate)
+            if (candidate := lexical_absolute_path(repo_root / item)).is_dir(): paths.append(candidate)
     for pattern in _str_sequence(_toml_table(data, 'tool', 'uv', 'workspace').get('members')):
         for matched in sorted(repo_root.glob(pattern)):
-            if matched.is_dir():
-                paths.append(lexical_absolute_path(matched))
+            if matched.is_dir(): paths.append(lexical_absolute_path(matched))
     return tuple(dict.fromkeys(paths))
 
-
 def _local_editable_checkout_from_dist(dist: importlib_metadata.Distribution) -> Path | None:
-    if not (raw := dist.read_text('direct_url.json')):
-        return None
+    if not (raw := dist.read_text('direct_url.json')): return None
     try:
         payload = _as_mapping(json.loads(raw))
     except ValueError:
         return None
-    if (url := _nonempty_str(payload.get('url'))) is None or not url.startswith('file://'):
-        return None
-    candidate = Path(unquote(urlparse(url).path))
-    return None if not candidate.is_dir() else lexical_absolute_path(candidate)
-
+    if (url := _nonempty_str(payload.get('url'))) is None or not url.startswith('file://'): return None
+    return None if not (candidate := Path(unquote(urlparse(url).path))).is_dir() else lexical_absolute_path(candidate)
 
 def _installed_dist_source_roots(dist: importlib_metadata.Distribution, site_packages: Path) -> tuple[tuple[Path, ...], frozenset[str]]:
     top_names: list[str] = []
@@ -328,12 +242,10 @@ def _installed_dist_source_roots(dist: importlib_metadata.Distribution, site_pac
         top_names.extend((line.strip() for line in top_level_txt.splitlines() if line.strip() and (not line.strip().startswith('#'))))
     if not top_names and dist.files:
         for file_entry in dist.files:
-            if not (parts := file_entry.parts) or (head := parts[0]).endswith(('.dist-info', '.data')) or head.startswith('_'):
-                continue
+            if not (parts := file_entry.parts) or (head := parts[0]).endswith(('.dist-info', '.data')) or head.startswith('_'): continue
             if len(parts) > 1 and head.isidentifier():
                 top_names.append(head)
-            elif len(parts) == 1 and head.endswith('.py'):
-                top_names.append(head[:-3])
+            elif len(parts) == 1 and head.endswith('.py'): top_names.append(head[:-3])
     roots: list[Path] = []
     packages: set[str] = set()
     for name in dict.fromkeys(top_names):
@@ -346,29 +258,24 @@ def _installed_dist_source_roots(dist: importlib_metadata.Distribution, site_pac
             packages.add(name)
     return (tuple(roots), frozenset(packages))
 
-
 def _site_packages_dirs_for_repo(repo_root: Path, main_root: Path) -> tuple[Path, ...]:
     candidates: list[Path] = []
     for base in dict.fromkeys((repo_root, main_root)):
         for venv_dir in (base / '.venv', base / 'stack' / '.venv'):
-            if not (lib_dir := (venv_dir / 'lib')).is_dir():
-                continue
+            if not (lib_dir := (venv_dir / 'lib')).is_dir(): continue
             try:
                 py_dirs = sorted(lib_dir.glob('python*/site-packages'))
             except OSError:
                 continue
             for sp in py_dirs:
-                if sp.is_dir():
-                    candidates.append(sp)
+                if sp.is_dir(): candidates.append(sp)
     return tuple(dict.fromkeys(candidates))
-
 
 def _dir_mtime_ns(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
     except OSError:
         return 0
-
 
 @lru_cache(maxsize=64)
 def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: int, parent_mtime_ns: int, main_parent_mtime_ns: int) -> tuple[SiblingConsumerRepository, ...]:
@@ -378,28 +285,22 @@ def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: i
     own_name = _project_name_from_pyproject(own_data)
     own_ep_groups = frozenset((group for group, _, _ in _entry_points_from_pyproject(own_data) if group not in _GENERIC_ENTRY_POINT_GROUPS))
     by_project: dict[str, SiblingConsumerRepository] = {}
-
     def _register(consumer: SiblingConsumerRepository) -> None:
-        if own_name is not None and consumer.project_name == own_name or consumer.repo_root in {repo_root, main_root}:
-            return
+        if own_name is not None and consumer.project_name == own_name or consumer.repo_root in {repo_root, main_root}: return
         existing = by_project.get(consumer.project_name)
         by_project[consumer.project_name] = consumer if existing is None else consumer.preferred_over(existing)
-    for explicit_root in _explicit_consumer_paths(repo_root, own_data):
-        _register(CheckoutConsumerRepository.from_checkout(explicit_root))
+    for explicit_root in _explicit_consumer_paths(repo_root, own_data): _register(CheckoutConsumerRepository.from_checkout(explicit_root))
     parent_data = _load_pyproject(repo_root.parent / 'pyproject.toml')
-    for member_root in _explicit_consumer_paths(repo_root.parent, parent_data):
-        _register(CheckoutConsumerRepository.from_checkout(member_root))
+    for member_root in _explicit_consumer_paths(repo_root.parent, parent_data): _register(CheckoutConsumerRepository.from_checkout(member_root))
     if own_name is not None:
         scan_parents: list[Path] = []
         for candidate_parent in dict.fromkeys((main_root.parent, repo_root.parent)):
-            if candidate_parent == repo_root or not candidate_parent.is_dir():
-                continue
+            if candidate_parent == repo_root or not candidate_parent.is_dir(): continue
             try:
                 children = tuple(candidate_parent.iterdir())
             except OSError:
                 continue
-            if len(children) <= _MAX_SIBLING_PARENT_ENTRIES:
-                scan_parents.append(candidate_parent)
+            if len(children) <= _MAX_SIBLING_PARENT_ENTRIES: scan_parents.append(candidate_parent)
         for parent_dir in scan_parents:
             try:
                 child_entries = sorted(parent_dir.iterdir(), key=lambda p: p.name)
@@ -410,84 +311,54 @@ def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: i
                     continue
                 child_deps = _declared_dependencies_from_pyproject(child_data)
                 child_ep_groups = frozenset((group for group, _, _ in _entry_points_from_pyproject(child_data) if group not in _GENERIC_ENTRY_POINT_GROUPS))
-                if own_name in child_deps or not own_ep_groups.isdisjoint(child_ep_groups):
-                    _register(CheckoutConsumerRepository.from_checkout(resolved_child, data=child_data))
+                if own_name in child_deps or not own_ep_groups.isdisjoint(child_ep_groups): _register(CheckoutConsumerRepository.from_checkout(resolved_child, data=child_data))
         for site_packages in _site_packages_dirs_for_repo(repo_root, main_root):
             try:
                 dists = tuple(importlib_metadata.distributions(path=[str(site_packages)]))
             except OSError:
                 continue
             for dist in dists:
-                if not (raw_name := dist.metadata.get('Name')) or (dist_name := distribution_name(raw_name)) == own_name:
-                    continue
+                if not (raw_name := dist.metadata.get('Name')) or (dist_name := distribution_name(raw_name)) == own_name: continue
                 reqs = dist.requires or ()
                 depends_on_own = any((_requirement_name(spec) == own_name for spec in reqs))
                 dist_eps = tuple(((ep.group, ep.name, ep.value) for ep in dist.entry_points))
                 shares_ep_group = any((group in own_ep_groups for group, _, _ in dist_eps))
-                if not depends_on_own and (not shares_ep_group):
-                    continue
+                if not depends_on_own and (not shares_ep_group): continue
                 if (editable_root := _local_editable_checkout_from_dist(dist)) is not None:
                     _register(CheckoutConsumerRepository.from_checkout(editable_root))
                     continue
-                if dist_name in by_project:
-                    continue
+                if dist_name in by_project: continue
                 dist_roots, top_packages = _installed_dist_source_roots(dist, site_packages)
-                if not dist_roots and (not dist_eps):
-                    continue
+                if not dist_roots and (not dist_eps): continue
                 _register(InstalledConsumerRepository(project_name=dist_name, display_name=f'{dist_name} (installed in {site_packages.parent.parent.parent.name})', repo_root=site_packages, source_roots=dist_roots, entry_points=dist_eps, top_packages=top_packages, with_hint=f'<path-to-{dist_name}-checkout>'))
     return tuple(sorted(by_project.values(), key=lambda c: c.project_name))
 
-
-def discover_sibling_consumer_repositories(
-    repo_root: Path,
-) -> tuple[SiblingConsumerRepository, ...]:
+def discover_sibling_consumer_repositories(repo_root: Path) -> tuple[SiblingConsumerRepository, ...]:
     """Discover sibling checkouts, workspace members, and local-venv reverse dependents."""
     resolved = lexical_absolute_path(repo_root)
     main_root = _git_main_checkout_root(resolved)
-    return _cached_discover_sibling_consumers(
-        str(resolved),
-        _dir_mtime_ns(resolved / "pyproject.toml"),
-        _dir_mtime_ns(resolved.parent),
-        _dir_mtime_ns(main_root.parent),
-    )
-
+    return _cached_discover_sibling_consumers(str(resolved), _dir_mtime_ns(resolved / 'pyproject.toml'), _dir_mtime_ns(resolved.parent), _dir_mtime_ns(main_root.parent))
 
 @singledispatch
-def _ast_string_literal(node: object) -> str | None:
-    return None
-
+def _ast_string_literal(node: object) -> str | None: return None
 
 @_ast_string_literal.register
-def _ast_string_literal_from_constant(node: ast.Constant) -> str | None:
-    return _nonempty_str(node.value)
-
+def _ast_string_literal_from_constant(node: ast.Constant) -> str | None: return _nonempty_str(node.value)
 
 class _DirectNameCollector(ast.NodeVisitor):
     """Record simple `ast.Name.id` targets without descending into compound expressions."""
-
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.append(node.id)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return None
-
+    def __init__(self) -> None: self.names: list[str] = []
+    def visit_Name(self, node: ast.Name) -> None: self.names.append(node.id)
+    def generic_visit(self, node: ast.AST) -> None: return None
 
 def _direct_name_ids(nodes: Iterable[ast.expr]) -> tuple[str, ...]:
     collector = _DirectNameCollector()
-    for node in nodes:
-        collector.visit(node)
+    for node in nodes: collector.visit(node)
     return tuple(collector.names)
-
 
 def _class_header_base_collector(bases: Iterable[ast.expr]) -> frozenset[str]:
     (collected): set[str] = set()
-
-    def _generic_visit(node: ast.AST) -> None:
-        return None
-
+    def _generic_visit(node: ast.AST) -> None: return None
     def _visit(_node):
         match _node:
             case ast.Subscript() as node:
@@ -498,117 +369,74 @@ def _class_header_base_collector(bases: Iterable[ast.expr]) -> frozenset[str]:
                 collected.add(node.attr)
             case _:
                 return _generic_visit(_node)
-    for base in bases:
-        _visit(base)
+    for base in bases: _visit(base)
     return frozenset(collected)
 
-
-def _class_base_names(node: ast.ClassDef) -> frozenset[str]:
-    return _class_header_base_collector(node.bases)
-
+def _class_base_names(node: ast.ClassDef) -> frozenset[str]: return _class_header_base_collector(node.bases)
 
 class _DottedNameExtractor(ast.NodeVisitor):
     """Resolve `a.b.c` attribute chains; stops cleanly on non-dotted expressions."""
-
     def __init__(self) -> None:
         self.parts: list[str] = []
         self.valid: bool = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.parts.append(node.id)
-
+    def visit_Name(self, node: ast.Name) -> None: self.parts.append(node.id)
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self.visit(node.value)
-        if self.valid:
-            self.parts.append(node.attr)
+        if self.valid: self.parts.append(node.attr)
+    def generic_visit(self, node: ast.AST) -> None: self.valid = False
 
-    def generic_visit(self, node: ast.AST) -> None:
-        self.valid = False
-
-
-def _is_private_symbol(name: str) -> bool:
-    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
-
+def _is_private_symbol(name: str) -> bool: return name.startswith('_') and (not (name.startswith('__') and name.endswith('__')))
 
 def _repo_module_name(file_path: Path, source_roots: tuple[Path, ...]) -> str | None:
     resolved = lexical_absolute_path(file_path)
     for root in source_roots:
-        if not resolved.is_relative_to((resolved_root := lexical_absolute_path(root))) or (rel := resolved.relative_to(resolved_root)).suffix != '.py':
-            continue
-        if (parts := list(rel.with_suffix('').parts)) and parts[-1] == '__init__':
-            parts = parts[:-1]
-        if parts:
-            return '.'.join(parts)
+        if not resolved.is_relative_to((resolved_root := lexical_absolute_path(root))) or (rel := resolved.relative_to(resolved_root)).suffix != '.py': continue
+        if (parts := list(rel.with_suffix('').parts)) and parts[-1] == '__init__': parts = parts[:-1]
+        if parts: return '.'.join(parts)
     return None
 
-
 def _consumer_package_name(file_path: Path, source_roots: tuple[Path, ...]) -> str | None:
-    if (mod_name := _repo_module_name(file_path, source_roots)) is None:
-        return None
-    if file_path.name == '__init__.py':
-        return mod_name
+    if (mod_name := _repo_module_name(file_path, source_roots)) is None: return None
+    if file_path.name == '__init__.py': return mod_name
     pkg, dot, _ = mod_name.rpartition('.')
     return pkg if dot else ''
 
-
 def _resolve_relative_import(consumer_package: str, level: int, module: str | None) -> str | None:
-    if level <= 0:
-        return None
+    if level <= 0: return None
     parts = consumer_package.split('.') if consumer_package else []
-    if (up := (level - 1)) > len(parts):
-        return None
+    if (up := (level - 1)) > len(parts): return None
     anchor = parts[:len(parts) - up]
-    if module:
-        anchor.extend(module.split('.'))
+    if module: anchor.extend(module.split('.'))
     return '.'.join(anchor) if anchor else None
-
 
 def _dotted_expr_name(expr: ast.expr) -> str | None:
     extractor = _DottedNameExtractor()
     extractor.visit(expr)
     return None if not extractor.valid or not extractor.parts else '.'.join(extractor.parts)
 
-
 class _ClassBodySurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect public direct members and `entry_point_group` literals on one `ast.ClassDef`."""
-
     def __init__(self) -> None:
         self.members: set[str] = set()
         self.entry_point_groups: set[str] = set()
-
     def _record_def(self, name: str) -> None:
-        if not name.startswith("_"):
-            self.members.add(name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_def(node.name)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._record_def(node.name)
-
+        if not name.startswith('_'): self.members.add(name)
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._record_def(node.name)
+    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._record_def(node.name)
     def visit_Assign(self, node: ast.Assign) -> None:
         names = _direct_name_ids(node.targets)
         for name in names:
-            if not name.startswith('_'):
-                self.members.add(name)
-        if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None:
-            self.entry_point_groups.add(val)
-
+            if not name.startswith('_'): self.members.add(name)
+        if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: self.entry_point_groups.add(val)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         names = _direct_name_ids((node.target,))
         for name in names:
-            if not name.startswith('_'):
-                self.members.add(name)
-        if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None:
-            self.entry_point_groups.add(val)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return None
-
+            if not name.startswith('_'): self.members.add(name)
+        if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: self.entry_point_groups.add(val)
+    def generic_visit(self, node: ast.AST) -> None: return None
 
 class _ModuleTopLevelSurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect public top-level symbols, class members, bases, and entry-point groups."""
-
     def __init__(self) -> None:
         self.symbols: set[str] = set()
         self.private_symbols: set[str] = set()
@@ -616,64 +444,42 @@ class _ModuleTopLevelSurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.class_bases: dict[str, frozenset[str]] = {}
         self.class_ep_groups: dict[str, frozenset[str]] = {}
         self.has_dynamic_exports: bool = False
-
     def _record_top_level_name(self, name: str) -> None:
-        if not name.startswith("_"):
+        if not name.startswith('_'):
             self.symbols.add(name)
-        elif _is_private_symbol(name):
-            self.private_symbols.add(name)
-
+        elif _is_private_symbol(name): self.private_symbols.add(name)
     def _visit_func(self, name: str) -> None:
-        if name == "__getattr__":
+        if name == '__getattr__':
             self.has_dynamic_exports = True
         else:
             self._record_top_level_name(name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node.name)
-
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_func(node.name)
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if node.name.startswith('_'):
-            if _is_private_symbol(node.name):
-                self.private_symbols.add(node.name)
+            if _is_private_symbol(node.name): self.private_symbols.add(node.name)
             return
         self.symbols.add(node.name)
         body_visitor = _ClassBodySurfaceVisitor()
-        for stmt in node.body:
-            body_visitor.visit(stmt)
+        for stmt in node.body: body_visitor.visit(stmt)
         for kw in node.keywords:
-            if kw.arg == 'entry_point_group' and (val := _ast_string_literal(kw.value)) is not None:
-                body_visitor.entry_point_groups.add(val)
+            if kw.arg == 'entry_point_group' and (val := _ast_string_literal(kw.value)) is not None: body_visitor.entry_point_groups.add(val)
         self.class_members[node.name] = frozenset(body_visitor.members)
         self.class_bases[node.name] = _class_base_names(node)
-        if body_visitor.entry_point_groups:
-            self.class_ep_groups[node.name] = frozenset(body_visitor.entry_point_groups)
-
+        if body_visitor.entry_point_groups: self.class_ep_groups[node.name] = frozenset(body_visitor.entry_point_groups)
     def visit_Assign(self, node: ast.Assign) -> None:
-        for name in _direct_name_ids(node.targets):
-            self._record_top_level_name(name)
-
+        for name in _direct_name_ids(node.targets): self._record_top_level_name(name)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        for name in _direct_name_ids((node.target,)):
-            self._record_top_level_name(name)
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        self._record_top_level_name(node.name.id)
-
+        for name in _direct_name_ids((node.target,)): self._record_top_level_name(name)
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None: self._record_top_level_name(node.name.id)
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
             if alias.name == '*':
                 self.has_dynamic_exports = True
                 continue
             self._record_top_level_name(alias.asname or alias.name)
-
     def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self._record_top_level_name(alias.asname or alias.name.split('.', 1)[0])
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return None
-
+        for alias in node.names: self._record_top_level_name(alias.asname or alias.name.split('.', 1)[0])
+    def generic_visit(self, node: ast.AST) -> None: return None
 
 @dataclass(frozen=True)
 class _ModulePublicSurface:
@@ -683,45 +489,35 @@ class _ModulePublicSurface:
     class_base_names: Mapping[str, frozenset[str]]
     class_entry_point_groups: Mapping[str, frozenset[str]]
     has_dynamic_exports: bool
-
     @classmethod
     @ScanCache.cached
     def from_source(cls, source: str, file_path: str) -> _ModulePublicSurface:
         """Keep only compact surface facts for this exact source in the invocation."""
         return cls.from_ast(ast.parse(source, filename=file_path))
-
     @staticmethod
-    def member_union(
-        surfaces: Iterable[_ModulePublicSurface],
-    ) -> dict[str, set[str]]:
+    def member_union(surfaces: Iterable[_ModulePublicSurface]) -> dict[str, set[str]]:
         """Index class members once rather than rescan modules for each child."""
         members_by_name: dict[str, set[str]] = {}
         for surface in surfaces:
-            for name, members in surface.class_members.items():
-                members_by_name.setdefault(name, set()).update(members)
+            for name, members in surface.class_members.items(): members_by_name.setdefault(name, set()).update(members)
         return members_by_name
-
     @classmethod
     def from_ast(cls, tree: ast.Module) -> _ModulePublicSurface:
         visitor = _ModuleTopLevelSurfaceVisitor()
-        for stmt in tree.body:
-            visitor.visit(stmt)
+        for stmt in tree.body: visitor.visit(stmt)
         inherited_ep_groups: dict[str, set[str]] = {name: set(groups) for name, groups in visitor.class_ep_groups.items()}
         changed = True
         while changed:
             changed = False
             for cls_name, bases in visitor.class_bases.items():
                 for base_name in bases:
-                    if not (base_groups := inherited_ep_groups.get(base_name)):
-                        continue
+                    if not (base_groups := inherited_ep_groups.get(base_name)): continue
                     target_set = inherited_ep_groups.setdefault(cls_name, set())
                     before_len = len(target_set)
                     target_set.update(base_groups)
-                    if len(target_set) > before_len:
-                        changed = True
+                    if len(target_set) > before_len: changed = True
         frozen_ep_groups = {name: frozenset(groups) for name, groups in inherited_ep_groups.items() if groups}
         return cls(top_level_symbols=frozenset(visitor.symbols), private_top_level_symbols=frozenset(visitor.private_symbols), class_members=visitor.class_members, class_base_names=visitor.class_bases, class_entry_point_groups=frozen_ep_groups, has_dynamic_exports=visitor.has_dynamic_exports)
-
 
 @dataclass(frozen=True)
 class _RemovedPublicSurface:
@@ -731,53 +527,39 @@ class _RemovedPublicSurface:
     removed_private_symbols: frozenset[tuple[str, str]]
     removed_members: frozenset[tuple[str, str, str]]
     removed_entry_point_groups: Mapping[str, tuple[str, str]]
-
     @property
-    def has_removals(self) -> bool:
-        return bool(self.deleted_modules or self.removed_symbols or self.removed_members or self.removed_entry_point_groups)
-
+    def has_removals(self) -> bool: return bool(self.deleted_modules or self.removed_symbols or self.removed_members or self.removed_entry_point_groups)
     @property
-    def has_same_repo_removals(self) -> bool:
-        return self.has_removals or bool(self.removed_private_symbols)
-
+    def has_same_repo_removals(self) -> bool: return self.has_removals or bool(self.removed_private_symbols)
     def with_private_symbols(self) -> _RemovedPublicSurface:
         return self if not self.removed_private_symbols else _RemovedPublicSurface(repo_root=self.repo_root, deleted_modules=self.deleted_modules, removed_symbols=self.removed_symbols | self.removed_private_symbols, removed_private_symbols=frozenset(), removed_members=self.removed_members, removed_entry_point_groups=self.removed_entry_point_groups)
-
     @property
     def top_packages(self) -> frozenset[str]:
-        pkgs = {mod.split(".", 1)[0] for mod in self.deleted_modules}
-        pkgs.update(mod.split(".", 1)[0] for mod, _ in self.removed_symbols)
-        pkgs.update(mod.split(".", 1)[0] for mod, _, _ in self.removed_members)
+        pkgs = {mod.split('.', 1)[0] for mod in self.deleted_modules}
+        pkgs.update((mod.split('.', 1)[0] for mod, _ in self.removed_symbols))
+        pkgs.update((mod.split('.', 1)[0] for mod, _, _ in self.removed_members))
         return frozenset(pkgs)
-
     @property
     def prefilter_tokens(self) -> frozenset[str]:
         tokens: set[str] = {mod.rsplit('.', 1)[-1] for mod in self.deleted_modules}
-        for _, sym in self.removed_symbols:
-            tokens.add(sym)
-        for _, cls_name, _ in self.removed_members:
-            tokens.add(cls_name)
+        for _, sym in self.removed_symbols: tokens.add(sym)
+        for _, cls_name, _ in self.removed_members: tokens.add(cls_name)
         return frozenset(tokens)
-
 
 @ScanCache.scope()
 def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str]) -> tuple[_RemovedPublicSurface, ...]:
-    if not (touched_paths := frozenset((*rewritten_sources_by_path, *deleted_file_paths))):
-        return ()
+    if not (touched_paths := frozenset((*rewritten_sources_by_path, *deleted_file_paths))): return ()
     before_by_path = {mod.file_path: mod for mod in before_modules}
     after_surfaces: dict[str, _ModulePublicSurface] = {}
     for file_path, source in rewritten_sources_by_path.items():
-        if _is_test_path(file_path):
-            continue
+        if _is_test_path(file_path): continue
         try:
             after_surfaces[file_path] = _ModulePublicSurface.from_source(source, file_path)
         except SyntaxError:
             continue
     members_by_class_name = _ModulePublicSurface.member_union(after_surfaces.values())
-
     @cache
-    def unchanged_members_by_class_name() -> dict[str, set[str]]:
-        return _ModulePublicSurface.member_union((_ModulePublicSurface.from_source(mod.source, mod.file_path) for mod in before_modules if mod.file_path not in touched_paths))
+    def unchanged_members_by_class_name() -> dict[str, set[str]]: return _ModulePublicSurface.member_union((_ModulePublicSurface.from_source(mod.source, mod.file_path) for mod in before_modules if mod.file_path not in touched_paths))
     deleted_by_repo: dict[Path, set[str]] = {}
     symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
     private_symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
@@ -785,8 +567,7 @@ def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], r
     ep_groups_by_repo: dict[Path, dict[str, tuple[str, str]]] = {}
     source_roots_by_repo: dict[Path, tuple[Path, ...]] = {}
     for file_path in sorted(touched_paths):
-        if _is_test_path(file_path) or (before_mod := before_by_path.get(file_path)) is None or (repo_root := _enclosing_repo_root(Path(file_path))) is None:
-            continue
+        if _is_test_path(file_path) or (before_mod := before_by_path.get(file_path)) is None or (repo_root := _enclosing_repo_root(Path(file_path))) is None: continue
         before_surface = _ModulePublicSurface.from_source(before_mod.source, before_mod.file_path)
         if (repo_source_roots := source_roots_by_repo.get(repo_root)) is None:
             repo_source_roots = _source_roots_for_checkout(repo_root)
@@ -796,45 +577,34 @@ def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], r
         if file_path in deleted_file_paths:
             for mod_name in mod_names:
                 deleted_by_repo.setdefault(repo_root, set()).add(mod_name)
-                for sym in before_surface.top_level_symbols:
-                    symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
-                for sym in before_surface.private_top_level_symbols:
-                    private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+                for sym in before_surface.top_level_symbols: symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+                for sym in before_surface.private_top_level_symbols: private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
             primary_mod = repo_mod_name or before_mod.module_name
             for cls_name, groups in before_surface.class_entry_point_groups.items():
-                for group in groups:
-                    ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, cls_name)
+                for group in groups: ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, cls_name)
             continue
-        if (after_surface := after_surfaces.get(file_path)) is None or after_surface.has_dynamic_exports:
-            continue
+        if (after_surface := after_surfaces.get(file_path)) is None or after_surface.has_dynamic_exports: continue
         removed_top = before_surface.top_level_symbols - after_surface.top_level_symbols
         primary_mod = repo_mod_name or before_mod.module_name
         for sym in removed_top:
-            for mod_name in mod_names:
-                symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
-            for group in before_surface.class_entry_point_groups.get(sym, ()):
-                ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, sym)
+            for mod_name in mod_names: symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+            for group in before_surface.class_entry_point_groups.get(sym, ()): ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, sym)
         for sym in before_surface.private_top_level_symbols - after_surface.private_top_level_symbols:
-            for mod_name in mod_names:
-                private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+            for mod_name in mod_names: private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
         for cls_name, before_cls_members in before_surface.class_members.items():
             if cls_name in removed_top or cls_name not in after_surface.class_members or (not (missing_members := (before_cls_members - after_surface.class_members[cls_name]))):
                 continue
             added_bases = after_surface.class_base_names.get(cls_name, frozenset()) - before_surface.class_base_names.get(cls_name, frozenset())
             hoisted: set[str] = set()
             if added_bases:
-                for base_name in added_bases:
-                    hoisted.update(members_by_class_name.get(base_name, ()))
+                for base_name in added_bases: hoisted.update(members_by_class_name.get(base_name, ()))
                 if missing_members - hoisted:
                     unchanged_members = unchanged_members_by_class_name()
-                    for base_name in added_bases:
-                        hoisted.update(unchanged_members.get(base_name, ()))
+                    for base_name in added_bases: hoisted.update(unchanged_members.get(base_name, ()))
             for member in missing_members - hoisted:
-                for mod_name in mod_names:
-                    members_by_repo.setdefault(repo_root, set()).add((mod_name, cls_name, member))
+                for mod_name in mod_names: members_by_repo.setdefault(repo_root, set()).add((mod_name, cls_name, member))
     all_repos = sorted(set(deleted_by_repo) | set(symbols_by_repo) | set(private_symbols_by_repo) | set(members_by_repo) | set(ep_groups_by_repo))
     return tuple((surface_diff for repo_root in all_repos if (surface_diff := _RemovedPublicSurface(repo_root=repo_root, deleted_modules=frozenset(deleted_by_repo.get(repo_root, ())), removed_symbols=frozenset(symbols_by_repo.get(repo_root, ())), removed_private_symbols=frozenset(private_symbols_by_repo.get(repo_root, ())), removed_members=frozenset(members_by_repo.get(repo_root, ())), removed_entry_point_groups=ep_groups_by_repo.get(repo_root, {}))).has_same_repo_removals))
-
 
 def _snapshot_coverage(before_modules: tuple[ParsedModule, ...]) -> tuple[frozenset[str], frozenset[Path], frozenset[str]]:
     covered_project_names: set[str] = set()
@@ -843,16 +613,12 @@ def _snapshot_coverage(before_modules: tuple[ParsedModule, ...]) -> tuple[frozen
     seen_dirs: set[Path] = set()
     for mod in before_modules:
         covered_top_packages.add(mod.module_name.split('.', 1)[0])
-        if (parent := Path(mod.file_path).parent) in seen_dirs:
-            continue
+        if (parent := Path(mod.file_path).parent) in seen_dirs: continue
         seen_dirs.add(parent)
-        if (repo_root := _enclosing_repo_root(parent)) is None or repo_root in covered_repos:
-            continue
+        if (repo_root := _enclosing_repo_root(parent)) is None or repo_root in covered_repos: continue
         covered_repos.add(repo_root)
-        if (name := _project_name_from_pyproject(_load_pyproject(repo_root / 'pyproject.toml'))) is not None:
-            covered_project_names.add(name)
+        if (name := _project_name_from_pyproject(_load_pyproject(repo_root / 'pyproject.toml'))) is not None: covered_project_names.add(name)
     return (frozenset(covered_project_names), frozenset(covered_repos), frozenset(covered_top_packages))
-
 
 def _check_entry_points(consumer: SiblingConsumerRepository, removed: _RemovedPublicSurface) -> list[CrossRepoConsumerReference]:
     hits: list[CrossRepoConsumerReference] = []
@@ -866,26 +632,16 @@ def _check_entry_points(consumer: SiblingConsumerRepository, removed: _RemovedPu
         if (ep_mod := ep_mod.strip()) in removed.deleted_modules:
             hits.append(consumer.build_reference(module=ep_mod, name=ep_attr.strip() or ep_mod, file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets deleted module {ep_mod!r}'))
             continue
-        if not sep:
-            continue
+        if not sep: continue
         if (attr_parts := tuple((part for part in ep_attr.strip().split('.') if part))) and (ep_mod, attr_parts[0]) in removed.removed_symbols:
             hits.append(consumer.build_reference(module=ep_mod, name=attr_parts[0], file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets {ep_mod}:{ep_attr.strip()}'))
         elif len(attr_parts) >= 2 and (ep_mod, attr_parts[0], attr_parts[1]) in removed.removed_members:
             hits.append(consumer.build_reference(module=ep_mod, name=f'{attr_parts[0]}.{attr_parts[1]}', file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets {ep_mod}:{ep_attr.strip()}'))
     return hits
 
-
 class _ConsumerImportVisitor(ast.NodeVisitor):
     """Collect direct cross-repo import hits and bound module/class aliases in one consumer file."""
-
-    def __init__(
-        self,
-        consumer: SiblingConsumerRepository,
-        rel_display: str,
-        removed: _RemovedPublicSurface,
-        removed_members_by_class: Mapping[tuple[str, str], frozenset[str]],
-        consumer_package: str | None = None,
-    ) -> None:
+    def __init__(self, consumer: SiblingConsumerRepository, rel_display: str, removed: _RemovedPublicSurface, removed_members_by_class: Mapping[tuple[str, str], frozenset[str]], consumer_package: str | None=None) -> None:
         self.consumer = consumer
         self.rel_display = rel_display
         self.removed = removed
@@ -894,25 +650,21 @@ class _ConsumerImportVisitor(ast.NodeVisitor):
         self.hits: list[CrossRepoConsumerReference] = []
         self.imported_modules: dict[str, str] = {}
         self.imported_classes: dict[str, tuple[str, str]] = {}
-
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level > 0:
-            if self.consumer_package is None or not (resolved_rel := _resolve_relative_import(self.consumer_package, node.level, node.module)):
-                return
+            if self.consumer_package is None or not (resolved_rel := _resolve_relative_import(self.consumer_package, node.level, node.module)): return
             target_mod = resolved_rel
         elif node.module:
             target_mod = node.module
         else:
             return
-        if target_mod.split('.', 1)[0] not in self.removed.top_packages:
-            return
+        if target_mod.split('.', 1)[0] not in self.removed.top_packages: return
         if target_mod in self.removed.deleted_modules:
             for alias in node.names:
                 self.hits.append(self.consumer.build_reference(module=target_mod, name=alias.name, file_path=self.rel_display, lineno=node.lineno, reason=f'imports {alias.name!r} from deleted module {target_mod}'))
             return
         for alias in node.names:
-            if alias.name == '*':
-                continue
+            if alias.name == '*': continue
             local = alias.asname or alias.name
             if (target_mod, alias.name) in self.removed.removed_symbols:
                 self.hits.append(self.consumer.build_reference(module=target_mod, name=alias.name, file_path=self.rel_display, lineno=node.lineno, reason=f'imports {alias.name!r} from {target_mod}'))
@@ -920,27 +672,18 @@ class _ConsumerImportVisitor(ast.NodeVisitor):
                 self.imported_classes[local] = (target_mod, alias.name)
             else:
                 self.imported_modules[local] = f'{target_mod}.{alias.name}'
-
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            if alias.name.split('.', 1)[0] not in self.removed.top_packages:
-                continue
+            if alias.name.split('.', 1)[0] not in self.removed.top_packages: continue
             if alias.name in self.removed.deleted_modules:
                 self.hits.append(self.consumer.build_reference(module=alias.name, name=alias.name, file_path=self.rel_display, lineno=node.lineno, reason=f'imports deleted module {alias.name}'))
             self.imported_modules[alias.asname or alias.name] = alias.name
 
-
 class _ConsumerAttributeVisitor(ast.NodeVisitor):
     """Collect module-qualified symbol accesses and removed class-member accesses."""
-
-    def __init__(
-        self,
-        import_visitor: _ConsumerImportVisitor,
-        watched_member_names: frozenset[str],
-    ) -> None:
+    def __init__(self, import_visitor: _ConsumerImportVisitor, watched_member_names: frozenset[str]) -> None:
         self.imports = import_visitor
         self.watched_member_names = watched_member_names
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if (chain := _dotted_expr_name(node.value)) is not None and chain in self.imports.imported_modules:
             resolved_mod = self.imports.imported_modules[chain]
@@ -957,27 +700,20 @@ class _ConsumerAttributeVisitor(ast.NodeVisitor):
                     break
         self.generic_visit(node)
 
-
 @ScanCache.cached
-def _consumer_files_mentioning_package(
-    source_roots: tuple[Path, ...],
-    top_package: str,
-) -> tuple[tuple[Path, str], ...]:
+def _consumer_files_mentioning_package(source_roots: tuple[Path, ...], top_package: str) -> tuple[tuple[Path, str], ...]:
     """Scan sibling consumer roots once per scope and retain only files mentioning `top_package`."""
     matches: list[tuple[Path, str]] = []
     for file_path in _iter_consumer_python_files(source_roots):
         try:
-            text = file_path.read_text(encoding="utf-8")
+            text = file_path.read_text(encoding='utf-8')
         except (OSError, UnicodeDecodeError):
             continue
-        if top_package in text:
-            matches.append((file_path, text))
+        if top_package in text: matches.append((file_path, text))
     return tuple(matches)
 
-
 def _scan_consumer_python_text(file_path: Path, text: str, consumer: SiblingConsumerRepository, removed: _RemovedPublicSurface, removed_members_by_class: Mapping[tuple[str, str], frozenset[str]], *, consumer_package: str | None=None) -> list[CrossRepoConsumerReference]:
-    if not any((token in text for token in removed.prefilter_tokens)):
-        return []
+    if not any((token in text for token in removed.prefilter_tokens)): return []
     try:
         tree = ast.parse(text, filename=str(file_path))
     except SyntaxError:
@@ -988,39 +724,22 @@ def _scan_consumer_python_text(file_path: Path, text: str, consumer: SiblingCons
         _ConsumerAttributeVisitor(import_visitor, frozenset((member for cls_key in import_visitor.imported_classes.values() for member in removed_members_by_class.get(cls_key, ())))).visit(tree)
     return import_visitor.hits
 
-
 def path_within_writable_roots(file_path: str | Path, writable_roots: tuple[Path, ...]) -> bool:
-    if not writable_roots:
-        return True
+    if not writable_roots: return True
     candidate = Path(file_path)
     lexical = lexical_absolute_path(candidate)
-    if any(lexical.is_relative_to(root) for root in writable_roots):
-        return True
+    if any((lexical.is_relative_to(root) for root in writable_roots)): return True
     resolved = candidate.resolve()
-    return any(resolved.is_relative_to(root.resolve()) for root in writable_roots)
+    return any((resolved.is_relative_to(root.resolve()) for root in writable_roots))
 
-
-def _read_only_sibling_modules(
-    before_modules: tuple[ParsedModule, ...],
-    rewritten_sources_by_path: Mapping[str, str],
-    deleted_file_paths: frozenset[str],
-    writable_roots: tuple[Path, ...],
-) -> tuple[ParsedModule, ...]:
-    if not writable_roots:
-        return ()
+def _read_only_sibling_modules(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str], writable_roots: tuple[Path, ...]) -> tuple[ParsedModule, ...]:
+    if not writable_roots: return ()
     mutated = frozenset((*rewritten_sources_by_path, *deleted_file_paths))
-    return tuple(
-        mod
-        for mod in before_modules
-        if mod.file_path not in mutated
-        and not path_within_writable_roots(mod.file_path, writable_roots)
-    )
-
+    return tuple((mod for mod in before_modules if mod.file_path not in mutated and (not path_within_writable_roots(mod.file_path, writable_roots))))
 
 def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str], recipe_ids: tuple[str, ...], *, writable_roots: tuple[Path, ...]=()) -> CodemodOperationPreflightReport | None:
     """Return a failed preflight report when edits break uncovered or read-only cross-repo consumers."""
-    if not (removed_surfaces := _removed_public_surfaces_by_repo(before_modules, rewritten_sources_by_path, deleted_file_paths)):
-        return None
+    if not (removed_surfaces := _removed_public_surfaces_by_repo(before_modules, rewritten_sources_by_path, deleted_file_paths)): return None
     writable_modules = tuple((mod for mod in before_modules if path_within_writable_roots(mod.file_path, writable_roots))) if writable_roots else before_modules
     read_only_modules = _read_only_sibling_modules(before_modules, rewritten_sources_by_path, deleted_file_paths, writable_roots)
     covered_project_names, covered_repos, covered_top_packages = _snapshot_coverage(writable_modules)
@@ -1028,8 +747,7 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
     references: list[CrossRepoConsumerReference] = []
     for removed in removed_surfaces:
         removed_members_by_class: dict[tuple[str, str], set[str]] = {}
-        for mod_name, cls_name, member_name in removed.removed_members:
-            removed_members_by_class.setdefault((mod_name, cls_name), set()).add(member_name)
+        for mod_name, cls_name, member_name in removed.removed_members: removed_members_by_class.setdefault((mod_name, cls_name), set()).add(member_name)
         frozen_members_by_class = {key: frozenset(values) for key, values in removed_members_by_class.items()}
         if (own_data := _load_pyproject(removed.repo_root / 'pyproject.toml')) and removed.has_removals:
             references.extend(_check_entry_points(CheckoutConsumerRepository.from_checkout(removed.repo_root, data=own_data, own_pyproject_only=True), removed))
@@ -1039,25 +757,21 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
         same_repo_tokens = same_repo_removed.prefilter_tokens
         if same_repo_removed.has_same_repo_removals and same_repo_tokens:
             for consumer_file in _iter_consumer_python_files(own_repo_consumer.source_roots):
-                if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in covered_files:
-                    continue
+                if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in covered_files: continue
                 try:
                     text = consumer_file.read_text(encoding='utf-8')
                 except (OSError, UnicodeDecodeError):
                     continue
-                if not (any((pkg in text for pkg in same_repo_packages)) or ('from .' in text and any((token in text for token in same_repo_tokens)))):
-                    continue
+                if not (any((pkg in text for pkg in same_repo_packages)) or ('from .' in text and any((token in text for token in same_repo_tokens)))): continue
                 references.extend(_scan_consumer_python_text(consumer_file, text, own_repo_consumer, same_repo_removed, frozen_members_by_class, consumer_package=_consumer_package_name(consumer_file, own_repo_consumer.source_roots)))
-        if not removed.has_removals:
-            continue
+        if not removed.has_removals: continue
         ordered_packages = tuple(sorted(removed.top_packages))
         seen_read_only_files: set[Path] = set()
         if read_only_modules:
             consumer_by_root: dict[Path, CheckoutConsumerRepository] = {}
             for ro_mod in read_only_modules:
                 ro_path = lexical_absolute_path(Path(ro_mod.file_path))
-                if not any((pkg in ro_mod.source for pkg in ordered_packages)):
-                    continue
+                if not any((pkg in ro_mod.source for pkg in ordered_packages)): continue
                 ro_root = _enclosing_repo_root(ro_path.parent) or ro_path.parent
                 if (ro_consumer := consumer_by_root.get(ro_root)) is None:
                     ro_consumer = CheckoutConsumerRepository.from_checkout(ro_root)
@@ -1066,23 +780,19 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
                 seen_read_only_files.add(ro_path)
                 references.extend(_scan_consumer_python_text(ro_path, ro_mod.source, ro_consumer, removed, frozen_members_by_class))
         for consumer in discover_sibling_consumer_repositories(removed.repo_root):
-            if consumer.is_covered(covered_project_names, covered_repos, covered_top_packages):
-                continue
+            if consumer.is_covered(covered_project_names, covered_repos, covered_top_packages): continue
             references.extend(_check_entry_points(consumer, removed))
             seen_consumer_files: set[Path] = set(seen_read_only_files)
             for pkg in ordered_packages:
                 for consumer_file, text in _consumer_files_mentioning_package(consumer.source_roots, pkg):
-                    if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in seen_consumer_files:
-                        continue
+                    if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in seen_consumer_files: continue
                     seen_consumer_files.add(resolved_consumer_file)
                     references.extend(_scan_consumer_python_text(consumer_file, text, consumer, removed, frozen_members_by_class))
-    if not references:
-        return None
+    if not references: return None
     deduped: list[CrossRepoConsumerReference] = []
     seen_keys: set[tuple[str, str, int, str, str]] = set()
     for ref in references:
-        if (key := (ref.consumer_repo, ref.file_path, ref.lineno, ref.module, ref.name)) in seen_keys:
-            continue
+        if (key := (ref.consumer_repo, ref.file_path, ref.lineno, ref.module, ref.name)) in seen_keys: continue
         seen_keys.add(key)
         deduped.append(ref)
     shown = deduped[:_MAX_REPORTED_REFERENCES]
@@ -1090,10 +800,8 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
     with_hints = tuple(dict.fromkeys((ref.with_hint for ref in deduped if ref.with_hint)))
     guidance = f"pass {' '.join((f'--with {hint}' for hint in with_hints))} --mutate-siblings to rewrite both repositories atomically" if with_hints else 'update pyproject.toml entry points in the same change'
     summary = '; '.join((ref.format_reference() for ref in shown))
-    if extra > 0:
-        summary = f'{summary} (+{extra} more)'
+    if extra > 0: summary = f'{summary} (+{extra} more)'
     return CodemodOperationPreflightReport('cross_repo_consumers', CodemodPreflightStatus.FAILED, f"applying {(', '.join(recipe_ids) if recipe_ids else 'codemod')} removes exported API or entry-point contract still used outside the writable snapshot: {summary}. Needs cross-repo scope: {guidance}", CrossRepoConsumers(tuple(deduped)), (NeededInput.SOURCE_CHANGE,))
-
 
 def require_no_uncovered_cross_repo_consumers(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str], recipe_ids: tuple[str, ...], *, writable_roots: tuple[Path, ...]=()) -> None:
     """Raise `CodemodOperationPreflightError` if a rewrite wave breaks uncovered or read-only cross-repo consumers."""

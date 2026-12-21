@@ -1,14 +1,11 @@
 """The class-family index built from parsed modules: each class, its resolved bases and the families they form."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
-
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
@@ -16,39 +13,14 @@ from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthorit
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclaration
-
-
-@dataclass(frozen=True)
-class IndexedClass(ClassDeclaration, ClassNamespaceDeclaration):
-    node: ast.ClassDef
-
-    member_binding_names = AliasProperty[frozenset[str]]('namespace_execution.binding_names')
-
-    @cached_property
-    def namespace_execution(self) -> ClassNamespaceExecutionEvidence:
-        return ClassNamespaceExecutionEvidence.from_class(self.node)
-
-    def ast_class_node(self) -> ast.ClassDef:
-        return self.node
-
-    @property
-    def is_final(self) -> bool:
-        return any((isinstance(decorator, ast.Name) and decorator.id == 'final' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'final') for decorator in self.node.decorator_list))
-
-    @classmethod
-    def from_parsed_class(cls, parsed_module: ParsedModule, qualname: str, node: ast.ClassDef, module_binding_snapshot: ModuleNominalBindingSnapshot) -> IndexedClass:
-        return cls(symbol=f'{parsed_module.module_name}.{qualname}', module_name=parsed_module.module_name, qualname=qualname, simple_name=qualname.rsplit('.', 1)[-1], file_path=parsed_module.file_path, line=node.lineno, node=node, declared_base_names=tuple((declared_base_name for base in node.bases if (declared_base_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), resolved_base_symbols=(), registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, parsed_module.module_name, qualname, node), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list)))
-
+IndexedClass = declare_record('IndexedClass', [('node', 'ast.ClassDef')], _bases=(ClassDeclaration, ClassNamespaceDeclaration), namespace={'member_binding_names': AliasProperty[frozenset[str]]('namespace_execution.binding_names'), 'namespace_execution': cached_property(lambda self: ClassNamespaceExecutionEvidence.from_class(self.node)), 'ast_class_node': lambda self: self.node, 'is_final': property(lambda self: any((isinstance(decorator, ast.Name) and decorator.id == 'final' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'final') for decorator in self.node.decorator_list))), 'from_parsed_class': classmethod(lambda cls, parsed_module, qualname, node, module_binding_snapshot: cls(symbol=f'{parsed_module.module_name}.{qualname}', module_name=parsed_module.module_name, qualname=qualname, simple_name=qualname.rsplit('.', 1)[-1], file_path=parsed_module.file_path, line=node.lineno, node=node, declared_base_names=tuple((declared_base_name for base in node.bases if (declared_base_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None)), resolved_base_symbols=(), registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, parsed_module.module_name, qualname, node), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list))))})
 
 @dataclass(frozen=True)
 class ClassFamilyIndex(ClassDeclarationIndex[IndexedClass], ParsedModuleSetFact):
     _has_ambiguous_symbols: bool = field(default=False, init=False, repr=False, compare=False)
     import_aliases_by_module_name: Mapping[str, Mapping[str, str]] = field(default_factory=dict, repr=False, compare=False)
-
     @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> ClassFamilyIndex:
-        return ClassFamilyIndexBuilder(modules.modules).build()
-
+    def derive(cls, modules: ParsedModuleSet) -> ClassFamilyIndex: return ClassFamilyIndexBuilder(modules.modules).build()
     def projected(self, previous_modules: Iterable[ParsedModule], projected_modules: tuple[ParsedModule, ...]) -> ClassFamilyIndex:
         """This index over a projected source state. Its inputs are each module's
             class records and header core; when every module that left or replaced
@@ -61,122 +33,81 @@ class ClassFamilyIndex(ClassDeclarationIndex[IndexedClass], ParsedModuleSetFact)
         replaced = tuple(((previous.get(path), projected.get(path)) for path in previous.keys() | projected.keys() if previous.get(path) is not projected.get(path)))
         return self if all((old is not None and new is not None and (not old.fact(ModuleIndexedClasses).records) and (not new.fact(ModuleIndexedClasses).records) and (old.fact(ModuleClassHeaderCore) == new.fact(ModuleClassHeaderCore)) for old, new in replaced)) else ClassFamilyIndexBuilder(projected_modules, previous=ClassFamilyIndexPredecessor(self, previous)).build()
 
-
 @dataclass(frozen=True)
 class ModuleClassReferenceResolver:
     """Resolve class references in expression syntax against a class index."""
-
     parsed_module: ParsedModule
     class_index: ClassFamilyIndex
-
     @cached_property
-    def known_symbols(self) -> frozenset[str]:
-        return self.class_index.known_symbols
-
+    def known_symbols(self) -> frozenset[str]: return self.class_index.known_symbols
     @cached_property
-    def unique_symbols_by_name(self) -> dict[str, str]:
-        return self.class_index.unique_symbols_by_name
-
+    def unique_symbols_by_name(self) -> dict[str, str]: return self.class_index.unique_symbols_by_name
     @cached_property
-    def import_aliases(self) -> dict[str, str]:
-        return module_import_aliases(self.parsed_module)
-
+    def import_aliases(self) -> dict[str, str]: return module_import_aliases(self.parsed_module)
     @cached_property
     def constructor_assignment_symbols(self) -> dict[str, str]:
         return {target_name: symbol for statement in self.parsed_module.module.body if isinstance(statement, ast.Assign | ast.AnnAssign) if (target_name := _single_assignment_target_name(statement)) is not None if (value := statement.value) is not None if (symbol := self._direct_constructor_symbol(value)) is not None}
-
     @cached_property
     def reference_resolution(self) -> ClassSymbolResolutionAuthority:
         return ClassSymbolResolutionAuthority(parsed_module=self.parsed_module, import_aliases=self.import_aliases, known_symbols=self.known_symbols, unique_symbols_by_name=self.unique_symbols_by_name, allow_unique_unqualified=False, import_aliases_by_module_name=self.class_index.import_aliases_by_module_name)
-
     def symbols_for_node(self, node: ast.AST) -> tuple[str, ...]:
         collector = ClassReferenceSymbolCollector(self)
         collector.visit(node)
         return sorted_tuple(collector.symbols)
-
     def collection_symbols_for_node(self, node: ast.AST) -> tuple[str, ...]:
         collector = _CollectionAttributeClassReferenceCollector(self)
         collector.visit(node)
         return sorted_tuple(collector.symbols)
-
-    def symbol_for_reference(self, node: ast.AST) -> str | None:
-        return self._direct_constructor_symbol(node) if isinstance(node, ast.Call) else constructor_symbol if isinstance(node, ast.Name) and (constructor_symbol := self.constructor_assignment_symbols.get(node.id)) is not None else self.reference_resolution.symbol_for_node(node)
-
-    def _direct_constructor_symbol(self, node: ast.AST) -> str | None:
-        return None if not isinstance(node, ast.Call) else self.reference_resolution.symbol_for_node(node.func)
-
+    def symbol_for_reference(self, node: ast.AST) -> str | None: return self._direct_constructor_symbol(node) if isinstance(node, ast.Call) else constructor_symbol if isinstance(node, ast.Name) and (constructor_symbol := self.constructor_assignment_symbols.get(node.id)) is not None else self.reference_resolution.symbol_for_node(node)
+    def _direct_constructor_symbol(self, node: ast.AST) -> str | None: return None if not isinstance(node, ast.Call) else self.reference_resolution.symbol_for_node(node.func)
 
 class ClassReferenceSymbolCollector(ast.NodeVisitor):
     """Collect expression nodes that reference classes without counting members."""
-
     def __init__(self, resolver: ModuleClassReferenceResolver) -> None:
         self.resolver = resolver
         self.symbols: set[str] = set()
-
     def visit_Call(self, node: ast.Call) -> None:
-        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None:
-            self.symbols.add(symbol)
-        for argument in node.args:
-            self.visit(argument)
-        for keyword in node.keywords:
-            self.visit(keyword.value)
-
+        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None: self.symbols.add(symbol)
+        for argument in node.args: self.visit(argument)
+        for keyword in node.keywords: self.visit(keyword.value)
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (symbol := self.resolver.reference_resolution.symbol_for_node(node)) is not None:
-            self.symbols.add(symbol)
-
+        if (symbol := self.resolver.reference_resolution.symbol_for_node(node)) is not None: self.symbols.add(symbol)
     def visit_Name(self, node: ast.Name) -> None:
-        if (symbol := self.resolver.symbol_for_reference(node)) is not None:
-            self.symbols.add(symbol)
-
+        if (symbol := self.resolver.symbol_for_reference(node)) is not None: self.symbols.add(symbol)
 
 class _CollectionAttributeClassReferenceCollector(ClassReferenceSymbolCollector):
-    """Also collect class qualifiers of `Class.attr` items inside collection literals,
-    without scooping unrelated class arguments buried inside item constructor calls."""
-
+    """Also collect class qualifiers of `Class.attr` items inside collection literals, without scooping unrelated class arguments buried inside item constructor calls."""
     def visit_Call(self, node: ast.Call) -> None:
-        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None:
-            self.symbols.add(symbol)
-
+        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None: self.symbols.add(symbol)
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if (symbol := self.resolver.reference_resolution.symbol_for_node(node)) is not None:
             self.symbols.add(symbol)
             return
         self.visit(node.value)
 
-
 @dataclass(frozen=True)
 class ModuleIndexedClasses(ParsedModuleFact):
-    """One module's class records before a family index resolves their bases. A
-    fact of the parse, so an unchanged module is read once per plan, not once per
-    index build."""
-
+    """One module's class records before a family index resolves their bases. A fact of the parse, so an unchanged module is read once per plan, not once per index build."""
     records: tuple[IndexedClass, ...]
-
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleIndexedClasses:
-        if not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))):
-            return cls(())
+        if not (indexed_class_nodes := iter_class_definitions(list(parsed_module.module.body))): return cls(())
         projection = parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else None
         if projection is not None and len(projection.classes) == len(indexed_class_nodes):
             return cls(tuple((IndexedClass(symbol=compact.symbol, module_name=compact.module_name, qualname=compact.qualname, simple_name=compact.simple_name, file_path=compact.file_path, line=compact.line, node=node, declared_base_names=compact.declared_base_names, resolved_base_symbols=compact.resolved_base_symbols, dataclass_declaration=compact.dataclass_declaration, class_decorators_are_promotion_safe=compact.class_decorators_are_promotion_safe, registry_facts=compact.registry_facts, declares_autoregister_meta=compact.declares_autoregister_meta) for compact, (_qualname, node) in zip(projection.classes, indexed_class_nodes, strict=True))))
         binding_snapshots = parsed_module.fact(ClassLineBindingSnapshots).snapshots
         return cls(tuple((IndexedClass.from_parsed_class(parsed_module, qualname, node, binding_snapshots[node.lineno]) for qualname, node in indexed_class_nodes)))
 
-
 def build_class_family_index(modules: Sequence[ParsedModule]) -> ClassFamilyIndex:
     """Build one class-family index; the caller that owns the modules holds it."""
     return ClassFamilyIndexBuilder(tuple(modules)).build()
 
-
 ClassFamilyIndexPredecessor = declare_record('ClassFamilyIndexPredecessor', [('index', 'ClassFamilyIndex'), ('modules_by_file_path', 'dict[str, ParsedModule]')], namespace={'resolution_of': lambda self, record, module: None if self.modules_by_file_path.get(record.file_path) is not module else self.index.classes_by_symbol.get(record.symbol)})
-
 
 @dataclass(frozen=True)
 class ClassFamilyIndexBuilder:
     modules: tuple[ParsedModule, ...]
     previous: ClassFamilyIndexPredecessor | None = None
-
     def build(self) -> ClassFamilyIndex:
         if (previous := self.previous) is not None and (not previous.index._has_ambiguous_symbols):
             module_by_file_path = self.module_by_file_path
@@ -194,17 +125,14 @@ class ClassFamilyIndexBuilder:
                         moved_terminal_names = self.moved_terminal_names(known_symbols)
                         unique_symbols_by_suffix: _UniqueKnownSymbolSuffixIndex | None = None
                         classes_by_symbol: dict[str, IndexedClass] = dict(prev_classes)
-                        for sym in dropped_symbols:
-                            classes_by_symbol.pop(sym, None)
+                        for sym in dropped_symbols: classes_by_symbol.pop(sym, None)
                         if moved_terminal_names:
                             for sym, prev_record in list(classes_by_symbol.items()):
                                 if any((reference.resolved_parts[-1] in moved_terminal_names for reference in prev_record.registry_facts.base_references)):
-                                    if unique_symbols_by_suffix is None:
-                                        unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
+                                    if unique_symbols_by_suffix is None: unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
                                     classes_by_symbol[sym] = self.resolved_record(prev_record, known_symbols, unique_symbols_by_suffix)
                         for record in new_records:
-                            if unique_symbols_by_suffix is None:
-                                unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
+                            if unique_symbols_by_suffix is None: unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
                             classes_by_symbol[record.symbol] = self.resolved_record(record, known_symbols, unique_symbols_by_suffix)
                         return self._finalize_index(classes_by_symbol, unique_symbols_by_suffix, moved_terminal_names, has_ambiguous=False)
         all_records = self.module_class_records()
@@ -223,12 +151,10 @@ class ClassFamilyIndexBuilder:
             if previous is not None and prev_modules.get(record.file_path) is module_by_file_path[record.file_path] and ((prev_record := prev_classes.get(record.symbol)) is not None) and (not moved_terminal_names or not any((reference.resolved_parts[-1] in moved_terminal_names for reference in record.registry_facts.base_references))):
                 resolved = prev_record
             if resolved is None:
-                if unique_symbols_by_suffix is None:
-                    unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
+                if unique_symbols_by_suffix is None: unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
                 resolved = self.resolved_record(record, known_symbols, unique_symbols_by_suffix)
             classes_by_symbol[record.symbol] = resolved
         return self._finalize_index(classes_by_symbol, unique_symbols_by_suffix, moved_terminal_names, has_ambiguous=has_ambiguous)
-
     def _finalize_index(self, classes_by_symbol: dict[str, IndexedClass], unique_symbols_by_suffix: _UniqueKnownSymbolSuffixIndex | None, moved_terminal_names: frozenset[str], *, has_ambiguous: bool) -> ClassFamilyIndex:
         previous = self.previous
         module_by_file_path = self.module_by_file_path if previous is not None else {}
@@ -244,58 +170,31 @@ class ClassFamilyIndexBuilder:
             if (uncached := tuple((parsed_module for parsed_module in self.modules if not parsed_module.has_family_batch(CompactModuleClassProjectionFamily) and parsed_module.existing_fact(ModuleClassOverlapProjection) is None and (parsed_module.existing_fact(ModuleClassHeaderCore) is None)))):
                 CollectedFamilyCacheContext.preload_family_batches(uncached, CompactModuleClassProjectionFamily)
             authority = RegisteringMetaclassAuthority(classes_by_symbol, CompactRepositoryPublicExposureIndex(tuple((parsed_module.family_batch(CompactModuleClassProjectionFamily).items[0] if parsed_module.has_family_batch(CompactModuleClassProjectionFamily) else overlap.projection if (overlap := parsed_module.existing_fact(ModuleClassOverlapProjection)) is not None else parsed_module.fact(ModuleClassHeaderCore).projection for parsed_module in self.modules))), _suffix_index=unique_symbols_by_suffix)
-            for symbol, record in metaclass_records:
-                classes_by_symbol[symbol] = record.with_registering_metaclass(authority)
+            for symbol, record in metaclass_records: classes_by_symbol[symbol] = record.with_registering_metaclass(authority)
         index = ClassFamilyIndex(classes_by_symbol=classes_by_symbol, import_aliases_by_module_name=self._import_aliases_by_module_name())
-        if has_ambiguous:
-            object.__setattr__(index, '_has_ambiguous_symbols', True)
+        if has_ambiguous: object.__setattr__(index, '_has_ambiguous_symbols', True)
         return index
-
     def _import_aliases_by_module_name(self) -> dict[str, Mapping[str, str]]:
         if self.previous is not None and self.previous.index.import_aliases_by_module_name:
-            aliases: dict[str, Mapping[str, str]] = dict(
-                self.previous.index.import_aliases_by_module_name
-            )
+            aliases: dict[str, Mapping[str, str]] = dict(self.previous.index.import_aliases_by_module_name)
             prev_modules = self.previous.modules_by_file_path
             current_module_names = {module.module_name for module in self.modules}
             for removed_name in tuple(aliases):
-                if removed_name not in current_module_names:
-                    aliases.pop(removed_name, None)
+                if removed_name not in current_module_names: aliases.pop(removed_name, None)
             for module in self.modules:
-                if (
-                    prev_modules.get(module.file_path) is not module
-                    or module.module_name not in aliases
-                ):
-                    aliases[module.module_name] = module_import_aliases(module)
+                if prev_modules.get(module.file_path) is not module or module.module_name not in aliases: aliases[module.module_name] = module_import_aliases(module)
             return aliases
-        return {
-            module.module_name: module_import_aliases(module)
-            for module in self.modules
-        }
-
+        return {module.module_name: module_import_aliases(module) for module in self.modules}
     def moved_terminal_names(self, known_symbols: frozenset[str]) -> frozenset[str]:
-        """The terminal names of symbols this build knows and the previous did
-            not, or the reverse. A base reference resolves against the known
-            symbols that end in its own terminal name and no others, so a record
-            none of whose bases end in one of these resolves as it did."""
+        """The terminal names of symbols this build knows and the previous did not, or the reverse. A base reference resolves against the known symbols that end in its own terminal name and no others, so a record none of whose bases end in one of these resolves as it did."""
         return frozenset() if self.previous is None else frozenset((symbol.rsplit('.', 1)[-1] for symbol in known_symbols ^ self.previous.index.known_symbols))
-
     def reused_record(self, record: IndexedClass, moved_terminal_names: frozenset[str]) -> IndexedClass | None:
-        """The previous build's resolution of this same record, when no changed
-            symbol could resolve one of its bases differently."""
-        if self.previous is None:
-            return None
-        previous = self.previous.resolution_of(record, self.module_by_file_path[record.file_path])
-        return None if previous is None or any((reference.resolved_parts[-1] in moved_terminal_names for reference in record.registry_facts.base_references)) else previous
-
+        """The previous build's resolution of this same record, when no changed symbol could resolve one of its bases differently."""
+        if self.previous is None: return None
+        return None if (previous := self.previous.resolution_of(record, self.module_by_file_path[record.file_path])) is None or any((reference.resolved_parts[-1] in moved_terminal_names for reference in record.registry_facts.base_references)) else previous
     @cached_property
-    def module_by_file_path(self) -> dict[str, ParsedModule]:
-        return {module.file_path: module for module in self.modules}
-
-    def module_class_records(self) -> tuple[IndexedClass, ...]:
-        return tuple((record for parsed_module in self.modules for record in parsed_module.fact(ModuleIndexedClasses).records))
-
+    def module_by_file_path(self) -> dict[str, ParsedModule]: return {module.file_path: module for module in self.modules}
+    def module_class_records(self) -> tuple[IndexedClass, ...]: return tuple((record for parsed_module in self.modules for record in parsed_module.fact(ModuleIndexedClasses).records))
     def resolved_record(self, record: IndexedClass, known_symbols: frozenset[str], unique_symbols_by_suffix: _UniqueKnownSymbolSuffixIndex) -> IndexedClass:
         """One record's bases resolved against the build's one suffix index."""
         return record.with_resolved_base_symbols(tuple((resolved for reference in record.registry_facts.base_references if (resolved := CompactClassFamilyIndexBuilder._resolved_bound_symbol(reference, record.module_name, known_symbols, unique_symbols_by_suffix)) is not None)))
-
