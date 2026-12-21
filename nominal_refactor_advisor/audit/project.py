@@ -6,8 +6,8 @@ declaration. Every fact is required: a repository that has none of something say
 declaration. The measures own their algorithms; the declaration owns only what is true of the
 repository's own code, derived from that code's own declarations, and lives beside that code.
 """
-from __future__ import annotations
 
+from __future__ import annotations
 import hashlib
 import importlib.metadata
 import os
@@ -23,20 +23,16 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from pathlib import Path
-
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.audit.measures import MechanismOwners
 from nominal_refactor_advisor.audit.repository import Repository
-
 AUDIT_PACKAGE = Path(__file__).resolve().parent
-
 
 @dataclass(frozen=True)
 class StoredFormat(DataclassJsonReport):
     """A versioned record as its writer stores it: its format version, each stored key with
     that field's schema, and the keys every record carries. Its JSON is the wire form a reader
     prints and declared() decodes."""
-
     version: int
     fields: dict[object, object]
     """Each stored key's JSON schema, where every nested `required` list is sorted: two
@@ -44,7 +40,6 @@ class StoredFormat(DataclassJsonReport):
     required: frozenset[str]
     """The keys every record carries: a set, because declaring a field in a parent class
     reorders a schema's list without changing what is written."""
-
     # The JSON Schema keywords whose value maps names to schemas, so its keys are names and
     # never the `required` keyword.
     named: typing.ClassVar[frozenset[str]] = frozenset({"properties", "patternProperties", "$defs"})
@@ -62,59 +57,36 @@ class StoredFormat(DataclassJsonReport):
     # is optional while the object's `required` keys stay the same, and a definition nothing
     # earlier referenced constrains no earlier record.
     extensible: typing.ClassVar[frozenset[str]] = frozenset({"properties", "$defs"})
-
     @classmethod
     def declared(cls, version: int, fields: dict[object, object], required: Iterable[str]) -> StoredFormat:
-        """The format a writer declares, and the one decoder of its wire form: every `required`
-            list in it is put in one order and its documentation is dropped, so a field moved into a
-            parent class or a reworded description is the same format."""
+        """The format a writer declares, and the one decoder of its wire form: every `required` list in it is put in one order and its documentation is dropped, so a field moved into a parent class or a reworded description is the same format."""
         return cls(version, cls.names(fields), frozenset(required))
-
     @classmethod
     def names(cls, schemas: dict[object, object]) -> dict[object, object]:
         """A map from names to schemas, each schema written as unordered() writes it."""
         return {name: cls.unordered(schema) for name, schema in schemas.items()}
-
     @classmethod
     def unordered(cls, schema: object) -> object:
-        """The schema with each `required` list sorted and its annotations dropped; data
-        values (default, enum, const) are kept as written."""
+        """The schema with each `required` list sorted and its annotations dropped; data values (default, enum, const) are kept as written."""
         match schema:
             case dict():
-                return {key: value if key in cls.data
-                        else sorted(value) if key == "required"
-                        else cls.names(value) if key in cls.named else cls.unordered(value)
-                        for key, value in schema.items() if key not in cls.annotations}
+                return {key: value if key in cls.data else sorted(value) if key == 'required' else cls.names(value) if key in cls.named else cls.unordered(value) for key, value in schema.items() if key not in cls.annotations}
             case list():
                 return [cls.unordered(item) for item in schema]
         return schema
-
     def widens(self, earlier: StoredFormat) -> bool:
-        """Every record the earlier format stored is one this format still reads: the same
-        required keys, every earlier stored key still stored, and each field's schema the same
-        except for alternatives and optional properties it added. Files on disk then hold
-        nothing a carry could rewrite."""
+        """Every record the earlier format stored is one this format still reads: the same required keys, every earlier stored key still stored, and each field's schema the same except for alternatives and optional properties it added. Files on disk then hold nothing a carry could rewrite."""
         return not self.narrowed(earlier)
-
     def narrowed(self, earlier: StoredFormat) -> tuple[str, ...]:
-        """What keeps this format from reading every earlier record: `required` when the keys
-            every record carries changed, then each earlier stored key it no longer reads."""
+        """What keeps this format from reading every earlier record: `required` when the keys every record carries changed, then each earlier stored key it no longer reads."""
         return (*(('required',) if self.required != earlier.required else ()), *(str(name) for name, schema in earlier.fields.items() if name not in self.fields or not self.accepts(self.fields[name], schema)))
-
     @classmethod
     def accepts(cls, later: object, earlier: object) -> bool:
-        """Whether a value valid under the earlier schema is valid under the later one, read
-        conservatively: only added alternatives and added optional properties widen; any other
-        difference, a changed `required` list included, does not."""
-        match later, earlier:
-            case dict(), dict() if later.keys() == earlier.keys():
-                return all(
-                    cls.accepts_options(later[key], earlier[key]) if key in cls.alternatives
-                    else cls.accepts_names(later[key], earlier[key]) if key in cls.extensible
-                    else cls.accepts(later[key], earlier[key])
-                    for key in earlier)
+        """Whether a value valid under the earlier schema is valid under the later one, read conservatively: only added alternatives and added optional properties widen; any other difference, a changed `required` list included, does not."""
+        match (later, earlier):
+            case [dict(), dict()] if later.keys() == earlier.keys():
+                return all((cls.accepts_options(later[key], earlier[key]) if key in cls.alternatives else cls.accepts_names(later[key], earlier[key]) if key in cls.extensible else cls.accepts(later[key], earlier[key]) for key in earlier))
         return later == earlier
-
     @classmethod
     def accepts_options(cls, later: object, earlier: object) -> bool:
         """Each earlier alternative is read by some later alternative."""
@@ -122,146 +94,85 @@ class StoredFormat(DataclassJsonReport):
             case list(), list():
                 return all(any(cls.accepts(option, old) for option in later) for old in earlier)
         return later == earlier
-
     @classmethod
     def accepts_names(cls, later: object, earlier: object) -> bool:
         """Every earlier name is still declared and read; the later map may add names."""
-        match later, earlier:
-            case dict(), dict():
-                return all(name in later and cls.accepts(later[name], schema)
-                           for name, schema in earlier.items())
+        match (later, earlier):
+            case [dict(), dict()]:
+                return all((name in later and cls.accepts(later[name], schema) for name, schema in earlier.items()))
         return later == earlier
-
-
-
 
 @dataclass(frozen=True)
 class Project[Guard](MechanismOwners, Repository, ABC):
     """The measured repository and its own facts. Guard is the class of its standing guards."""
-
     retention_days: typing.ClassVar[int] = 14
     code: bytes = field(init=False, repr=False, compare=False)
     @abstractmethod
-    def pool(self, workers: int) -> Executor:
-        """The process pool a comparison runs its parts in. Workers are forked, so they start
-        from the measures this process already imported."""
-
+    def pool(self, workers: int) -> Executor: """The process pool a comparison runs its parts in. Workers are forked, so they start from the measures this process already imported."""
     @abstractmethod
-    def run(self, command: tuple[str, ...], *, cwd: Path, env: dict[str, str],
-            timeout: float) -> subprocess.CompletedProcess[bytes]:
-        """One checker or probe process, collected with its output."""
-
+    def run(self, command: tuple[str, ...], *, cwd: Path, env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[bytes]: """One checker or probe process, collected with its output."""
     @abstractmethod
-    def lock_owners(self) -> tuple[str, ...]:
-        """The modules that own locking; a lock call inside one is the owner's own."""
-
+    def lock_owners(self) -> tuple[str, ...]: """The modules that own locking; a lock call inside one is the owner's own."""
     @abstractmethod
-    def lock_functions(self) -> frozenset[str]:
-        """The project's own lock functions, by name."""
-
+    def lock_functions(self) -> frozenset[str]: """The project's own lock functions, by name."""
     @abstractmethod
-    def absence_boundaries(self) -> tuple[Callable[..., object], ...]:
-        """Decorators marking a boundary where absence meets the outside, a decoder reading
-        foreign values or an encoder writing them; the marked body is the boundary."""
-
+    def absence_boundaries(self) -> tuple[Callable[..., object], ...]: """Decorators marking a boundary where absence meets the outside, a decoder reading foreign values or an encoder writing them; the marked body is the boundary."""
     @abstractmethod
-    def mechanism_modules(self) -> frozenset[Path]:
-        """The modules that own codec and schema behaviour, by repository path."""
-
+    def mechanism_modules(self) -> frozenset[Path]: """The modules that own codec and schema behaviour, by repository path."""
     def owns_mechanism(self, path: str) -> bool:
-        """Only the exact repository paths of the mechanism modules own it; nested package
-        tails do not."""
+        """Only the exact repository paths of the mechanism modules own it; nested package tails do not."""
         return Path(path) in self.mechanism_modules()
-
     @abstractmethod
-    def selecting_calls(self) -> frozenset[str]:
-        """The project's calls that select a family member by its spelled name."""
-
+    def selecting_calls(self) -> frozenset[str]: """The project's calls that select a family member by its spelled name."""
     @abstractmethod
-    def stored_formats(self, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:
-        """Each versioned record in the changed modules, read by that revision's own code."""
-
+    def stored_formats(self, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]: """Each versioned record in the changed modules, read by that revision's own code."""
     @abstractmethod
-    def carried(self, base: str, head: str) -> bool:
-        """Whether the change adds a step that rewrites stored records into their new format."""
-
+    def carried(self, base: str, head: str) -> bool: """Whether the change adds a step that rewrites stored records into their new format."""
     @abstractmethod
-    def guard_roots(self) -> frozenset[str]:
-        """The source roots that declare the project's standing guards."""
-
+    def guard_roots(self) -> frozenset[str]: """The source roots that declare the project's standing guards."""
     @abstractmethod
-    def failing_guards(self, commit: str) -> frozenset[type[Guard]]:
-        """Each standing guard that does not hold at a commit."""
-
+    def failing_guards(self, commit: str) -> frozenset[type[Guard]]: """Each standing guard that does not hold at a commit."""
     @abstractmethod
-    def guard_sites(self, head: str, guard: type[Guard]) -> tuple[str, ...]:
-        """Where a guard fails at the head, or its description when it names no site."""
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "code", self.measuring_code())
-
+    def guard_sites(self, head: str, guard: type[Guard]) -> tuple[str, ...]: """Where a guard fails at the head, or its description when it names no site."""
+    def __post_init__(self) -> None: object.__setattr__(self, 'code', self.measuring_code())
     @abstractmethod
-    def cache_directory(self) -> Path:
-        """Where results that are pure functions of content are kept between runs."""
-
+    def cache_directory(self) -> Path: """Where results that are pure functions of content are kept between runs."""
     @abstractmethod
-    def source_roots(self) -> tuple[Path, ...]:
-        """The directories of the project's own measuring code; a loaded module under one
-        is part of every cached result's key."""
-
+    def source_roots(self) -> tuple[Path, ...]: """The directories of the project's own measuring code; a loaded module under one is part of every cached result's key."""
     def beside(self, use: str) -> Path:
         """A directory a checker keeps its own analysis in, next to the cache."""
-        directory = self.cache_directory()
-        return directory.with_name(f"{directory.name}-{use}")
-
+        return (directory := self.cache_directory()).with_name(f'{directory.name}-{use}')
     def measuring_sources(self) -> tuple[Path, ...]:
-        """Every module loaded in this process under the project's own source roots, plus the
-            audit package: measuring subprocesses import it themselves, so sys.modules alone would
-            miss a change to it. Sorted."""
+        """Every module loaded in this process under the project's own source roots, plus the audit package: measuring subprocesses import it themselves, so sys.modules alone would miss a change to it. Sorted."""
         roots = self.source_roots()
         origins = (Path(origin).resolve() for module in list(sys.modules.values()) if isinstance(module, types.ModuleType) and (origin := module.__dict__.get('__file__')))
         return tuple(sorted({path for path in origins if any((path.is_relative_to(root) for root in roots))} | {path.resolve() for path in AUDIT_PACKAGE.rglob('*.py')}))
-
     def measuring_code(self) -> bytes:
-        """The measuring code (see measuring_sources), and every installed distribution: the
-        checkers and everything they read, such as the stack client's Textual. A git install
-        keeps its version across commits, so its recorded origin (direct_url.json) is digested
-        too."""
-        digest = hashlib.sha256(f"{sys.version}\0{__name__}".encode())
-        for installed in sorted(f"{dist.name}={dist.version}\0{dist.read_text('direct_url.json')}"
-                                for dist in importlib.metadata.distributions()):
-            digest.update(b"\0" + installed.encode())
-        for path in self.measuring_sources():
-            digest.update(b"\0" + str(path).encode() + b"\0" + path.read_bytes())
+        """The measuring code (see measuring_sources), and every installed distribution: the checkers and everything they read, such as the stack client's Textual. A git install keeps its version across commits, so its recorded origin (direct_url.json) is digested too."""
+        digest = hashlib.sha256(f'{sys.version}\x00{__name__}'.encode())
+        for installed in sorted((f"{dist.name}={dist.version}\x00{dist.read_text('direct_url.json')}" for dist in importlib.metadata.distributions())):
+            digest.update(b'\x00' + installed.encode())
+        for path in self.measuring_sources(): digest.update(b'\x00' + str(path).encode() + b'\x00' + path.read_bytes())
         return digest.digest()
-
     def cached(self, *parts: str) -> Path:
         identity = hashlib.sha256(b'\x00'.join((self.code, *(part.encode() for part in parts)))).hexdigest()
         return self.cache_directory() / identity[:2] / identity
-
     def stored(self, *parts: str) -> tuple[object, ...]:
         """The stored result for these parts, as a one-item tuple, or an empty one."""
-        if not (path := self.cached(*parts)).is_file():
-            return ()
+        if not (path := self.cached(*parts)).is_file(): return ()
         os.utime(path)
         return (pickle.loads(path.read_bytes()),)
-
     def prune(self) -> None:
         """Delete the entries neither written nor read for retention_days."""
         horizon = time.time() - self.retention_days * 86400
-        for path in self.cache_directory().glob("*/*"):
-            if path.stat().st_mtime < horizon:
-                path.unlink(missing_ok=True)
-
+        for path in self.cache_directory().glob('*/*'):
+            if path.stat().st_mtime < horizon: path.unlink(missing_ok=True)
     def store[Value](self, value: Value, *parts: str) -> Value:
         path = self.cached(*parts)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
-            staged.write(pickle.dumps(value))
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged: staged.write(pickle.dumps(value))
         os.replace(staged.name, path)
         return value
-
     def memo[Value](self, compute: Callable[[], Value], *parts: str) -> Value:
-        for value in self.stored(*parts):
-            return typing.cast(Value, value)
+        for value in self.stored(*parts): return typing.cast(Value, value)
         return self.store(compute(), *parts)

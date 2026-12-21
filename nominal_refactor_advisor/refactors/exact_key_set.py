@@ -17,14 +17,11 @@ missing record or family owner so zero `exact_key_set` findings stall in
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
-
 import ast
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -36,59 +33,40 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.latent_roster import concrete_descendants_of
 from nominal_refactor_advisor.source_location import SourceLineReference
-
-_CAMEL_BOUNDARY_RE = re.compile(r"(?<!^)(?=[A-Z])")
-
+_CAMEL_BOUNDARY_RE = re.compile('(?<!^)(?=[A-Z])')
 
 def _class_def_for_indexed(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef | None:
-    module_node = snapshot.module_nodes_by_file_path.get(indexed.file_path)
-    return None if module_node is None else next((node for node in module_node.body if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
+    return None if (module_node := snapshot.module_nodes_by_file_path.get(indexed.file_path)) is None else next((node for node in module_node.body if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
 
-
-def _snake_name(class_name: str, affix: str) -> str:
-    return _CAMEL_BOUNDARY_RE.sub('_', class_name[:-len(affix)] if affix and class_name.endswith(affix) and (len(class_name) > len(affix)) else class_name).lower()
-
+def _snake_name(class_name: str, affix: str) -> str: return _CAMEL_BOUNDARY_RE.sub('_', class_name[:-len(affix)] if affix and class_name.endswith(affix) and (len(class_name) > len(affix)) else class_name).lower()
 
 def _declared_family_affix(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, base_indexed: CompactIndexedClass) -> str:
     for symbol in (base_indexed.symbol, *class_index.ancestor_symbols(base_indexed.symbol)):
-        if (cls := class_index.class_for(symbol)) is None or (node := _class_def_for_indexed(snapshot, cls)) is None:
-            continue
+        if (cls := class_index.class_for(symbol)) is None or (node := _class_def_for_indexed(snapshot, cls)) is None: continue
         for kw in node.keywords:
-            if kw.arg == 'affix' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                return kw.value.value
+            if kw.arg == 'affix' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str): return kw.value.value
     return ''
 
-
-def _declared_family_member_name(
-    class_node: ast.ClassDef,
-    affix: str,
-) -> str | None:
+def _declared_family_member_name(class_node: ast.ClassDef, affix: str) -> str | None:
     for kw in class_node.keywords:
-        if kw.arg == "declared_name":
+        if kw.arg == 'declared_name':
             if isinstance(kw.value, ast.Constant):
-                if kw.value.value is None:
-                    return None
-                if isinstance(kw.value.value, str):
-                    return kw.value.value
+                if kw.value.value is None: return None
+                if isinstance(kw.value.value, str): return kw.value.value
             return None
     return _snake_name(class_node.name, affix)
 
-
 def _has_declared_family_ancestor(class_index: CompactClassFamilyIndex, indexed: CompactIndexedClass) -> bool:
     for symbol in (indexed.symbol, *class_index.ancestor_symbols(indexed.symbol)):
-        if (cls := class_index.class_for(symbol)) is not None and 'DeclaredFamily' in cls.declared_base_names:
-            return True
+        if (cls := class_index.class_for(symbol)) is not None and 'DeclaredFamily' in cls.declared_base_names: return True
     return False
-
 
 def _extract_set_literal_node(scope_nodes: Iterable[ast.AST], site_line: int) -> tuple[ast.expr, str, frozenset[str]] | None:
     """Return `(literal_node, container_kind, keys)` for an exact-key-set literal at `site_line`."""
     matches: list[tuple[ast.expr, str, frozenset[str]]] = []
     seen_ids: set[int] = set()
-
     def _inspect_candidate(expr: ast.expr) -> None:
-        if id(expr) in seen_ids:
-            return
+        if id(expr) in seen_ids: return
         if isinstance(expr, ast.Set):
             if (keys := _string_constants(expr.elts)) is not None:
                 seen_ids.add(id(expr))
@@ -100,41 +78,32 @@ def _extract_set_literal_node(scope_nodes: Iterable[ast.AST], site_line: int) ->
                         seen_ids.add(id(expr))
                         matches.append((expr, fn_name, keys))
     for node in scope_nodes:
-        if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)) or node.lineno != site_line:
-            continue
+        if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)) or node.lineno != site_line: continue
         if isinstance(node, ast.Compare):
             _inspect_candidate(node.left)
-            for comp in node.comparators:
-                _inspect_candidate(comp)
+            for comp in node.comparators: _inspect_candidate(comp)
         elif isinstance(node, ast.BinOp):
             _inspect_candidate(node.left)
             _inspect_candidate(node.right)
         elif isinstance(node, ast.Call):
-            for arg in node.args:
-                _inspect_candidate(arg)
+            for arg in node.args: _inspect_candidate(arg)
         elif isinstance(node, ast.GeneratorExp):
-            for gen in node.generators:
-                _inspect_candidate(gen.iter)
+            for gen in node.generators: _inspect_candidate(gen.iter)
     return None if len(matches) != 1 else matches[0]
 
-
 def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
-    if len(elts) < 2:
-        return None
+    if len(elts) < 2: return None
     values: list[str] = []
     for elt in elts:
         if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
             values.append(elt.value)
         else:
             return None
-    unique = frozenset(values)
-    return None if len(unique) < 2 else unique
-
+    return None if len((unique := frozenset(values))) < 2 else unique
 
 def matching_dataclass_authorities(class_index: CompactClassFamilyIndex, key_set: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
     matches: list[CompactIndexedClass] = [indexed for indexed in class_index.classes_by_symbol.values() if '.' not in indexed.qualname if not ((fields := class_index.standard_dataclass_field_names(indexed.symbol)) is None or frozenset(fields) != key_set)]
     return tuple(sorted(matches, key=lambda c: c.symbol))
-
 
 def matching_declared_family_authorities(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, key_set: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
     matches: list[CompactIndexedClass] = []
@@ -152,43 +121,33 @@ def matching_declared_family_authorities(snapshot: CodemodSourceSnapshot, class_
                 valid = False
                 break
             names.add(member_name)
-        if valid and frozenset(names) == key_set:
-            matches.append(indexed)
+        if valid and frozenset(names) == key_set: matches.append(indexed)
     return tuple(sorted(matches, key=lambda c: c.symbol))
 
-
 def import_edit_for_symbol(snapshot: CodemodSourceSnapshot, consumer_file_path: str, owner: CompactIndexedClass, rationale: str) -> tuple[NominalSourceEdit, ...]:
-    if owner.file_path == consumer_file_path:
-        return ()
+    if owner.file_path == consumer_file_path: return ()
     if snapshot.module_import_graph.import_would_create_cycle(importing_file_path=consumer_file_path, imported_file_path=owner.file_path):
         raise NeedsInput(f'importing `{owner.simple_name}` from `{owner.module_name}` into `{consumer_file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
     for stmt in snapshot.module_nodes_by_file_path[consumer_file_path].body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == owner.module_name:
             for alias in stmt.names:
-                if alias.name == owner.simple_name and alias.asname is None:
-                    return ()
+                if alias.name == owner.simple_name and alias.asname is None: return ()
     return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=consumer_file_path, imported_file_path=owner.file_path, imported_name=owner.simple_name, bound_name=owner.simple_name), rationale=rationale),)
-
 
 def import_dataclasses_edit(snapshot: CodemodSourceSnapshot, consumer_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
     for stmt in snapshot.module_nodes_by_file_path[consumer_file_path].body:
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
-                if alias.name == 'dataclasses' and alias.asname is None:
-                    return ()
+                if alias.name == 'dataclasses' and alias.asname is None: return ()
     return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source='import dataclasses', rationale=rationale),)
 
-
 FilePathImportEditsFields = declare_record('FilePathImportEditsFields', [('file_path', 'str'), ('owner', 'CompactIndexedClass'), ('replacement_expr', 'str'), ('import_edits', 'tuple[NominalSourceEdit, ...]')], kw_only=True)
-
 
 @dataclass(frozen=True, kw_only=True)
 class ExactKeySetDerivationProof(FilePathImportEditsFields):
     """Source-reproved replacement of a literal key set by its owning authority."""
-
     literal_node: ast.expr
     authority_kind: str
-
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, site_line: int, owner_target: SourceRewriteTarget) -> ExactKeySetDerivationProof:
         if (module_node := snapshot.module_nodes_by_file_path.get(site_file_path)) is None or site_file_path not in snapshot.sources_by_file_path:
@@ -219,36 +178,11 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
         else:
             raise NeedsInput(f'authority `{owner_indexed.qualname}` no longer owns exact key set {sorted(key_set)}', NeededInput.PROOF)
         return cls(file_path=site_file_path, literal_node=literal_node, owner=owner_indexed, authority_kind=authority_kind, replacement_expr=replacement_expr, import_edits=import_edits)
-
-    def rationale(self) -> str:
-        return f'Derive exact key set from `{self.owner.qualname}` via `{self.replacement_expr}`.'
-
+    def rationale(self) -> str: return f'Derive exact key set from `{self.owner.qualname}` via `{self.replacement_expr}`.'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
         start, end = geometry.required_node_offsets(self.literal_node)
         return (geometry.nominal_edit(file_path=self.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
 
-
-@dataclass(frozen=True, kw_only=True)
-class DeriveExactKeySetOperation(RepositorySourceReprovedOperation):
-    """Replace an exact literal key set with its owning dataclass or `DeclaredFamily` derivation."""
-
-    operation_key_value: ClassVar[str] = "derive_exact_key_set"
-    target: SourceRewriteTarget
-    site: SourceLineReference
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
-        proof = ExactKeySetDerivationProof.proved(
-            snapshot,
-            self.site.file_path,
-            self.site.line,
-            self.target,
-        )
-        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
-
-
-
+DeriveExactKeySetOperation = declare_record('DeriveExactKeySetOperation', [('operation_key_value', 'ClassVar[str]', 'derive_exact_key_set'), ('target', 'SourceRewriteTarget'), ('site', 'SourceLineReference')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := ExactKeySetDerivationProof.proved(snapshot, self.site.file_path, self.site.line, self.target)).edits(snapshot, self.rationale_text(proof.rationale()))})
 __all__ = ('DeriveExactKeySetOperation', 'ExactKeySetDerivationProof', 'ExactKeySetFindingRecipeSynthesizer', 'import_dataclasses_edit', 'import_edit_for_symbol', 'matching_dataclass_authorities', 'matching_declared_family_authorities')

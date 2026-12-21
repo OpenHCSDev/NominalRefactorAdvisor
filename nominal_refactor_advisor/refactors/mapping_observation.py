@@ -1,7 +1,5 @@
 from __future__ import annotations
-
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
@@ -14,7 +12,6 @@ from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.product_flow import SourceFlowOperation
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
-
 @dataclass(frozen=True, kw_only=True)
 class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
     """Require unchanged unordered keys and same-object values at retained copies.
@@ -22,54 +19,25 @@ class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
     This is one explicit relation, not full execution equivalence. Source-created
     value identity, dictionary identity and insertion order need separate proofs.
     """
-
     call_spans: tuple[SourceByteSpan, ...]
-
-    def selected_calls(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NativeReferenceEnvironment, tuple[SourceFlowOperation, ...]]:
+    def selected_calls(self, snapshot: CodemodSourceSnapshot) -> tuple[NativeReferenceEnvironment, tuple[SourceFlowOperation, ...]]:
         _, digest = self.target_digest(snapshot)
         module = snapshot.parsed_module_for_source_path(digest.file_path)
-        environment = snapshot.product_flow_repository.native_reference_environment(
-            module
-        )
-        if not self.call_spans:
-            raise ValueError("Mapping requirement needs at least one selected copy")
-        operations = tuple(
-            environment.source.call_operation(span) for span in self.call_spans
-        )
+        environment = snapshot.product_flow_repository.native_reference_environment(module)
+        if not self.call_spans: raise ValueError('Mapping requirement needs at least one selected copy')
+        operations = tuple((environment.source.call_operation(span) for span in self.call_spans))
         geometry = SourceTextGeometry(module.source)
         start, end = geometry.target_span_offsets(digest)
         for operation in operations:
             call_start, call_end = geometry.required_node_offsets(operation.node)
-            if not start <= call_start < call_end <= end:
-                raise ValueError(
-                    "Selected dictionary copy is outside the declared target"
-                )
-        return environment, operations
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+            if not start <= call_start < call_end <= end: raise ValueError('Selected dictionary copy is outside the declared target')
+        return (environment, operations)
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         self.selected_calls(snapshot)
         return ()
-
-    def reproved_simulation_reports(
-        self,
-        simulation: CodemodPlanDocumentSimulation,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
+    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
         self.require_mapping(simulation)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Complete unordered copied mappings are preserved",
-                detail=SourceRewriteTargetPreflightDetail(self.target),
-            ),
-        )
-
+        return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message='Complete unordered copied mappings are preserved', detail=SourceRewriteTargetPreflightDetail(self.target)),)
     def require_mapping(self, simulation: CodemodPlanDocumentSimulation) -> None:
         before, originals = self.selected_calls(simulation.after_snapshot_projection.base_snapshot)
         snapshot = simulation.required_after_snapshot

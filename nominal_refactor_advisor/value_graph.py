@@ -1,7 +1,5 @@
 """Declaration-owned graph traversal and immutable value comparison."""
-
 from __future__ import annotations
-
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import Field, fields
@@ -9,57 +7,38 @@ from functools import lru_cache, partial
 from operator import attrgetter
 from typing import Any
 
+@lru_cache(maxsize=None)
+def _dataclass_field_names(cls: type) -> tuple[str, ...]: return tuple((declaration.name for declaration in fields(cls)))
 
 @lru_cache(maxsize=None)
-def _dataclass_field_names(cls: type) -> tuple[str, ...]:
-    return tuple(declaration.name for declaration in fields(cls))
-
-
-@lru_cache(maxsize=None)
-def _dataclass_repr_field_names(cls: type) -> tuple[str, ...]:
-    return tuple(declaration.name for declaration in fields(cls) if declaration.repr)
-
+def _dataclass_repr_field_names(cls: type) -> tuple[str, ...]: return tuple((declaration.name for declaration in fields(cls) if declaration.repr))
 
 @lru_cache(maxsize=None)
 def _dataclass_values_getter(cls: type) -> Callable[[object], tuple[object, ...]]:
-    if not (names := _dataclass_field_names(cls)):
-        return lambda _value: ()
+    if not (names := _dataclass_field_names(cls)): return lambda _value: ()
     if len(names) == 1:
         single = attrgetter(names[0])
         return lambda value: (single(value),)
     return attrgetter(*names)
 
-
 def _children(value: object, include_field: Callable[[Field[Any]], bool], inherits_operation: Callable[[type], bool], root: object) -> tuple[object, ...] | None:
     return value if type(value) is tuple else tuple((getattr(value, declaration.name) for declaration in fields(value) if include_field(declaration))) if isinstance(value, DataclassGraphValue) and (value is root or inherits_operation(type(value))) else None
 
-
 class _HashValue:
     """Feed an already derived child hash into native tuple hashing."""
-
-    __slots__ = ("value",)
-
-    def __init__(self, value: int) -> None:
-        self.value = value
-
-    def __hash__(self) -> int:
-        return self.value
-
+    __slots__ = ('value',)
+    def __init__(self, value: int) -> None: self.value = value
+    def __hash__(self) -> int: return self.value
 
 class DeclaredPickleState:
     """Marker base for dataclasses whose pickle state matches their declared fields."""
-
     __slots__ = ()
-
     @classmethod
     @abstractmethod
-    def _bind_pickle_state(cls) -> None:
-        raise NotImplementedError
-
+    def _bind_pickle_state(cls) -> None: raise NotImplementedError
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         cls._bind_pickle_state()
-
 
 class StoredDataclassState(DeclaredPickleState):
     """Opt in only when declared field getters expose ordinary stored values.
@@ -68,28 +47,19 @@ class StoredDataclassState(DeclaredPickleState):
     projections may differ from raw storage. Nonparticipating graph nodes keep
     their existing native pickle behavior.
     """
-
     __slots__ = ()
-
     @classmethod
     def _bind_pickle_state(cls) -> None:
         if "__getstate__" not in cls.__dict__:
             cls.__getstate__ = cls.__getstate__  # type: ignore[method-assign]
         if "__setstate__" not in cls.__dict__:
             cls.__setstate__ = cls.__setstate__  # type: ignore[method-assign]
-
-    def __getstate__(self) -> dict[str, object]:
-        return dict(zip(_dataclass_field_names(type(self)), _dataclass_values_getter(type(self))(self), strict=True))
-
+    def __getstate__(self) -> dict[str, object]: return dict(zip(_dataclass_field_names(type(self)), _dataclass_values_getter(type(self))(self), strict=True))
     def __setstate__(self, state: dict[str, object]) -> None:
-        for name, value in state.items():
-            object.__setattr__(self, name, value)
-
+        for name, value in state.items(): object.__setattr__(self, name, value)
 
 @lru_cache(maxsize=None)
-def _dataclass_slot_setter(
-    cls: type,
-) -> Callable[[object, tuple[object, ...]], None]:
+def _dataclass_slot_setter(cls: type) -> Callable[[object, tuple[object, ...]], None]:
     names = _dataclass_field_names(cls)
     descriptors = []
     has_missing_descriptor = False
@@ -97,7 +67,7 @@ def _dataclass_slot_setter(
         found = None
         for owner in cls.__mro__:
             desc = owner.__dict__.get(name)
-            if desc is not None and hasattr(desc, "__set__"):
+            if desc is not None and hasattr(desc, '__set__'):
                 found = desc.__set__
                 break
         if found is None:
@@ -105,12 +75,12 @@ def _dataclass_slot_setter(
         else:
             descriptors.append(found)
     if has_missing_descriptor:
-        has_instance_dict = any("__dict__" in owner.__dict__ for owner in cls.__mro__)
-        if has_instance_dict and not descriptors:
+        has_instance_dict = any(('__dict__' in owner.__dict__ for owner in cls.__mro__))
+        if has_instance_dict and (not descriptors):
             if len(names) == 1:
                 k0 = names[0]
                 def _dict_set1(obj: object, state: tuple[object, ...]) -> None:
-                    (v0,) = state
+                    v0, = state
                     obj.__dict__[k0] = v0
                 return _dict_set1
             if len(names) == 2:
@@ -169,30 +139,21 @@ def _dataclass_slot_setter(
                     d[k9] = v9
                     d[k10] = v10
                 return _dict_set11
-            def _dict_setn(
-                obj: object, state: tuple[object, ...], _names: tuple[str, ...] = names
-            ) -> None:
-                obj.__dict__.update(zip(_names, state, strict=True))
+            def _dict_setn(obj: object, state: tuple[object, ...], _names: tuple[str, ...]=names) -> None: obj.__dict__.update(zip(_names, state, strict=True))
             return _dict_setn
-
-        def _fallback_setstate(
-            obj: object, state: tuple[object, ...], _names: tuple[str, ...] = names
-        ) -> None:
-            for field_name, value in zip(_names, state, strict=True):
-                object.__setattr__(obj, field_name, value)
-
+        def _fallback_setstate(obj: object, state: tuple[object, ...], _names: tuple[str, ...]=names) -> None:
+            for field_name, value in zip(_names, state, strict=True): object.__setattr__(obj, field_name, value)
         return _fallback_setstate
     n = len(descriptors)
     if n == 0:
         def _set0(obj: object, state: tuple[object, ...]) -> None:
             del obj
-            if state:
-                raise ValueError(f"Expected 0 slot values, got {len(state)}")
+            if state: raise ValueError(f'Expected 0 slot values, got {len(state)}')
         return _set0
     if n == 1:
         s0 = descriptors[0]
         def _set1(obj: object, state: tuple[object, ...]) -> None:
-            (v0,) = state
+            v0, = state
             s0(obj, v0)
         return _set1
     if n == 2:
@@ -242,31 +203,21 @@ def _dataclass_slot_setter(
         return _set6
     setters = tuple(descriptors)
     def _setn(obj: object, state: tuple[object, ...]) -> None:
-        for setter, value in zip(setters, state, strict=True):
-            setter(obj, value)
+        for setter, value in zip(setters, state, strict=True): setter(obj, value)
     return _setn
-
 
 def _fast_slotted_getstate(self: object) -> tuple[object, ...]:
     cls: type = type(self)
     getter = _dataclass_values_getter(cls)
-
-    def _bound_getstate(
-        obj: object,
-        _getter: Callable[[object], tuple[object, ...]] = getter,
-    ) -> tuple[object, ...]:
-        return _getter(obj)
-
-    setattr(cls, "__getstate__", _bound_getstate)
+    def _bound_getstate(obj: object, _getter: Callable[[object], tuple[object, ...]]=getter) -> tuple[object, ...]: return _getter(obj)
+    setattr(cls, '__getstate__', _bound_getstate)
     return getter(self)
-
 
 def _fast_slotted_setstate(self: object, state: tuple[object, ...]) -> None:
     cls: type = type(self)
     setter = _dataclass_slot_setter(cls)
-    setattr(cls, "__setstate__", setter)
+    setattr(cls, '__setstate__', setter)
     setter(self, state)
-
 
 class FastSlottedState(DeclaredPickleState):
     """Fast tuple-state pickle protocol for slotted frozen dataclasses.
@@ -275,21 +226,15 @@ class FastSlottedState(DeclaredPickleState):
     `@dataclass(slots=True)` runs so CPython does not overwrite them with
     slow per-instance `dataclasses.fields(self)` `_dataclass_getstate`.
     """
-
     __slots__ = ()
-
     @classmethod
     def _bind_pickle_state(cls) -> None:
         if "__getstate__" not in cls.__dict__:
             cls.__getstate__ = _fast_slotted_getstate  # type: ignore[method-assign]
         if "__setstate__" not in cls.__dict__:
             cls.__setstate__ = _fast_slotted_setstate  # type: ignore[method-assign]
-
     __getstate__ = _fast_slotted_getstate
     __setstate__ = _fast_slotted_setstate
-
-
-
 
 class DataclassGraphNode(FastSlottedState, ABC):
     """Declared record ownership, independent of comparison and hash behavior.
@@ -298,27 +243,22 @@ class DataclassGraphNode(FastSlottedState, ABC):
     Runtime objects, classes and nonparticipating records remain opaque.
     Shared identities and cycles are visited once, without invoking equality.
     """
-
     __slots__ = ()
-
     @property
     def graph_children(self) -> tuple[object, ...]:
         """Declared edges; dataclass fields supply the default projection."""
         return _dataclass_values_getter(type(self))(self)
-
     def graph_nodes(self) -> Iterator[DataclassGraphNode]:
         pending: list[object] = [self]
         seen: set[int] = set()
         while pending:
-            if id((value := pending.pop())) in seen:
-                continue
+            if id((value := pending.pop())) in seen: continue
             seen.add(id(value))
             if type(value) is tuple:
                 pending.extend(reversed(value))
             elif issubclass(type(value), DataclassGraphNode):
                 yield value
                 pending.extend(reversed(value.graph_children))
-
 
 class DataclassGraphValue(DataclassGraphNode):
     """Opt-in field equality and hashing with traversal-local DAG memoization.
@@ -330,12 +270,9 @@ class DataclassGraphValue(DataclassGraphNode):
     during traversal raise ValueError; cyclic values are outside this contract.
     No derived hashes or traversal state are retained on values.
     """
-
     __slots__ = ()
-
     def __eq__(self, other: object) -> bool:
-        if type(self) is not type(other):
-            return NotImplemented
+        if type(self) is not type(other): return NotImplemented
         pending = [(self, other, False)]
         complete: dict[tuple[int, int], tuple[object, object]] = {}
         active: set[tuple[int, int]] = set()
@@ -347,24 +284,19 @@ class DataclassGraphValue(DataclassGraphNode):
                 active.remove(pair)
                 complete[pair] = (left, right)
                 continue
-            if left is right or pair in complete:
-                continue
-            if pair in active:
-                raise ValueError('DataclassGraphValue requires an acyclic value graph')
+            if left is right or pair in complete: continue
+            if pair in active: raise ValueError('DataclassGraphValue requires an acyclic value graph')
             if (children := children_for(left, root=self)) is None or type(left) is not type(right):
-                if not left == right:
-                    return False
+                if not left == right: return False
                 complete[pair] = (left, right)
                 continue
             other_children = children_for(right, root=other)
             assert other_children is not None
-            if len(children) != len(other_children):
-                return False
+            if len(children) != len(other_children): return False
             active.add(pair)
             pending.append((left, right, True))
             pending.extend(((left_child, right_child, False) for left_child, right_child in reversed(tuple(zip(children, other_children)))))
         return True
-
     def __hash__(self) -> int:
         pending: list[tuple[object, tuple[object, ...] | None]] = [(self, None)]
         derived: dict[int, tuple[object, int]] = {}
@@ -377,10 +309,8 @@ class DataclassGraphValue(DataclassGraphNode):
                 derived[identity] = (value, hash(tuple((_HashValue(derived[id(child)][1]) for child in finishing_children))))
                 active.remove(identity)
                 continue
-            if identity in derived:
-                continue
-            if identity in active:
-                raise ValueError('DataclassGraphValue requires an acyclic value graph')
+            if identity in derived: continue
+            if identity in active: raise ValueError('DataclassGraphValue requires an acyclic value graph')
             if (children := children_for(value)) is None:
                 derived[identity] = (value, hash(value))
                 continue

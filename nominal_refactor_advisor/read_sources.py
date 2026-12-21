@@ -9,7 +9,6 @@ stands.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 import io
 import textwrap
@@ -20,43 +19,31 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Self, cast
-
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceTextLayout
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-
 class ReadSource(ABC):
     """One parse a read was found in, and where its text sits in its file."""
-
     file_path: str
     parsed_module: ParsedModule
-
     @cached_property
-    def layout(self) -> SourceTextLayout:
-        return SourceTextLayout.of(self.parsed_module.source)
-
-    def offsets_in_parse(self, node: ast.AST) -> tuple[int, int]:
-        return SourceByteSpan.require_node(node).character_offsets(self.layout.lines, self.layout.line_offsets)
-
+    def layout(self) -> SourceTextLayout: return SourceTextLayout.of(self.parsed_module.source)
+    def offsets_in_parse(self, node: ast.AST) -> tuple[int, int]: return SourceByteSpan.require_node(node).character_offsets(self.layout.lines, self.layout.line_offsets)
     @abstractmethod
     def file_offset(self, offset: int) -> int:
         """Where a character of this parse's text sits in the holding file."""
         raise NotImplementedError
-
     @abstractmethod
     def line_of(self, node: ast.AST) -> int:
         """The holding file's line a node starts on."""
         raise NotImplementedError
-
     def node_offsets(self, node: ast.AST) -> tuple[int, int]:
         start, end = self.offsets_in_parse(node)
-        return self.file_offset(start), self.file_offset(end)
-
+        return (self.file_offset(start), self.file_offset(end))
 
 ModuleSource = declare_record('ModuleSource', [('parsed_module', 'ParsedModule')], _bases=(ReadSource,), namespace={'file_path': AliasProperty[str]('parsed_module.file_path'), 'file_offset': lambda self, offset: offset, 'line_of': lambda self, node: node.lineno})
-
 
 @dataclass(frozen=True)
 class EmbeddedSource(ReadSource):
@@ -67,41 +54,28 @@ class EmbeddedSource(ReadSource):
     offset past the last; it is empty when the literal's characters do not
     decode to its value one by one, and then any edit refuses.
     """
-
     holder: ParsedModule
     parsed_module: ParsedModule
     literal: ast.Constant
     positions: tuple[int, ...]
-
     file_path = AliasProperty[str]('holder.file_path')
-
     def file_offset(self, offset: int) -> int:
         if not self.positions:
-            raise NeedsInput(
-                f"{self.file_path}:{self.literal.lineno} holds Python source whose characters "
-                "NRA cannot place back in the file", NeededInput.OPERATION
-            )
+            raise NeedsInput(f'{self.file_path}:{self.literal.lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
         return self.positions[offset]
-
     def line_at(self, offset: int) -> int:
         """The holding file's line a character of this parse's text sits on."""
         return self.literal.lineno if not self.positions else self.holder.source.count('\n', 0, self.positions[offset]) + 1
-
-    def line_of(self, node: ast.AST) -> int:
-        return self.line_at(self.offsets_in_parse(node)[0])
-
+    def line_of(self, node: ast.AST) -> int: return self.line_at(self.offsets_in_parse(node)[0])
     def holder_line(self, line: int) -> int:
         """The holding file's line this parse's `line` starts on."""
         return self.line_at(self.layout.line_offsets[line - 1])
-
 
 @dataclass(frozen=True)
 class EmbeddedSources(ParsedModuleFact):
     """Every string literal in a module that holds Python source importing
     something, as it is run: verbatim, or through `textwrap.dedent`."""
-
     sources: tuple[EmbeddedSource, ...]
-
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
         index = parsed_module.syntax_index
@@ -117,7 +91,6 @@ class EmbeddedSources(ParsedModuleFact):
             and not (parents[position] >= 0 and isinstance(nodes[parents[position]], ast.JoinedStr))
         )
         return cls(tuple(source for literal in literals for source in cls.parsed(parsed_module, literal)))
-
     @staticmethod
     def parsed(holder: ParsedModule, literal: ast.Constant) -> Iterator[EmbeddedSource]:
         value = cast(str, literal.value)
@@ -126,31 +99,17 @@ class EmbeddedSources(ParsedModuleFact):
                 module = ast.parse(text)
             except SyntaxError:
                 continue
-            if not any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in ast.walk(module)):
-                return
+            if not any((isinstance(node, (ast.Import, ast.ImportFrom)) for node in ast.walk(module))): return
             layout = SourceTextLayout.of(holder.source)
             span = SourceByteSpan.require_node(literal).character_offsets(layout.lines, layout.line_offsets)
             characters = _literal_positions(holder.source, span, value)
-            yield EmbeddedSource(
-                holder=holder,
-                parsed_module=ParsedModule(
-                    path=holder.path,
-                    module_name=f"{holder.module_name}:script@{literal.lineno}:{literal.col_offset}",
-                    module=module,
-                    source=text,
-                ),
-                literal=literal,
-                positions=_aligned(text, value, characters) if characters else (),
-            )
+            yield EmbeddedSource(holder=holder, parsed_module=ParsedModule(path=holder.path, module_name=f'{holder.module_name}:script@{literal.lineno}:{literal.col_offset}', module=module, source=text), literal=literal, positions=_aligned(text, value, characters) if characters else ())
             return
-
 
 _SIMPLE_ESCAPES = {'\\': '\\', "'": "'", '"': '"', 'a': '\x07', 'b': '\x08', 'f': '\x0c', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\x0b'}
 
-
 def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[int, ...]:
-    """Each character of a string literal's value with its offset in `source`,
-    then the offset past the last; empty unless the characters decode to `value`."""
+    """Each character of a string literal's value with its offset in `source`, then the offset past the last; empty unless the characters decode to `value`."""
     start, end = span
     decoded: list[str] = []
     positions: list[int] = []
@@ -162,11 +121,9 @@ def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[
         return ()
     body_end = start
     for token in tokens:
-        if token.type != tokenize.STRING:
-            continue
+        if token.type != tokenize.STRING: continue
         text = token.string
-        if 'b' in (prefix := text[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()) or 'f' in prefix:
-            return ()
+        if 'b' in (prefix := text[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()) or 'f' in prefix: return ()
         opening = text[len(prefix):len(prefix) + 3]
         quote = opening if opening in ('"""', "'''") else text[len(prefix)]
         body = text[len(prefix) + len(quote):len(text) - len(quote)]
@@ -208,11 +165,8 @@ def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[
                 index += 1
     return () if ''.join(decoded) != value else (*positions, body_end)
 
-
 def _aligned(text: str, value: str, positions: tuple[int, ...]) -> tuple[int, ...]:
-    """`positions` for `text`, which is `value` with whitespace removed (what
-    `textwrap.dedent` does); each kept character keeps its own offset."""
-
+    """`positions` for `text`, which is `value` with whitespace removed (what `textwrap.dedent` does); each kept character keeps its own offset."""
     aligned: list[int] = []
     index = 0
     for character in text:

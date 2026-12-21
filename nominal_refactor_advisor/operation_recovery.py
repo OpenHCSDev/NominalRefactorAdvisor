@@ -1,7 +1,5 @@
 """Read an existing operation with its owning runtime. Never resubmit it."""
-
 from __future__ import annotations
-
 import argparse
 import json
 import math
@@ -12,11 +10,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import ClassVar
-
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ExecutionStatusSnapshot, PongResponse, ResponseType
 from zmqruntime.timeouts import OperationDeadline
-
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
@@ -25,28 +21,17 @@ from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, ReceiptJournal, RunReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
-
 class OriginalOperationClient(HeavyRunClient):
     """Observe an existing execution; even SDK reconnects may never start a server."""
-
-    def connect(
-        self,
-        timeout: float = HeavyRunClient.connect_seconds,
-        *,
-        operation_deadline: OperationDeadline | None = None,
-    ) -> bool:
-        if operation_deadline is not None:
-            timeout = operation_deadline.cap_seconds(timeout)
+    def connect(self, timeout: float=HeavyRunClient.connect_seconds, *, operation_deadline: OperationDeadline | None=None) -> bool:
+        if operation_deadline is not None: timeout = operation_deadline.cap_seconds(timeout)
         return self.connect_existing(timeout=timeout)
-
     @staticmethod
     def original_record(response: WireResponse, execution_id: str) -> ExecutionRecord:
         if (snapshot := ExecutionStatusSnapshot.from_dict(response)).status is not ResponseType.OK or snapshot.execution is None:
             raise RuntimeError(f'Cannot observe original execution {execution_id}: {response}')
-        if snapshot.execution.execution_id != execution_id:
-            raise ValueError('The observer received another execution identity')
+        if snapshot.execution.execution_id != execution_id: raise ValueError('The observer received another execution identity')
         return snapshot.execution
-
     def terminal_record(self, execution_id: str, deadline: OperationDeadline) -> ExecutionRecord:
         if not self.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
             raise ConnectionError(f'The original server for execution {execution_id} is unavailable; not starting one')
@@ -57,9 +42,7 @@ class OriginalOperationClient(HeavyRunClient):
         if (response := self._wait_for_terminal(execution_id, deadline.remaining_seconds())) is None:
             raise TimeoutError(f'No terminal notification for original execution {execution_id} before the observation deadline; this is an observation timeout, not a source-check verdict')
         return self.original_record(response, execution_id)
-
-    _endpoint_scan_timeout_ms: ClassVar[int] = 2_000
-
+    _endpoint_scan_timeout_ms: ClassVar[int] = 2000
     @classmethod
     @contextmanager
     def at_original_endpoint(cls, request: HeavyRequest, deadline: OperationDeadline) -> Iterator[OriginalOperationClient]:
@@ -72,24 +55,19 @@ class OriginalOperationClient(HeavyRunClient):
             yield client
         finally:
             client.disconnect()
-
     @classmethod
     def read_capacity(cls, request: HeavyRequest, seconds: float, execution_id: str) -> OriginalCapacity:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'inspect original capacity {execution_id}')
         with cls.at_original_endpoint(request, deadline) as client:
             if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
                 raise ConnectionError('The original capacity endpoint is unavailable; no server will be started')
-            if (endpoint := client.get_server_info_snapshot()).process_identity is None:
-                raise RuntimeError('The original endpoint supplied no process identity')
+            if (endpoint := client.get_server_info_snapshot()).process_identity is None: raise RuntimeError('The original endpoint supplied no process identity')
             return OriginalCapacity.observed(request, client.original_record(client.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id), endpoint.process_identity)
-
     @classmethod
     @contextmanager
     def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> Iterator[ExecutionRecord]:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
-        with cls.at_original_endpoint(request, deadline) as client:
-            yield client.terminal_record(execution_id, deadline)
-
+        with cls.at_original_endpoint(request, deadline) as client: yield client.terminal_record(execution_id, deadline)
     @classmethod
     def cancel_original(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float, execution_id: str) -> RunReceipt:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel original execution {execution_id}')
@@ -101,23 +79,14 @@ class OriginalOperationClient(HeavyRunClient):
             retained = journal.read(request.operation)
             retained.require_reaped()
             return retained
-
     @classmethod
-    def cancel_local(
-        cls,
-        request: HeavyRequest,
-        journal: ReceiptJournal,
-        seconds: float,
-    ) -> RunReceipt:
+    def cancel_local(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float) -> RunReceipt:
         acknowledged = LocalOperationCancellation(request.operation).request(seconds)
         return journal.read(request.operation).after_local_cancellation(acknowledged)
 
-
 def _wait_seconds(value: str) -> float:
-    if not math.isfinite((seconds := float(value))) or seconds <= 0:
-        raise argparse.ArgumentTypeError('wait seconds must be finite and positive')
+    if not math.isfinite((seconds := float(value))) or seconds <= 0: raise argparse.ArgumentTypeError('wait seconds must be finite and positive')
     return seconds
-
 
 def main(argv: Sequence[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -137,20 +106,13 @@ def main(argv: Sequence[str] | None=None) -> int:
     journal = ReceiptJournal(args.receipt_home)
     if (binding := journal.recorded_runtime(args.operation)).needs_reexec():
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
-        if args.show_output:
-            arguments.append('--show-output')
-        if args.show_request:
-            arguments.append('--show-request')
-        if args.show_diff:
-            arguments.append('--show-diff')
-        if args.apply:
-            arguments.append('--apply')
-        if args.cancel:
-            arguments.append('--cancel')
-        if args.capacity:
-            arguments.append('--capacity')
-        if wait_requested:
-            arguments.extend(('--wait', str(wait_seconds)))
+        if args.show_output: arguments.append('--show-output')
+        if args.show_request: arguments.append('--show-request')
+        if args.show_diff: arguments.append('--show-diff')
+        if args.apply: arguments.append('--apply')
+        if args.cancel: arguments.append('--cancel')
+        if args.capacity: arguments.append('--capacity')
+        if wait_requested: arguments.extend(('--wait', str(wait_seconds)))
         return binding.run_recovery_subprocess(main.__module__, main.__name__, arguments)
     if args.show_diff:
         try:
@@ -158,8 +120,7 @@ def main(argv: Sequence[str] | None=None) -> int:
         except (FileNotFoundError, ValueError, OSError) as error:
             print(f'nra: {error}', file=sys.stderr, flush=True)
             return 1
-        if patch.unified_diff:
-            print(patch.unified_diff, end='' if patch.unified_diff.endswith('\n') else '\n', flush=True)
+        if patch.unified_diff: print(patch.unified_diff, end='' if patch.unified_diff.endswith('\n') else '\n', flush=True)
         return 0
     if args.apply:
         try:
@@ -186,8 +147,7 @@ def main(argv: Sequence[str] | None=None) -> int:
             except TimeoutError as error:
                 print(f'nra: {error}', file=sys.stderr, flush=True)
                 observer_exit = 124
-            if args.show_output and observer_exit == 0:
-                return HeavyAnswer.of(observed).replay() if observed is not None else receipt.answer().replay()
+            if args.show_output and observer_exit == 0: return HeavyAnswer.of(observed).replay() if observed is not None else receipt.answer().replay()
         summary = journal.summary(args.operation, observed)
         request_source = summary.pop('request_source')
         if args.show_request:
@@ -196,6 +156,4 @@ def main(argv: Sequence[str] | None=None) -> int:
         print(json.dumps({**summary, 'operation': args.operation.hex, **({'capacity': asdict(capacity)} if capacity is not None else {}), **binding.metadata_fields(), 'observer_source_directory': str(ChildSearchPath.package_directory())}, sort_keys=True), flush=True)
         return observer_exit
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

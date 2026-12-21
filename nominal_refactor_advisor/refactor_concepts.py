@@ -1,55 +1,40 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-
 from abc import ABC
 from typing import ClassVar
-
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.registry_identity import class_name_registry_key
 from nominal_refactor_advisor.semantic_match import loaded_nominal_descendants
 from nominal_refactor_advisor.stage_proof import RescannedStages, StageProof
 
-
 class RefactorConcept(ABC):
     """Nominal refactor semantics inherited by executable declarations."""
-
     stage_proof: ClassVar[type[StageProof]] = RescannedStages
     search_nice: ClassVar[int] = 15
-
     @classmethod
-    def concept_key(cls) -> str:
-        return class_name_registry_key(cls.__name__.removesuffix("Concept"), cls)
-
+    def concept_key(cls) -> str: return class_name_registry_key(cls.__name__.removesuffix('Concept'), cls)
     @classmethod
     def trajectory_depth(cls, target_count: int, declared: int) -> int:
         """The stage budget a goal run proves within; the declared one by default."""
         return declared
-
     @classmethod
     def declaration_types(cls) -> tuple[type[RefactorConcept], ...]:
         """Return pure concept declarations without cataloging execution classes."""
         descendants = frozenset(loaded_nominal_descendants(cls))
         declarations: set[type[RefactorConcept]] = {cls}
         while True:
-            if not (discovered := {candidate for candidate in descendants if candidate not in declarations and all((base in declarations for base in candidate.__bases__))}):
-                break
+            if not (discovered := {candidate for candidate in descendants if candidate not in declarations and all((base in declarations for base in candidate.__bases__))}): break
             declarations.update(discovered)
         declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(declarations, lambda declaration: declaration.concept_key())
         return tuple((declarations_by_key[key] for key in sorted(declarations_by_key)))
-
     @classmethod
     def declaration_for_key(cls, key: str) -> type[RefactorConcept]:
         """Resolve one exact declaration from the declaration-derived key view."""
-
-        declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(
-            cls.declaration_types(),
-            lambda declaration: declaration.concept_key(),
-        )
+        declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(cls.declaration_types(), lambda declaration: declaration.concept_key())
         try:
             return declarations_by_key[key]
         except KeyError as error:
-            raise ValueError(f"Unknown refactor concept {key!r}") from error
-
+            raise ValueError(f'Unknown refactor concept {key!r}') from error
     @classmethod
     def leaf_concept_for_declaration(cls, declaration_type: type[RefactorConcept]) -> type[RefactorConcept]:
         concepts = tuple((concept for concept in cls.declaration_types() if issubclass(declaration_type, concept)))
@@ -57,170 +42,21 @@ class RefactorConcept(ABC):
             raise TypeError(f'{declaration_type.__name__} must inherit exactly one leaf RefactorConcept')
         return leaves[0]
 
-
-class NominalBoundaryConcept(RefactorConcept):
-    """Select SSOT authority-boundary findings for nominal extraction."""
-
-
-class SemanticCarrierConcept(NominalBoundaryConcept):
-    """Replace structurally repeated data movement with nominal ownership."""
-
-
-
-
-class ConstructorKwargCollapseConcept(SemanticCarrierConcept):
-    """Collapse repeated constructor keyword projections behind an authority."""
-
-
-class ConstructorKwargCarrierProjectionConcept(ConstructorKwargCollapseConcept):
-    """Derive constructor keywords through a nominal carrier authority."""
-
-
-
-
-class DataclassPayloadProjectionConcept(SemanticCarrierConcept):
-    """Derive payload items from a dataclass declaration."""
-
-
-class DerivedProjectionConcept(NominalBoundaryConcept):
-    """Derive a repeated projection from its existing nominal authority."""
-
-
-class ClassFamilyAuthorityConcept(NominalBoundaryConcept):
-    """Establish a class-family authority for shared behavior or collection views."""
-
-
-class AutoRegisterConcept(ClassFamilyAuthorityConcept):
-    """Replace registration mirrors with nominal automatic registration."""
-
-
-class AutoRegisterClassRegistryConcept(AutoRegisterConcept):
-    """Derive a class registry from registered class declarations."""
-
-
-
-
-class AutoRegisterMroOrderingConcept(AutoRegisterConcept):
-    """Derive registered-family precedence from a declared MRO composition."""
-
-
+NominalBoundaryConcept = declare_member('NominalBoundaryConcept', (RefactorConcept,))
+SemanticCarrierConcept = declare_member('SemanticCarrierConcept', (NominalBoundaryConcept,))
+ConstructorKwargCollapseConcept = declare_member('ConstructorKwargCollapseConcept', (SemanticCarrierConcept,))
+ConstructorKwargCarrierProjectionConcept = declare_member('ConstructorKwargCarrierProjectionConcept', (ConstructorKwargCollapseConcept,))
+DataclassPayloadProjectionConcept = declare_member('DataclassPayloadProjectionConcept', (SemanticCarrierConcept,))
+DerivedProjectionConcept = declare_member('DerivedProjectionConcept', (NominalBoundaryConcept,))
+ClassFamilyAuthorityConcept = declare_member('ClassFamilyAuthorityConcept', (NominalBoundaryConcept,))
+AutoRegisterConcept = declare_member('AutoRegisterConcept', (ClassFamilyAuthorityConcept,))
+AutoRegisterClassRegistryConcept = declare_member('AutoRegisterClassRegistryConcept', (AutoRegisterConcept,))
+AutoRegisterMroOrderingConcept = declare_member('AutoRegisterMroOrderingConcept', (AutoRegisterConcept,))
 ClassBodyCompositionConcept = declare_member('ClassBodyCompositionConcept', (ClassFamilyAuthorityConcept,), search_nice=0)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-class TypeTestDispatchConcept(ClassFamilyAuthorityConcept):
-    """Push a type test on a scanned class family onto a polymorphic method of that family."""
-
-
-
-
-
-
-class ForeignFamilyRoutingConcept(ClassFamilyAuthorityConcept):
-    """Route type tests on foreign classes through one declared family."""
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-class TestContractInheritanceConcept(NominalBoundaryConcept):
-    """Declare nominal inheritance of a stateless production contract on a conforming test class."""
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-class ForeignAdapterBindChainConcept(ClassFamilyAuthorityConcept):
-    """Fold per-class bindings of foreign nodes into one declared adapter family."""
-
-
-class StaticProjectionAdapterConcept(ClassFamilyAuthorityConcept):
-    """Answer a static projection class's questions from one declared adapter family."""
-
-
-class LegacyPathErasureConcept(NominalBoundaryConcept):
-    """Delete an old path once its replacement owns the behavior."""
-
-
+TypeTestDispatchConcept = declare_member('TypeTestDispatchConcept', (ClassFamilyAuthorityConcept,))
+ForeignFamilyRoutingConcept = declare_member('ForeignFamilyRoutingConcept', (ClassFamilyAuthorityConcept,))
+TestContractInheritanceConcept = declare_member('TestContractInheritanceConcept', (NominalBoundaryConcept,))
+ForeignAdapterBindChainConcept = declare_member('ForeignAdapterBindChainConcept', (ClassFamilyAuthorityConcept,))
+StaticProjectionAdapterConcept = declare_member('StaticProjectionAdapterConcept', (ClassFamilyAuthorityConcept,))
+LegacyPathErasureConcept = declare_member('LegacyPathErasureConcept', (NominalBoundaryConcept,))
 FalseDistinctionErasureConcept = declare_member('FalseDistinctionErasureConcept', (NominalBoundaryConcept,), search_nice=0)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

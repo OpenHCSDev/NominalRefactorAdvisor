@@ -8,10 +8,8 @@ catches that error instead, imported from the module declaring it.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-
 import ast
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactIndexedClass, DefinedOrAbsent
@@ -25,33 +23,20 @@ from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
-
-LOOKUP_NAME = "member_named"
-DEAD_CATCH_NAME = "KeyError"
-
-
+LOOKUP_NAME = 'member_named'
+DEAD_CATCH_NAME = 'KeyError'
 DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
 
-
-
-
 class _RaisedClassNames(ast.NodeVisitor):
-    """Every class name a definition raises; `None` for one no name resolves, a bare
-    re-raise included, since it raises whatever was caught."""
-
-    def __init__(self) -> None:
-        self.names: set[str | None] = set()
-
+    """Every class name a definition raises; `None` for one no name resolves, a bare re-raise included, since it raises whatever was caught."""
+    def __init__(self) -> None: self.names: set[str | None] = set()
     def visit_Raise(self, node: ast.Raise) -> None:
         self.names.add(ExpressionReference.decoded(node.exc).callee.terminal_name)
         self.generic_visit(node)
-
     def sole_live_name(self) -> str | None:
         """The one error class raised, when it is one resolved class other than KeyError."""
-
-        (name,) = self.names if len(self.names) == 1 else (None,)
+        name, = self.names if len(self.names) == 1 else (None,)
         return None if name == DEAD_CATCH_NAME else name
-
 
 def _top_level_binding(_roots: Iterable[ast.AST], name: str):
     declared = False
@@ -61,11 +46,9 @@ def _top_level_binding(_roots: Iterable[ast.AST], name: str):
             case ast.ClassDef():
                 declared = declared or _node.name == name
             case ast.ImportFrom():
-                if _node.level:
-                    continue
+                if _node.level: continue
                 imported_from.extend((module for module in import_modules(_node) for alias in _node.names if alias.name == name and alias.asname in (None, name)))
     return (declared, imported_from)
-
 
 def _guarded_lookups(_roots: Iterable[ast.AST]):
     receivers: list[ast.expr] = []
@@ -81,39 +64,24 @@ def _guarded_lookups(_roots: Iterable[ast.AST]):
                     other_sources = True
     return (other_sources, receivers)
 
-
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
-    if (node := as_ast(node, ast.Attribute)) is None:
-        return ()
+    if (node := as_ast(node, ast.Attribute)) is None: return ()
     _result: tuple[ast.expr, ...] = ()
-    if node.attr == LOOKUP_NAME:
-        _result = (node.value,)
+    if node.attr == LOOKUP_NAME: _result = (node.value,)
     return _result
-
-
-
 
 class _CaughtClasses(ShallowAstNodeProbe):
     """The class expressions an `except` names, one per element of a tuple."""
-
-    def __init__(self) -> None:
-        self.classes: list[ast.AST] = []
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.classes.extend(node.elts)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        self.classes.append(node)
-
+    def __init__(self) -> None: self.classes: list[ast.AST] = []
+    def visit_Tuple(self, node: ast.Tuple) -> None: self.classes.extend(node.elts)
+    def generic_visit(self, node: ast.AST) -> None: self.classes.append(node)
 
 @dataclass(frozen=True)
 class RaisedLookupError:
     """The one error class a `member_named` definition raises, and where it is declared."""
-
     name: str
     module_name: str
     declaring_file_path: str | None
-
     @classmethod
     def of_family(cls, snapshot: CodemodSourceSnapshot, family_symbol: str) -> RaisedLookupError:
         if len((reached := snapshot.compact_class_index.declared_member(family_symbol, LOOKUP_NAME).answer(DefiningDef()))) != 1:
@@ -127,36 +95,24 @@ class RaisedLookupError:
         if (name := raised.sole_live_name()) is None:
             raise NeedsInput(f'`{owner.qualname}.{LOOKUP_NAME}` does not raise exactly one error class other than {DEAD_CATCH_NAME}: {sorted(map(str, raised.names))}', NeededInput.SOURCE_CHANGE)
         return cls.declared_in(snapshot, module, owner, name)
-
     @staticmethod
     def module_source(snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass) -> ast.Module:
-        if (scanned := snapshot.module_nodes_by_file_path.get(owner.file_path)) is not None:
-            return scanned
+        if (scanned := snapshot.module_nodes_by_file_path.get(owner.file_path)) is not None: return scanned
         if (installed := InstalledModule.source_path(owner.module_name)) is None:
             raise NeedsInput(f'no source for `{owner.module_name}`, which declares `{owner.qualname}`', NeededInput.SOURCE_CHANGE)
         return ast.parse(installed.read_text(encoding='utf-8'))
-
     @classmethod
     def declared_in(cls, snapshot: CodemodSourceSnapshot, module: ast.Module, owner: CompactIndexedClass, name: str) -> RaisedLookupError:
         _binding_declared, _binding_imported_from = _top_level_binding(module.body, name)
-        if _binding_declared:
-            return cls(name, owner.module_name, owner.file_path if owner.file_path in snapshot.module_nodes_by_file_path else None)
-        if len(_binding_imported_from) == 1:
-            return cls(name, _binding_imported_from[0], None)
+        if _binding_declared: return cls(name, owner.module_name, owner.file_path if owner.file_path in snapshot.module_nodes_by_file_path else None)
+        if len(_binding_imported_from) == 1: return cls(name, _binding_imported_from[0], None)
         raise NeedsInput(f'`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared nor imported by name once at the top of {owner.module_name}', NeededInput.SOURCE_CHANGE)
-
-    def import_source(self, snapshot: CodemodSourceSnapshot, source_path: str) -> str:
-        return DeclaredNameImport.scanned_import_source(snapshot, source_path, self.declaring_file_path, self.name) if self.declaring_file_path is not None else f'from {self.module_name} import {self.name}'
-
+    def import_source(self, snapshot: CodemodSourceSnapshot, source_path: str) -> str: return DeclaredNameImport.scanned_import_source(snapshot, source_path, self.declaring_file_path, self.name) if self.declaring_file_path is not None else f'from {self.module_name} import {self.name}'
 
 @dataclass(frozen=True, kw_only=True)
 class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImport):
-    """Replace the dead `KeyError` an `except` clause names around `member_named` with
-    the error the lookup raises. `KeyError` stays beside it while anything else in the
-    `try` body could still raise one."""
-
+    """Replace the dead `KeyError` an `except` clause names around `member_named` with the error the lookup raises. `KeyError` stays beside it while anything else in the `try` body could still raise one."""
     handler_line: int
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _identifier, digest, function = self.target_node_from_context(snapshot)
         source_path = digest.file_path
@@ -174,17 +130,14 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         start, end = geometry.required_node_offsets(dead)
         header_edit = geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'({DEAD_CATCH_NAME}, {error.name})' if _lookups_other_sources and sole else f'{DEAD_CATCH_NAME}, {error.name}' if _lookups_other_sources else error.name),), rationale=self.rationale_text(f'Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of `{DEAD_CATCH_NAME}`, which it never does.'))
         return (*self.declared_name_import_edits(snapshot, source_path, error.name, error.import_source(snapshot, source_path), self.rationale_text(f'Import `{error.name}`.')), header_edit)
-
     def guarded_handler(self, function: ast.AST) -> tuple[ast.Try, ast.ExceptHandler]:
         if len((handlers := [_item for node in iter_ast_nodes(function, ast.Try) for _item in ((node, handler) for handler in node.handlers if handler.lineno == self.handler_line)])) != 1:
             raise NeedsInput(f'no single `except` clause at line {self.handler_line}', NeededInput.PROOF)
         return handlers[0]
-
     def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.AST, bool]:
         """The `KeyError` the handler names, and whether it is the handler's only class."""
         caught = _CaughtClasses()
-        for exception_type in exception_types(handler):
-            caught.visit(exception_type)
+        for exception_type in exception_types(handler): caught.visit(exception_type)
         if len((named := tuple((node for node in caught.classes if ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME)))) != 1:
             raise NeedsInput(f'the `except` at line {self.handler_line} does not name `{DEAD_CATCH_NAME}` once', NeededInput.PROOF)
         return (named[0], len(caught.classes) == 1)

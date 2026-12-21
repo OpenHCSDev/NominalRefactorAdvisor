@@ -1,29 +1,22 @@
 """Stable grouping of non-actionable structural overlap evidence."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
 from typing import TypeAlias
-
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.models import FindingMetrics, RefactorFinding
 from nominal_refactor_advisor.source_index import SourceIndex
 from nominal_refactor_advisor.json_reports import SemanticRecord, DataclassJsonReport, json_report_property
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
-
-
 MetricCoordinateProjection: TypeAlias = Callable[[FindingMetrics], tuple[str, ...]]
-
 
 class MetricStructuralOverlapAxis(AttributedStrEnum):
     """Metric projections used only to group current-snapshot evidence."""
-
-    CLASS_FAMILY = ("class-family", lambda metrics: metrics.plan_class_names)
-    FIELD_FAMILY = ("field-family", lambda metrics: metrics.plan_field_names)
+    CLASS_FAMILY = ('class-family', lambda metrics: metrics.plan_class_names)
+    FIELD_FAMILY = ('field-family', lambda metrics: metrics.plan_field_names)
     IDENTITY_FIELD_FAMILY = ('identity-field-family', lambda metrics: metrics.plan_identity_field_names)
     CLASS_KEY_FAMILY = ('class-key-family', lambda metrics: metrics.plan_class_key_pairs)
     MAPPING = ('mapping', lambda metrics: _optional_coordinate(metrics.plan_mapping_name))
@@ -31,79 +24,50 @@ class MetricStructuralOverlapAxis(AttributedStrEnum):
     DISPATCH_AXIS = ('dispatch-axis', lambda metrics: _optional_coordinate(metrics.plan_dispatch_axis))
     DISPATCH_CASE_FAMILY = ('dispatch-case-family', lambda metrics: (metrics.plan_dispatch_axis, *metrics.plan_literal_cases) if metrics.plan_dispatch_axis and metrics.plan_literal_cases else ())
     _coordinate_projection: MetricCoordinateProjection
-
     def coordinate_values(self, metrics: FindingMetrics) -> tuple[str, ...]:
         """Project this axis from one finding's declared metric contract."""
         return self._coordinate_projection(metrics)
 
-
 class SourceStructuralOverlapAxis(StrEnum):
     """Source-index coordinates used to group current-snapshot evidence."""
-
-    AST_TARGET = "ast-target"
-
+    AST_TARGET = 'ast-target'
 
 StructuralOverlapAxis: TypeAlias = MetricStructuralOverlapAxis | SourceStructuralOverlapAxis
 
-
 class StructuralOverlapActionability(StrEnum):
     """Public actionability contract for structural-overlap reports."""
+    EVIDENCE_ONLY = 'structural_evidence_only'
 
-    EVIDENCE_ONLY = "structural_evidence_only"
-
-
-def _optional_coordinate(value: str | None) -> tuple[str, ...]:
-    return (value,) if value else ()
-
-
+def _optional_coordinate(value: str | None) -> tuple[str, ...]: return (value,) if value else ()
 StructuralOverlapReportLimits = declare_record('StructuralOverlapReportLimits', [('maximum_group_count', 'int', 25), ('minimum_finding_count', 'int', 2)], _bases=(SemanticRecord,))
-
-
 StructuralOverlapKey = declare_record('StructuralOverlapKey', [('axis', 'StructuralOverlapAxis'), ('value', 'str'), ('label', 'str')], _bases=(SemanticRecord,))
-
-
 StructuralOverlapGroup = declare_record('StructuralOverlapGroup', [('key', 'StructuralOverlapKey'), ('covered_finding_ids', 'tuple[str, ...]'), ('detector_ids', 'tuple[str, ...]'), ('pattern_ids', 'tuple[int, ...]'), ('confidence_levels', 'tuple[str, ...]'), ('certification_levels', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]'), ('symbols', 'tuple[str, ...]'), ('evidence_count', 'int')], _bases=(DataclassJsonReport,), namespace={'finding_count': json_report_property()(lambda self: len(self.covered_finding_ids)), 'detector_count': json_report_property()(lambda self: len(self.detector_ids)), 'file_count': json_report_property()(lambda self: len(self.file_paths))})
-
-
 StructuralOverlapReport = declare_record('StructuralOverlapReport', [('groups', 'tuple[StructuralOverlapGroup, ...]'), ('limits', 'StructuralOverlapReportLimits', field(default_factory=StructuralOverlapReportLimits)), ('observed_key_count', 'int', 0), ('actionability', 'StructuralOverlapActionability', StructuralOverlapActionability.EVIDENCE_ONLY)], _bases=(DataclassJsonReport,), namespace={'group_count': json_report_property()(lambda self: len(self.groups))})
-
 
 @dataclass(frozen=True)
 class StructuralOverlapRequest:
     """Inputs and output bounds for structural-overlap grouping."""
-
     findings: tuple[RefactorFinding, ...]
     source_index: SourceIndex
     limits: StructuralOverlapReportLimits = field(default_factory=StructuralOverlapReportLimits)
-
-    def report(self) -> StructuralOverlapReport:
-        return StructuralOverlapReport(groups=self._groups[:self.limits.maximum_group_count], limits=self.limits, observed_key_count=len(self._finding_ids_by_key))
-
+    def report(self) -> StructuralOverlapReport: return StructuralOverlapReport(groups=self._groups[:self.limits.maximum_group_count], limits=self.limits, observed_key_count=len(self._finding_ids_by_key))
     @cached_property
-    def _findings_by_id(self) -> dict[str, RefactorFinding]:
-        return UniqueIdentityIndexAuthority.declarations_by_handle(self.findings, lambda finding: finding.stable_id)
-
+    def _findings_by_id(self) -> dict[str, RefactorFinding]: return UniqueIdentityIndexAuthority.declarations_by_handle(self.findings, lambda finding: finding.stable_id)
     @cached_property
-    def _keys_by_finding_id(self) -> dict[str, tuple[StructuralOverlapKey, ...]]:
-        return {finding.stable_id: self._keys_for_finding(finding) for finding in self.findings}
-
+    def _keys_by_finding_id(self) -> dict[str, tuple[StructuralOverlapKey, ...]]: return {finding.stable_id: self._keys_for_finding(finding) for finding in self.findings}
     @cached_property
     def _finding_ids_by_key(self) -> dict[StructuralOverlapKey, frozenset[str]]:
         grouped: dict[StructuralOverlapKey, set[str]] = {}
         for finding in self.findings:
             finding_id = finding.stable_id
-            for key in self._keys_by_finding_id[finding_id]:
-                grouped.setdefault(key, set()).add(finding_id)
+            for key in self._keys_by_finding_id[finding_id]: grouped.setdefault(key, set()).add(finding_id)
         return {key: frozenset(finding_ids) for key, finding_ids in grouped.items()}
-
     @cached_property
     def _groups(self) -> tuple[StructuralOverlapGroup, ...]:
         minimum_finding_count = max(self.limits.minimum_finding_count, 1)
         return tuple(sorted(tuple((self._group(key, tuple((self._findings_by_id[finding_id] for finding_id in sorted(indexed_finding_ids)))) for key, indexed_finding_ids in self._finding_ids_by_key.items() if len(indexed_finding_ids) >= minimum_finding_count)), key=lambda item: (item.key.axis.value, item.key.value)))
-
     def _keys_for_finding(self, finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:
         return tuple(sorted(set([*self._metric_keys(finding), *tuple((StructuralOverlapKey(axis=SourceStructuralOverlapAxis.AST_TARGET, value=target.target_id, label=target.label) for target in self.source_index.source_target_keys_for_finding(finding)))]), key=lambda item: (item.axis.value, item.value)))
-
     @staticmethod
     def _metric_keys(finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:
         keys = []
@@ -112,49 +76,10 @@ class StructuralOverlapRequest:
                 value = '|'.join(values)
                 keys.append(StructuralOverlapKey(axis=axis, value=value, label=value))
         return tuple(keys)
-
-
     @staticmethod
-    def _group(
-        key: StructuralOverlapKey,
-        findings: tuple[RefactorFinding, ...],
-    ) -> StructuralOverlapGroup:
-        evidence = tuple(
-            source_location
-            for finding in findings
-            for source_location in finding.evidence
-        )
-        return StructuralOverlapGroup(
-            key=key,
-            covered_finding_ids=tuple(finding.stable_id for finding in findings),
-            detector_ids=tuple(sorted({finding.detector_id for finding in findings})),
-            pattern_ids=tuple(
-                sorted({finding.pattern_id.value for finding in findings})
-            ),
-            confidence_levels=tuple(
-                sorted({finding.confidence.value for finding in findings})
-            ),
-            certification_levels=tuple(
-                sorted({finding.certification.value for finding in findings})
-            ),
-            file_paths=tuple(
-                sorted({source_location.file_path for source_location in evidence})
-            ),
-            symbols=tuple(
-                sorted({source_location.symbol for source_location in evidence})
-            ),
-            evidence_count=len(
-                {
-                    (
-                        source_location.file_path,
-                        source_location.line,
-                        source_location.symbol,
-                    )
-                    for source_location in evidence
-                }
-            ),
-        )
-
+    def _group(key: StructuralOverlapKey, findings: tuple[RefactorFinding, ...]) -> StructuralOverlapGroup:
+        evidence = tuple((source_location for finding in findings for source_location in finding.evidence))
+        return StructuralOverlapGroup(key=key, covered_finding_ids=tuple((finding.stable_id for finding in findings)), detector_ids=tuple(sorted({finding.detector_id for finding in findings})), pattern_ids=tuple(sorted({finding.pattern_id.value for finding in findings})), confidence_levels=tuple(sorted({finding.confidence.value for finding in findings})), certification_levels=tuple(sorted({finding.certification.value for finding in findings})), file_paths=tuple(sorted({source_location.file_path for source_location in evidence})), symbols=tuple(sorted({source_location.symbol for source_location in evidence})), evidence_count=len({(source_location.file_path, source_location.line, source_location.symbol) for source_location in evidence}))
 
 def build_structural_overlap_report(findings: Iterable[RefactorFinding], source_index: SourceIndex, *, limits: StructuralOverlapReportLimits | None=None) -> StructuralOverlapReport:
     """Group shared structural coordinates without selecting a refactor action."""

@@ -1,115 +1,80 @@
 """Diff-base AST collector detecting type-annotation widening to `object` or `Any`."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import relative_posix_path
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
-
 _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({'Any', 'object', 'typing.Any', 'builtins.object'})
-
 
 def is_erased_type_text(text: str) -> bool:
     """Return True when an unparsed annotation is `object`/`Any` (or `Optional`/union of it)."""
-    if (cleaned := text.strip().strip('\'"')) in _ERASED_TYPE_ATOMS:
-        return True
+    if (cleaned := text.strip().strip('\'"')) in _ERASED_TYPE_ATOMS: return True
     if '|' in cleaned:
         parts = [p.strip() for p in cleaned.split('|')]
-        non_none = [p for p in parts if p != 'None']
-        return bool(non_none) and all((p in _ERASED_TYPE_ATOMS for p in non_none))
-    for prefix in ('Optional[', 'typing.Optional['):
-        if cleaned.startswith(prefix) and cleaned.endswith(']'):
-            return cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS
-    return False
-
+        return bool((non_none := [p for p in parts if p != 'None'])) and all((p in _ERASED_TYPE_ATOMS for p in non_none))
+    return next((cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS for prefix in ('Optional[', 'typing.Optional[') if cleaned.startswith(prefix) and cleaned.endswith(']')), False)
 
 TypeWideningRecord = declare_record('TypeWideningRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol_key', 'str'), ('slot_label', 'str'), ('before_type', 'str'), ('after_type', 'str'), ('relocation_hint', 'str', '')], slots=True)
 
-
 def _simple_name_target_extractor(root: ast.AST) -> str:
     _result: str = ''
-    for node in iter_ast_nodes(root, ast.Name):
-        _result = node.id
+    for node in iter_ast_nodes(root, ast.Name): _result = node.id
     return _result
-
 
 class _AnnotationMapCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collects `(symbol_key, slot_label) -> (unparsed_annotation, lineno)` for a module."""
-
     def __init__(self, module_name: str) -> None:
         self._module_name = module_name
         self._class_stack: list[str] = []
         self.slots: dict[tuple[str, str], tuple[str, int]] = {}
-
-    def _prefix(self) -> str:
-        return self._module_name if not self._class_stack else f"{self._module_name}.{'.'.join(self._class_stack)}"
-
+    def _prefix(self) -> str: return self._module_name if not self._class_stack else f"{self._module_name}.{'.'.join(self._class_stack)}"
     def _record_arg_annotation(self, sym: str, prefix: str, arg: ast.arg) -> None:
-        if (ann := arg.annotation) is None:
-            return
+        if (ann := arg.annotation) is None: return
         self.slots[sym, f'param `{prefix}{arg.arg}`'] = (ast.unparse(ann), arg.lineno)
-
     def _record_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         sym = f'{self._prefix()}.{node.name}'
-        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
-            self._record_arg_annotation(sym, '', arg)
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs): self._record_arg_annotation(sym, '', arg)
         for prefix, extra_arg in (('*', node.args.vararg), ('**', node.args.kwarg)):
-            if extra_arg is not None:
-                self._record_arg_annotation(sym, prefix, extra_arg)
-        if (ret := node.returns) is not None:
-            self.slots[sym, 'return type'] = (ast.unparse(ret), node.lineno)
-
+            if extra_arg is not None: self._record_arg_annotation(sym, prefix, extra_arg)
+        if (ret := node.returns) is not None: self.slots[sym, 'return type'] = (ast.unparse(ret), node.lineno)
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_stack.append(node.name)
-        for stmt in node.body:
-            self.visit(stmt)
+        for stmt in node.body: self.visit(stmt)
         self._class_stack.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_function(node)
-
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._record_function(node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not (self._class_stack and node.simple) or not (extractor := _simple_name_target_extractor(node.target)):
-            return
+        if not (self._class_stack and node.simple) or not (extractor := _simple_name_target_extractor(node.target)): return
         sym = f'{self._prefix()}.{extractor}'
         self.slots[sym, 'field'] = (ast.unparse(node.annotation), node.lineno)
-
 
 def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[TypeWideningRecord, ...]:
     """Collect concrete type annotations widened to `object` or `Any` in changed files."""
     resolved_root = repo_root.resolve()
     target_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
-    if not (head_changed := {m.module_name: m for m in head_modules if m.resolved_file_path in target_paths}):
-        return ()
+    if not (head_changed := {m.module_name: m for m in head_modules if m.resolved_file_path in target_paths}): return ()
     base_by_name = {m.module_name: m for m in base_modules if m.module_name in head_changed}
     records: list[TypeWideningRecord] = []
     for mod_name, head_mod in sorted(head_changed.items()):
-        if (base_mod := base_by_name.get(mod_name)) is None:
-            continue
+        if (base_mod := base_by_name.get(mod_name)) is None: continue
         base_col = _AnnotationMapCollector(mod_name)
         base_col.visit(base_mod.module)
         head_col = _AnnotationMapCollector(mod_name)
         head_col.visit(head_mod.module)
         rel_path = relative_posix_path(head_mod.resolved_file_path, repo_root)
         for key, (head_ann, head_line) in sorted(head_col.slots.items()):
-            if (base_entry := base_col.slots.get(key)) is None:
-                continue
+            if (base_entry := base_col.slots.get(key)) is None: continue
             base_ann, _base_line = base_entry
-            if base_ann == head_ann:
-                continue
+            if base_ann == head_ann: continue
             if not is_erased_type_text(base_ann) and is_erased_type_text(head_ann):
                 sym_key, slot_label = key
                 records.append(TypeWideningRecord(rel_path=rel_path, line=head_line, symbol_key=sym_key, slot_label=slot_label, before_type=base_ann, after_type=head_ann))
-    if not records:
-        return ()
+    if not records: return ()
     reader_index = MemberReaderIndex.from_modules(head_modules)
     enriched: list[TypeWideningRecord] = []
     for rec in records:

@@ -8,65 +8,43 @@ the Python standard library so any CLI entrypoint or fallback branch can call
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
-
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 from nominal_refactor_advisor.cache_paths import open_wal_sqlite
-
-_DEFAULT_DB_FILENAME = "hits.sqlite3"
+_DEFAULT_DB_FILENAME = 'hits.sqlite3'
 _BUSY_TIMEOUT_MS = 50
 _SCHEMA_SQL = '\nCREATE TABLE IF NOT EXISTS ghost_hits (\n    path_id TEXT NOT NULL,\n    repo TEXT NOT NULL,\n    first_hit_ts REAL NOT NULL,\n    last_hit_ts REAL NOT NULL,\n    hit_count INTEGER NOT NULL,\n    PRIMARY KEY (path_id, repo)\n) WITHOUT ROWID;\n'
 _UPSERT_SQL = '\nINSERT INTO ghost_hits (path_id, repo, first_hit_ts, last_hit_ts, hit_count)\nVALUES (?, ?, ?, ?, 1)\nON CONFLICT(path_id, repo) DO UPDATE SET\n    first_hit_ts = MIN(ghost_hits.first_hit_ts, excluded.first_hit_ts),\n    last_hit_ts = MAX(ghost_hits.last_hit_ts, excluded.last_hit_ts),\n    hit_count = ghost_hits.hit_count + 1;\n'
-
-
 GhostHitRecord = declare_record('GhostHitRecord', [('path_id', 'str'), ('repo', 'str'), ('first_hit_ts', 'float'), ('last_hit_ts', 'float'), ('hit_count', 'int')], slots=True)
-
 
 @dataclass(frozen=True, slots=True)
 class GhostTelemetryStore:
     """Durable WAL SQLite hit store under NRA's host data directory."""
-
     db_path: Path
     db_filename: ClassVar[str] = _DEFAULT_DB_FILENAME
-
     @classmethod
-    def default(cls) -> GhostTelemetryStore:
-        return cls(RuntimeLayout.default().ghost_telemetry / cls.db_filename)
-
+    def default(cls) -> GhostTelemetryStore: return cls(RuntimeLayout.default().ghost_telemetry / cls.db_filename)
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
-        if not create and not self.db_path.is_file():
-            return None
-        conn = open_wal_sqlite(
-            self.db_path,
-            timeout=_BUSY_TIMEOUT_MS / 1000.0,
-            busy_timeout_ms=_BUSY_TIMEOUT_MS,
-            ensure_wal=create,
-        )
-        if create:
-            conn.execute(_SCHEMA_SQL)
+        if not create and (not self.db_path.is_file()): return None
+        conn = open_wal_sqlite(self.db_path, timeout=_BUSY_TIMEOUT_MS / 1000.0, busy_timeout_ms=_BUSY_TIMEOUT_MS, ensure_wal=create)
+        if create: conn.execute(_SCHEMA_SQL)
         return conn
-
     def record(self, path_id: str, *, repo: str='', timestamp: float | None=None) -> None:
         """Record one live hit for `(path_id, repo)` atomically."""
-        if not path_id:
-            return
+        if not path_id: return
         now = time.time() if timestamp is None else float(timestamp)
-        if (conn := self._connect(create=True)) is None:
-            return
+        if (conn := self._connect(create=True)) is None: return
         try:
             conn.execute(_UPSERT_SQL, (path_id, repo, now, now))
         finally:
             conn.close()
-
     def records(self, *, repo: str='') -> tuple[GhostHitRecord, ...]:
         """Return all persisted hit records, optionally filtered by `repo`."""
-        if (conn := self._connect(create=False)) is None:
-            return ()
+        if (conn := self._connect(create=False)) is None: return ()
         try:
             rows = conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC', (repo,)).fetchall() if repo else conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC').fetchall()
         except sqlite3.OperationalError:
@@ -74,7 +52,6 @@ class GhostTelemetryStore:
         finally:
             conn.close()
         return tuple((GhostHitRecord(path_id=str(row[0]), repo=str(row[1]), first_hit_ts=float(row[2]), last_hit_ts=float(row[3]), hit_count=int(row[4])) for row in rows))
-
 
 def record_ghost_hit(
     path_id: str,

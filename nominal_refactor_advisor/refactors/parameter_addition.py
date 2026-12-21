@@ -23,12 +23,10 @@ with where it is:
 """
 
 from __future__ import annotations
-
 import ast
 import builtins
 import keyword as keyword_module
 from dataclasses import dataclass, field
-
 from nominal_refactor_advisor.ast_field_decoders import kwarg_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -47,12 +45,9 @@ from nominal_refactor_advisor.refactors.member_move import SignatureText
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keyword_argument
 from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe, as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
-
 _BUILTIN_NAMES: frozenset[str] = frozenset(builtins.__dict__)
-
 type ResolvedCall = tuple[str, ast.Call]
 """A call a proof resolves to the extended function, with the file it is in."""
-
 
 @dataclass(frozen=True)
 class ExtendedMethod(FamilySuperReads):
@@ -60,30 +55,23 @@ class ExtendedMethod(FamilySuperReads):
     `super()` calls from the family included. A use no proof resolves is collected in
     `unseen`; when a default covers such uses, `covered`, a receiver the typing cannot
     place is one of them instead of a refusal."""
-
     covered: bool = False
     unseen: list[str] = field(default_factory=list)
-
-    def reached_by_string(self, where: str) -> None:
-        self.unseen.append(f"{where} reaches {self.name!r} by a string")
-
+    def reached_by_string(self, where: str) -> None: self.unseen.append(f'{where} reaches {self.name!r} by a string')
     def answers(self, symbols: tuple[str, ...], where: str, *, non_nominal: bool=False, member_name: str | None=None) -> bool:
         try:
             return super().answers(symbols, where, non_nominal=non_nominal, member_name=member_name)
         except NeedsInput as missing:
-            if not self.covered:
-                raise
+            if not self.covered: raise
             self.unseen.append(str(missing))
             return False
-
     def calls(self) -> tuple[ResolvedCall, ...]:
         """Every call the family answers; a reference not called is unseen."""
         reached = self.reaching(self.references())
         self.unseen.extend((f'a lookup by a name that is not a constant may reach {self.name!r}: {lookup}' for lookup in self.lookups_reaching_family()))
         found: list[ResolvedCall] = []
         for receiver, binding in reached:
-            if (site := receiver.site) is None:
-                continue
+            if (site := receiver.site) is None: continue
             try:
                 answered = site.answer(self, binding)
             except ValueError as uncalled:
@@ -92,30 +80,23 @@ class ExtendedMethod(FamilySuperReads):
             found.append((answered.file_path, answered.call))
         return tuple(found)
 
-
 @dataclass(frozen=True)
 class ExtendedFunction:
-    """A module-level function gaining a parameter: it is passed at every call whose callee
-    the module binding resolves to it; any other reference to it is unseen."""
-
+    """A module-level function gaining a parameter: it is passed at every call whose callee the module binding resolves to it; any other reference to it is unseen."""
     snapshot: CodemodSourceSnapshot
     symbol: str
     name: str
     unseen: list[str] = field(default_factory=list)
-
     def calls(self) -> tuple[ResolvedCall, ...]:
         found: list[ResolvedCall] = []
         for parsed in self.snapshot.parsed_modules:
-            if self.name not in parsed.source:
-                continue
+            if self.name not in parsed.source: continue
             index = parsed.fact(ModuleNodeIndex)
             authority = ModuleNominalBindingAuthority(parsed)
             for call in index.calls:
-                if dynamic_access(call, self.name):
-                    self.unseen.append(f'{parsed.file_path}:{call.lineno} reaches {self.name!r} by a string')
+                if dynamic_access(call, self.name): self.unseen.append(f'{parsed.file_path}:{call.lineno} reaches {self.name!r} by a string')
             for node in (*index.names(self.name), *index.attributes_by_attr.get(self.name, ())):
-                if authority.qualified_name_at(node, line=node.lineno) != self.symbol:
-                    continue
+                if authority.qualified_name_at(node, line=node.lineno) != self.symbol: continue
                 parent = index.parents.get(node)
                 if (direct := (DirectCallProbe.matched_calls(parent, node) if parent is not None else [])):
                     found.append((parsed.file_path, direct[0]))
@@ -123,37 +104,26 @@ class ExtendedFunction:
                     self.unseen.append(f'{parsed.file_path}:{node.lineno} uses `{self.name}` other than by calling it')
         return tuple(found)
 
-
-def caller_scope_index(parsed: ParsedModule) -> ModuleNodeIndex:
-    return parsed.fact(ModuleNodeIndex)
-
+def caller_scope_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
 
 def caller_scope_enclosing_function(parsed: ParsedModule, call: ast.Call) -> ast.AST | None:
     """The innermost def the call runs in, past lambdas, comprehensions and classes."""
-
     scope = caller_scope_index(parsed).scope_of(call)
     while scope is not None and next(FunctionDefinition.within((scope,)), None) is None:
         scope = caller_scope_index(parsed).scope_of(scope)
     return scope
 
-
 def caller_scope_binds(parsed: ParsedModule, call: ast.Call, name: str) -> bool:
-    """Whether `name` read at the call finds a binding: in its own scope, an enclosing
-        function's (a class body is seen only from its own statements), the module's, or
-        the builtins."""
+    """Whether `name` read at the call finds a binding: in its own scope, an enclosing function's (a class body is seen only from its own statements), the module's, or the builtins."""
     index = caller_scope_index(parsed)
     scope = index.scope_of(call)
     innermost = True
     while scope is not None:
-        if name in (declarations := index.scope_declarations[scope]).global_names:
-            break
-        if (innermost or next(ClassDefinition.within((scope,)), None) is None) and name in declarations.local_names | declarations.nonlocal_names:
-            return True
+        if name in (declarations := index.scope_declarations[scope]).global_names: break
+        if (innermost or next(ClassDefinition.within((scope,)), None) is None) and name in declarations.local_names | declarations.nonlocal_names: return True
         innermost = False
         scope = index.scope_of(scope)
-    module = parsed.module
-    return name in ScopeBindingProjection.from_nodes(module.body, node=module).local_names or name in _BUILTIN_NAMES
-
+    return name in ScopeBindingProjection.from_nodes((module := parsed.module).body, node=module).local_names or name in _BUILTIN_NAMES
 
 def _expression(source: str, flag: str) -> tuple[str, frozenset[str]]:
     """The expression's source and the names it reads from the scope it is written in."""
@@ -165,25 +135,21 @@ def _expression(source: str, flag: str) -> tuple[str, frozenset[str]]:
         raise NeedsInput(f'{flag} {source!r} is not a Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
     return (stripped, frozenset((surface.reference.id for surface in ModuleLexicalDependencyProjection.from_module(tree).name_bindings if surface.resolution is LexicalNameResolution.EXTERNAL)))
 
-
 @dataclass(frozen=True, kw_only=True)
 class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprovedOperation):
     """Add keyword-only `parameter_name` to the target function, or to the target method and
     every override of it in its family, and pass `parameter_name=caller_source` at every call
     the call proofs resolve to it. `default_source` gives the parameter a default, which
     covers the calls no proof resolves; `new_annotation` annotates it."""
-
     parameter_name: str
     caller_source: str
     default_source: str | None = None
-
     def declared_entry(self) -> str:
         """The parameter as each declaration spells it."""
         name = self.parameter_name
         annotation = self.validated_annotation()
         default = None if self.default_source is None else _expression(self.default_source, '--default')[0]
         return (name if default is None else f'{name}={default}') if annotation is None else f'{name}: {annotation}' if default is None else f'{name}: {annotation} = {default}'
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if not (name := self.parameter_name).isidentifier() or keyword_module.iskeyword(name):
             raise NeedsInput(f'adding a parameter needs a Python identifier, not {name!r}', NeededInput.SOURCE_CHANGE)
@@ -203,8 +169,7 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
             reach = method
         else:
             reach = ExtendedFunction(snapshot, f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', fn_node.name)
-        for decl_path, decl_fn in declarations:
-            require_free_parameter_name(decl_fn, decl_path, name, change)
+        for decl_path, decl_fn in declarations: require_free_parameter_name(decl_fn, decl_path, name, change)
         try:
             calls = reach.calls()
         except ValueError as error:
@@ -233,10 +198,8 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
                     continue
                 source = passed
             replacements.setdefault(file_path, []).append(insert_keyword_argument(geometry_for(snapshot, geometries, file_path), call, name, source))
-        if reach.unseen and self.default_source is None:
-            refusals.append(f"--default for the uses no proof resolves to it: {'; '.join(reach.unseen)}")
-        if refusals:
-            raise NeedsInput(f"{change} needs {'; '.join(refusals)}", NeededInput.SOURCE_CHANGE)
+        if reach.unseen and self.default_source is None: refusals.append(f"--default for the uses no proof resolves to it: {'; '.join(reach.unseen)}")
+        if refusals: raise NeedsInput(f"{change} needs {'; '.join(refusals)}", NeededInput.SOURCE_CHANGE)
         rationale = self.rationale or f'Add keyword-only parameter {name!r} to `{target.qualname}` and its callers.'
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in sorted(replacements.items()):

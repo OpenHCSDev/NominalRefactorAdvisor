@@ -1,21 +1,13 @@
 """Shared nominal-name algebra used by detectors and codemod synthesis."""
-
 from __future__ import annotations
-
 import re
 from dataclasses import dataclass
-
 
 @dataclass(frozen=True)
 class ClassNameAlgebra:
     ignored_tokens: frozenset[str] = frozenset({'abc', 'abstract', 'base', 'mixin', 'spec'})
-
-    def token_set(self, name: str) -> frozenset[str]:
-        return frozenset(self.ordered_tokens(name))
-
-    def ordered_tokens(self, name: str) -> tuple[str, ...]:
-        return tuple((token.lower() for token in self.declared_tokens(name) if token.lower() not in self.ignored_tokens))
-
+    def token_set(self, name: str) -> frozenset[str]: return frozenset(self.ordered_tokens(name))
+    def ordered_tokens(self, name: str) -> tuple[str, ...]: return tuple((token.lower() for token in self.declared_tokens(name) if token.lower() not in self.ignored_tokens))
     @staticmethod
     def declared_tokens(name: str) -> tuple[str, ...]:
         """Split a declared identifier without applying semantic token filters.
@@ -24,7 +16,6 @@ class ClassNameAlgebra:
             end follows it, so `FAST_MODE` is `FAST`, `MODE`.
             """
         return tuple(re.findall('[A-Z]+(?=[A-Z][a-z0-9]|_|$)|[A-Z]?[a-z0-9]+', name.lstrip('_')))
-
     def names_several_words(self, name: str) -> bool:
         """Whether the string is an identifier of two or more declared words.
 
@@ -33,34 +24,22 @@ class ClassNameAlgebra:
             say it names the declaration.
             """
         return name.isidentifier() and len(self.declared_tokens(name)) >= 2
-
     def shared_declared_suffix(self, values: tuple[str, ...]) -> str:
         """Return the exact common class-name suffix used for generated names."""
-        if not (sequences := tuple((self.declared_tokens(value) for value in values))) or any((not sequence for sequence in sequences)):
-            return ''
+        if not (sequences := tuple((self.declared_tokens(value) for value in values))) or any((not sequence for sequence in sequences)): return ''
         suffix: list[str] = []
         for offset in range(1, min((len(sequence) for sequence in sequences)) + 1):
-            if len((tokens := {sequence[-offset] for sequence in sequences})) != 1:
-                break
+            if len((tokens := {sequence[-offset] for sequence in sequences})) != 1: break
             suffix.insert(0, next(iter(tokens)))
         return ''.join(suffix)
-
     @staticmethod
     def pascal_identifier(value: str) -> str:
         """Project arbitrary word-separated text to a PascalCase identifier."""
         return ''.join((part[:1].upper() + part[1:] for part in re.split('[^0-9A-Za-z]+', value) if part))
-
-    def longest_common_prefix(self, values: tuple[str, ...]) -> str:
-        token_prefix = self.longest_common_token_prefix(values)
-        return self.public_name_from_tokens(token_prefix) if token_prefix else self.longest_common_character_prefix(values)
-
-    def longest_common_suffix(self, values: tuple[str, ...]) -> str:
-        token_suffix = self.longest_common_token_suffix(values)
-        return self.public_name_from_tokens(token_suffix) if token_suffix else self.longest_common_character_suffix(values)
-
+    def longest_common_prefix(self, values: tuple[str, ...]) -> str: return self.public_name_from_tokens(token_prefix) if (token_prefix := self.longest_common_token_prefix(values)) else self.longest_common_character_prefix(values)
+    def longest_common_suffix(self, values: tuple[str, ...]) -> str: return self.public_name_from_tokens(token_suffix) if (token_suffix := self.longest_common_token_suffix(values)) else self.longest_common_character_suffix(values)
     def longest_common_token_prefix(self, values: tuple[str, ...]) -> tuple[str, ...]:
-        if not values or not all((sequences := tuple((self.ordered_tokens(value) for value in values)))):
-            return ()
+        if not values or not all((sequences := tuple((self.ordered_tokens(value) for value in values)))): return ()
         prefix: list[str] = []
         for index, token in enumerate(sequences[0]):
             if all((index < len(sequence) and sequence[index] == token for sequence in sequences)):
@@ -68,10 +47,8 @@ class ClassNameAlgebra:
                 continue
             break
         return tuple(prefix)
-
     def longest_common_token_suffix(self, values: tuple[str, ...]) -> tuple[str, ...]:
-        if not values or not all((reversed_sequences := tuple((tuple(reversed(self.ordered_tokens(value))) for value in values)))):
-            return ()
+        if not values or not all((reversed_sequences := tuple((tuple(reversed(self.ordered_tokens(value))) for value in values)))): return ()
         suffix: list[str] = []
         for index, token in enumerate(reversed_sequences[0]):
             if all((index < len(sequence) and sequence[index] == token for sequence in reversed_sequences)):
@@ -79,22 +56,15 @@ class ClassNameAlgebra:
                 continue
             break
         return tuple(reversed(suffix))
-
     @staticmethod
-    def public_name_from_tokens(tokens: tuple[str, ...]) -> str:
-        return "".join(token.capitalize() for token in tokens)
-
+    def public_name_from_tokens(tokens: tuple[str, ...]) -> str: return ''.join((token.capitalize() for token in tokens))
     def longest_common_character_prefix(self, values: tuple[str, ...]) -> str:
-        if not values:
-            return ""
+        if not values: return ''
         prefix = values[0]
         for value in values[1:]:
             while prefix and (not value.startswith(prefix)):
                 prefix = prefix[:-1]
         return prefix
-
-    def longest_common_character_suffix(self, values: tuple[str, ...]) -> str:
-        return '' if not values else self.longest_common_character_prefix(tuple((value[::-1] for value in values)))[::-1]
-
+    def longest_common_character_suffix(self, values: tuple[str, ...]) -> str: return '' if not values else self.longest_common_character_prefix(tuple((value[::-1] for value in values)))[::-1]
 
 CLASS_NAME_ALGEBRA = ClassNameAlgebra()

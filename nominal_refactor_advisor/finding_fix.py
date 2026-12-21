@@ -7,154 +7,76 @@ so the command an agent is shown is the command that runs.
 """
 
 from __future__ import annotations
-
+from nominal_refactor_advisor.class_families.declarative import declare_record
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 
-
 def display_path(path: str | Path) -> str:
-    """A file as the reader would type it: relative to the working directory when
-    it sits below it."""
+    """A file as the reader would type it: relative to the working directory when it sits below it."""
     resolved = Path(path).resolve()
-    cwd = Path.cwd()
-    return str(resolved.relative_to(cwd)) if resolved.is_relative_to(cwd) else str(resolved)
-
+    return str(resolved.relative_to(cwd)) if resolved.is_relative_to((cwd := Path.cwd())) else str(resolved)
 
 @dataclass(frozen=True)
 class FixAnchor:
     """One FILE:LINE, resolved, where `nra fix` looks for findings."""
-
     file_path: Path
     line: int
-
     @classmethod
     def parse(cls, text: str) -> FixAnchor:
         """`FILE:LINE` as typed; a refusal names the shape it expects."""
-
-        path, _separator, line = text.rpartition(":")
-        if not path or not line.isdigit():
-            raise ValueError(f"expected FILE:LINE (e.g. pkg/mod.py:42), got {text!r}")
+        path, _separator, line = text.rpartition(':')
+        if not path or not line.isdigit(): raise ValueError(f'expected FILE:LINE (e.g. pkg/mod.py:42), got {text!r}')
         return cls(Path(path).resolve(), int(line))
-
     @classmethod
-    def of(cls, location: SourceLocation) -> FixAnchor:
-        return cls(Path(location.file_path).resolve(), location.line)
-
+    def of(cls, location: SourceLocation) -> FixAnchor: return cls(Path(location.file_path).resolve(), location.line)
     @classmethod
-    def of_finding(cls, finding: RefactorFinding) -> FixAnchor | None:
-        location = finding.primary_evidence
-        return None if location is None else cls.of(location)
-
+    def of_finding(cls, finding: RefactorFinding) -> FixAnchor | None: return None if (location := finding.primary_evidence) is None else cls.of(location)
     def findings_at(self, findings: Iterable[RefactorFinding]) -> tuple[RefactorFinding, ...]:
-        """The findings whose primary location is here; failing any, the findings
-            with any evidence location here."""
+        """The findings whose primary location is here; failing any, the findings with any evidence location here."""
         candidates = tuple(findings)
         return tuple((finding for finding in candidates if FixAnchor.of_finding(finding) == self)) or tuple((finding for finding in candidates if any((FixAnchor.of(location) == self for location in finding.evidence))))
-
-    def __str__(self) -> str:
-        return f"{display_path(self.file_path)}:{self.line}"
-
-    def command(
-        self,
-        *,
-        detector_id: str | None = None,
-        picks: Iterable[tuple[str, str]] = (),
-        apply: bool = False,
-    ) -> str:
+    def __str__(self) -> str: return f'{display_path(self.file_path)}:{self.line}'
+    def command(self, *, detector_id: str | None=None, picks: Iterable[tuple[str, str]]=(), apply: bool=False) -> str:
         """The `nra fix` command for this anchor, quoted ready to paste."""
-
-        parts = ["nra", "fix", str(self)]
-        if detector_id is not None:
-            parts.extend(("--detector", detector_id))
-        for name, value in picks:
-            parts.extend(("--pick", f"{name}={value}"))
-        if apply:
-            parts.append("--apply")
+        parts = ['nra', 'fix', str(self)]
+        if detector_id is not None: parts.extend(('--detector', detector_id))
+        for name, value in picks: parts.extend(('--pick', f'{name}={value}'))
+        if apply: parts.append('--apply')
         return shlex.join(parts)
-
 
 def findings_matching_stable_id(findings: Iterable[RefactorFinding], stable_id: str) -> tuple[RefactorFinding, ...]:
     """Match findings by exact ``stable_id``, or by unambiguous prefix (length >= 8)."""
-    if not (token := stable_id.strip()):
-        return ()
+    if not (token := stable_id.strip()): return ()
     candidates = tuple(findings)
-    exact = tuple((finding for finding in candidates if finding.stable_id == token))
-    return exact if exact else () if len(token) < 8 else tuple((finding for finding in candidates if finding.stable_id.startswith(token)))
+    return exact if (exact := tuple((finding for finding in candidates if finding.stable_id == token))) else () if len(token) < 8 else tuple((finding for finding in candidates if finding.stable_id.startswith(token)))
 
-
-@dataclass(frozen=True)
-class FindingNeedPrompt:
-    """What one finding's fix still needs, said as the reader's next move: the
-    finding's location, NRA's reason, and the command or source line to act on."""
-
-    finding: RefactorFinding
-    needs: tuple[NeededInput, ...]
-    reason: str
-
-    @classmethod
-    def of(cls, finding: RefactorFinding, needs: tuple[NeededInput, ...], reason: str) -> FindingNeedPrompt:
-        return (OwnerPickNeedPrompt if NeededInput.OWNER_PICK in needs else FindingNeedPrompt)(finding, needs, reason)
-
-    @property
-    def where(self) -> str:
-        anchor = FixAnchor.of_finding(self.finding)
-        return "(no source location)" if anchor is None else str(anchor)
-
-    @property
-    def needs_label(self) -> str:
-        return ', '.join((f'{need.value} (from {need.supplied_by})' for need in self.needs))
-
-    @property
-    def next_step(self) -> str:
-        """One line: where the fix is stuck and who moves it."""
-        return f"needs {self.needs_label} at {self.where}: {self.reason} {(self.needs[0].action if self.needs else '')}".strip()
-
-    def lines(self) -> tuple[str, ...]:
-        """The finding's need, then each source location it rests on."""
-        return (f'  [{self.finding.detector_id}] {self.where} needs {self.needs_label}:', f'      {self.reason}', *tuple((f'      at {FixAnchor.of(location)} ({location.symbol})' for location in self.finding.evidence[:4])), *(f'      next: {need.action}' for need in self.needs[:1]))
-
+FindingNeedPrompt = declare_record('FindingNeedPrompt', [('finding', 'RefactorFinding'), ('needs', 'tuple[NeededInput, ...]'), ('reason', 'str')], namespace={'of': classmethod(lambda cls, finding, needs, reason: (OwnerPickNeedPrompt if NeededInput.OWNER_PICK in needs else FindingNeedPrompt)(finding, needs, reason)), 'where': property(lambda self: '(no source location)' if (anchor := FixAnchor.of_finding(self.finding)) is None else str(anchor)), 'needs_label': property(lambda self: ', '.join((f'{need.value} (from {need.supplied_by})' for need in self.needs))), 'next_step': property(lambda self: f"needs {self.needs_label} at {self.where}: {self.reason} {(self.needs[0].action if self.needs else '')}".strip()), 'lines': lambda self: (f'  [{self.finding.detector_id}] {self.where} needs {self.needs_label}:', f'      {self.reason}', *tuple((f'      at {FixAnchor.of(location)} ({location.symbol})' for location in self.finding.evidence[:4])), *(f'      next: {need.action}' for need in self.needs[:1]))})
 
 @dataclass(frozen=True)
 class OwnerPickNeedPrompt(FindingNeedPrompt):
-    """A fix that waits only on a picker's choice: each pick by name, the
-    candidates the finding offers, and the `nra fix --pick` rerun that supplies them."""
-
-    NEW_NAME_PLACEHOLDER = "<NewClassName>"
-    JUDGEMENT_PLACEHOLDER = "<one-line docstring>"
-    OWNER_PLACEHOLDER = "<candidate>"
-
+    """A fix that waits only on a picker's choice: each pick by name, the candidates the finding offers, and the `nra fix --pick` rerun that supplies them."""
+    NEW_NAME_PLACEHOLDER = '<NewClassName>'
+    JUDGEMENT_PLACEHOLDER = '<one-line docstring>'
+    OWNER_PLACEHOLDER = '<candidate>'
     @property
     def template_defaults(self) -> tuple[str, str, tuple[str, ...]]:
-        owner, because, candidates = self.finding.metrics.owner_pick_template_defaults(
-            self.finding.authority_evidence
-        )
-        return (
-            owner,
-            because,
-            tuple(str(candidate["candidate_id"]) for candidate in candidates)
-            or ((owner,) if owner else ()),
-        )
-
+        owner, because, candidates = self.finding.metrics.owner_pick_template_defaults(self.finding.authority_evidence)
+        return (owner, because, tuple((str(candidate['candidate_id']) for candidate in candidates)) or ((owner,) if owner else ()))
     @property
     def rerun_command(self) -> str:
         owner, _because, _candidates = self.template_defaults
         anchor = FixAnchor.of_finding(self.finding)
         picks = (*(() if owner else (('owner', self.OWNER_PLACEHOLDER),)), ('name', self.NEW_NAME_PLACEHOLDER), ('judgement', self.JUDGEMENT_PLACEHOLDER))
         return '' if anchor is None else anchor.command(detector_id=self.finding.detector_id, picks=picks)
-
     @property
-    def next_step(self) -> str:
-        return f"owner pick at {self.where}: {self.reason}; rerun: {self.rerun_command}"
-
+    def next_step(self) -> str: return f'owner pick at {self.where}: {self.reason}; rerun: {self.rerun_command}'
     def lines(self) -> tuple[str, ...]:
         owner, because, candidates = self.template_defaults
         return (f'  [{self.finding.detector_id}] {self.where} needs owner picks:', f'      {self.reason}', f"      --pick owner=...      {owner or self.OWNER_PLACEHOLDER}  (candidates: {', '.join(candidates) or 'none offered; name the owner yourself'}){('  [default]' if owner else '')}", *((f'      --pick because=...    {because}  [default]',) if because else ()), "      --pick name=...       the new class's name (you choose it)", '      --pick judgement=...  its one-line docstring (you write it)', f'      rerun: {self.rerun_command}')
 
-
-__all__ = ("FindingNeedPrompt", "FixAnchor", "OwnerPickNeedPrompt", "display_path")
+__all__ = ('FindingNeedPrompt', 'FixAnchor', 'OwnerPickNeedPrompt', 'display_path')

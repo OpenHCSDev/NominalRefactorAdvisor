@@ -1,10 +1,7 @@
 """Overrides that each answer `issubclass(arg, C)` become one declared requirement (E1 S1)."""
-
 from __future__ import annotations
-
 import ast
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -12,20 +9,15 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
-
 @dataclass(frozen=True)
 class RequirementAnswer:
-    """A classmethod of one parameter whose body, past its docstring, is one
-    return: `True` for the base, `issubclass(parameter, C)` for an override."""
-
+    """A classmethod of one parameter whose body, past its docstring, is one return: `True` for the base, `issubclass(parameter, C)` for an override."""
     method: ast.FunctionDef
     docstring: str | None
     returned: ast.expr
-
     @classmethod
     def of(cls, node: ast.stmt, where: str) -> RequirementAnswer:
-        if not isinstance(node, ast.FunctionDef):
-            raise ValueError(f'{where} binds the name other than by a method')
+        if not isinstance(node, ast.FunctionDef): raise ValueError(f'{where} binds the name other than by a method')
         match node.decorator_list:
             case [ast.Name(id='classmethod')]:
                 pass
@@ -34,30 +26,19 @@ class RequirementAnswer:
         if len((arguments := node.args).args) != 2 or arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or arguments.kwarg:
             raise ValueError(f'{where} does not take exactly one argument')
         body = list(node.body)
-        if (docstring := ast.get_docstring(node, clean=False)) is not None:
-            body = body[1:]
+        if (docstring := ast.get_docstring(node, clean=False)) is not None: body = body[1:]
         match body:
             case [ast.Return(value=returned)] if returned is not None:
                 return cls(node, docstring, returned)
         raise ValueError(f'{where} does more than return its answer')
-
     @property
-    def parameter(self) -> str:
-        return self.method.args.args[1].arg
-
+    def parameter(self) -> str: return self.method.args.args[1].arg
     def required(self, where: str) -> ast.expr:
         """The class the override requires its argument to be."""
-
         match self.returned:
-            case ast.Call(func=ast.Name(id="issubclass"), args=[ast.Name(id=name), required], keywords=[]) if (
-                name == self.parameter
-            ):
+            case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=name), required], keywords=[]) if name == self.parameter:
                 return required
-        raise ValueError(
-            f"{where} answers `{ast.unparse(self.returned)}`, not `issubclass({self.parameter}, C)`; "
-            "name the capability it requires first"
-        )
-
+        raise ValueError(f'{where} answers `{ast.unparse(self.returned)}`, not `issubclass({self.parameter}, C)`; name the capability it requires first')
 
 @dataclass(frozen=True, kw_only=True)
 class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
@@ -74,16 +55,12 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
     same MRO the overrides did. Any other override, a negated test among them,
     refuses by name.
     """
-
     attribute_name: str
-
     preflight_passed_message = 'Every override declares the class it requires'
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, _, method_name = (self.target.qualname or '').rpartition('.')
-        if not class_name:
-            raise ValueError('declared_capability_requirement requires a Class.method target_qualname')
+        if not class_name: raise ValueError('declared_capability_requirement requires a Class.method target_qualname')
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         index = snapshot.required_class_family_index
         base_symbol = base.required_symbol(snapshot)
@@ -91,30 +68,23 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         family = (base_symbol, *index.descendant_symbols(base_symbol), *index.ancestor_symbols(base_symbol))
         if (bound := [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]):
             raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
-        if (base_method := next((node for node in base.node.body if _binds(node, method_name)), None)) is None:
-            raise ValueError(f'`{base.qualname}` declares no {method_name!r}')
+        if (base_method := next((node for node in base.node.body if _binds(node, method_name)), None)) is None: raise ValueError(f'`{base.qualname}` declares no {method_name!r}')
         if not (isinstance((answer := RequirementAnswer.of(base_method, f'{base.qualname}.{method_name}')).returned, ast.Constant) and answer.returned.value is True):
             raise ValueError(f'`{base.qualname}.{method_name}` does not answer True by default')
         geometries: dict[str, SourceTextGeometry] = {}
         replacements: dict[str, list[tuple[int, int, str]]] = {}
-
-        def geometry(file_path: str) -> SourceTextGeometry:
-            return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
+        def geometry(file_path: str) -> SourceTextGeometry: return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
         for symbol in index.descendant_symbols(base_symbol):
-            if method_name not in (declaration := classes[symbol]).member_binding_names:
-                continue
+            if method_name not in (declaration := classes[symbol]).member_binding_names: continue
             node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=declaration.file_path, qualname=declaration.qualname)).node
             where = f'{declaration.qualname}.{method_name}'
-            if len((overrides := [statement for statement in node.body if _binds(statement, method_name)])) != 1:
-                raise ValueError(f'{where} is bound more than once')
+            if len((overrides := [statement for statement in node.body if _binds(statement, method_name)])) != 1: raise ValueError(f'{where} is bound more than once')
             override = RequirementAnswer.of(overrides[0], where)
             required = ast.unparse(override.required(where))
             text = f'{self.attribute_name} = {required}'
-            if override.docstring is not None:
-                text += f'''\n{'"""' + override.docstring.replace('"""', '\\"\\"\\"') + '"""'}'''
+            if override.docstring is not None: text += f'''\n{'"""' + override.docstring.replace('"""', '\\"\\"\\"') + '"""'}'''
             replacements.setdefault(declaration.file_path, []).append((*_whole_lines(geometry(declaration.file_path), override.method), _indented(text, override.method)))
-        if not replacements:
-            raise ValueError(f'no descendant of `{base.qualname}` overrides {method_name!r}')
+        if not replacements: raise ValueError(f'no descendant of `{base.qualname}` overrides {method_name!r}')
         assert isinstance(base_method, ast.FunctionDef)
         start, _end = _whole_lines(geometry(source_path), base_method)
         replacements.setdefault(source_path, []).extend(((start, start, _indented(f'{self.attribute_name}: ClassVar[type] = object\n"""The class `{method_name}` requires its argument to be; every class is an object."""\n', base_method) + '\n\n'), (*geometry(source_path).required_node_offsets(base_method.body[-1]), f'return issubclass({answer.parameter}, cls.{self.attribute_name})')))
@@ -122,17 +92,15 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         edits.extend(self.required_import_mutations(source_path, import_source='from typing import ClassVar', default_rationale='The requirement is a class variable.'))
         return tuple(edits)
 
-
 def _binds(statement: ast.stmt, name: str) -> bool:
     match statement:
         case ast.FunctionDef(name=bound) | ast.AsyncFunctionDef(name=bound) | ast.ClassDef(name=bound):
             return bound == name
         case ast.Assign(targets=targets):
-            return any(isinstance(target, ast.Name) and target.id == name for target in targets)
+            return any((isinstance(target, ast.Name) and target.id == name for target in targets))
         case ast.AnnAssign(target=ast.Name(id=bound)):
             return bound == name
     return False
-
 
 def _whole_lines(geometry: SourceTextGeometry, method: ast.FunctionDef) -> tuple[int, int]:
     """A method's lines from its first decorator through its last, without the final newline."""
@@ -140,9 +108,6 @@ def _whole_lines(geometry: SourceTextGeometry, method: ast.FunctionDef) -> tuple
     first = statement_start_line(method)
     return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:method.end_lineno or method.lineno])) - (1 if lines[(method.end_lineno or method.lineno) - 1].endswith('\n') else 0))
 
-
 def _indented(text: str, method: ast.FunctionDef) -> str:
-    indent = " " * method.col_offset
-    return "\n".join(f"{indent}{line}" if line else "" for line in text.splitlines())
-
-
+    indent = ' ' * method.col_offset
+    return '\n'.join((f'{indent}{line}' if line else '' for line in text.splitlines()))

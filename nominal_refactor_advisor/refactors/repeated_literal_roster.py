@@ -25,7 +25,6 @@ containers within a module:
 """
 
 from __future__ import annotations
-
 import ast
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 import hashlib
@@ -37,9 +36,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
-
 from metaclass_registry.core import AutoRegisterMeta
-
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, SharedRegistryRootBase
@@ -58,16 +55,13 @@ from nominal_refactor_advisor.refactors.exact_key_set import FilePathImportEdits
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
-
-_TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+_TOKEN_SPLIT_RE = re.compile('[^A-Za-z0-9]+')
 _ROSTER_CONTAINER_AST_TYPES = (ast.Tuple, ast.Set, ast.List)
 _READ_ONLY_SET_COMPARE_OPS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn)
 
-
 def _canonical_literal_container(node: ast.AST) -> tuple[str, tuple[str, ...]] | None:
     """Return `(kind, canonical_literals)` for a string literal container of 3+ elements and 2+ distinct strings."""
-    if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or len(node.elts) < 3:
-        return None
+    if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or len(node.elts) < 3: return None
     values: list[str] = []
     for elt in node.elts:
         if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
@@ -75,55 +69,33 @@ def _canonical_literal_container(node: ast.AST) -> tuple[str, tuple[str, ...]] |
         else:
             return None
     literals = tuple(values)
-    if len((distinct := set(literals))) < 2:
-        return None
+    if len((distinct := set(literals))) < 2: return None
     if isinstance(node, ast.Set):
-        if len(distinct) != len(literals):
-            return None
+        if len(distinct) != len(literals): return None
         literals = tuple(sorted(literals))
     return (type(node).__name__, literals)
 
-
-def _literal_subscript_slice_probe(node: ast.AST, target: ast.AST) -> bool:
-    node = as_ast(node, ast.Subscript)
-    return False if node is None else (node.slice is target and ExpressionReference.decoded(node.value).terminal_name == 'Literal')
-
-
-def _is_literal_type_subscript_slice(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
-    parent = parents.get(id(node))
-    return False if parent is None else _literal_subscript_slice_probe(parent, node)
-
+def _literal_subscript_slice_probe(node: ast.AST, target: ast.AST) -> bool: return False if (node := as_ast(node, ast.Subscript)) is None else node.slice is target and ExpressionReference.decoded(node.value).terminal_name == 'Literal'
+def _is_literal_type_subscript_slice(node: ast.AST, parents: dict[int, ast.AST]) -> bool: return False if (parent := parents.get(id(node))) is None else _literal_subscript_slice_probe(parent, node)
 
 def _grouped_literal_containers(module_node: ast.Module) -> dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]]:
     parents = _parent_map(module_node)
     groups: dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]] = defaultdict(list)
     for node in ast.walk(module_node):
-        if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or _is_literal_type_subscript_slice(node, parents):
-            continue
-        if (canonical := _canonical_literal_container(node)) is not None:
-            groups[canonical].append(node)
-    for nodes in groups.values():
-        nodes.sort(key=lambda item: (item.lineno, item.col_offset))
+        if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or _is_literal_type_subscript_slice(node, parents): continue
+        if (canonical := _canonical_literal_container(node)) is not None: groups[canonical].append(node)
+    for nodes in groups.values(): nodes.sort(key=lambda item: (item.lineno, item.col_offset))
     return groups
 
+def _parent_map(root: ast.AST) -> dict[int, ast.AST]: return {id(child): parent for parent in ast.walk(root) for child in ast.iter_child_nodes(parent)}
 
-def _parent_map(root: ast.AST) -> dict[int, ast.AST]:
-    return {id(child): parent for parent in ast.walk(root) for child in ast.iter_child_nodes(parent)}
-
-
-def _enclosing_top_level_stmt(
-    node: ast.AST,
-    parents: dict[int, ast.AST],
-    module_node: ast.Module,
-) -> ast.stmt | None:
+def _enclosing_top_level_stmt(node: ast.AST, parents: dict[int, ast.AST], module_node: ast.Module) -> ast.stmt | None:
     top_ids = {id(stmt) for stmt in module_node.body}
     current: ast.AST | None = node
     while current is not None:
-        if id(current) in top_ids and isinstance(current, ast.stmt):
-            return current
+        if id(current) in top_ids and isinstance(current, ast.stmt): return current
         current = parents.get(id(current))
     return None
-
 
 def _all_module_identifiers(module_node: ast.Module) -> set[str]:
     names: set[str] = set()
@@ -136,30 +108,19 @@ def _all_module_identifiers(module_node: ast.Module) -> set[str]:
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                 names.add(name)
             case ast.alias(name=name, asname=asname):
-                names.add(asname or name.split(".")[0])
+                names.add(asname or name.split('.')[0])
             case ast.Global(names=global_names) | ast.Nonlocal(names=global_names):
                 names.update(global_names)
     return names
 
-
-def _enclosing_scope_bound_names(
-    node: ast.AST,
-    parents: dict[int, ast.AST],
-) -> set[str]:
+def _enclosing_scope_bound_names(node: ast.AST, parents: dict[int, ast.AST]) -> set[str]:
     """Return names bound inside any function/class/comprehension scope enclosing `node`."""
-
     bound: set[str] = set()
     current = parents.get(id(node))
     while current is not None:
         if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = current.args
-            for arg in (
-                *args.posonlyargs,
-                *args.args,
-                *args.kwonlyargs,
-                *(a for a in (args.vararg, args.kwarg) if a is not None),
-            ):
-                bound.add(arg.arg)
+            for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None)): bound.add(arg.arg)
             for child in ast.walk(current):
                 match child:
                     case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
@@ -167,7 +128,7 @@ def _enclosing_scope_bound_names(
                     case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) if child is not current:
                         bound.add(name)
                     case ast.alias(name=name, asname=asname):
-                        bound.add(asname or name.split(".")[0])
+                        bound.add(asname or name.split('.')[0])
                     case ast.ExceptHandler(name=name) if name is not None:
                         bound.add(name)
         elif isinstance(current, ast.ClassDef):
@@ -176,44 +137,32 @@ def _enclosing_scope_bound_names(
                     case ast.Assign(targets=targets):
                         for target in targets:
                             for sub in ast.walk(target):
-                                if isinstance(sub, ast.Name):
-                                    bound.add(sub.id)
+                                if isinstance(sub, ast.Name): bound.add(sub.id)
                     case ast.AnnAssign(target=ast.Name(id=name)):
                         bound.add(name)
                     case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                         bound.add(name)
         elif isinstance(current, ast.Lambda):
             args = current.args
-            for arg in (
-                *args.posonlyargs,
-                *args.args,
-                *args.kwonlyargs,
-                *(a for a in (args.vararg, args.kwarg) if a is not None),
-            ):
-                bound.add(arg.arg)
+            for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None)): bound.add(arg.arg)
         elif isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             for gen in current.generators:
                 for sub in ast.walk(gen.target):
-                    if isinstance(sub, ast.Name):
-                        bound.add(sub.id)
+                    if isinstance(sub, ast.Name): bound.add(sub.id)
         current = parents.get(id(current))
     return bound
 
-
 _TOP_LEVEL_BINDING_COUNTS_CACHE: weakref.WeakKeyDictionary[ast.Module, dict[str, int]] = weakref.WeakKeyDictionary()
 
-
 def _top_level_binding_counts(module_node: ast.Module) -> Mapping[str, int]:
-    if (cached := _TOP_LEVEL_BINDING_COUNTS_CACHE.get(module_node)) is not None:
-        return cached
+    if (cached := _TOP_LEVEL_BINDING_COUNTS_CACHE.get(module_node)) is not None: return cached
     counts: Counter[str] = Counter()
     for stmt in module_node.body:
         match stmt:
             case ast.Assign(targets=targets):
                 for target in targets:
                     for sub in ast.walk(target):
-                        if isinstance(sub, ast.Name):
-                            counts[sub.id] += 1
+                        if isinstance(sub, ast.Name): counts[sub.id] += 1
             case ast.AnnAssign(target=ast.Name(id=target_name)):
                 counts[target_name] += 1
             case ast.AugAssign(target=ast.Name(id=target_name)):
@@ -221,25 +170,19 @@ def _top_level_binding_counts(module_node: ast.Module) -> Mapping[str, int]:
             case ast.Delete(targets=targets):
                 for target in targets:
                     for sub in ast.walk(target):
-                        if isinstance(sub, ast.Name):
-                            counts[sub.id] += 1
+                        if isinstance(sub, ast.Name): counts[sub.id] += 1
             case ast.FunctionDef(name=def_name) | ast.AsyncFunctionDef(name=def_name) | ast.ClassDef(name=def_name):
                 counts[def_name] += 1
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                for alias in aliases:
-                    counts[alias.asname or alias.name.split('.')[0]] += 1
+                for alias in aliases: counts[alias.asname or alias.name.split('.')[0]] += 1
     for node in ast.walk(module_node):
         if isinstance(node, ast.Global):
-            for name in node.names:
-                counts[name] += 1
+            for name in node.names: counts[name] += 1
     result = dict(counts)
     _TOP_LEVEL_BINDING_COUNTS_CACHE[module_node] = result
     return result
 
-
-def _top_level_binding_count(module_node: ast.Module, name: str) -> int:
-    return _top_level_binding_counts(module_node).get(name, 0)
-
+def _top_level_binding_count(module_node: ast.Module, name: str) -> int: return _top_level_binding_counts(module_node).get(name, 0)
 
 def _existing_top_level_constant_owner(module_node: ast.Module, owner_candidates: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], consumer_occurrences: Sequence[ast.AST] | None=None) -> tuple[str, ast.stmt, ast.Tuple | ast.Set | ast.List] | None:
     """If a unique top-level module constant defines one of `owner_candidates` and is visible at every consumer, return `(name, stmt, node)`."""
@@ -251,17 +194,13 @@ def _existing_top_level_constant_owner(module_node: ast.Module, owner_candidates
                 candidates.append((name, stmt, occ_by_id[id(val)]))
             case ast.AnnAssign(target=ast.Name(id=name), value=val) if val is not None and id(val) in occ_by_id:
                 candidates.append((name, stmt, occ_by_id[id(val)]))
-    if len(candidates) != 1:
-        return None
+    if len(candidates) != 1: return None
     name, owner_stmt, owner_node = candidates[0]
-    if _top_level_binding_count(module_node, name) != 1:
-        return None
+    if _top_level_binding_count(module_node, name) != 1: return None
     owner_stmt_index = module_node.body.index(owner_stmt)
     for occ in owner_candidates if consumer_occurrences is None else consumer_occurrences:
-        if occ is owner_node:
-            continue
-        if name in _enclosing_scope_bound_names(occ, parents) or (enclosing := _enclosing_top_level_stmt(occ, parents, module_node)) is None:
-            return None
+        if occ is owner_node: continue
+        if name in _enclosing_scope_bound_names(occ, parents) or (enclosing := _enclosing_top_level_stmt(occ, parents, module_node)) is None: return None
         inside_deferred_scope = False
         cur = parents.get(id(occ))
         while cur is not None and cur is not module_node:
@@ -269,19 +208,12 @@ def _existing_top_level_constant_owner(module_node: ast.Module, owner_candidates
                 inside_deferred_scope = True
                 break
             cur = parents.get(id(cur))
-        if not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index:
-            return None
+        if not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index: return None
     return (name, owner_stmt, owner_node)
 
+def _builtin_name_is_shadowed(module_node: ast.Module, occurrences: Sequence[ast.AST], parents: dict[int, ast.AST], builtin_name: str) -> bool: return True if _top_level_binding_count(module_node, builtin_name) > 0 else any((builtin_name in _enclosing_scope_bound_names(occ, parents) for occ in occurrences))
 
-def _builtin_name_is_shadowed(module_node: ast.Module, occurrences: Sequence[ast.AST], parents: dict[int, ast.AST], builtin_name: str) -> bool:
-    return True if _top_level_binding_count(module_node, builtin_name) > 0 else any((builtin_name in _enclosing_scope_bound_names(occ, parents) for occ in occurrences))
-
-
-def _is_read_only_set_compare_operand(occ: ast.Set, parents: dict[int, ast.AST]) -> bool:
-    parent = parents.get(id(occ))
-    return False if not isinstance(parent, ast.Compare) or not all((isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops)) else parent.left is occ or any((comp is occ for comp in parent.comparators))
-
+def _is_read_only_set_compare_operand(occ: ast.Set, parents: dict[int, ast.AST]) -> bool: return False if not isinstance((parent := parents.get(id(occ))), ast.Compare) or not all((isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops)) else parent.left is occ or any((comp is occ for comp in parent.comparators))
 
 def _base_roster_constant_name(container_kind: str, literals: tuple[str, ...]) -> tuple[str, str]:
     """Return `(preferred_name, disambiguated_name)` for hoisting a repeated literal roster."""
@@ -298,40 +230,29 @@ def _base_roster_constant_name(container_kind: str, literals: tuple[str, ...]) -
         disambiguated = preferred
     return (preferred, disambiguated)
 
-
 def _choose_roster_constant_name(module_node: ast.Module, container_kind: str, literals: tuple[str, ...]) -> str:
     used_names = _all_module_identifiers(module_node)
     groups = _grouped_literal_containers(module_node)
     preferred_counts: dict[str, int] = defaultdict(int)
     for (other_kind, other_literals), other_nodes in groups.items():
-        if len(other_nodes) < 2 or _LiteralRosterContainerKind.for_name(other_kind) is None:
-            continue
+        if len(other_nodes) < 2 or _LiteralRosterContainerKind.for_name(other_kind) is None: continue
         pref, _ = _base_roster_constant_name(other_kind, other_literals)
         preferred_counts[pref] += 1
     preferred, disambiguated = _base_roster_constant_name(container_kind, literals)
-    preferred_first = preferred if preferred_counts[preferred] <= 1 else disambiguated
-    return require_fresh_declaration_name(preferred_first, used_names, kind='shared constant', alternatives=(disambiguated,) if preferred_first == preferred else ())
-
+    return require_fresh_declaration_name((preferred_first := (preferred if preferred_counts[preferred] <= 1 else disambiguated)), used_names, kind='shared constant', alternatives=(disambiguated,) if preferred_first == preferred else ())
 
 def _module_preamble_end_line(module_node: ast.Module) -> int:
     """Last line of any module docstring or `from __future__ import ...` statements."""
-
     end_line = 0
     for index, stmt in enumerate(module_node.body):
-        if (
-            index == 0
-            and isinstance(stmt, ast.Expr)
-            and isinstance(stmt.value, ast.Constant)
-            and isinstance(stmt.value.value, str)
-        ):
+        if index == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
             end_line = max(end_line, stmt.end_lineno or stmt.lineno)
             continue
-        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__':
             end_line = max(end_line, stmt.end_lineno or stmt.lineno)
             continue
         break
     return end_line
-
 
 def _parse_literals_json(literals_json: str) -> tuple[str, ...]:
     try:
@@ -340,10 +261,8 @@ def _parse_literals_json(literals_json: str) -> tuple[str, ...]:
         raise NeedsInput(f'invalid repeated-literal-roster payload {literals_json!r}', NeededInput.PROOF) from error
     if not isinstance(loaded, list) or len(loaded) < 3 or (not all((isinstance(item, str) for item in loaded))):
         raise NeedsInput('repeated literal roster requires at least 3 string literals', NeededInput.PROOF)
-    if len(set((literals := tuple(loaded)))) < 2:
-        raise NeedsInput('repeated literal roster requires at least 2 distinct string literals', NeededInput.PROOF)
+    if len(set((literals := tuple(loaded)))) < 2: raise NeedsInput('repeated literal roster requires at least 2 distinct string literals', NeededInput.PROOF)
     return literals
-
 
 def _resolve_finding_roster(finding: RefactorFinding, module_node: ast.Module) -> tuple[str, tuple[str, ...], list[ast.Tuple | ast.Set | ast.List]] | None:
     evidence_lines = sorted((loc.line for loc in finding.evidence))
@@ -351,13 +270,10 @@ def _resolve_finding_roster(finding: RefactorFinding, module_node: ast.Module) -
     matches = [(kind, literals, nodes) for (kind, literals), nodes in groups.items() if len(nodes) >= 2 and sorted((node.lineno for node in nodes)) == evidence_lines]
     return matches[0] if len(matches) == 1 else next(((kind, literals, nodes) for kind, literals, nodes in matches if f'repeats {kind} literals {literals!r}' in finding.summary), None)
 
-
 @dataclass(frozen=True, kw_only=True)
 class DeriveRepeatedLiteralRosterProof(FilePathImportEditsFields):
     """Source-reproved replacement of a repeated `Set` literal by its owning authority."""
-
     occurrences: tuple[ast.Set, ...]
-
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, literals: tuple[str, ...], owner_target: SourceRewriteTarget) -> DeriveRepeatedLiteralRosterProof:
         if (module_node := snapshot.module_nodes_by_file_path.get(site_file_path)) is None or site_file_path not in snapshot.sources_by_file_path:
@@ -389,74 +305,46 @@ class DeriveRepeatedLiteralRosterProof(FilePathImportEditsFields):
         else:
             raise NeedsInput(f'authority `{owner_indexed.qualname}` no longer owns roster {sorted(key_set)}', NeededInput.PROOF)
         return cls(file_path=site_file_path, occurrences=occurrences, owner=owner_indexed, replacement_expr=replacement_expr, import_edits=import_edits)
-
-    def rationale(self) -> str:
-        return f'Derive repeated literal set roster from `{self.owner.qualname}` via `{self.replacement_expr}`.'
-
+    def rationale(self) -> str: return f'Derive repeated literal set roster from `{self.owner.qualname}` via `{self.replacement_expr}`.'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
         replacements = tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr) for start, end in (geometry.required_node_offsets(occ) for occ in self.occurrences)))
         return (geometry.nominal_edit(file_path=self.file_path, replacements=replacements, rationale=rationale), *self.import_edits)
 
-
-class _LiteralRosterContainerKind(
-    SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta
-):
+class _LiteralRosterContainerKind(SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta):
     """Nominal extraction policy for repeated Tuple, List, and Set string-literal rosters."""
-
     __registry__: ClassVar[dict[str, type[_LiteralRosterContainerKind]]] = {}
     _registry_root = True
-
     @classmethod
     @abstractmethod
-    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
-        raise NotImplementedError
-
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]: raise NotImplementedError
     @classmethod
-    def for_name(cls, container_kind: str) -> type[_LiteralRosterContainerKind] | None:
-        return next((member for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=_LiteralRosterContainerKind) if member.ast_node_type().__name__ == container_kind), None)
-
+    def for_name(cls, container_kind: str) -> type[_LiteralRosterContainerKind] | None: return next((member for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=_LiteralRosterContainerKind) if member.ast_node_type().__name__ == container_kind), None)
     @classmethod
     def require(cls, container_kind: str) -> type[_LiteralRosterContainerKind]:
-        if (resolved := cls.for_name(container_kind)) is None:
-            raise NeedsInput(f'unsupported literal roster container kind {container_kind!r}', NeededInput.SOURCE_CHANGE)
+        if (resolved := cls.for_name(container_kind)) is None: raise NeedsInput(f'unsupported literal roster container kind {container_kind!r}', NeededInput.SOURCE_CHANGE)
         return resolved
-
     @classmethod
-    def canonicalize(cls, literals: tuple[str, ...]) -> tuple[str, ...]:
-        return literals
-
+    def canonicalize(cls, literals: tuple[str, ...]) -> tuple[str, ...]: return literals
     @classmethod
-    def declaration_source(cls, constant_name: str, canonical_literals: tuple[str, ...]) -> str:
-        return f'{constant_name}: tuple[str, ...] = {canonical_literals!r}'
-
+    def declaration_source(cls, constant_name: str, canonical_literals: tuple[str, ...]) -> str: return f'{constant_name}: tuple[str, ...] = {canonical_literals!r}'
     @classmethod
     @abstractmethod
-    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
-        raise NotImplementedError
-
+    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None: raise NotImplementedError
     @classmethod
     @abstractmethod
     def prepare_extraction(cls, site_file_path: str, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]], canonical_literals: tuple[str, ...], constant_name: str) -> tuple[tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None, list[ast.Tuple]]:
         """Validate safety and return `(reuse_replacements, folded_tuples)`."""
         raise NotImplementedError
-
     @classmethod
     @abstractmethod
-    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
-        raise NotImplementedError
-
+    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]: raise NotImplementedError
 
 class _TupleLiteralRosterKind(_LiteralRosterContainerKind):
     @classmethod
-    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
-        return ast.Tuple
-
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]: return ast.Tuple
     @classmethod
-    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
-        existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
-        return existing[0] if existing is not None else None
-
+    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None: return existing[0] if (existing := _existing_top_level_constant_owner(module_node, occurrences, parents)) is not None else None
     @classmethod
     def prepare_extraction(cls, site_file_path: str, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]], canonical_literals: tuple[str, ...], constant_name: str) -> tuple[tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None, list[ast.Tuple]]:
         for occ in occurrences:
@@ -464,26 +352,19 @@ class _TupleLiteralRosterKind(_LiteralRosterContainerKind):
                 raise NeedsInput(f'tuple occurrence at {site_file_path}:{occ.lineno} is not in Load context', NeededInput.SOURCE_CHANGE)
         if (existing := _existing_top_level_constant_owner(module_node, occurrences, parents)) is not None:
             existing_name, _owner_stmt, owner_node = existing
-            if existing_name != constant_name:
-                raise NeedsInput(f'existing top-level constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
+            if existing_name != constant_name: raise NeedsInput(f'existing top-level constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
             return (tuple(((occ, existing_name) for occ in occurrences if occ is not owner_node)), [])
         return (None, [])
-
     @classmethod
-    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
-        return [(occ, constant_name) for occ in occurrences]
-
+    def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]: return [(occ, constant_name) for occ in occurrences]
 
 class _ListLiteralRosterKind(_LiteralRosterContainerKind):
     @classmethod
-    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
-        return ast.List
-
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]: return ast.List
     @classmethod
     def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
         existing_tuple = _existing_top_level_constant_owner(module_node, [node for node in _grouped_literal_containers(module_node).get((ast.Tuple.__name__, literals), []) if isinstance(node, ast.Tuple)], parents, consumer_occurrences=occurrences)
         return existing_tuple[0] if existing_tuple is not None else None
-
     @classmethod
     def prepare_extraction(cls, site_file_path: str, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]], canonical_literals: tuple[str, ...], constant_name: str) -> tuple[tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None, list[ast.Tuple]]:
         for occ in occurrences:
@@ -494,8 +375,7 @@ class _ListLiteralRosterKind(_LiteralRosterContainerKind):
         matching_tuples = [node for node in groups.get((ast.Tuple.__name__, canonical_literals), []) if isinstance(node, ast.Tuple)]
         if (existing_tuple := _existing_top_level_constant_owner(module_node, matching_tuples, parents, consumer_occurrences=occurrences)) is not None:
             existing_name, _owner_stmt, _owner_node = existing_tuple
-            if existing_name != constant_name:
-                raise NeedsInput(f'existing top-level tuple constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
+            if existing_name != constant_name: raise NeedsInput(f'existing top-level tuple constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
             return (tuple(((occ, f'list({existing_name})') for occ in occurrences)), [])
         if len(matching_tuples) >= 2:
             raise NeedsInput(f'repeated Tuple literal {canonical_literals!r} in {site_file_path} should be extracted first so repeated List literals can reuse the single tuple constant', NeededInput.SOURCE_CHANGE)
@@ -505,55 +385,40 @@ class _ListLiteralRosterKind(_LiteralRosterContainerKind):
                 raise NeedsInput(f'matching Tuple literal at {site_file_path}:{single_tuple.lineno} is not in Load context', NeededInput.SOURCE_CHANGE)
             folded.append(single_tuple)
         return (None, folded)
-
     @classmethod
     def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
         return [*((occ, f'list({constant_name})') for occ in occurrences), *((tup, constant_name) for tup in folded_tuples)]
 
-
 class _SetLiteralRosterKind(_LiteralRosterContainerKind):
     @classmethod
-    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
-        return ast.Set
-
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]: return ast.Set
     @classmethod
-    def canonicalize(cls, literals: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(sorted(set(literals)))
-
+    def canonicalize(cls, literals: tuple[str, ...]) -> tuple[str, ...]: return tuple(sorted(set(literals)))
     @classmethod
-    def declaration_source(cls, constant_name: str, canonical_literals: tuple[str, ...]) -> str:
-        return f'{constant_name}: frozenset[str] = frozenset({canonical_literals!r})'
-
+    def declaration_source(cls, constant_name: str, canonical_literals: tuple[str, ...]) -> str: return f'{constant_name}: frozenset[str] = frozenset({canonical_literals!r})'
     @classmethod
     def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
-        if not all((isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) for occ in occurrences)):
-            return None
-        existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
-        return existing[0] if existing is not None else None
-
+        if not all((isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) for occ in occurrences)): return None
+        return existing[0] if (existing := _existing_top_level_constant_owner(module_node, occurrences, parents)) is not None else None
     @classmethod
     def prepare_extraction(cls, site_file_path: str, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]], canonical_literals: tuple[str, ...], constant_name: str) -> tuple[tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None, list[ast.Tuple]]:
         if all((isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) for occ in occurrences)):
             if (existing := _existing_top_level_constant_owner(module_node, occurrences, parents)) is not None:
                 existing_name, _owner_stmt, owner_node = existing
-                if existing_name != constant_name:
-                    raise NeedsInput(f'existing top-level constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
+                if existing_name != constant_name: raise NeedsInput(f'existing top-level constant is `{existing_name}`, not `{constant_name}`', NeededInput.PROOF)
                 return (tuple(((occ, existing_name) for occ in occurrences if occ is not owner_node)), [])
         elif _builtin_name_is_shadowed(module_node, [occ for occ in occurrences if not (isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents))], parents, 'set'):
             raise NeedsInput(f'builtin `set` is shadowed in {site_file_path}; cannot safely construct fresh sets from a shared frozenset constant', NeededInput.SOURCE_CHANGE)
         if _top_level_binding_count(module_node, 'frozenset') > 0:
             raise NeedsInput(f'builtin `frozenset` is shadowed at module level in {site_file_path}', NeededInput.SOURCE_CHANGE)
         return (None, [])
-
     @classmethod
     def hoisted_replacements(cls, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], folded_tuples: Sequence[ast.Tuple], parents: dict[int, ast.AST], constant_name: str) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
         return [(occ, constant_name if isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents) else f'set({constant_name})') for occ in occurrences]
 
-
 @dataclass(frozen=True)
 class ExtractRepeatedLiteralRosterProof:
     """Source-reproved hoist or reuse of a module-level constant for a repeated string roster."""
-
     file_path: str
     container_kind: str
     literals: tuple[str, ...]
@@ -561,14 +426,12 @@ class ExtractRepeatedLiteralRosterProof:
     node_replacements: tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...]
     insertion_line: int | None
     declaration_source: str | None
-
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, container_kind: str, literals: tuple[str, ...], constant_name: str) -> ExtractRepeatedLiteralRosterProof:
         kind = _LiteralRosterContainerKind.require(container_kind)
         module_node = snapshot.module_nodes_by_file_path.get(site_file_path)
         source = snapshot.sources_by_file_path.get(site_file_path)
-        if module_node is None or source is None:
-            raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
+        if module_node is None or source is None: raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
         canonical_literals = kind.canonicalize(literals)
         groups = _grouped_literal_containers(module_node)
         raw_nodes = groups.get((container_kind, canonical_literals), [])
@@ -578,8 +441,7 @@ class ExtractRepeatedLiteralRosterProof:
         reuse_replacements, folded_tuples = kind.prepare_extraction(site_file_path, module_node, occurrences, parents, groups, canonical_literals, constant_name)
         if reuse_replacements is not None:
             return cls(file_path=site_file_path, container_kind=container_kind, literals=canonical_literals, constant_name=constant_name, node_replacements=reuse_replacements, insertion_line=None, declaration_source=None)
-        if not constant_name.isidentifier():
-            raise NeedsInput(f'invalid constant name {constant_name!r}', NeededInput.PROOF)
+        if not constant_name.isidentifier(): raise NeedsInput(f'invalid constant name {constant_name!r}', NeededInput.PROOF)
         if constant_name in _all_module_identifiers(module_node):
             raise NeedsInput(f'constant name `{constant_name}` is already present in {site_file_path}', NeededInput.SOURCE_CHANGE)
         all_replaced_nodes: list[ast.Tuple | ast.Set | ast.List] = [*occurrences, *folded_tuples]
@@ -591,94 +453,55 @@ class ExtractRepeatedLiteralRosterProof:
         replacement_pairs = kind.hoisted_replacements(occurrences, folded_tuples, parents, constant_name)
         replacement_pairs.sort(key=lambda pair: (pair[0].lineno, pair[0].col_offset))
         return cls(file_path=site_file_path, container_kind=container_kind, literals=canonical_literals, constant_name=constant_name, node_replacements=tuple(replacement_pairs), insertion_line=insertion_line, declaration_source=declaration_source)
-
-    def rationale(self) -> str:
-        return f'Reuse existing module constant `{self.constant_name}` in place of repeated {self.container_kind} literal {self.literals!r}.' if self.insertion_line is None else f'Hoist repeated {self.container_kind} literal {self.literals!r} into immutable module constant `{self.constant_name}`.'
-
+    def rationale(self) -> str: return f'Reuse existing module constant `{self.constant_name}` in place of repeated {self.container_kind} literal {self.literals!r}.' if self.insertion_line is None else f'Hoist repeated {self.container_kind} literal {self.literals!r} into immutable module constant `{self.constant_name}`.'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         source = snapshot.sources_by_file_path[self.file_path]
         geometry = SourceTextGeometry(source)
         replacements = tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_expr) for (occ, replacement_expr), (start, end) in ((pair, geometry.required_node_offsets(pair[0])) for pair in self.node_replacements)))
         value_edit = geometry.nominal_edit(file_path=self.file_path, replacements=replacements, rationale=rationale)
-        if self.insertion_line is None or self.declaration_source is None:
-            return (value_edit,)
+        if self.insertion_line is None or self.declaration_source is None: return (value_edit,)
         spacing = DestinationInsertionSpacing.from_source(source, self.insertion_line, inserted_source_is_import_block=False, boundary=SourceInsertionBoundary.ONE_BLANK_LINE)
         return (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{spacing.leading_separator}{self.declaration_source}{spacing.trailing_separator}'), leading_boundary=SourceInsertionBoundary.ONE_BLANK_LINE, layer=SourceInsertionLayer.MODULE_CONSTANT, declared_member_names=(self.constant_name,), rationale=rationale), value_edit)
-
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
     """Replace repeated literal set rosters with their owning `DeclaredFamily` or dataclass derivation."""
-
-    operation_key_value: ClassVar[str] = "derive_repeated_literal_roster"
+    operation_key_value: ClassVar[str] = 'derive_repeated_literal_roster'
     target: SourceRewriteTarget
     site_file_path: str
     literals_json: str
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         literals = _parse_literals_json(self.literals_json)
-        proof = DeriveRepeatedLiteralRosterProof.proved(
-            snapshot,
-            self.site_file_path,
-            literals,
-            self.target,
-        )
-        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
+        return (proof := DeriveRepeatedLiteralRosterProof.proved(snapshot, self.site_file_path, literals, self.target)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
     """Hoist or reuse a module-level constant for an immutable repeated string literal roster."""
-
-    operation_key_value: ClassVar[str] = "extract_repeated_literal_roster"
+    operation_key_value: ClassVar[str] = 'extract_repeated_literal_roster'
     site_file_path: str
     container_kind: str
     literals_json: str
     constant_name: str
-
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         literals = _parse_literals_json(self.literals_json)
-        proof = ExtractRepeatedLiteralRosterProof.proved(
-            snapshot,
-            self.site_file_path,
-            self.container_kind,
-            literals,
-            self.constant_name,
-        )
-        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
-
+        return (proof := ExtractRepeatedLiteralRosterProof.proved(snapshot, self.site_file_path, self.container_kind, literals, self.constant_name)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 def _covered_class_family_for_roster(class_index: CompactClassFamilyIndex, literals: tuple[str, ...]) -> str | None:
     """Return a parent qualname if `literals` enumerates its concrete subclass names."""
-    if len((literal_set := frozenset(literals))) < 2:
-        return None
+    if len((literal_set := frozenset(literals))) < 2: return None
     classes = class_index.classes_by_symbol
     children_by_parent: dict[str, set[str]] = {}
     for sym, cls_info in classes.items():
-        if cls_info.is_abstract:
-            continue
+        if cls_info.is_abstract: continue
         for base_sym in cls_info.resolved_base_symbols:
-            if base_sym in classes:
-                children_by_parent.setdefault(base_sym, set()).add(cls_info.simple_name)
+            if base_sym in classes: children_by_parent.setdefault(base_sym, set()).add(cls_info.simple_name)
     for parent_sym, concrete_names in children_by_parent.items():
-        if len(concrete_names) < 2:
-            continue
-        if len((overlap := (literal_set & concrete_names))) >= 2 and len(overlap) / len(concrete_names) >= 0.5:
-            return classes[parent_sym].qualname
+        if len(concrete_names) < 2: continue
+        if len((overlap := (literal_set & concrete_names))) >= 2 and len(overlap) / len(concrete_names) >= 0.5: return classes[parent_sym].qualname
     return None
 
-
-class RepeatedLiteralRosterFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    NominalBoundaryConcept,
-):
+class RepeatedLiteralRosterFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, NominalBoundaryConcept):
     """Synthesize derivation or immutable module-constant extraction for repeated string literal rosters."""
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation('resolving a repeated literal roster needs source context and evidence locations', (NeededInput.PROOF,))
@@ -715,6 +538,5 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 
 __all__ = ('DeriveRepeatedLiteralRosterOperation', 'DeriveRepeatedLiteralRosterProof', 'ExtractRepeatedLiteralRosterOperation', 'ExtractRepeatedLiteralRosterProof', 'RepeatedLiteralRosterFindingRecipeSynthesizer')

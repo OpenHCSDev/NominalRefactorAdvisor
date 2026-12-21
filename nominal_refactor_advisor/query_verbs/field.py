@@ -1,11 +1,8 @@
 """Cross-repo attribute/field access lookup verb (`nra query field`)."""
-
 from __future__ import annotations
-
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-
 from nominal_refactor_advisor.query_cross_repo import with_sibling_field_uses
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
@@ -13,36 +10,19 @@ from nominal_refactor_advisor.query_records import AccessMode, ReadAccess, match
 from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 
-
 class FieldQueryVerb(_BatchTargetQueryVerb):
-    verb_name = "field"
-    help_text = "Every indexed declaration, write, and read of an attribute or field across the repo"
-    target_help = "Attribute or field name"
-    constructor_keyword_coverage = "unproved"
-
+    verb_name = 'field'
+    help_text = 'Every indexed declaration, write, and read of an attribute or field across the repo'
+    target_help = 'Attribute or field name'
+    constructor_keyword_coverage = 'unproved'
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--receiver",
-            default="",
-            help="Filter accesses to receivers matching this class or family",
-        )
-        parser.add_argument(
-            "--typed-only",
-            action="store_true",
-            help="Exclude untyped/name-only accesses (show statically typed receivers only)",
-        )
-        parser.add_argument(
-            "--in-loop",
-            action="store_true",
-            help="Only show accesses inside for/async for/while/comprehension loops",
-        )
-        ResultLimit.add_argument(parser, default=30, what="Max sites per category (declare/write/read)")
-
+        parser.add_argument('--receiver', default='', help='Filter accesses to receivers matching this class or family')
+        parser.add_argument('--typed-only', action='store_true', help='Exclude untyped/name-only accesses (show statically typed receivers only)')
+        parser.add_argument('--in-loop', action='store_true', help='Only show accesses inside for/async for/while/comprehension loops')
+        ResultLimit.add_argument(parser, default=30, what='Max sites per category (declare/write/read)')
     @classmethod
-    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult:
-        return with_sibling_field_uses(cls.execute(index, args), index, siblings, cls.target_tokens(args), receiver=str(args.receiver or ''))
-
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult: return with_sibling_field_uses(cls.execute(index, args), index, siblings, cls.target_tokens(args), receiver=str(args.receiver or ''))
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, field_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
@@ -55,8 +35,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         other_receiver_counts: Counter[str] = Counter()
         all_receiver_counts: Counter[str] = Counter()
         for src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type in index.field_accesses_by_name.get(field_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (in_loop_only and loop_depth <= 0) or (typed_only and (not receiver_type)):
-                continue
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (in_loop_only and loop_depth <= 0) or (typed_only and (not receiver_type)): continue
             recv_short = receiver_type.rsplit('.', 1)[-1] if receiver_type else '<untyped>'
             all_receiver_counts[recv_short] += 1
             if receiver_filter is not None:
@@ -83,8 +62,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         for label, sites in categories:
             counts_json[label] = len(sites)
             sites_json[label] = [{'file': index.relpath(s[0]), 'line': s[1], 'scope': s[2], 'owner_hint': s[3], 'loop_depth': s[4], 'receiver_type': s[5]} for s in sites]
-            if not sites:
-                continue
+            if not sites: continue
             lines.append(f'  [{label}] ({len(sites)}):')
             for s_path, s_line, s_scope, s_owner, s_loop, s_recv in limit.take(sites):
                 loop_tag = f' [loop={s_loop}]' if s_loop > 0 else ''

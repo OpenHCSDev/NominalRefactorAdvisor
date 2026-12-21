@@ -1,8 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 from nominal_refactor_advisor.report_text import HeadlineReport
-
 from dataclasses import replace, dataclass
 from functools import cached_property
 from collections.abc import Callable, Sequence
@@ -12,7 +10,6 @@ from pathlib import Path
 import pickle
 import shlex
 from typing import Self
-
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.ast_tools import _replace_atomically, release_process_heap_pages, suspend_cyclic_gc
 from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableLocator
@@ -21,7 +18,6 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, Find
 from nominal_refactor_advisor.codemod_workflow import CodemodWorkflowScan
 from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, DetectorConfig, IssueDetector
 from functools import cache
-
 from nominal_refactor_advisor.analysis import default_detector_types_for_analysis
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
@@ -41,27 +37,21 @@ from nominal_refactor_advisor.refactor_search import RefactorSearch, SearchBudge
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.scan_cache import ScanCache
 
-
 @cache
 def codemod_detector_ids() -> frozenset[str]:
-    """The detectors with an executable finding-recipe synthesizer (either by
-    subclassing `FindingRecipeSynthesizer` or via a standalone `target_detector_types()`
-    synthesizer). Listing the detectors imports their modules first."""
+    """The detectors with an executable finding-recipe synthesizer (either by subclassing `FindingRecipeSynthesizer` or via a standalone `target_detector_types()` synthesizer). Listing the detectors imports their modules first."""
     detectors = default_detector_types_for_analysis()
     synthesizers = frozenset(runtime_subclasses(FindingRecipeSynthesizer))
     covered_types = synthesizers | frozenset((target for synth in synthesizers if issubclass(synth, FindingRecipeSynthesizer) for target in synth.target_detector_types()))
     return frozenset((detector_id for detector in detectors if detector in covered_types and (detector_id := detector.effective_detector_id()) is not None))
 
-
 @cache
 def fast_local_codemod_detector_ids() -> frozenset[str]:
-    """Codemod-backed detectors that evaluate strictly within the requested report
-    scope without full-repo global projection prewarm of unrelated subtrees."""
+    """Codemod-backed detectors that evaluate strictly within the requested report scope without full-repo global projection prewarm of unrelated subtrees."""
     covered = codemod_detector_ids()
     selected: set[str] = set()
     for detector in default_detector_types_for_analysis():
-        if not (detector_id := detector.effective_detector_id()) or detector_id not in covered:
-            continue
+        if not (detector_id := detector.effective_detector_id()) or detector_id not in covered: continue
         if detector.cache_granularity is DetectorCacheGranularity.PER_MODULE:
             selected.add(detector_id)
             continue
@@ -69,53 +59,25 @@ def fast_local_codemod_detector_ids() -> frozenset[str]:
             selected.add(detector_id)
     return frozenset(selected)
 
-
-def build_refactor_search(
-    root: Path,
-    *,
-    config: DetectorConfig,
-    cache_dir: Path | None = None,
-    use_parse_cache: bool = True,
-    budget: SearchBudget = SearchBudget(),
-    introspection: IntrospectionSource = NoTrace(),
-    analysis_workers: int = 1,
-) -> RefactorPlanFrontier:
+def build_refactor_search(root: Path, *, config: DetectorConfig, cache_dir: Path | None=None, use_parse_cache: bool=True, budget: SearchBudget=SearchBudget(), introspection: IntrospectionSource=NoTrace(), analysis_workers: int=1) -> RefactorPlanFrontier:
     """Join native executable recipes and lookahead on the same initial source state.
 
     The starting scan runs every detector over every module before any play is forked,
     so it takes the scan's own worker count (``--analysis-workers``), as a report scan does.
     """
-
     search = RefactorSearch((root,), config, budget, introspection)
     with ScanCache.scope():
-        scan = CodemodWorkflowScan.parsed(
-            (root,),
-            config,
-            cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-            analysis_workers=analysis_workers,
-        )
-        return RefactorPlanFrontier.from_scan(
-            scan,
-            root,
-            lookahead=(search.turn(scan, search.score(scan), budget.depth),),
-        )
-
+        return RefactorPlanFrontier.from_scan((scan := CodemodWorkflowScan.parsed((root,), config, cache_dir=cache_dir, use_parse_cache=use_parse_cache, analysis_workers=analysis_workers)), root, lookahead=(search.turn(scan, search.score(scan), budget.depth),))
 
 FRONTIER_ACTION_PREVIEW_LIMIT = 5
-
 
 @dataclass(frozen=True)
 class RefactorFrontierExecution(SemanticRecord):
     """A native synthesis result with the exact source context used to obtain it."""
-
     snapshot: CodemodSourceSnapshot = json_report_field(included=False, repr=False, compare=False)
     plan: FindingRecipePlan
-
     @json_report_property()
-    def source_state_id(self) -> str:
-        return self.snapshot.source_state_id
-
+    def source_state_id(self) -> str: return self.snapshot.source_state_id
     @json_report_property()
     def ready_fix_commands(self) -> tuple[str, ...]:
         """Only recipes selected into the native clean document get apply hints.
@@ -123,115 +85,66 @@ class RefactorFrontierExecution(SemanticRecord):
         These commands re-evaluate the anchor when run; the retained native plan,
         not the shell text, carries the original synthesis evidence.
         """
-
-        if self.plan.application_blocked:
-            return ()
-        selected = frozenset(recipe.recipe_id for recipe in self.plan.document.recipes)
-        return tuple(
-            anchor.command(detector_id=record.detector_id, apply=True)
-            for record in self.plan.report.records
-            if record.recipe_id in selected
-            if (anchor := FixAnchor.of_finding(record.finding)) is not None
-        )
-
+        if self.plan.application_blocked: return ()
+        selected = frozenset((recipe.recipe_id for recipe in self.plan.document.recipes))
+        return tuple((anchor.command(detector_id=record.detector_id, apply=True) for record in self.plan.report.records if record.recipe_id in selected if (anchor := FixAnchor.of_finding(record.finding)) is not None))
     @property
     def proved_ready_finding_ids(self) -> frozenset[str]:
         """Stable IDs of findings that have a selected, unblocked ready codemod recipe."""
-        if self.plan.application_blocked:
-            return frozenset()
-        selected = frozenset(recipe.recipe_id for recipe in self.plan.document.recipes)
-        return frozenset(
-            record.finding_id
-            for record in self.plan.report.records
-            if record.recipe_id in selected
-        )
-
+        if self.plan.application_blocked: return frozenset()
+        selected = frozenset((recipe.recipe_id for recipe in self.plan.document.recipes))
+        return frozenset((record.finding_id for record in self.plan.report.records if record.recipe_id in selected))
     @property
     def assessed_finding_ids(self) -> frozenset[str]:
         """Stable IDs of all findings evaluated by this execution's codemod planner."""
-        return frozenset(record.finding_id for record in self.plan.report.records)
-
+        return frozenset((record.finding_id for record in self.plan.report.records))
     def refusal_summary_for(self, finding_id: str) -> str:
         """Concise single-line reason when `finding_id` was evaluated and not proved ready."""
         for record in self.plan.report.records:
-            if record.finding_id != finding_id:
-                continue
+            if record.finding_id != finding_id: continue
             if (prompt := record.need_prompt) is not None:
-                if prompt.next_step:
-                    return prompt.next_step
-                if (prompt_lines := prompt.lines()):
-                    return prompt_lines[0].strip()
-            if self.plan.application_blocked and self.plan.application_block_reason:
-                return self.plan.application_block_reason
+                if prompt.next_step: return prompt.next_step
+                if (prompt_lines := prompt.lines()): return prompt_lines[0].strip()
+            if self.plan.application_blocked and self.plan.application_block_reason: return self.plan.application_block_reason
         return ''
-
     def markdown_summary_lines(self) -> tuple[str, ...]:
         commands = self.ready_fix_commands
-        lines = [
-            f"   - Native synthesis [{self.source_state_id}]: "
-            f"{len(self.plan.document.recipes)} selected recipe(s); "
-            "apply hints recheck their file scope."
-        ]
-        lines.extend(f"     Apply: `{command}`" for command in commands[:FRONTIER_ACTION_PREVIEW_LIMIT])
-        if len(commands) > FRONTIER_ACTION_PREVIEW_LIMIT:
-            lines.append("     More apply hints and native records are in the JSON.")
-        if self.plan.application_blocked:
-            lines.append(f"     OPEN: {self.plan.application_block_reason}")
-        prompts = tuple(
-            prompt
-            for record in self.plan.report.records
-            if (prompt := record.need_prompt) is not None
-        )
-        for prompt in prompts[:FRONTIER_ACTION_PREVIEW_LIMIT]:
-            lines.extend(prompt.lines())
-        if len(prompts) > FRONTIER_ACTION_PREVIEW_LIMIT:
-            lines.append("     More input/proof obligations are in the JSON.")
+        lines = [f'   - Native synthesis [{self.source_state_id}]: {len(self.plan.document.recipes)} selected recipe(s); apply hints recheck their file scope.']
+        lines.extend((f'     Apply: `{command}`' for command in commands[:FRONTIER_ACTION_PREVIEW_LIMIT]))
+        if len(commands) > FRONTIER_ACTION_PREVIEW_LIMIT: lines.append('     More apply hints and native records are in the JSON.')
+        if self.plan.application_blocked: lines.append(f'     OPEN: {self.plan.application_block_reason}')
+        prompts = tuple((prompt for record in self.plan.report.records if (prompt := record.need_prompt) is not None))
+        for prompt in prompts[:FRONTIER_ACTION_PREVIEW_LIMIT]: lines.extend(prompt.lines())
+        if len(prompts) > FRONTIER_ACTION_PREVIEW_LIMIT: lines.append('     More input/proof obligations are in the JSON.')
         return tuple(lines)
-
 
 @dataclass(frozen=True)
 class RefactorPlanSlice(SemanticRecord, HeadlineReport):
     """One disjoint, parallel-claimable connected component of refactor plans."""
-
     slice_id: str
     plans: tuple[RefactorPlan, ...]
     files: tuple[str, ...]
     certified_mdl_savings: int
     in_frontier: bool
-
     @cached_property
-    def findings(self) -> tuple[RefactorFinding, ...]:
-        return tuple({finding.stable_id: finding for plan in self.plans for finding in plan.findings}.values())
-
+    def findings(self) -> tuple[RefactorFinding, ...]: return tuple({finding.stable_id: finding for plan in self.plans for finding in plan.findings}.values())
     @json_report_property()
-    def finding_ids(self) -> tuple[str, ...]:
-        return tuple(finding.stable_id for finding in self.findings)
-
+    def finding_ids(self) -> tuple[str, ...]: return tuple((finding.stable_id for finding in self.findings))
     @json_report_property()
     def preview_fix_commands(self) -> tuple[str, ...]:
         fixable = codemod_detector_ids()
-        return tuple(dict.fromkeys(
-            anchor.command(detector_id=finding.detector_id)
-            for finding in self.findings
-            if finding.detector_id in fixable
-            if (anchor := FixAnchor.of_finding(finding)) is not None
-        ))
-
+        return tuple(dict.fromkeys((anchor.command(detector_id=finding.detector_id) for finding in self.findings if finding.detector_id in fixable if (anchor := FixAnchor.of_finding(finding)) is not None)))
     def headline(self) -> str:
         lead = self.plans[0]
         extra = f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else ''
         return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {lead.momentum_headline()}{extra}"
 
-
-
 HorizontalUnificationCandidate = declare_record('HorizontalUnificationCandidate', [('kind', 'str'), ('title', 'str'), ('estimated_removable_loc', 'int'), ('member_count', 'int'), ('command', 'str'), ('detail', 'str')], _bases=(SemanticRecord, HeadlineReport), namespace={'is_executable_preview': lambda self: self.command.lstrip().startswith('nra codemod '), 'headline': lambda self: f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'})
 
 def _callers_digest_for_scopes(index: RepositoryQueryIndex, scopes: frozenset[str]) -> str:
-    if not scopes:
-        return 'empty'
+    if not scopes: return 'empty'
     callers = StaticCallers.callers_for_scopes(index, scopes, (DirectCallEdge, TypedReceiverEdge, SuperCallEdge))
     return hashlib.blake2s(pickle.dumps(tuple(((scope, tuple(sorted(callers.get(scope, ())))) for scope in sorted(scopes))), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
-
 
 def _converter_facts_digest(index: RepositoryQueryIndex, subtrees: Sequence[str], dto_digest: str) -> str:
     scoped = [(mod.source_path, mod.import_name) for mod in index.modules if not subtrees or matches_subtrees(index.relpath(mod.source_path), subtrees)]
@@ -245,45 +158,26 @@ def _converter_facts_digest(index: RepositoryQueryIndex, subtrees: Sequence[str]
             hasher.update(pickle.dumps(conv_facts, protocol=pickle.HIGHEST_PROTOCOL))
     return hasher.hexdigest()
 
-
-def _unification_stage_cache_path(
-    cache_dir: Path,
-    stage: str,
-    code: str,
-    subtrees_key: tuple[str, ...],
-    input_digest: str,
-) -> Path:
-    token = hashlib.blake2s(
-        f"unification-stage-v1\0{stage}\0{code}\0{subtrees_key!r}\0{input_digest}".encode(
-            "utf-8"
-        ),
-        digest_size=16,
-    ).hexdigest()
-    return cache_dir / "unification-stage-v1" / token[:2] / f"{token}.pkl"
-
+def _unification_stage_cache_path(cache_dir: Path, stage: str, code: str, subtrees_key: tuple[str, ...], input_digest: str) -> Path:
+    return cache_dir / 'unification-stage-v1' / (token := hashlib.blake2s(f'unification-stage-v1\x00{stage}\x00{code}\x00{subtrees_key!r}\x00{input_digest}'.encode('utf-8'), digest_size=16).hexdigest())[:2] / f'{token}.pkl'
 
 def _rewrite_stage_entries_root(entries: tuple[tuple[str, str, int, int, str, str], ...], old_root: str, new_root: str) -> tuple[tuple[str, str, int, int, str, str], ...]:
     return entries if old_root == new_root or not entries else tuple(((entry[0], entry[1], entry[2], entry[3], entry[4].replace(old_root, new_root) if old_root in entry[4] else entry[4], entry[5]) for entry in entries))
 
-
 def _cached_unification_stage(stage: str, root_text: str, code: str, subtrees_key: tuple[str, ...], input_digest: str, compute: Callable[[], tuple[tuple[str, str, int, int, str, str], ...]], *, analysis_cache_dir: Path | None=None) -> tuple[tuple[str, str, int, int, str, str], ...]:
-    if not (resident := ResidentRepoStore.is_enabled()) and (analysis_cache_dir is None or not input_digest):
-        return compute()
-    if resident and (cached := ResidentRepoStore.get_unification_stage(stage, root_text, code, subtrees_key, input_digest)) is not None:
-        return cached
+    if not (resident := ResidentRepoStore.is_enabled()) and (analysis_cache_dir is None or not input_digest): return compute()
+    if resident and (cached := ResidentRepoStore.get_unification_stage(stage, root_text, code, subtrees_key, input_digest)) is not None: return cached
     if (disk_path := (_unification_stage_cache_path(analysis_cache_dir, stage, code, subtrees_key, input_digest) if analysis_cache_dir is not None and input_digest else None)) is not None and disk_path.is_file():
         try:
             saved_key, saved_entries = pickle.loads(disk_path.read_bytes())
             if saved_key == (stage, code, subtrees_key, input_digest):
                 restored = _rewrite_stage_entries_root(tuple(saved_entries), _UNIFICATION_ROOT_TOKEN, root_text)
-                if resident:
-                    ResidentRepoStore.put_unification_stage(stage, root_text, code, subtrees_key, input_digest, restored)
+                if resident: ResidentRepoStore.put_unification_stage(stage, root_text, code, subtrees_key, input_digest, restored)
                 return restored
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
             pass
     computed = compute()
-    if resident:
-        ResidentRepoStore.put_unification_stage(stage, root_text, code, subtrees_key, input_digest, computed)
+    if resident: ResidentRepoStore.put_unification_stage(stage, root_text, code, subtrees_key, input_digest, computed)
     if disk_path is not None:
         normalized = _rewrite_stage_entries_root(computed, root_text, _UNIFICATION_ROOT_TOKEN)
         try:
@@ -293,11 +187,9 @@ def _cached_unification_stage(stage: str, root_text: str, code: str, subtrees_ke
             pass
     return computed
 
-
 def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, subtrees: Sequence[str]=(), limit: int=5, analysis_cache_dir: Path | None=None) -> tuple[HorizontalUnificationCandidate, ...]:
     """Collect and rank horizontal unification opportunities by estimated removable prod LOC."""
-    if limit <= 0:
-        return ()
+    if limit <= 0: return ()
     candidates: list[HorizontalUnificationCandidate] = []
     seen: set[tuple[str, str]] = set()
     resident = ResidentRepoStore.is_enabled()
@@ -313,27 +205,22 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
         dto_digest = ''
         class_members_digest = ''
         parallel_methods_digest = ''
-
     def _record(kind: str, title: str, estimated_removable_loc: int, member_count: int, command: str, detail: str) -> None:
         key = (kind, title)
-        if estimated_removable_loc <= 0 or key in seen:
-            return
+        if estimated_removable_loc <= 0 or key in seen: return
         seen.add(key)
         candidates.append(HorizontalUnificationCandidate(kind=kind, title=title, estimated_removable_loc=estimated_removable_loc, member_count=member_count, command=command, detail=detail))
     shared_locator_cache: dict[str, tuple[str, _CallableLocator]] = {}
     precomputed_motif_profiles = _extract_scope_motifs(index, subtrees, min_ops=3) if use_stage_cache else None
-
     def _motif_entries_with_scopes() -> tuple[frozenset[str], tuple[tuple[str, str, int, int, str, str], ...]]:
         with suspend_cyclic_gc():
             motif_rows = _find_parallel_motif_clusters(index, subtrees, target_filter='', min_ops=3, min_similarity=0.55, min_cluster=2, convergent_only=False, edge_scope=_CrossModuleEdgeScope, profiles=precomputed_motif_profiles, locator_cache=shared_locator_cache, cache_dir=analysis_cache_dir)
         rows_out: list[tuple[str, str, int, int, str, str]] = []
         scopes_out: set[str] = set()
         for row in motif_rows:
-            for scope_fqn, _loc, _callers in row.members:
-                scopes_out.add(scope_fqn)
+            for scope_fqn, _loc, _callers in row.members: scopes_out.add(scope_fqn)
             est_loc = row.estimated_removable_loc
-            if row.is_local_only and est_loc < 8:
-                continue
+            if row.is_local_only and est_loc < 8: continue
             rows_out.append(('parallel_motif', row.members[0][0] if row.members else 'motif', est_loc, row.member_count, 'nra query parallel-paths .', f'{row.relation} (sim={row.score:.2f}, {row.file_count} file(s))'))
         return (frozenset(scopes_out), tuple(rows_out))
     if use_stage_cache:
@@ -353,8 +240,7 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
                 cached_motif = None
         if cached_motif is not None and _callers_digest_for_scopes(index, cached_motif[0]) == cached_motif[1]:
             motif_stage_entries = cached_motif[2]
-            if resident:
-                ResidentRepoStore.put_unification_stage('parallel_motif_v2', root_text, code, subtrees_key, motif_input_digest, cached_motif)
+            if resident: ResidentRepoStore.put_unification_stage('parallel_motif_v2', root_text, code, subtrees_key, motif_input_digest, cached_motif)
         else:
             clustered_scopes, motif_stage_entries = _motif_entries_with_scopes()
             callers_digest = _callers_digest_for_scopes(index, clustered_scopes)
@@ -369,12 +255,9 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
                     pass
     else:
         _, motif_stage_entries = _motif_entries_with_scopes()
-    for entry in motif_stage_entries:
-        _record(*entry)
-
+    for entry in motif_stage_entries: _record(*entry)
     def _method_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
-        with suspend_cyclic_gc():
-            method_rows = _find_parallel_method_contracts(index, subtrees, target_filter='', min_cluster=2, locator_cache=shared_locator_cache)
+        with suspend_cyclic_gc(): method_rows = _find_parallel_method_contracts(index, subtrees, target_filter='', min_cluster=2, locator_cache=shared_locator_cache)
         return tuple((('parallel_methods', f"def {mrow.method}({', '.join(mrow.params)})", mrow.estimated_removable_loc, mrow.member_count, f'nra query parallel-paths {mrow.method} .', f'{mrow.module_count} module(s), avg_sim={mrow.avg_body_similarity:.2f}') for mrow in method_rows if mrow.avg_body_similarity >= 0.25))
     try:
         for entry in _cached_unification_stage('parallel_methods_v2', root_text, code, subtrees_key, parallel_methods_digest, _method_entries, analysis_cache_dir=analysis_cache_dir):
@@ -382,38 +265,29 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
     finally:
         shared_locator_cache.clear()
         index.release_transient_ast_caches()
-
     def _dto_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         dto_rows = find_dto_overlap_clusters(index, subtrees, target_filter='')
         import_cache: dict[str, frozenset[str]] = {}
         used_names = {rec.short_name for rec in index.classes_by_fqn.values()}
         proved_steps = {id(dto_item): step for dto_item, _verb, step in dto_overlap_hoist_steps(index, dto_rows, import_cache=import_cache, used_names=used_names)}
         return tuple((('dto_overlap', ', '.join((c.rsplit('.', 1)[-1] for c in dto_row.classes[:3])), dto_row.estimated_removable_loc, len(dto_row.classes), shlex.join(('nra', 'codemod', *proved_steps[id(dto_row)])) if id(dto_row) in proved_steps else 'nra query parallel-paths .', f'jaccard={dto_row.jaccard:.2f}, {len(dto_row.shared_fields)} shared typed field(s)') for dto_row in dto_rows))
-    for entry in _cached_unification_stage('dto_overlap_v2', root_text, code, subtrees_key, dto_digest, _dto_entries, analysis_cache_dir=analysis_cache_dir):
-        _record(*entry)
+    for entry in _cached_unification_stage('dto_overlap_v2', root_text, code, subtrees_key, dto_digest, _dto_entries, analysis_cache_dir=analysis_cache_dir): _record(*entry)
     converter_digest = _converter_facts_digest(index, subtrees, dto_digest) if use_stage_cache else ''
-
     def _converter_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         return tuple((('converter_chain', conv_row.converter.rsplit('.', 1)[-1], conv_row.estimated_removable_loc, len(conv_row.copied_fields), f'nra codemod collapse-converter-chain {index.relpath(conv_row.file_path)} {conv_row.local_qualname}' if conv_row.executable and conv_row.file_path and conv_row.local_qualname else f'nra query symbol {conv_row.local_qualname} .' if conv_row.local_qualname else 'nra query parallel-paths .', f"{conv_row.source_type} -> {conv_row.target_type.rsplit('.', 1)[-1]} ({len(conv_row.copied_fields)} copied fields)") for conv_row in find_converter_chains(index, subtrees, target_filter='')))
     for entry in _cached_unification_stage('converter_chain_v2', root_text, code, subtrees_key, converter_digest, _converter_entries, analysis_cache_dir=analysis_cache_dir):
         _record(*entry)
     state_digest = index.state_shape_digest() if use_stage_cache else ''
-
     def _state_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         return tuple((('state_shape', cluster.token, max(cluster.owner_count - 1, 1) * max(len(cluster.shared_words), 2) * 2, cluster.owner_count, 'nra query parallel-paths .', f"shared slots: {', '.join(cluster.shared_words[:4])}") for cluster, _groups in find_state_shape_clusters(index, subtrees, target_filter='')))
-    for entry in _cached_unification_stage('state_shape', root_text, code, subtrees_key, state_digest, _state_entries, analysis_cache_dir=analysis_cache_dir):
-        _record(*entry)
-
+    for entry in _cached_unification_stage('state_shape', root_text, code, subtrees_key, state_digest, _state_entries, analysis_cache_dir=analysis_cache_dir): _record(*entry)
     def _shared_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
-        if len((all_classes := list(index.classes_by_fqn.values()))) < 2:
-            return ()
+        if len((all_classes := list(index.classes_by_fqn.values()))) < 2: return ()
         blocks = SharedDeclarations(index, MemberKind, all_classes).blocks(2)
         return tuple((('shared_members', ', '.join((decl.name for decl in block.declarations[:3])) or 'shared_block', block.weighted_copies * 3, len(block.classes), block.command or 'nra query shared-members .', f'{len(block.declarations)} shared decl(s) across {len(block.classes)} class(es)') for block in blocks[:limit]))
     for entry in _cached_unification_stage(f'shared_members_v2:{limit}', root_text, code, subtrees_key, class_members_digest, _shared_entries, analysis_cache_dir=analysis_cache_dir):
         _record(*entry)
-
-    def _frontier_sort_key(item: HorizontalUnificationCandidate) -> tuple[int, int, int, str]:
-        return (-item.estimated_removable_loc, 0 if item.is_executable_preview() else 1, -item.member_count, item.title)
+    def _frontier_sort_key(item: HorizontalUnificationCandidate) -> tuple[int, int, int, str]: return (-item.estimated_removable_loc, 0 if item.is_executable_preview() else 1, -item.member_count, item.title)
     candidates.sort(key=_frontier_sort_key)
     top_slice = list(candidates[:limit])
     if len(candidates) > limit and (not any((c.is_executable_preview() for c in top_slice))) and ((first_exec := next((c for c in candidates[limit:] if c.is_executable_preview()), None)) is not None) and top_slice:
@@ -422,31 +296,16 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
     index.release_transient_ast_caches()
     return tuple(top_slice)
 
-
-_UNIFICATION_ROOT_TOKEN = "\x00NRA_UNIFICATION_ROOT\x00"
-
+_UNIFICATION_ROOT_TOKEN = '\x00NRA_UNIFICATION_ROOT\x00'
 
 def _rewrite_unification_candidates_root(candidates: tuple[HorizontalUnificationCandidate, ...], old_root: str, new_root: str) -> tuple[HorizontalUnificationCandidate, ...]:
     return candidates if old_root == new_root or not candidates else tuple((replace(item, command=item.command.replace(old_root, new_root)) if old_root in item.command else item for item in candidates))
 
-
-def _unification_cache_path(
-    cache_dir: Path,
-    prod_digest: str,
-    code: str,
-    limit: int,
-) -> Path:
-    token = hashlib.blake2s(
-        f"unification-v2\0{prod_digest}\0{code}\0{limit}".encode("utf-8"),
-        digest_size=16,
-    ).hexdigest()
-    return cache_dir / "unification-frontier-v2" / token[:2] / f"{token}.pkl"
-
+def _unification_cache_path(cache_dir: Path, prod_digest: str, code: str, limit: int) -> Path: return cache_dir / 'unification-frontier-v2' / (token := hashlib.blake2s(f'unification-v2\x00{prod_digest}\x00{code}\x00{limit}'.encode('utf-8'), digest_size=16).hexdigest())[:2] / f'{token}.pkl'
 
 def collect_horizontal_unification_candidates_for_root(root: Path, *, limit: int=5, query_index: RepositoryQueryIndex | None=None, analysis_cache_dir: Path | None=None) -> tuple[HorizontalUnificationCandidate, ...]:
     """Load or reuse the prod query index for `root` and collect horizontal unification candidates."""
-    if not root.is_dir():
-        return ()
+    if not root.is_dir(): return ()
     prod_index = query_index.without_tests() if query_index is not None and query_index.root == root.resolve() else RepositoryQueryIndex.load(root, include_tests=False)
     root_text = str(root.resolve())
     prod_digest = prod_index.sources_digest()
@@ -481,123 +340,59 @@ def collect_horizontal_unification_candidates_for_root(root: Path, *, limit: int
 @dataclass(frozen=True)
 class RefactorPlanFrontier(SemanticRecord):
     """Bounded leverage frontier separating parallel-claimable wins from long-tail polish."""
-
     slices: tuple[RefactorPlanSlice, ...]
     total_certified_savings: int
     frontier_savings: int
     executions: tuple[RefactorFrontierExecution, ...] = ()
     lookahead: tuple[SearchTurn, ...] = ()
     unification_candidates: tuple[HorizontalUnificationCandidate, ...] = ()
-
     @property
-    def plans(self) -> tuple[RefactorPlan, ...]:
-        return tuple(sorted((plan for item in self.slices for plan in item.plans), key=RefactorPlan.leverage_sort_key))
-
+    def plans(self) -> tuple[RefactorPlan, ...]: return tuple(sorted((plan for item in self.slices for plan in item.plans), key=RefactorPlan.leverage_sort_key))
     @json_report_property()
     def redesign_guidance(self) -> tuple[str, ...]:
         notes: list[str] = []
-        if any(c.is_executable_preview() for c in self.unification_candidates) or self.executions:
-            notes.append(
-                "Executable recipes prove they preserve today's wiring (constructors and call sites); "
-                "that does not mean today's wiring is required—delete wrappers or calls directly "
-                "when an ownership or data-flow redesign is cleaner."
-            )
-        if any(not c.is_executable_preview() for c in self.unification_candidates):
-            notes.append(
-                "Large manual unification groups often pay off via an ownership/data-flow redesign "
-                "that deletes constructors and call sites outright rather than choosing small automatic folds."
-            )
+        if any((c.is_executable_preview() for c in self.unification_candidates)) or self.executions:
+            notes.append("Executable recipes prove they preserve today's wiring (constructors and call sites); that does not mean today's wiring is required—delete wrappers or calls directly when an ownership or data-flow redesign is cleaner.")
+        if any((not c.is_executable_preview() for c in self.unification_candidates)):
+            notes.append('Large manual unification groups often pay off via an ownership/data-flow redesign that deletes constructors and call sites outright rather than choosing small automatic folds.')
         return tuple(notes)
-
     @json_report_property()
     def unassessed_finding_ids(self) -> tuple[str, ...]:
-        assessed = frozenset(
-            record.finding_id
-            for execution in self.executions
-            for record in execution.plan.report.records
-        )
-        return tuple(dict.fromkeys(
-            finding_id
-            for item in self.slices
-            for finding_id in item.finding_ids
-            if finding_id not in assessed
-        ))
-
+        assessed = frozenset((record.finding_id for execution in self.executions for record in execution.plan.report.records))
+        return tuple(dict.fromkeys((finding_id for item in self.slices for finding_id in item.finding_ids if finding_id not in assessed)))
     @property
-    def frontier_slices(self) -> tuple[RefactorPlanSlice, ...]:
-        return tuple(item for item in self.slices if item.in_frontier)
-
+    def frontier_slices(self) -> tuple[RefactorPlanSlice, ...]: return tuple((item for item in self.slices if item.in_frontier))
     @property
-    def long_tail_slices(self) -> tuple[RefactorPlanSlice, ...]:
-        return tuple(item for item in self.slices if not item.in_frontier)
-
+    def long_tail_slices(self) -> tuple[RefactorPlanSlice, ...]: return tuple((item for item in self.slices if not item.in_frontier))
     @property
-    def compression_slices(self) -> tuple[RefactorPlanSlice, ...]:
-        return tuple((item for item in self.frontier_slices if item.certified_mdl_savings > 0))
-
+    def compression_slices(self) -> tuple[RefactorPlanSlice, ...]: return tuple((item for item in self.frontier_slices if item.certified_mdl_savings > 0))
     @property
-    def hygiene_slices(self) -> tuple[RefactorPlanSlice, ...]:
-        return tuple((item for item in self.slices if item.certified_mdl_savings <= 0))
-
+    def hygiene_slices(self) -> tuple[RefactorPlanSlice, ...]: return tuple((item for item in self.slices if item.certified_mdl_savings <= 0))
     @property
-    def total_estimated_unification_loc(self) -> int:
-        return sum((item.estimated_removable_loc for item in self.unification_candidates))
-
-    def has_high_leverage_moves(self) -> bool:
-        return bool(self.frontier_slices or self.unification_candidates)
-
+    def total_estimated_unification_loc(self) -> int: return sum((item.estimated_removable_loc for item in self.unification_candidates))
+    def has_high_leverage_moves(self) -> bool: return bool(self.frontier_slices or self.unification_candidates)
     @property
-    def proved_ready_finding_ids(self) -> frozenset[str]:
-        return frozenset((finding_id for execution in self.executions for finding_id in execution.proved_ready_finding_ids))
-
+    def proved_ready_finding_ids(self) -> frozenset[str]: return frozenset((finding_id for execution in self.executions for finding_id in execution.proved_ready_finding_ids))
     @property
-    def assessed_finding_ids(self) -> frozenset[str]:
-        return frozenset((finding_id for execution in self.executions for finding_id in execution.assessed_finding_ids))
-
+    def assessed_finding_ids(self) -> frozenset[str]: return frozenset((finding_id for execution in self.executions for finding_id in execution.assessed_finding_ids))
     def is_assessed_unproved(self, finding: RefactorFinding) -> bool:
         """True when this frontier's codemod planner evaluated `finding` and proved no ready recipe."""
         return finding.stable_id in self.assessed_finding_ids and finding.stable_id not in self.proved_ready_finding_ids
-
     def refusal_summary_for(self, finding: RefactorFinding) -> str:
         for execution in self.executions:
-            if (summary := execution.refusal_summary_for(finding.stable_id)):
-                return summary
+            if (summary := execution.refusal_summary_for(finding.stable_id)): return summary
         return ''
-
-    def has_displayable_content(self) -> bool:
-        return bool(self.plans or self.lookahead or self.unification_candidates)
-
+    def has_displayable_content(self) -> bool: return bool(self.plans or self.lookahead or self.unification_candidates)
     @classmethod
-    def from_scan(
-        cls,
-        scan: CodemodWorkflowScan,
-        root: Path,
-        *,
-        lookahead: tuple[SearchTurn, ...] = (),
-        unification_candidates: tuple[HorizontalUnificationCandidate, ...] = (),
-    ) -> Self:
+    def from_scan(cls, scan: CodemodWorkflowScan, root: Path, *, lookahead: tuple[SearchTurn, ...]=(), unification_candidates: tuple[HorizontalUnificationCandidate, ...]=()) -> Self:
         """Assess this scan's actual findings against its own source snapshot.
 
         Lookahead is supplied separately: constructing this frontier never starts
         another scan or search. Its scores are not MDL certificates.
         """
-
         snapshot = scan.source_snapshot
-        resolved_unification = (
-            unification_candidates
-            if unification_candidates
-            else collect_horizontal_unification_candidates_for_root(root)
-        )
-        return cls.from_plans(
-            build_refactor_plans(scan.findings, root),
-            executions=(RefactorFrontierExecution(
-                snapshot=snapshot,
-                plan=snapshot.plan_from_findings(scan.findings),
-            ),),
-            lookahead=lookahead,
-            unification_candidates=resolved_unification,
-        )
-
+        resolved_unification = unification_candidates if unification_candidates else collect_horizontal_unification_candidates_for_root(root)
+        return cls.from_plans(build_refactor_plans(scan.findings, root), executions=(RefactorFrontierExecution(snapshot=snapshot, plan=snapshot.plan_from_findings(scan.findings)),), lookahead=lookahead, unification_candidates=resolved_unification)
     @classmethod
     def from_source_context(cls, findings: Sequence[RefactorFinding], plans: Sequence[RefactorPlan], repo_root: Path, *, modules: ParsedModuleSet, source_snapshot: CodemodSourceSnapshot | None=None, query_index: RepositoryQueryIndex | None=None, analysis_cache_dir: Path | None=None, prove_recipes: bool=True, unification_candidates: tuple[HorizontalUnificationCandidate, ...] | None=None) -> Self:
         """Build a source-backed frontier with codemod assessments and unification leads."""
@@ -611,7 +406,6 @@ class RefactorPlanFrontier(SemanticRecord):
             snapshot = source_snapshot if source_snapshot is not None else CodemodSourceSnapshot.from_modules(modules, codemod_candidates, writable_roots=(repo_root,))
             executions = (RefactorFrontierExecution(snapshot=snapshot, plan=snapshot.plan_from_findings(codemod_candidates)),)
         return cls.from_plans(tuple(plans), executions=executions, unification_candidates=unification)
-
     @classmethod
     def from_plans(cls, plans: list[RefactorPlan] | tuple[RefactorPlan, ...], *, executions: tuple[RefactorFrontierExecution, ...]=(), lookahead: tuple[SearchTurn, ...]=(), unification_candidates: tuple[HorizontalUnificationCandidate, ...]=(), target_share: float=0.8, min_slice_savings: int=2, min_single_file_savings: int=10) -> Self:
         ranked = sorted(plans, key=RefactorPlan.leverage_sort_key)
@@ -634,11 +428,9 @@ class RefactorPlanFrontier(SemanticRecord):
                 cumulative += savings
             built.append(RefactorPlanSlice(slice_id=f'S{idx}', plans=ordered, files=files, certified_mdl_savings=savings, in_frontier=in_frontier))
         return cls(slices=tuple(built), total_certified_savings=total_savings, frontier_savings=cumulative, executions=executions, lookahead=lookahead, unification_candidates=unification_candidates)
-
     @staticmethod
     def _partition_disjoint_components(plans: list[RefactorPlan]) -> list[list[RefactorPlan]]:
         parent = list(range(len(plans)))
-
         def find(i: int) -> int:
             while parent[i] != i:
                 parent[i] = parent[parent[i]]
@@ -651,13 +443,10 @@ class RefactorPlanFrontier(SemanticRecord):
                     file_owner[file_path] = idx
                 else:
                     ra, rb = (find(owner), find(idx))
-                    if ra != rb:
-                        parent[rb] = ra
+                    if ra != rb: parent[rb] = ra
         grouped: dict[int, list[RefactorPlan]] = {}
-        for idx, plan in enumerate(plans):
-            grouped.setdefault(find(idx), []).append(plan)
+        for idx, plan in enumerate(plans): grouped.setdefault(find(idx), []).append(plan)
         return list(grouped.values())
-
     def markdown_summary_lines(self) -> tuple[str, ...]:
         lines: list[str] = []
         if self.unification_candidates:
@@ -674,15 +463,13 @@ class RefactorPlanFrontier(SemanticRecord):
                 for candidate in spec_cands:
                     lines.append(f'     - {candidate.headline()}')
                     lines.append(f'       Inspect/unify: `{candidate.command}`')
-            for note in self.redesign_guidance:
-                lines.append(f'     Guidance: {note}')
+            for note in self.redesign_guidance: lines.append(f'     Guidance: {note}')
         compression = self.compression_slices
         hygiene = self.hygiene_slices
         if compression:
             pct = round(100 * self.frontier_savings / self.total_certified_savings)
             lines.append(f'   - High-leverage compression frontier ({len(compression)} disjoint claimable slice(s) — {self.frontier_savings}/{self.total_certified_savings} certified MDL savings [{pct}%]; zero file overlap between slices):')
-        elif not self.unification_candidates:
-            lines.append('   - No certified MDL slice above threshold. This does not settle executable readiness or OPEN proof obligations.')
+        elif not self.unification_candidates: lines.append('   - No certified MDL slice above threshold. This does not settle executable readiness or OPEN proof obligations.')
         for item in compression if compression else () if self.unification_candidates else tuple((s for s in self.slices[:FRONTIER_ACTION_PREVIEW_LIMIT] if s.plans)):
             lines.append(f'     {item.headline()}')
             lines.extend((f'       Preview (not an executable proof): `{command}`' for command in item.preview_fix_commands[:FRONTIER_ACTION_PREVIEW_LIMIT]))

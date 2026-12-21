@@ -1,11 +1,8 @@
 """Standalone finding-recipe synthesizers for dispatch, facades, wrappers, type tests, and registries."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-
 import ast
 from dataclasses import replace
-
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
@@ -16,32 +13,18 @@ from nominal_refactor_advisor.refactors.owned_single_dispatch import OwnedSingle
 from nominal_refactor_advisor.refactors.restated_fact_recipes import ForwarderInlineFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.subclass_lookup_family import SubclassLookupFamilyFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer
-
-
 OwnedDispatchStandaloneSynthesizer = declare_member('OwnedDispatchStandaloneSynthesizer', (OwnedSingleDispatchFindingRecipeSynthesizer,), target_detector_names=('repeated_concrete_type_case_analysis', 'residual_closed_axis_branching', 'residual_closed_axis_indirection', 'church_encoded_dispatch', 'dispatch_trampoline_method', 'predicate_selected_concrete_family'))
-
-
 TypeTestGuardStandaloneSynthesizer = declare_member('TypeTestGuardStandaloneSynthesizer', (OwnTypeTestFindingRecipeSynthesizer,), target_detector_names=('exact_type_guard_inheritance_retreat', 'concrete_type_union_contract', 'concrete_config_field_probe', 'registered_union_surface'))
-
-
 LiteralAndTableDispatchStandaloneSynthesizer = declare_member('LiteralAndTableDispatchStandaloneSynthesizer', (LiteralDispatchFindingRecipeSynthesizer,), target_detector_names=('kind_keyed_handler_table', 'enum_metadata_table', 'parallel_keyed_axis_family', 'parallel_keyed_table_and_family', 'repeated_keyed_family'))
-
-
 RegistryAndLookupStandaloneSynthesizer = declare_member('RegistryAndLookupStandaloneSynthesizer', (SubclassLookupFamilyFindingRecipeSynthesizer,), target_detector_names=('injective_type_registry', 'non_injective_type_registry', 'formal_boundary_external_string_registry_mirror', 'registry_projection_policy_authority', 'registry_projection_surface', 'string_backed_reflective_nominal_lookup'))
-
-
 WrapperAndDelegatorInlineStandaloneSynthesizer = declare_member('WrapperAndDelegatorInlineStandaloneSynthesizer', (ForwarderInlineFindingRecipeSynthesizer,), target_detector_names=('guarded_delegator_spec', 'derived_wrapper_spec_shadow', 'scoped_shape_wrapper', 'runtime_namespace_bridge', 'iterated_absence_wrapper', 'optional_field_trampoline'))
-
 
 class ConstantDiscriminantStandaloneSynthesizer(ConstantSubtypeAnswerFindingRecipeSynthesizer):
     target_detector_names = ('manual_fiber_tag', 'base_classvar_discriminant_or_noop_optout', 'boolean_capability_patch', 'reflective_self_attribute_escape')
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if (initial := super().evaluate_recipe_for_finding(finding, context)).candidate_recipes or context is None or (not finding.evidence) or ('needs source context and family metrics' not in initial.rejection_reason):
             return initial
-        adapted = _adapt_constant_discriminant_finding(finding, context.execution_snapshot())
-        return initial if adapted is None else super().evaluate_recipe_for_finding(adapted, context)
-
+        return initial if (adapted := _adapt_constant_discriminant_finding(finding, context.execution_snapshot())) is None else super().evaluate_recipe_for_finding(adapted, context)
 
 def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: CodemodSourceSnapshot) -> RefactorFinding | None:
     index = snapshot.overlap_class_index
@@ -53,37 +36,30 @@ def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: Cod
         if '.' in loc.symbol:
             cls_part, member_part = loc.symbol.rsplit('.', 1)
             if (sym := index.symbol_for(file_path=loc.file_path, qualname=cls_part)) is not None and sym in family_index.classes_by_symbol:
-                if sym not in declaring_syms:
-                    declaring_syms.append(sym)
+                if sym not in declaring_syms: declaring_syms.append(sym)
                 member_names.append(member_part)
                 continue
         enclosing = _enclosing_callable_qualname(snapshot, loc)
         consumers.append(replace(loc, symbol=enclosing) if enclosing is not None else loc)
-    if not declaring_syms or not member_names:
-        return None
+    if not declaring_syms or not member_names: return None
     anc_sets = [{a for a in set(family_index.ancestor_symbols(s)) | {s} if a in family_index.classes_by_symbol} for s in declaring_syms]
     shared = set.intersection(*anc_sets) if anc_sets else set()
     return replace(finding, metrics=ConstantSubtypeAnswerMetrics(base_pick=None, member_name=member_names[0], declaring_family=max(shared, key=lambda a: len(family_index.ancestor_symbols(a))) if shared else declaring_syms[0], consumer_symbol=consumers[0].symbol if consumers else '', consumer_locations=tuple(consumers)))
 
-
 def _enclosing_callable_qualname(snapshot: CodemodSourceSnapshot, loc: SourceLocation) -> str | None:
     """Resolve the enclosing top-level function or class method qualname covering `loc.line`."""
-    if (tree := snapshot.module_nodes_by_file_path.get(loc.file_path)) is None:
-        return None
+    if (tree := snapshot.module_nodes_by_file_path.get(loc.file_path)) is None: return None
     target_line = loc.line
     best: tuple[int, str] | None = None
-
     def _walk(stmts: list[ast.stmt], prefix: tuple[str, ...]) -> None:
         nonlocal best
         for node in stmts:
             match node:
                 case ast.ClassDef(lineno=start, end_lineno=end, name=name, body=body):
-                    if end is not None and start <= target_line <= end:
-                        _walk(body, (*prefix, name))
+                    if end is not None and start <= target_line <= end: _walk(body, (*prefix, name))
                 case ast.FunctionDef(lineno=start, end_lineno=end, name=name) | ast.AsyncFunctionDef(lineno=start, end_lineno=end, name=name):
                     if end is not None and start <= target_line <= end:
                         span = end - start
-                        if best is None or span < best[0]:
-                            best = (span, '.'.join((*prefix, name)))
+                        if best is None or span < best[0]: best = (span, '.'.join((*prefix, name)))
     _walk(tree.body, ())
     return best[1] if best is not None else None

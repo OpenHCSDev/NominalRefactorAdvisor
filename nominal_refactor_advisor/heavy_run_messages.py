@@ -8,7 +8,6 @@ re-exported here for callers that also construct analysis-scoped requests.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import argparse
 import hashlib
 import os
@@ -18,7 +17,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
-
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -29,134 +27,80 @@ from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, Resid
 from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 from nominal_refactor_advisor.sdk_environment import current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-
-
 CapturedSourceRequest = declare_record('CapturedSourceRequest', [('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequest,), kw_only=True, namespace={'capture_inputs': lambda self: SubmittedSourceCorpus.capture(self.reader_roots)})
-
 
 @dataclass(frozen=True, kw_only=True)
 class AnalysisRequest(CapturedSourceRequest):
     """An analysis belongs to its resolved input root, independently of launch cwd."""
-
     scope: SubmittedAnalysisPathScope
     execution_options: ExecutionOptions
-
     cancels_on_caller_exit = AliasProperty[bool]('execution_options.mutates_workspace')
-
     def invoke(self) -> int:
         with InstalledModule.with_virtual_env(self.virtual_env), self.scope.activated():
-            if not self.cancels_on_caller_exit:
-                return self.execution_options.invoke()
+            if not self.cancels_on_caller_exit: return self.execution_options.invoke()
             with ExecutionCancelled.guard_caller(self.caller.is_alive):
-                ExecutionCancelled.require_live_caller(action="execution")
+                ExecutionCancelled.require_live_caller(action='execution')
                 return self.execution_options.invoke()
-
     def memory_workload_identity(self, inputs: Callable[[], SubmittedInputReceipt]) -> str | None:
-        if not (domain := self.execution_options.memory_workload_identity()):
-            return None
+        if not (domain := self.execution_options.memory_workload_identity()): return None
         receipt = inputs()
         return self.admission_lane.workload_identity(domain, receipt.module_count, lambda: self._captured_memory_identity(domain, receipt))
-
-    def _captured_memory_identity(
-        self, domain: str, inputs: SubmittedInputReceipt,
-    ) -> str:
+    def _captured_memory_identity(self, domain: str, inputs: SubmittedInputReceipt) -> str:
         """Fingerprint retained inputs from their receipt, without loading source bytes."""
-        request_inputs = tuple(
-            (item.name, getattr(self, item.name))
-            for item in fields(self)
-            if item.name not in ("operation", "caller")
-        )
-        digest = hashlib.sha256(b'nra-memory-workload-v2\0')
-        digest.update(pickle.dumps(
-            (domain, request_inputs, inputs),
-            protocol=pickle.HIGHEST_PROTOCOL,
-        ))
+        request_inputs = tuple(((item.name, getattr(self, item.name)) for item in fields(self) if item.name not in ('operation', 'caller')))
+        digest = hashlib.sha256(b'nra-memory-workload-v2\x00')
+        digest.update(pickle.dumps((domain, request_inputs, inputs), protocol=pickle.HIGHEST_PROTOCOL))
         return digest.hexdigest()
-
     @property
-    def resource_directory(self) -> str:
-        return str(self.scope.primary_analysis_root)
-
+    def resource_directory(self) -> str: return str(self.scope.primary_analysis_root)
     admission_lane = AliasProperty[AdmissionLane]('execution_options.admission_lane')
-
 
 @dataclass(frozen=True, kw_only=True)
 class DiffAnalysisRequest(AnalysisRequest):
     """A diff request retains its submitted Git identities, not just a ref spelling."""
-
     diff_inputs: SubmittedDiffInputs
-
     @property
-    def admission_lane(self) -> AdmissionLane:
-        return ResidentDiffLane()
-
+    def admission_lane(self) -> AdmissionLane: return ResidentDiffLane()
     def invoke(self) -> int:
-        with self.diff_inputs.activated():
-            return super().invoke()
-
+        with self.diff_inputs.activated(): return super().invoke()
 
 QueryInvocation = declare_record('QueryInvocation', [('query_argv', 'tuple[str, ...]'), ('primary_root', 'Path'), ('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequestOwner,), namespace={'heavy_request': property(lambda self: QueryRequest(argv=('query', *self.query_argv), cwd=str(ExecutionWorkingDirectory.current()), virtual_env=current_virtual_env(), reader_roots=self.reader_roots, invocation=self))})
-
 
 @dataclass(frozen=True, kw_only=True)
 class QueryRequest(CapturedSourceRequest):
     """A read-only `nra query` request executed inside the shared resident pool."""
-
     invocation: QueryInvocation
-
     cancels_on_caller_exit = ConstantProperty[bool](True)
-
     @property
-    def resource_directory(self) -> str:
-        return str(self.invocation.primary_root)
-
+    def resource_directory(self) -> str: return str(self.invocation.primary_root)
     @property
-    def admission_lane(self) -> AdmissionLane:
-        return ResidentQueryLane()
-
+    def admission_lane(self) -> AdmissionLane: return ResidentQueryLane()
     def invoke(self) -> int:
-        with with_virtual_env(self.virtual_env):
-            return int(import_module('.query', __package__).run_query_argv(self.invocation.query_argv))
-
+        with with_virtual_env(self.virtual_env): return int(import_module('.query', __package__).run_query_argv(self.invocation.query_argv))
 
 class AnalysisInvocation(HeavyRequestOwner):
     """Parsed inputs supply the same root to execution and host admission."""
-
     argv: tuple[str, ...]
-
     cache_root = AliasProperty[Path]('path_scope.primary_analysis_root')
-
     @property
     @abstractmethod
     def path_scope(self) -> AnalysisPathScope:
         """The selected analysis and reporting roles, resolved before enqueue."""
         raise NotImplementedError
-
     analysis_roots = AliasProperty[tuple[Path, ...]]('path_scope.analysis_roots')
-
     @property
     def reader_roots(self) -> tuple[Path, ...]:
         """Repository readers beside primary and external context modules."""
         return tuple(dict.fromkeys((*self.analysis_roots, *self.path_scope.report_roots, *(DeclaredRoot.enclosing_repo_root(root) or root for root in self.analysis_roots))))
-
     @property
     @abstractmethod
     def execution_options(self) -> ExecutionOptions:
         """The options already resolved by this invocation's declared owner."""
         raise NotImplementedError
-
     @property
-    def request_owner(self) -> AnalysisInvocation:
-        return self
-
-    def create_request(self) -> AnalysisRequest:
-        return AnalysisRequest(argv=self.argv, scope=SubmittedAnalysisPathScope.capture(self.path_scope), reader_roots=self.reader_roots, execution_options=self.execution_options)
-
+    def request_owner(self) -> AnalysisInvocation: return self
+    def create_request(self) -> AnalysisRequest: return AnalysisRequest(argv=self.argv, scope=SubmittedAnalysisPathScope.capture(self.path_scope), reader_roots=self.reader_roots, execution_options=self.execution_options)
     @property
-    def heavy_request(self) -> AnalysisRequest:
-        return self.request_owner.create_request()
-
+    def heavy_request(self) -> AnalysisRequest: return self.request_owner.create_request()
 
 ParsedAnalysisInvocation = declare_record('ParsedAnalysisInvocation', [('args', 'argparse.Namespace'), ('argv', 'tuple[str, ...]')], _bases=(AnalysisInvocation,), kw_only=True)
-
-

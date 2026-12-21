@@ -1,13 +1,10 @@
 """Project source hierarchies across authenticated native class boundaries."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
-
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import CLASS_METHOD_OWNERSHIP_HOOK_NAMES
@@ -19,65 +16,46 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-
-
 NativeClassBaseSubstitution = declare_record('NativeClassBaseSubstitution', [('owner', 'IndexedClass'), ('base', 'ast.expr'), ('replacement', 'NativeClassMroDeclaration')], namespace={'replaces': lambda self, owner, base: owner.symbol == self.owner.symbol and SourceByteSpan.require_node(base) == SourceByteSpan.require_node(self.base)})
-
 
 @dataclass(frozen=True)
 class SourceNativeClassMro:
     """Close reachable source bases, then delegate all precedence to native C3."""
-
     context: CodemodSelectorContext
-    native_roots: tuple[type, ...] = tuple(base.python_type for base in NativeMroBase)
-
+    native_roots: tuple[type, ...] = tuple((base.python_type for base in NativeMroBase))
     substitution: NativeClassBaseSubstitution | None = None
-
     _mro_types: dict[str, type] = field(default_factory=dict, init=False, repr=False, compare=False)
-
     @cached_property
-    def native_declarations(self) -> dict[str, NativeClassMroDeclaration]:
-        return UniqueIdentityIndexAuthority.declarations_by_handle((NativeClassMroDeclaration(base) for root in self.native_roots for base in NativeClassMroDeclaration.native_mro(root)), lambda declaration: declaration.qualified_name)
-
+    def native_declarations(self) -> dict[str, NativeClassMroDeclaration]: return UniqueIdentityIndexAuthority.declarations_by_handle((NativeClassMroDeclaration(base) for root in self.native_roots for base in NativeClassMroDeclaration.native_mro(root)), lambda declaration: declaration.qualified_name)
     @property
-    def bindings(self) -> RepositoryModuleBindingProof:
-        return self.context.execution_snapshot().module_binding_proof
-
+    def bindings(self) -> RepositoryModuleBindingProof: return self.context.execution_snapshot().module_binding_proof
     def required_native_type(self, native: NativeClassMroDeclaration) -> type:
         for owner in native.native_mro(native.declaration):
             declaration = NativeClassMroDeclaration(owner)
             if (targets := self.context.source_index.targets_matching_repository_symbol(declaration.qualified_name)):
-                if len(targets) != 1:
-                    raise ValueError('Native MRO has ambiguous source authority')
+                if len(targets) != 1: raise ValueError('Native MRO has ambiguous source authority')
                 declaration.require_source_matches(self.context.ast_target_nodes_by_id[targets[0].target_id])
         return native.mro_type
-
     def required_base_symbol(self, owner: IndexedClass, base: ast.expr) -> str:
         reference = ClassSymbolResolutionAuthority.reference_node(base)
         module = self.context.parsed_module_for_source_path(owner.file_path)
-        if (witness := self.bindings.reference_or_builtin_witness_at(module, reference, line=owner.line)) is None:
-            raise ValueError('MRO base has no closed declaration binding')
+        if (witness := self.bindings.reference_or_builtin_witness_at(module, reference, line=owner.line)) is None: raise ValueError('MRO base has no closed declaration binding')
         if isinstance(base, ast.Subscript):
-            if (native := self.native_declarations.get(witness.qualified_name)) is None:
-                raise ValueError('Source generic base application remains unproved')
+            if (native := self.native_declarations.get(witness.qualified_name)) is None: raise ValueError('Source generic base application remains unproved')
             native.require_generic_origin()
-        elif not isinstance(base, (ast.Name, ast.Attribute)):
-            raise ValueError('Dynamic MRO base application remains unproved')
+        elif not isinstance(base, (ast.Name, ast.Attribute)): raise ValueError('Dynamic MRO base application remains unproved')
         return witness.qualified_name
-
     def for_source_class(self, source_class: IndexedClass) -> DeclarationMroType[QualifiedDeclaration]:
         classes = self.context.required_class_family_index.classes_by_symbol
         dependencies: dict[str, tuple[str, ...]] = {}
         projected = self._mro_types
         pending = [source_class.symbol]
         while pending:
-            if (symbol := pending.pop()) in dependencies or symbol in projected:
-                continue
+            if (symbol := pending.pop()) in dependencies or symbol in projected: continue
             if (native := self.native_declarations.get(symbol)) is not None:
                 projected[symbol] = self.required_native_type(native)
                 continue
-            if (owner := classes.get(symbol)) is None:
-                raise ValueError(f'MRO source authority {symbol!r} is unavailable')
+            if (owner := classes.get(symbol)) is None: raise ValueError(f'MRO source authority {symbol!r} is unavailable')
             namespace = owner.member_binding_names
             owner.namespace_execution.require_closed(self.bindings, self.context.parsed_module_for_source_path(owner.file_path), owner.node)
             if owner.node.keywords or not owner.class_decorators_are_promotion_safe or (not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(namespace)):
@@ -87,22 +65,18 @@ class SourceNativeClassMro:
             for base in owner.node.bases:
                 base_symbol = self.required_base_symbol(owner, base)
                 if self.substitution is not None and self.substitution.replaces(owner, base):
-                    if isinstance(base, ast.Subscript):
-                        self.substitution.replacement.require_generic_origin()
+                    if isinstance(base, ast.Subscript): self.substitution.replacement.require_generic_origin()
                     base_symbol = self.substitution.replacement.qualified_name
                 bases.append(base_symbol)
             dependencies[symbol] = tuple(bases)
             pending.extend(bases)
         try:
             for symbol in TopologicalSorter(dependencies).static_order():
-                if symbol not in projected:
-                    projected[symbol] = DeclarationMroType.from_declaration(classes[symbol], tuple((projected[base] for base in dependencies[symbol])))
+                if symbol not in projected: projected[symbol] = DeclarationMroType.from_declaration(classes[symbol], tuple((projected[base] for base in dependencies[symbol])))
         except (CycleError, TypeError) as error:
             raise ValueError('Replacement has no consistent native C3 order') from error
-        if not isinstance((result := projected[source_class.symbol]), DeclarationMroType):
-            raise ValueError('Replacement target is not a source class')
+        if not isinstance((result := projected[source_class.symbol]), DeclarationMroType): raise ValueError('Replacement target is not a source class')
         return result
-
     def require_inherited_method(self, substitution: NativeClassBaseSubstitution, method_name: str) -> None:
         projected = replace(self, substitution=substitution).for_source_class(substitution.owner)
         if (owner := NativeClassMroDeclaration(substitution.replacement.declaration).member_owner(method_name)) is None:

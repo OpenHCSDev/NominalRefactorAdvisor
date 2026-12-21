@@ -17,13 +17,11 @@ the wrong hoisting level turns capability compliance into a multi-location memor
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonSourcePathPolicy, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjectionFamily
@@ -50,87 +48,48 @@ from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceAc
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-
 _MIN_BASE_LEAVES = 2
 _MIN_DIRECT_LEAF_MI_SITES = 2
 _MIN_DOMINANCE_NUMERATOR = 1
 _MIN_DOMINANCE_DENOMINATOR = 2
 _MIN_SUITCASE_CLASSES = 2
 
-
 @dataclass(frozen=True)
 class PartialSiblingCapabilityCandidate:
     """One under-hoisted capability mixin attached across a partial majority of sibling leaves."""
-
     base: CompactIndexedClass
     mixin: CompactIndexedClass
     with_mixin_leaves: tuple[CompactIndexedClass, ...]
     omitted_leaves: tuple[CompactIndexedClass, ...]
     attachment_sites: tuple[CompactIndexedClass, ...]
-
     @property
-    def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(manual_object_count=len(self.attachment_sites), replacement_shape=ObjectFamilyShape(shared_objects=('hoisted_capability_base',)), semantic_axes=(self.mixin.simple_name,))
-
+    def compression_certificate(self) -> CompressionCertificate: return CompressionCertificate.from_object_family(manual_object_count=len(self.attachment_sites), replacement_shape=ObjectFamilyShape(shared_objects=('hoisted_capability_base',)), semantic_axes=(self.mixin.simple_name,))
     def summary(self) -> str:
         total = len(self.with_mixin_leaves) + len(self.omitted_leaves)
         omitted_names = ', '.join((f'`{leaf.simple_name}`' for leaf in self.omitted_leaves[:4]))
         extra = f' (+{len(self.omitted_leaves) - 4} more)' if len(self.omitted_leaves) > 4 else ''
         return f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{total} concrete leaves directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} leaf MI headers (`A_mixin ⊊ A_base`, edit locations > 1), while {len(self.omitted_leaves)} sibling(s) omit it ({omitted_names}{extra}); if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto `{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make `{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the {len(self.attachment_sites)} leaves stop repeating both bases{(f' (note: `{self.base.simple_name}` uses `AutoRegisterMeta`; if it sets a concrete registry key, shadow that key with `None` on an abstract intermediate)' if self.base.declares_autoregister_meta else '')} (Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2)."
-
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
-        omitted_locs = tuple(
-            SourceLocation(leaf.file_path, leaf.line, leaf.qualname)
-            for leaf in self.omitted_leaves[:4]
-        )
-        return (
-            SourceLocation(self.base.file_path, self.base.line, self.base.qualname),
-            SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname),
-            *omitted_locs,
-        )
+        omitted_locs = tuple((SourceLocation(leaf.file_path, leaf.line, leaf.qualname) for leaf in self.omitted_leaves[:4]))
+        return (SourceLocation(self.base.file_path, self.base.line, self.base.qualname), SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname), *omitted_locs)
 
+def _is_public_top_level_class(decl: CompactIndexedClass) -> bool: return False if '.' in decl.qualname or decl.simple_name.startswith('_') else not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
 
-def _is_public_top_level_class(decl: CompactIndexedClass) -> bool:
-    return False if '.' in decl.qualname or decl.simple_name.startswith('_') else not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
-
-
-def _has_mutually_exclusive_sibling_partition(
-    mixin_sym: str,
-    without_m: frozenset[str],
-    mros: dict[str, tuple[str, ...]],
-    mro_sets: dict[str, frozenset[str]],
-    classes: dict[str, CompactIndexedClass],
-) -> bool:
+def _has_mutually_exclusive_sibling_partition(mixin_sym: str, without_m: frozenset[str], mros: dict[str, tuple[str, ...]], mro_sets: dict[str, frozenset[str]], classes: dict[str, CompactIndexedClass]) -> bool:
     """True when `mixin_sym` and an omitted sibling leaf share a domain ancestor `P` via disjoint branches."""
-
-    mixin_parents = tuple(
-        anc
-        for anc in mros.get(mixin_sym, (mixin_sym,))[1:]
-        if anc in classes and classes[anc].simple_name != DeclaredFamily.__name__
-    )
-    return any(
-        parent_sym in mro_sets[leaf]
-        for parent_sym in mixin_parents
-        for leaf in without_m
-    )
-
-
-
+    mixin_parents = tuple((anc for anc in mros.get(mixin_sym, (mixin_sym,))[1:] if anc in classes and classes[anc].simple_name != DeclaredFamily.__name__))
+    return any((parent_sym in mro_sets[leaf] for parent_sym in mixin_parents for leaf in without_m))
 
 def _mro_has_methods(symbol: str, mros: dict[str, tuple[str, ...]], classes: dict[str, CompactIndexedClass]) -> bool:
     for anc in mros.get(symbol, (symbol,)):
-        if (decl := classes.get(anc)) and decl.method_names:
-            return True
+        if (decl := classes.get(anc)) and decl.method_names: return True
     return False
-
 
 def _mro_has_behavior(symbol: str, mros: dict[str, tuple[str, ...]], classes: dict[str, CompactIndexedClass]) -> bool:
     for anc in mros.get(symbol, (symbol,)):
-        if (decl := classes.get(anc)) and (decl.method_names or decl.direct_member_declarations):
-            return True
+        if (decl := classes.get(anc)) and (decl.method_names or decl.direct_member_declarations): return True
     return False
-
 
 def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Callable[[Path], bool] | None=None, focused_symbols: frozenset[str] | None=None) -> tuple[PartialSiblingCapabilityCandidate, ...]:
     """Find under-hoisted behavior-bearing capabilities attached via MI on partial majorities."""
@@ -141,18 +100,15 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
     relevant_bases: set[str] | None = None
     relevant_syms: set[str] | None = None
     if focused_symbols is not None:
-        if not focused_symbols or not (in_scope_syms := {sym for sym in focused_symbols if sym in classes}):
-            return ()
+        if not focused_symbols or not (in_scope_syms := {sym for sym in focused_symbols if sym in classes}): return ()
         in_scope_paths = frozenset((classes[sym].file_path for sym in in_scope_syms))
     elif includes_path is not None and (not (in_scope_paths := frozenset((p for p in unique_paths if includes_path(Path(p))))) or not (in_scope_syms := {sym for sym, c in classes.items() if c.file_path in in_scope_paths})):
         return ()
     if in_scope_syms is not None:
         touching_nodes = set(in_scope_syms)
-        for sym in in_scope_syms:
-            touching_nodes.update(class_index.descendant_symbols(sym))
+        for sym in in_scope_syms: touching_nodes.update(class_index.descendant_symbols(sym))
         relevant_bases = set(touching_nodes)
-        for sym in touching_nodes:
-            relevant_bases.update(class_index.ancestor_symbols(sym))
+        for sym in touching_nodes: relevant_bases.update(class_index.ancestor_symbols(sym))
         relevant_syms = set(relevant_bases)
         for base_sym in tuple(relevant_bases):
             for desc_sym in class_index.descendant_symbols(base_sym):
@@ -171,18 +127,15 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
     descendants: dict[str, set[str]] = {sym: set() for sym in sym_universe}
     for sub, mro in mros.items():
         for anc in mro[1:]:
-            if anc in descendants:
-                descendants[anc].add(sub)
+            if anc in descendants: descendants[anc].add(sub)
     concrete_leaves = frozenset((sym for sym, desc in descendants.items() if not desc and (not classes[sym].is_abstract) and (classes[sym].file_path not in test_paths)))
     behavior_bearing: dict[str, bool] = {}
     method_bearing: dict[str, bool] = {}
-
     def _has_behavior(sym: str) -> bool:
         if (val := behavior_bearing.get(sym)) is None:
             val = _mro_has_behavior(sym, mros, classes)
             behavior_bearing[sym] = val
         return val
-
     def _has_methods(sym: str) -> bool:
         if (val := method_bearing.get(sym)) is None:
             val = _mro_has_methods(sym, mros, classes)
@@ -196,8 +149,7 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
         base_mro = mro_sets[base_sym]
         attach_by_mixin: dict[str, set[str]] = defaultdict(set)
         for sub_sym in base_leaves:
-            if len((direct_bases := classes[sub_sym].resolved_base_symbols)) < 2:
-                continue
+            if len((direct_bases := classes[sub_sym].resolved_base_symbols)) < 2: continue
             for mixin_sym in direct_bases:
                 if mixin_sym in base_mro or mixin_sym not in classes or (not _is_public_top_level_class(classes[mixin_sym])) or (not _has_behavior(mixin_sym)) or (base_sym in (mixin_mro := mro_sets[mixin_sym])):
                     continue
@@ -211,80 +163,51 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
                 continue
             raw_hits.append((base_sym, mixin_sym, with_m, without_m, frozenset(attach_sites)))
     by_mixin: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
-    for hit in raw_hits:
-        by_mixin[hit[1]].append(hit)
+    for hit in raw_hits: by_mixin[hit[1]].append(hit)
     tight_base: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for hits in by_mixin.values():
         for hit in hits:
             base_sym, _, with_m, _, _ = hit
-            if not (dominated := any((other[0] != base_sym and other[0] in descendants[base_sym] and (other[2] == with_m) for other in hits))):
-                tight_base.append(hit)
+            if not (dominated := any((other[0] != base_sym and other[0] in descendants[base_sym] and (other[2] == with_m) for other in hits))): tight_base.append(hit)
     by_mixin_tight: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
-    for hit in tight_base:
-        by_mixin_tight[hit[1]].append(hit)
+    for hit in tight_base: by_mixin_tight[hit[1]].append(hit)
     subsumed_by_mixin: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for hits in by_mixin_tight.values():
         for hit in hits:
             base_sym, _, with_m, _, _ = hit
-            if not any((other[0] != base_sym and with_m < other[2] for other in hits)):
-                subsumed_by_mixin.append(hit)
+            if not any((other[0] != base_sym and with_m < other[2] for other in hits)): subsumed_by_mixin.append(hit)
     by_base: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
-    for hit in subsumed_by_mixin:
-        by_base[hit[0]].append(hit)
+    for hit in subsumed_by_mixin: by_base[hit[0]].append(hit)
     tight_both: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for hits in by_base.values():
         for hit in hits:
             _, mixin_sym, with_m, _, _ = hit
-            if not (dominated := any((other[1] != mixin_sym and other[1] in descendants[mixin_sym] and (other[2] == with_m) for other in hits))):
-                tight_both.append(hit)
+            if not (dominated := any((other[1] != mixin_sym and other[1] in descendants[mixin_sym] and (other[2] == with_m) for other in hits))): tight_both.append(hit)
     pair_map = {(hit[0], hit[1]): hit for hit in tight_both}
     return tuple((PartialSiblingCapabilityCandidate(base=classes[base_sym], mixin=classes[mixin_sym], with_mixin_leaves=tuple((classes[s] for s in sorted(hit[2]))), omitted_leaves=tuple((classes[s] for s in sorted(hit[3]))), attachment_sites=tuple((classes[s] for s in sorted(hit[4])))) for (base_sym, mixin_sym), hit in sorted(pair_map.items()) if ForgottenCapabilityCandidate.for_pair(class_index, base_sym, mixin_sym) is None if not ((reverse := pair_map.get((mixin_sym, base_sym))) and (len(hit[2]) + len(hit[3]), base_sym) < (len(reverse[2]) + len(reverse[3]), mixin_sym))))
 
-
-class PartialSiblingCapabilityInheritanceDetector(
-    CompactClassRepositoryCandidateDetector[PartialSiblingCapabilityCandidate],
-    PartialSiblingCapabilityFindingRecipeSynthesizer,
-):
+class PartialSiblingCapabilityInheritanceDetector(CompactClassRepositoryCandidateDetector[PartialSiblingCapabilityCandidate], PartialSiblingCapabilityFindingRecipeSynthesizer):
     """Detect under-hoisted behavior-bearing capability mixins repeated on a partial majority of sibling leaves."""
-
     finding_spec = finding_spec_template(PatternId.PARTIAL_SIBLING_CAPABILITY_INHERITANCE, 'Dedicated capability mixin repeated directly across >=50% of concrete sibling leaves (IMPL-12)', "A behavior-bearing capability mixin used exclusively under one base (`A_mixin ⊊ A_base`, non-crossing) is manually repeated in `>= 2` direct concrete-leaf MI headers covering `>= 50%` of the base's leaves while sibling(s) omit it. Either the omitted sibling(s) forgot the capability (hoist onto `Base` via `nra codemod hoist-base`), or `Mixin` should inherit `Base` so leaves stop repeating `(Base, Mixin)` (Paper1 Prop 4.2, Thm 4.6, Cor 6.2).", 'hoist the mixin onto the shared base via `nra codemod hoist-base` if omitted siblings should have it, or make the mixin inherit the base so leaves stay at edit locations = 1', 'common base with >= 2 concrete leaves where a dedicated non-crossing capability mixin is repeated directly in >= 2 leaf MI headers covering >= 50% of leaves', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
     finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence, compression_certificate=lambda candidate: candidate.compression_certificate)
-
     supports_focused_report_scope = True
-
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         return self._findings_for_candidates(tuple((candidate for candidate in partial_sibling_capability_candidates(class_index, includes_path=includes_path) if any((includes_path(Path(loc.file_path)) for loc in candidate.evidence)))), config)
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[PartialSiblingCapabilityCandidate, ...]: return partial_sibling_capability_candidates(context.class_index, focused_symbols=context.focused_class_symbols)
 
-    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[PartialSiblingCapabilityCandidate, ...]:
-        return partial_sibling_capability_candidates(context.class_index, focused_symbols=context.focused_class_symbols)
-
-
-class ForgottenCapabilityMixinDetector(
-    CompactClassRepositoryCandidateDetector[ForgottenCapabilityCandidate],
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
+class ForgottenCapabilityMixinDetector(CompactClassRepositoryCandidateDetector[ForgottenCapabilityCandidate], PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     """Report each family member that forgot the capability mixin nearly all its siblings inherit."""
-
     finding_spec = finding_spec_template(PatternId.FORGOTTEN_CAPABILITY_MIXIN, 'A family member forgot the capability mixin its siblings inherit (IMPL-12)', 'At least three concrete members of a family inherit a capability mixin only that family uses, and they are at least two thirds of the members that have not refused it (declared one of its members themselves); each remaining member forgot it. Inheriting a capability at every leaf is a memory test a new member fails silently (Paper1 Thm 4.6, Thm 4.14, Cor 6.2).', 'the family base inheriting the capability once, so every member, future ones included, carries it', 'family base whose concrete members inherit a capability mixin only they use, at >= 3 members and >= 2/3 of the members that do not refuse it', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
     finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence, compression_certificate=lambda candidate: candidate.compression_certificate)
-
     supports_focused_report_scope = True
-
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         return self._findings_for_candidates(tuple((candidate for candidate in forgotten_capability_candidates(class_index, includes_path=includes_path, is_discriminated=identity_discriminated_predicate(modules)) if any((includes_path(Path(loc.file_path)) for loc in candidate.evidence)))), config)
-
-    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ForgottenCapabilityCandidate, ...]:
-        return forgotten_capability_candidates(context.class_index, projections=context.projections, focused_symbols=context.focused_class_symbols)
-
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ForgottenCapabilityCandidate, ...]: return forgotten_capability_candidates(context.class_index, projections=context.projections, focused_symbols=context.focused_class_symbols)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation('hoisting a forgotten capability onto its family base requires source context', (NeededInput.PROOF,))
-        if len(finding.evidence) < 2:
-            return self.rejected_evaluation('a forgotten capability finding names its family base and capability', (NeededInput.PROOF,))
+        if context is None: return self.rejected_evaluation('hoisting a forgotten capability onto its family base requires source context', (NeededInput.PROOF,))
+        if len(finding.evidence) < 2: return self.rejected_evaluation('a forgotten capability finding names its family base and capability', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         index = snapshot.overlap_class_index
         base_ev, mixin_ev = (finding.evidence[0], finding.evidence[1])
@@ -295,12 +218,8 @@ class ForgottenCapabilityMixinDetector(
         operation = HoistForgottenCapabilityOperation(target=source_rewrite_target(candidate.base), mixin_target=source_rewrite_target(candidate.mixin), covered_targets=tuple((source_rewrite_target(listing) for listing in candidate.covered)))
         return self.prove_operation_for_finding(finding, context, operation, f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, so {', '.join((f'`{leaf.qualname}`' for leaf in candidate.forgetters))} get it and no future member can forget it.", recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
-
 SubclassImportSuitcaseSite = declare_record('SubclassImportSuitcaseSite', [('module_name', 'str'), ('reference_chains', 'tuple[tuple[str, ...], ...]')], _bases=(RestatingSite,))
-
-
 SubclassImportSuitcaseModule = declare_record('SubclassImportSuitcaseModule', [('sites', 'tuple[SubclassImportSuitcaseSite, ...]')], _bases=(RestatingSiteModule,))
-
 
 def _collection_elements_probe_fn(_target: ast.AST) -> tuple[list[ast.expr], bool]:
     elements: list[ast.expr] = []
@@ -317,15 +236,11 @@ def _collection_elements_probe_fn(_target: ast.AST) -> tuple[list[ast.expr], boo
             elements = list(node.elts)
     return (elements, matched)
 
-
 def _suitcase_module_collector(_root, parsed_module: ParsedModule):
     _module = parsed_module
     (_scope_stack): list[str] = []
     (sites): list[SubclassImportSuitcaseSite] = []
-
-    def _enclosing_symbol() -> str:
-        return _module.module_name if not _scope_stack else f"{_module.module_name}.{'.'.join(_scope_stack)}"
-
+    def _enclosing_symbol() -> str: return _module.module_name if not _scope_stack else f"{_module.module_name}.{'.'.join(_scope_stack)}"
     def _visit(_node):
         match _node:
             case ast.ClassDef() as node:
@@ -337,16 +252,13 @@ def _suitcase_module_collector(_root, parsed_module: ParsedModule):
                 visit_children(node, _visit)
                 _scope_stack.pop()
             case ast.Assign() as node:
-                if len(node.targets) != 1 or ExpressionReference.decoded(node.targets[0]).identifier != '_':
-                    return
+                if len(node.targets) != 1 or ExpressionReference.decoded(node.targets[0]).identifier != '_': return
                 _probe_elements, _probe_matched = _collection_elements_probe_fn(node.value)
-                if not _probe_matched or len(_probe_elements) < _MIN_SUITCASE_CLASSES:
-                    return
+                if not _probe_matched or len(_probe_elements) < _MIN_SUITCASE_CLASSES: return
                 chains: list[tuple[str, ...]] = []
                 names: list[str] = []
                 for element in _probe_elements:
-                    if not (chain := ExpressionReference.decoded(element).attribute_chain):
-                        return
+                    if not (chain := ExpressionReference.decoded(element).attribute_chain): return
                     chains.append(chain)
                     names.append('.'.join(chain))
                 scope_symbol = _enclosing_symbol()
@@ -356,21 +268,14 @@ def _suitcase_module_collector(_root, parsed_module: ParsedModule):
     _visit(_root)
     return sites
 
-
-class SubclassImportSuitcaseSiteFamily(
-    RestatingSiteFamily[SubclassImportSuitcaseModule]
-):
+class SubclassImportSuitcaseSiteFamily(RestatingSiteFamily[SubclassImportSuitcaseModule]):
     """Per-module compact projection collecting `_ = (ClsA, ClsB, ...)` suitcase statements."""
-
     item_type = SubclassImportSuitcaseModule
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[SubclassImportSuitcaseSite]:
-        if PythonSourcePathPolicy.is_test_path(parsed_module.path):
-            return
+        if PythonSourcePathPolicy.is_test_path(parsed_module.path): return
         _collector_sites = _suitcase_module_collector(parsed_module.module, parsed_module)
         yield from _collector_sites
-
 
 def _shared_family_root(symbols: tuple[str, ...], class_index: CompactClassFamilyIndex) -> str:
     """Return a shared ancestor name when >= 2 resolved classes belong to one family, else ''."""
@@ -379,34 +284,23 @@ def _shared_family_root(symbols: tuple[str, ...], class_index: CompactClassFamil
         seen_for_sym: set[str] = {anc for anc in class_index.ancestor_symbols(sym) if anc != sym and anc in class_index.classes_by_symbol}
         family_base_name = DeclaredFamily.__name__
         for raw_base in class_index.classes_by_symbol[sym].declared_base_names:
-            if raw_base.rsplit('.', 1)[-1] == family_base_name:
-                seen_for_sym.add(family_base_name)
-        for anc in seen_for_sym:
-            ancestor_counts[anc] += 1
-    if not (shared := [(count, anc) for anc, count in ancestor_counts.items() if count >= _MIN_SUITCASE_CLASSES]):
-        return ''
+            if raw_base.rsplit('.', 1)[-1] == family_base_name: seen_for_sym.add(family_base_name)
+        for anc in seen_for_sym: ancestor_counts[anc] += 1
+    if not (shared := [(count, anc) for anc, count in ancestor_counts.items() if count >= _MIN_SUITCASE_CLASSES]): return ''
     shared.sort(key=lambda item: (-item[0], item[1]))
     top_anc = shared[0][1]
-    top_decl = class_index.classes_by_symbol.get(top_anc)
-    return top_decl.qualname if top_decl else top_anc
+    return top_decl.qualname if (top_decl := class_index.classes_by_symbol.get(top_anc)) else top_anc
 
-
-class SubclassImportSuitcaseDetector(
-    CompactClassIndexMultiProjectionDetector,
-    IssueDetector,
-):
+class SubclassImportSuitcaseDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
     """Detect `_ = (SubA, SubB, ...)` dummy tuples pinning family subclasses for registration."""
-
     module_projection_families = (SubclassImportSuitcaseSiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
-
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (local_modules := tuple((item for m in modules if includes_path(m.path) for item in collect_family_items(m, SubclassImportSuitcaseSiteFamily) if item.sites))):
             return []
         class_projections = tuple((item for m in modules for item in collect_family_items(m, CompactModuleClassProjectionFamily)))
         return self._findings_from_compact_projection_groups_context({SubclassImportSuitcaseSiteFamily: local_modules, CompactModuleClassProjectionFamily: class_projections}, CompactClassFamilyIndex.from_projection_groups({CompactModuleClassProjectionFamily: class_projections}), DetectorConfig())
     finding_spec = finding_spec_template(PatternId.SUBCLASS_IMPORT_SUITCASE, 'Hand-maintained `_ = (SubA, SubB, ...)` suitcase pins family subclasses for registration (MEMB-1)', 'Assigning a tuple/list/set of subclass references to `_` solely to keep their imports loaded for `__subclasses__()` or `DeclaredFamily` discovery forces every new subclass to edit two places (edit locations >= 2) and silently drops any omitted subclass (Paper1 Theorem 4.6, Corollary 6.2; MEMB-1).', 'derive subclass discovery from the family owner (package/module discovery or `DeclaredFamily` auto-load) and delete the `_ = (...)` suitcase so adding a subclass stays at edit locations = 1', '`_ = (SubA, SubB, ...)` where >= 2 referenced classes resolve to indexed subclasses of a shared family root', (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
-
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: CompactClassFamilyIndex, config: DetectorConfig) -> list[RefactorFinding]:
         resolver = CompactClassReferenceResolver.from_index(CompactModuleClassProjectionFamily.modules_in(projections_by_family), context)
         suitcase_modules = SubclassImportSuitcaseSiteFamily.modules_in(projections_by_family)
@@ -417,12 +311,10 @@ class SubclassImportSuitcaseDetector(
                 for chain in site.reference_chains:
                     if (sym := resolver.symbol_for(module_name=site.module_name, reference_parts=chain, allow_unique_unqualified=False)) and sym in context.classes_by_symbol and (sym not in resolved):
                         resolved.append(sym)
-                if len(resolved) < _MIN_SUITCASE_CLASSES or not (shared_root := _shared_family_root(tuple(resolved), context)):
-                    continue
+                if len(resolved) < _MIN_SUITCASE_CLASSES or not (shared_root := _shared_family_root(tuple(resolved), context)): continue
                 listed = ', '.join((f'`{context.classes_by_symbol[sym].simple_name}`' for sym in resolved[:6]))
                 extra = f' (+{len(resolved) - 6} more)' if len(resolved) > 6 else ''
                 findings.append(self.build_finding(f'`{site.symbol}` pins {len(resolved)} `{shared_root}` subclasses in `_ = ({listed}{extra})` to keep registration imports alive (MEMB-1, edit locations >= 2); have `{shared_root}` own subclass module discovery and delete the `_ = (...)` suitcase.', (SourceLocation(site.file_path, site.lineno, site.symbol),)))
         return findings
-
 
 __all__ = ('ForgottenCapabilityMixinDetector', 'PartialSiblingCapabilityCandidate', 'PartialSiblingCapabilityInheritanceDetector', 'SubclassImportSuitcaseDetector', 'SubclassImportSuitcaseModule', 'SubclassImportSuitcaseSite', 'SubclassImportSuitcaseSiteFamily', 'partial_sibling_capability_candidates')

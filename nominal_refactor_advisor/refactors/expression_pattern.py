@@ -12,13 +12,11 @@ imports whose last module reference was eliminated by the rewrite.
 
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-
 import ast
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import cast
-
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -36,56 +34,39 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.require_param import StatementBlocks
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
-
-_METAVAR_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
-_METAVAR_PREFIX = "__nra_pat_"
-_METAVAR_SUFFIX = "__"
-
+_METAVAR_RE = re.compile('\\$([A-Za-z_][A-Za-z0-9_]*)')
+_METAVAR_PREFIX = '__nra_pat_'
+_METAVAR_SUFFIX = '__'
 
 def _encode_metavars(source: str) -> tuple[str, tuple[str, ...]]:
     names: list[str] = []
-
     def _replace(match: re.Match[str]) -> str:
-        if (var := match.group(1)) not in names:
-            names.append(var)
+        if (var := match.group(1)) not in names: names.append(var)
         return f'{_METAVAR_PREFIX}{var}{_METAVAR_SUFFIX}'
     return (_METAVAR_RE.sub(_replace, source), tuple(names))
 
-
-def _decode_metavar_token(identifier: str) -> str | None:
-    return inner if identifier.startswith(_METAVAR_PREFIX) and identifier.endswith(_METAVAR_SUFFIX) and (inner := identifier[len(_METAVAR_PREFIX):-len(_METAVAR_SUFFIX)]) else None
-
+def _decode_metavar_token(identifier: str) -> str | None: return inner if identifier.startswith(_METAVAR_PREFIX) and identifier.endswith(_METAVAR_SUFFIX) and (inner := identifier[len(_METAVAR_PREFIX):-len(_METAVAR_SUFFIX)]) else None
 
 class _AtomExprProbe(ShallowAstNodeProbe):
     """Whether an expression renders safely as an attribute/call receiver without parentheses."""
-
-    def __init__(self) -> None:
-        self.is_atom = False
-
-    def _mark(self, node: ast.AST) -> None:
-        self.is_atom = True
-
+    def __init__(self) -> None: self.is_atom = False
+    def _mark(self, node: ast.AST) -> None: self.is_atom = True
     visit_Name = _mark
     visit_Attribute = _mark
     visit_Subscript = _mark
     visit_Call = _mark
     visit_Constant = _mark
 
-
 def _is_atom_expr(node: ast.expr) -> bool:
     probe = _AtomExprProbe()
     probe.visit(node)
     return probe.is_atom
 
-
 def _replacement_template_visitor(_root):
     (receiver_vars): set[str] = set()
     (introduced): set[str] = set()
-
     def _check_receiver(receiver: ast.expr) -> None:
-        if (ident := ExpressionReference.decoded(receiver).identifier) is not None and (decoded := _decode_metavar_token(ident)) is not None:
-            receiver_vars.add(decoded)
-
+        if (ident := ExpressionReference.decoded(receiver).identifier) is not None and (decoded := _decode_metavar_token(ident)) is not None: receiver_vars.add(decoded)
     def _visit(_node):
         match _node:
             case ast.Attribute() as node:
@@ -98,112 +79,74 @@ def _replacement_template_visitor(_root):
                 _check_receiver(node.func)
                 visit_children(node, _visit)
             case ast.Name() as node:
-                if _decode_metavar_token(node.id) is None:
-                    introduced.add(node.id)
+                if _decode_metavar_token(node.id) is None: introduced.add(node.id)
             case _:
                 visit_children(_node, _visit)
     _visit(_root)
     return (receiver_vars, introduced)
 
-
 class _AstFieldValueAdapter(ForeignAdapter):
     """Nominal adapter over AST field values (`ast.AST`, `list`, or scalar)."""
-
-    __registry_key__ = "adapts"
-
-    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool:
-        return self.node == candidate_val
-
-    def equals_ignoring_ctx(self, candidate_val: object) -> bool:
-        return self.node == candidate_val
-
+    __registry_key__ = 'adapts'
+    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool: return self.node == candidate_val
+    def equals_ignoring_ctx(self, candidate_val: object) -> bool: return self.node == candidate_val
 
 class _AstNodeFieldAdapter(_AstFieldValueAdapter):
     adapts = ast.AST
-
-    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool:
-        other = _AstNodeFieldAdapter.decoded(candidate_val)
-        return False if other is None else _match_ast(cast(ast.AST, self.node), cast(ast.AST, other.node), bindings)
-
+    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool: return False if (other := _AstNodeFieldAdapter.decoded(candidate_val)) is None else _match_ast(cast(ast.AST, self.node), cast(ast.AST, other.node), bindings)
     def equals_ignoring_ctx(self, candidate_val: object) -> bool:
-        if (other := _AstNodeFieldAdapter.decoded(candidate_val)) is None:
-            return False
+        if (other := _AstNodeFieldAdapter.decoded(candidate_val)) is None: return False
         left = cast(ast.AST, self.node)
         right = cast(ast.AST, other.node)
-        if type(left) is not type(right):
-            return False
+        if type(left) is not type(right): return False
         right_fields = dict(ast.iter_fields(right))
         for field_name, left_val in ast.iter_fields(left):
-            if field_name == 'ctx':
-                continue
-            if (adapter := _AstFieldValueAdapter.decoded(left_val)) is None or not adapter.equals_ignoring_ctx(right_fields.get(field_name)):
-                return False
+            if field_name == 'ctx': continue
+            if (adapter := _AstFieldValueAdapter.decoded(left_val)) is None or not adapter.equals_ignoring_ctx(right_fields.get(field_name)): return False
         return True
-
 
 class _AstListFieldAdapter(_AstFieldValueAdapter):
     adapts = list
-
     def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool:
-        if (other := _AstListFieldAdapter.decoded(candidate_val)) is None:
-            return False
+        if (other := _AstListFieldAdapter.decoded(candidate_val)) is None: return False
         t_items = cast(list[object], self.node)
         c_items = cast(list[object], other.node)
-        if len(t_items) != len(c_items):
-            return False
+        if len(t_items) != len(c_items): return False
         for t_item, c_item in zip(t_items, c_items, strict=True):
-            if (adapter := _AstFieldValueAdapter.decoded(t_item)) is None or not adapter.matches_candidate(c_item, bindings):
-                return False
+            if (adapter := _AstFieldValueAdapter.decoded(t_item)) is None or not adapter.matches_candidate(c_item, bindings): return False
         return True
-
     def equals_ignoring_ctx(self, candidate_val: object) -> bool:
-        if (other := _AstListFieldAdapter.decoded(candidate_val)) is None:
-            return False
+        if (other := _AstListFieldAdapter.decoded(candidate_val)) is None: return False
         l_items = cast(list[object], self.node)
         r_items = cast(list[object], other.node)
-        if len(l_items) != len(r_items):
-            return False
+        if len(l_items) != len(r_items): return False
         for l_item, r_item in zip(l_items, r_items, strict=True):
-            if (adapter := _AstFieldValueAdapter.decoded(l_item)) is None or not adapter.equals_ignoring_ctx(r_item):
-                return False
+            if (adapter := _AstFieldValueAdapter.decoded(l_item)) is None or not adapter.equals_ignoring_ctx(r_item): return False
         return True
-
 
 class _AstScalarFieldAdapter(_AstFieldValueAdapter):
     adapts = object
 
-
 class _ExprNodeAdapter(ForeignAdapter):
     """Narrows any AST node to `ast.expr` via nominal adapter lookup."""
-
-    __registry_key__ = "adapts"
+    __registry_key__ = 'adapts'
     adapts = ast.expr
 
-
-def _ast_values_equal_ignoring_ctx(left: object, right: object) -> bool:
-    adapter = _AstFieldValueAdapter.decoded(left)
-    return adapter is not None and adapter.equals_ignoring_ctx(right)
-
+def _ast_values_equal_ignoring_ctx(left: object, right: object) -> bool: return (adapter := _AstFieldValueAdapter.decoded(left)) is not None and adapter.equals_ignoring_ctx(right)
 
 def _match_ast(template: ast.AST, candidate: ast.AST, bindings: dict[str, ast.expr]) -> bool:
     if (ident := ExpressionReference.decoded(template).identifier) is not None and (var := _decode_metavar_token(ident)) is not None:
-        if (adapted_expr := _ExprNodeAdapter.decoded(candidate)) is None:
-            return False
+        if (adapted_expr := _ExprNodeAdapter.decoded(candidate)) is None: return False
         candidate_expr = cast(ast.expr, adapted_expr.node)
-        if (existing := bindings.get(var)) is not None:
-            return _ast_values_equal_ignoring_ctx(existing, candidate_expr)
+        if (existing := bindings.get(var)) is not None: return _ast_values_equal_ignoring_ctx(existing, candidate_expr)
         bindings[var] = candidate_expr
         return True
-    if type(template) is not type(candidate):
-        return False
+    if type(template) is not type(candidate): return False
     candidate_fields = dict(ast.iter_fields(candidate))
     for field_name, template_val in ast.iter_fields(template):
-        if field_name == 'ctx':
-            continue
-        if (adapter := _AstFieldValueAdapter.decoded(template_val)) is None or not adapter.matches_candidate(candidate_fields.get(field_name), bindings):
-            return False
+        if field_name == 'ctx': continue
+        if (adapter := _AstFieldValueAdapter.decoded(template_val)) is None or not adapter.matches_candidate(candidate_fields.get(field_name), bindings): return False
     return True
-
 
 @dataclass(frozen=True)
 class _CompiledExpressionPattern:
@@ -213,7 +156,6 @@ class _CompiledExpressionPattern:
     replacement_ast: ast.expr
     receiver_metavars: frozenset[str]
     introduced_names: frozenset[str]
-
     @classmethod
     def compile(cls, pattern_source: str, replacement_source: str) -> _CompiledExpressionPattern:
         encoded_pattern, pattern_vars = _encode_metavars(pattern_source.strip())
@@ -230,13 +172,11 @@ class _CompiledExpressionPattern:
             raise NeedsInput(f"replacement_source references unbound metavariable(s): {', '.join(('$' + v for v in unknown_vars))}", NeededInput.SOURCE_CHANGE)
         _visitor_receiver_vars, _visitor_introduced = _replacement_template_visitor(replacement_expr)
         return cls(pattern_ast=pattern_expr, metavars=pattern_vars, replacement_source=replacement_source.strip(), replacement_ast=replacement_expr, receiver_metavars=frozenset(_visitor_receiver_vars), introduced_names=frozenset(_visitor_introduced))
-
     def render(self, geometry: SourceTextGeometry, bindings: dict[str, ast.expr], *, line_indentation: str='') -> str:
         template = self.replacement_source
         if line_indentation and '\n' in template:
             first, *rest = template.splitlines(keepends=True)
             template = first + ''.join((f'{line_indentation}{line}' if line.strip() else line for line in rest))
-
         def _substitute(match: re.Match[str]) -> str:
             var = match.group(1)
             bound_node = bindings[var]
@@ -244,7 +184,6 @@ class _CompiledExpressionPattern:
             snippet = geometry.source[start:end]
             return f'({snippet})' if var in self.receiver_metavars and (not _is_atom_expr(bound_node)) else snippet
         return _METAVAR_RE.sub(_substitute, template)
-
 
 def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
     matched_names: set[str] = set()
@@ -257,27 +196,17 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
                 case ast.AnnAssign():
                     if (ident := ExpressionReference.decoded(_node.target).identifier) is not None:
                         for val in optional_values(_node):
-                            if _match_ast(producer_ast, val, {}):
-                                matched_names.add(ident)
+                            if _match_ast(producer_ast, val, {}): matched_names.add(ident)
     return matched_names
-
-
-
 
 class _PatternScanner(ast.NodeVisitor):
     """Walks an AST top-down collecting outermost non-overlapping expression matches."""
-
     def __init__(self, compiled: _CompiledExpressionPattern) -> None:
         self.compiled = compiled
         self.bound_locals: frozenset[str] = frozenset()
         self.matches: list[tuple[ast.expr, dict[str, ast.expr]]] = []
-
-    def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]:
-        return frozenset()
-
-    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool:
-        return True
-
+    def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]: return frozenset()
+    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool: return True
     def visit(self, node: ast.AST) -> None:
         if (adapted_expr := _ExprNodeAdapter.decoded(node)) is not None:
             expr = cast(ast.expr, adapted_expr.node)
@@ -286,7 +215,6 @@ class _PatternScanner(ast.NodeVisitor):
                 self.matches.append((expr, bindings))
                 return
         super().visit(node)
-
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         previous = self.bound_locals
         self.bound_locals = self.scope_for_body(node.body)
@@ -294,89 +222,56 @@ class _PatternScanner(ast.NodeVisitor):
             self.generic_visit(node)
         finally:
             self.bound_locals = previous
-
     visit_FunctionDef = _visit_function
     visit_AsyncFunctionDef = _visit_function
 
-
 class _ProducerScopedPatternScanner(_PatternScanner):
     """Restricts matches so `$X` is a local assigned from `producer_ast` in the enclosing scope."""
-
-    def __init__(
-        self,
-        compiled: _CompiledExpressionPattern,
-        producer_ast: ast.expr,
-    ) -> None:
+    def __init__(self, compiled: _CompiledExpressionPattern, producer_ast: ast.expr) -> None:
         super().__init__(compiled)
         self.producer_ast = producer_ast
-
-    def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]:
-        return frozenset(_local_binding_visitor(body, self.producer_ast))
-
+    def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]: return frozenset(_local_binding_visitor(body, self.producer_ast))
     def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool:
-        if not self.compiled.metavars:
-            return True
-        if (primary := bindings.get(self.compiled.metavars[0])) is None:
-            return False
-        ident = ExpressionReference.decoded(primary).identifier
-        return ident is not None and ident in bound_locals
-
+        if not self.compiled.metavars: return True
+        if (primary := bindings.get(self.compiled.metavars[0])) is None: return False
+        return (ident := ExpressionReference.decoded(primary).identifier) is not None and ident in bound_locals
 
 def _line_indentation_for_offset(source: str, offset: int) -> str:
-    line_start = source.rfind("\n", 0, offset) + 1
+    line_start = source.rfind('\n', 0, offset) + 1
     indent_end = line_start
-    while indent_end < len(source) and source[indent_end] in (" ", "\t"):
+    while indent_end < len(source) and source[indent_end] in (' ', '\t'):
         indent_end += 1
     return source[line_start:indent_end]
 
-
-def _expr_span(node: ast.expr) -> tuple[int, int, int, int]:
-    return (node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or node.col_offset)
-
+def _expr_span(node: ast.expr) -> tuple[int, int, int, int]: return (node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset or node.col_offset)
 
 def _prune_unused_imports_for_matches(parsed: ParsedModule, matches: list[tuple[ast.expr, dict[str, ast.expr]]], introduced_names: frozenset[str], rationale: str) -> list[ModuleImportMutation]:
     return [ModuleImportMutation.prune_for_expression_replacements(file_path=parsed.file_path, replaced_spans=tuple((_expr_span(expr) for expr, _bindings in matches)), kept_capture_spans=tuple((_expr_span(bound_node) for _expr, bindings in matches for bound_node in bindings.values())), introduced_names=introduced_names, rationale=rationale)]
 
-
 type _Match = tuple[ast.expr, dict[str, ast.expr]]
-
-
-def _position(node: ast.expr | ast.stmt) -> tuple[int, int]:
-    return node.lineno, node.col_offset
-
-
-
-
-def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex:
-    return parsed.fact(ModuleNodeIndex)
-
+def _position(node: ast.expr | ast.stmt) -> tuple[int, int]: return (node.lineno, node.col_offset)
+def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
 
 def _dead_deletes_reading_scope(parsed: ParsedModule, expression: ast.expr) -> ast.AST | None:
-    """The scope whose variables the replacement at `expression` reads: its own, past
-        any comprehension that runs where it is written."""
-
+    """The scope whose variables the replacement at `expression` reads: its own, past any comprehension that runs where it is written."""
     scope = _dead_deletes_index(parsed).scope_of(expression)
     while scope is not None and next(EagerComprehension.within((scope,)), None) is not None:
         scope = _dead_deletes_index(parsed).scope_of(scope)
     return scope
-
 
 def _dead_deletes_deletes_of_read_names(parsed: ParsedModule, read_names: frozenset[str]) -> Iterator[tuple[ast.Delete, str]]:
     """Each `del name` of one name alone, the name one the replacement reads."""
     for deleted in DeleteStatement.within(ast.walk(parsed.module)):
         statement = cast(ast.Delete, deleted)
         names = [target.id for target in NameExpression.within(statement.targets)]
-        if len(statement.targets) == len(names) == 1 and names[0] in read_names:
-            yield (statement, names[0])
-
+        if len(statement.targets) == len(names) == 1 and names[0] in read_names: yield (statement, names[0])
 
 def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, matches: list[_Match], read_names: frozenset[str]) -> list[SourceTextSpanReplacement]:
     replaced: set[int] = set()
     kept: set[int] = set()
     for matched, bindings in matches:
         replaced.update((id(sub) for sub in ast.walk(matched)))
-        for bound in bindings.values():
-            kept.update((id(sub) for sub in ast.walk(bound)))
+        for bound in bindings.values(): kept.update((id(sub) for sub in ast.walk(bound)))
     blocks = StatementBlocks.of(parsed.module)
     found: list[SourceTextSpanReplacement] = []
     for statement, name in _dead_deletes_deletes_of_read_names(parsed, read_names):
@@ -385,52 +280,36 @@ def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, m
         if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))):
             continue
         original = [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)]
-        if any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in original)):
-            continue
-        if (removal := _dead_deletes_removal(geometry, statement, blocks)) is not None:
-            found.append(removal)
+        if any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in original)): continue
+        if (removal := _dead_deletes_removal(geometry, statement, blocks)) is not None: found.append(removal)
     return found
-
 
 def _dead_deletes_removal(geometry: SourceTextGeometry, statement: ast.stmt, blocks: StatementBlocks) -> SourceTextSpanReplacement | None:
     """The statement's line removed, when the statement is all its line holds."""
-
     line = geometry.source.splitlines()[statement.lineno - 1]
-    if statement.lineno != statement.end_lineno or line.strip() != ast.get_source_segment(
-        geometry.source, statement
-    ):
-        return None
+    if statement.lineno != statement.end_lineno or line.strip() != ast.get_source_segment(geometry.source, statement): return None
     start, end = geometry.line_span_offsets(statement.lineno, statement.lineno)
-    return SourceTextSpanReplacement.from_offsets(
-        start_offset=start, end_offset=end, replacement_source="".join(blocks.emptied(statement)),
-    )
-
+    return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''.join(blocks.emptied(statement)))
 
 def _imported_binding_names(import_source: str) -> tuple[frozenset[str], bool]:
     """Return `(bound_names, is_star)` introduced by an import statement."""
-
     parsed = ast.parse(import_source)
     names: set[str] = set()
     is_star = False
     for stmt in parsed.body:
         if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                names.add(alias.asname or alias.name.split(".", 1)[0])
+            for alias in stmt.names: names.add(alias.asname or alias.name.split('.', 1)[0])
         elif isinstance(stmt, ast.ImportFrom):
             for alias in stmt.names:
-                if alias.name == "*":
+                if alias.name == '*':
                     is_star = True
                 else:
                     names.add(alias.asname or alias.name)
-    return frozenset(names), is_star
-
+    return (frozenset(names), is_star)
 
 @dataclass(frozen=True, kw_only=True)
 class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
-    """Structurally match a Python expression template (`$X` metavariables) across selected
-    modules (or the whole snapshot), replace each outermost match with `replacement_source`,
-    optionally add `add_import`, and prune imports whose last module reference was removed."""
-
+    """Structurally match a Python expression template (`$X` metavariables) across selected modules (or the whole snapshot), replace each outermost match with `replacement_source`, optionally add `add_import`, and prune imports whose last module reference was removed."""
     pattern_source: str
     replacement_source: str
     bound_from_source: str | None = None
@@ -438,8 +317,7 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     prune_unused_imports: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=True)
     file_paths: tuple[str, ...] = ()
     drop_dead_del: bool = False
-    """Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit."""
-
+    'Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit.'
     def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
         if self.add_import is not None and (edited_paths := frozenset((edit.file_path for edit in simulation.edit_batch.physical_edits))):
             added_names, is_star = _imported_binding_names(self.add_import)
@@ -449,19 +327,14 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
             for symbol in sorted({descendant for symbol, indexed in verdicts.bodies.classes_by_symbol.items() if indexed.file_path in edited_paths and (is_star or any((base.split('.', 1)[0] in added_names for base in indexed.declared_base_names))) for descendant in (symbol, *family_index.descendant_symbols(symbol))}):
                 verdicts.linearized(symbol)
         return super().reproved_simulation_reports(simulation)
-
     def _selected_modules(self, snapshot: CodemodSourceSnapshot) -> tuple[ParsedModule, ...]:
         explicit: list[str] = []
-        if (target_path := self.target.optional_file_path(snapshot.source_index)) is not None:
-            explicit.append(target_path)
+        if (target_path := self.target.optional_file_path(snapshot.source_index)) is not None: explicit.append(target_path)
         for raw_path in self.file_paths:
-            if (resolved := SourcePathResolutionAuthority.from_source_index(raw_path, snapshot.source_index).required_path()) not in explicit:
-                explicit.append(resolved)
-        if not explicit:
-            return snapshot.parsed_modules
+            if (resolved := SourcePathResolutionAuthority.from_source_index(raw_path, snapshot.source_index).required_path()) not in explicit: explicit.append(resolved)
+        if not explicit: return snapshot.parsed_modules
         selected_set = frozenset(explicit)
         return tuple((parsed for parsed in snapshot.parsed_modules if parsed.file_path in selected_set))
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         compiled = _CompiledExpressionPattern.compile(self.pattern_source, self.replacement_source)
         producer_ast: ast.expr | None = None
@@ -478,19 +351,14 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
             scanner: _PatternScanner = _ProducerScopedPatternScanner(compiled, producer_ast) if producer_ast is not None else _PatternScanner(compiled)
             scanner.bound_locals = scanner.scope_for_body(parsed.module.body)
             scanner.visit(parsed.module)
-            if not (matches := scanner.matches):
-                continue
+            if not (matches := scanner.matches): continue
             total_matches += len(matches)
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
             replacements = [SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=compiled.render(geometry, bindings, line_indentation=_line_indentation_for_offset(geometry.source, start))) for expr, bindings in matches for start, end in (geometry.required_node_offsets(expr),)]
-            if self.drop_dead_del:
-                replacements.extend(_dead_deletes_removals(parsed, geometry, matches, compiled.introduced_names))
+            if self.drop_dead_del: replacements.extend(_dead_deletes_removals(parsed, geometry, matches, compiled.introduced_names))
             ordered = sorted(replacements, key=lambda item: (item.start_offset, item.end_offset))
             edits.append(geometry.nominal_edit(file_path=parsed.file_path, replacements=tuple(ordered), rationale=rationale))
-            if self.add_import is not None:
-                edits.append(ModuleImportMutation.from_source(file_path=parsed.file_path, import_source=self.add_import, rationale=rationale))
-            if self.prune_unused_imports:
-                edits.extend(_prune_unused_imports_for_matches(parsed, matches, compiled.introduced_names, rationale))
-        if total_matches == 0:
-            raise NeedsInput(f'No expressions matched pattern `{self.pattern_source}`', NeededInput.PROOF)
+            if self.add_import is not None: edits.append(ModuleImportMutation.from_source(file_path=parsed.file_path, import_source=self.add_import, rationale=rationale))
+            if self.prune_unused_imports: edits.extend(_prune_unused_imports_for_matches(parsed, matches, compiled.introduced_names, rationale))
+        if total_matches == 0: raise NeedsInput(f'No expressions matched pattern `{self.pattern_source}`', NeededInput.PROOF)
         return tuple(edits)

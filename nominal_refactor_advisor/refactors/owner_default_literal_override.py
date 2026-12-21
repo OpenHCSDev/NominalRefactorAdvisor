@@ -13,13 +13,11 @@ keyword argument at a consumer call site either:
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, TypeAlias
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader
@@ -30,101 +28,58 @@ from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarg
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-
 ScalarLiteralValue: TypeAlias = int | float | str | bool
-
-
 OwnerDefaultConstant = declare_record('OwnerDefaultConstant', [('owner_symbol', 'str'), ('owner_qualname', 'str'), ('owner_file_path', 'str'), ('constant_line', 'int'), ('constant_name', 'str'), ('param_name', 'str'), ('literal_value', 'ScalarLiteralValue'), ('literal_repr', 'str')])
-
-
 OwnerDefaultLiteralOverrideSite = declare_record('OwnerDefaultLiteralOverrideSite', [('call_file_path', 'str'), ('caller_symbol', 'str'), ('call_line', 'int'), ('call_col', 'int'), ('owner_default', 'OwnerDefaultConstant'), ('arg_value', 'ScalarLiteralValue'), ('arg_repr', 'str')], namespace={'matches_owner_default': property(lambda self: _scalar_values_equal(self.arg_value, self.owner_default.literal_value))})
-
 
 def _is_test_path(file_path: str) -> bool:
     path = Path(file_path)
-    if 'tests' in (parts := set(path.parts)) or 'test' in parts:
-        return True
-    name = path.name
-    return name.startswith('test_') or name.endswith('_test.py')
+    if 'tests' in (parts := set(path.parts)) or 'test' in parts: return True
+    return (name := path.name).startswith('test_') or name.endswith('_test.py')
 
-
-def _is_all_caps_constant_name(name: str) -> bool:
-    return bool(name) and (not name.startswith('_')) and (name == name.upper()) and any((ch.isalpha() for ch in name))
-
+def _is_all_caps_constant_name(name: str) -> bool: return bool(name) and (not name.startswith('_')) and (name == name.upper()) and any((ch.isalpha() for ch in name))
 
 def _decode_scalar_literal(expr: ast.expr) -> tuple[ScalarLiteralValue, str] | None:
     """Decode a bare scalar literal (`int`, `float`, `str`, `bool`, or signed number)."""
-
     match expr:
         case ast.Constant(value=bool() as value):
-            return value, repr(value)
-        case ast.Constant(value=(int() | float() | str()) as value):
-            return value, repr(value)
-        case ast.UnaryOp(
-            op=ast.USub(),
-            operand=ast.Constant(value=(int() | float()) as value),
-        ) if not isinstance(value, bool):
-            negated = -value
-            return negated, repr(negated)
-        case ast.UnaryOp(
-            op=ast.UAdd(),
-            operand=ast.Constant(value=(int() | float()) as value),
-        ) if not isinstance(value, bool):
-            return value, repr(value)
+            return (value, repr(value))
+        case ast.Constant(value=int() | float() | str() as value):
+            return (value, repr(value))
+        case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=int() | float() as value)) if not isinstance(value, bool):
+            return ((negated := (-value)), repr(negated))
+        case ast.UnaryOp(op=ast.UAdd(), operand=ast.Constant(value=int() | float() as value)) if not isinstance(value, bool):
+            return (value, repr(value))
     return None
 
-
-def _scalar_values_equal(left: ScalarLiteralValue, right: ScalarLiteralValue) -> bool:
-    return False if isinstance(left, bool) != isinstance(right, bool) or isinstance(left, str) != isinstance(right, str) else left == right
-
+def _scalar_values_equal(left: ScalarLiteralValue, right: ScalarLiteralValue) -> bool: return False if isinstance(left, bool) != isinstance(right, bool) or isinstance(left, str) != isinstance(right, str) else left == right
 
 def _class_scalar_constants(class_node: ast.ClassDef) -> dict[str, tuple[int, ScalarLiteralValue, str]]:
     constants: dict[str, tuple[int, ScalarLiteralValue, str]] = {}
     for stmt in class_node.body:
         match stmt:
             case ast.Assign(targets=[ast.Name(id=name)], value=val) if _is_all_caps_constant_name(name):
-                if (decoded := _decode_scalar_literal(val)) is not None:
-                    constants[name] = (stmt.lineno, decoded[0], decoded[1])
+                if (decoded := _decode_scalar_literal(val)) is not None: constants[name] = (stmt.lineno, decoded[0], decoded[1])
             case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as val) if _is_all_caps_constant_name(name):
-                if (decoded := _decode_scalar_literal(val)) is not None:
-                    constants[name] = (stmt.lineno, decoded[0], decoded[1])
+                if (decoded := _decode_scalar_literal(val)) is not None: constants[name] = (stmt.lineno, decoded[0], decoded[1])
     return constants
 
-
-def _constant_ref_name(
-    expr: ast.expr,
-    class_name: str,
-    self_name: str,
-    constants: dict[str, tuple[int, ScalarLiteralValue, str]],
-) -> str | None:
+def _constant_ref_name(expr: ast.expr, class_name: str, self_name: str, constants: dict[str, tuple[int, ScalarLiteralValue, str]]) -> str | None:
     match expr:
         case ast.Name(id=name) if name in constants:
             return name
-        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if (
-            owner in (self_name, class_name) and attr in constants
-        ):
+        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner in (self_name, class_name) and attr in constants:
             return attr
     return None
 
-
 def _is_param_none_check(test: ast.expr, param_name: str) -> bool | None:
     """Return `True` for `param is None`, `False` for `param is not None`, else `None`."""
-
     match test:
-        case ast.Compare(
-            left=ast.Name(id=name),
-            ops=[ast.Is()],
-            comparators=[ast.Constant(value=None)],
-        ) if name == param_name:
+        case ast.Compare(left=ast.Name(id=name), ops=[ast.Is()], comparators=[ast.Constant(value=None)]) if name == param_name:
             return True
-        case ast.Compare(
-            left=ast.Name(id=name),
-            ops=[ast.IsNot()],
-            comparators=[ast.Constant(value=None)],
-        ) if name == param_name:
+        case ast.Compare(left=ast.Name(id=name), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if name == param_name:
             return False
     return None
-
 
 def _init_body_constant_for_none_param(init_node: ast.FunctionDef, class_name: str, param_name: str, constants: dict[str, tuple[int, ScalarLiteralValue, str]]) -> str | None:
     self_name = init_node.args.args[0].arg if init_node.args.args else 'self'
@@ -133,23 +88,18 @@ def _init_body_constant_for_none_param(init_node: ast.FunctionDef, class_name: s
         match node:
             case ast.IfExp(test=test, body=body_expr, orelse=else_expr):
                 if (check := _is_param_none_check(test, param_name)) is True:
-                    if (found := _constant_ref_name(body_expr, class_name, self_name, constants)) is not None:
-                        matched.add(found)
-                elif check is False and (found := _constant_ref_name(else_expr, class_name, self_name, constants)) is not None:
-                    matched.add(found)
+                    if (found := _constant_ref_name(body_expr, class_name, self_name, constants)) is not None: matched.add(found)
+                elif check is False and (found := _constant_ref_name(else_expr, class_name, self_name, constants)) is not None: matched.add(found)
             case ast.If(test=test, body=body_stmts, orelse=else_stmts):
                 check = _is_param_none_check(test, param_name)
                 for branch_stmt in body_stmts if check is True else else_stmts if check is False else ():
                     match branch_stmt:
                         case ast.Assign(value=val) | ast.AnnAssign(value=ast.expr() as val):
-                            if (found := _constant_ref_name(val, class_name, self_name, constants)) is not None:
-                                matched.add(found)
+                            if (found := _constant_ref_name(val, class_name, self_name, constants)) is not None: matched.add(found)
     return next(iter(matched)) if len(matched) == 1 else None
 
-
 def _extract_class_owner_defaults(class_node: ast.ClassDef, owner_symbol: str, owner_qualname: str, owner_file_path: str) -> dict[str, OwnerDefaultConstant]:
-    if not (constants := _class_scalar_constants(class_node)):
-        return {}
+    if not (constants := _class_scalar_constants(class_node)): return {}
     bound: dict[str, OwnerDefaultConstant] = {}
     init_node: ast.FunctionDef | None = None
     for stmt in class_node.body:
@@ -160,35 +110,26 @@ def _extract_class_owner_defaults(class_node: ast.ClassDef, owner_symbol: str, o
                 if (direct_const := _constant_ref_name(val, class_node.name, 'self', constants)) is not None:
                     const_line, const_val, const_repr = constants[direct_const]
                     bound[field_name] = OwnerDefaultConstant(owner_symbol=owner_symbol, owner_qualname=owner_qualname, owner_file_path=owner_file_path, constant_line=const_line, constant_name=direct_const, param_name=field_name, literal_value=const_val, literal_repr=const_repr)
-    if init_node is None:
-        return bound
+    if init_node is None: return bound
     pos_params = list(init_node.args.args[1:])
     pos_defaults = list(init_node.args.defaults)
     pos_offset = len(pos_params) - len(pos_defaults)
     param_defaults: list[tuple[str, ast.expr]] = [(pos_params[pos_offset + index].arg, default_expr) for index, default_expr in enumerate(pos_defaults)]
     for kw_arg, kw_default in zip(init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True):
-        if kw_default is not None:
-            param_defaults.append((kw_arg.arg, kw_default))
+        if kw_default is not None: param_defaults.append((kw_arg.arg, kw_default))
     for param_name, default_expr in param_defaults:
-        if param_name.startswith('_'):
-            continue
+        if param_name.startswith('_'): continue
         if (matched_const := _constant_ref_name(default_expr, class_node.name, 'self', constants)) is None:
             match default_expr:
                 case ast.Constant(value=None):
                     matched_const = _init_body_constant_for_none_param(init_node, class_node.name, param_name, constants)
-        if matched_const is None and (conventional_name := f'DEFAULT_{param_name.upper()}') in constants:
-            matched_const = conventional_name
-        if matched_const is None:
-            continue
+        if matched_const is None and (conventional_name := f'DEFAULT_{param_name.upper()}') in constants: matched_const = conventional_name
+        if matched_const is None: continue
         const_line, const_val, const_repr = constants[matched_const]
         bound[param_name] = OwnerDefaultConstant(owner_symbol=owner_symbol, owner_qualname=owner_qualname, owner_file_path=owner_file_path, constant_line=const_line, constant_name=matched_const, param_name=param_name, literal_value=const_val, literal_repr=const_repr)
     return bound
 
-
-def _reference_parts(expr: ast.expr) -> tuple[str, ...] | None:
-    chain = ExpressionReference.decoded(expr).attribute_chain
-    return chain if chain else None
-
+def _reference_parts(expr: ast.expr) -> tuple[str, ...] | None: return chain if (chain := ExpressionReference.decoded(expr).attribute_chain) else None
 
 def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tuple[OwnerDefaultLiteralOverrideSite, ...]:
     """Find consumer constructor calls overriding an owner class default constant with a bare literal."""
@@ -196,9 +137,7 @@ def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tup
     class_resolver = CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(parsed_tuple), CompactClassFamilyIndex.from_modules(parsed_tuple))
     defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
     for module in parsed_tuple:
-        if _is_test_path(module.file_path):
-            continue
-
+        if _is_test_path(module.file_path): continue
         def _collect_classes(stmts: Sequence[ast.stmt], prefix: str) -> None:
             for stmt in stmts:
                 match stmt:
@@ -209,60 +148,41 @@ def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tup
                             defaults_by_symbol[symbol] = owner_defaults
                         _collect_classes(body, qualname)
         _collect_classes(module.module.body, '')
-    if not defaults_by_symbol:
-        return ()
+    if not defaults_by_symbol: return ()
     sites: list[OwnerDefaultLiteralOverrideSite] = []
     for module in parsed_tuple:
-        if _is_test_path(module.file_path):
-            continue
-
+        if _is_test_path(module.file_path): continue
         def _walk_scope(node: ast.AST, enclosing_classes: frozenset[str], scope_label: str) -> None:
             match node:
                 case ast.ClassDef(name=cls_name, body=body):
                     next_label = f'{scope_label}.{cls_name}' if scope_label else cls_name
                     next_classes = enclosing_classes | {f'{module.module_name}.{next_label}'}
-                    for child in body:
-                        _walk_scope(child, next_classes, next_label)
+                    for child in body: _walk_scope(child, next_classes, next_label)
                     return
                 case ast.FunctionDef(name=fn_name, body=body) | ast.AsyncFunctionDef(name=fn_name, body=body):
                     next_label = f'{scope_label}.{fn_name}' if scope_label else fn_name
-                    for child in body:
-                        _walk_scope(child, enclosing_classes, next_label)
+                    for child in body: _walk_scope(child, enclosing_classes, next_label)
                     return
                 case ast.Call(func=func_expr, keywords=keywords):
                     if (parts := _reference_parts(func_expr)) is not None and keywords and ((resolved := class_resolver.symbol_for(module_name=module.module_name, reference_parts=parts)) is not None) and (resolved not in enclosing_classes) and ((owner_defaults := defaults_by_symbol.get(resolved)) is not None):
                         for kw in keywords:
                             match kw:
                                 case ast.keyword(arg=str() as kw_arg, value=kw_val) if kw_arg in owner_defaults:
-                                    if (decoded_arg := _decode_scalar_literal(kw_val)) is None:
-                                        continue
+                                    if (decoded_arg := _decode_scalar_literal(kw_val)) is None: continue
                                     sites.append(OwnerDefaultLiteralOverrideSite(call_file_path=module.file_path, caller_symbol=scope_label or '<module>', call_line=node.lineno, call_col=node.col_offset, owner_default=owner_defaults[kw_arg], arg_value=decoded_arg[0], arg_repr=decoded_arg[1]))
-            for child in ast.iter_child_nodes(node):
-                _walk_scope(child, enclosing_classes, scope_label)
-        for stmt in module.module.body:
-            _walk_scope(stmt, frozenset(), '')
+            for child in ast.iter_child_nodes(node): _walk_scope(child, enclosing_classes, scope_label)
+        for stmt in module.module.body: _walk_scope(stmt, frozenset(), '')
     return tuple(sites)
 
-
-def _locate_call_with_keyword(
-    module_node: ast.Module,
-    call_line: int,
-    param_name: str,
-) -> tuple[ast.Call, ast.keyword]:
+def _locate_call_with_keyword(module_node: ast.Module, call_line: int, param_name: str) -> tuple[ast.Call, ast.keyword]:
     matched: list[tuple[ast.Call, ast.keyword]] = []
     for node in ast.walk(module_node):
         match node:
             case ast.Call(lineno=lineno, keywords=keywords) if lineno == call_line:
                 for kw in keywords:
-                    if kw.arg == param_name:
-                        matched.append((node, kw))
-    if len(matched) != 1:
-        raise NeedsInput(
-            f"call at line {call_line} with keyword `{param_name}` did not resolve uniquely",
-            NeededInput.PROOF,
-        )
+                    if kw.arg == param_name: matched.append((node, kw))
+    if len(matched) != 1: raise NeedsInput(f'call at line {call_line} with keyword `{param_name}` did not resolve uniquely', NeededInput.PROOF)
     return matched[0]
-
 
 def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, call_node: ast.Call, target_kw: ast.keyword) -> tuple[int, int, str]:
     """Compute `(start, end, replacement)` deleting `target_kw` from `call_node` cleanly."""
@@ -279,29 +199,23 @@ def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, c
         elif rest.startswith('\n') and (line_start := call_src.rfind('\n', 0, rel_start)) != -1 and (call_src[line_start + 1:rel_start].strip() == ''):
             return (call_start + line_start, call_start + comma_offset, '')
         return (call_start + rel_start, call_start + comma_offset, '')
-    before_rstripped = call_src[:rel_start].rstrip(' \t\r\n')
-    return (call_start + (len(before_rstripped) - 1), call_start + rel_end, '') if before_rstripped.endswith(',') else (kw_start, kw_end, '')
-
+    return (call_start + (len(before_rstripped) - 1), call_start + rel_end, '') if (before_rstripped := call_src[:rel_start].rstrip(' \t\r\n')).endswith(',') else (kw_start, kw_end, '')
 
 OwnerDefaultCallSiteSpec = declare_record('OwnerDefaultCallSiteSpec', [('file_path', 'str'), ('line', 'int'), ('param_name', 'str'), ('constant_name', 'str')], _bases=(CodemodPayloadRecord,))
-
 
 @dataclass(frozen=True, kw_only=True)
 class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
     """Drop a redundant bare-literal kwarg matching its owner class's declared default constant."""
-
-    operation_key_value: ClassVar[str] = "drop_redundant_owner_default_arg"
+    operation_key_value: ClassVar[str] = 'drop_redundant_owner_default_arg'
     target: SourceRewriteTarget
     site: OwnerDefaultCallSiteSpec
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         owner = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         if (owner_default := _extract_class_owner_defaults(owner.node, owner_symbol=owner.qualname, owner_qualname=owner.qualname, owner_file_path=owner.file_path).get(self.site.param_name)) is None or owner_default.constant_name != self.site.constant_name:
             raise NeedsInput(f'owner `{owner.qualname}` no longer binds `{self.site.param_name}` to `{self.site.constant_name}`', NeededInput.PROOF)
         call_module = snapshot.module_nodes_by_file_path.get(self.site.file_path)
         call_source = snapshot.sources_by_file_path.get(self.site.file_path)
-        if call_module is None or call_source is None:
-            raise NeedsInput(f'call source `{self.site.file_path}` is unavailable', NeededInput.PROOF)
+        if call_module is None or call_source is None: raise NeedsInput(f'call source `{self.site.file_path}` is unavailable', NeededInput.PROOF)
         call_node, target_kw = _locate_call_with_keyword(call_module, self.site.line, self.site.param_name)
         if (decoded_arg := _decode_scalar_literal(target_kw.value)) is None:
             raise NeedsInput(f'keyword `{self.site.param_name}` at {self.site.file_path}:{self.site.line} is not a bare scalar literal', NeededInput.PROOF)
@@ -314,8 +228,5 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
         ast.parse(call_source[call_start:start_offset] + replacement + call_source[end_offset:call_end], mode='eval')
         rationale = self.rationale_text(f'Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`.')
         return (geometry.nominal_edit(file_path=self.site.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement),), rationale=rationale),)
-
-
-
 
 __all__ = ('DropRedundantOwnerDefaultArgOperation', 'OwnerDefaultCallSiteSpec', 'OwnerDefaultConstant', 'OwnerDefaultLiteralOverrideFindingRecipeSynthesizer', 'OwnerDefaultLiteralOverrideSite', 'find_owner_default_literal_overrides')

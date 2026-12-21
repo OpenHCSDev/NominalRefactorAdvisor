@@ -1,36 +1,26 @@
 """Current-source consumer candidates for one module or a relocation batch."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.source_index import SourceFileDigest
 
-
 class _LiteralMatches(ABC):
     """Every requested literal present in text, including overlapping matches."""
-
     @abstractmethod
     def matching(self, text: str) -> frozenset[str]: ...
-
     @classmethod
-    def of(cls, literals: frozenset[str]) -> _LiteralMatches:
-        return _SingleLiteral(next(iter(literals))) if len(literals) == 1 else _MultipleLiterals(literals)
-
+    def of(cls, literals: frozenset[str]) -> _LiteralMatches: return _SingleLiteral(next(iter(literals))) if len(literals) == 1 else _MultipleLiterals(literals)
 
 _SingleLiteral = declare_record('_SingleLiteral', [('literal', 'str')], _bases=(_LiteralMatches,), namespace={'matching': lambda self, text: frozenset((self.literal,)) if self.literal in text else frozenset()})
 
-
 class _MultipleLiterals(_LiteralMatches):
     """Aho-Corasick matching: one text walk for all requested module leaves."""
-
     def __init__(self, literals: frozenset[str]) -> None:
         self.edges: list[dict[str, int]] = [{}]
         self.failures: list[int] = [0]
@@ -57,10 +47,7 @@ class _MultipleLiterals(_LiteralMatches):
                     failure = self.failures[failure]
                 self.failures[child] = self.edges[failure].get(character, 0)
                 suffix = self.failures[child]
-                self.output_links[child] = (
-                    suffix if self.outputs[suffix] else self.output_links[suffix]
-                )
-
+                self.output_links[child] = suffix if self.outputs[suffix] else self.output_links[suffix]
     def matching(self, text: str) -> frozenset[str]:
         found = set(self.outputs[0])
         reported: set[int] = set()
@@ -76,7 +63,6 @@ class _MultipleLiterals(_LiteralMatches):
                 output = self.output_links[output]
         return frozenset(found)
 
-
 @dataclass
 class ModuleConsumerFiles:
     """The existing text/package candidate rule, derived once per source state.
@@ -85,17 +71,12 @@ class ModuleConsumerFiles:
     original import, namespace, alias and effect checks. A batch prepares all its
     module names in one pass; a singleton retains the native string search.
     """
-
     context: CodemodSelectorContext
     _files_by_module: dict[str, tuple[SourceFileDigest, ...]] = field(default_factory=dict, init=False)
-
     @classmethod
-    def in_context(cls, context: CodemodSelectorContext) -> ModuleConsumerFiles:
-        return context.retained_operation_derivation(cls, lambda: cls(context))
-
+    def in_context(cls, context: CodemodSelectorContext) -> ModuleConsumerFiles: return context.retained_operation_derivation(cls, lambda: cls(context))
     def prepare(self, module_names: Iterable[str]) -> None:
-        if not (pending := tuple((name for name in dict.fromkeys(module_names) if name not in self._files_by_module))):
-            return
+        if not (pending := tuple((name for name in dict.fromkeys(module_names) if name not in self._files_by_module))): return
         names_by_leaf: dict[str, list[str]] = defaultdict(list)
         names_by_package: dict[str, list[str]] = defaultdict(list)
         for name in pending:
@@ -105,16 +86,11 @@ class ModuleConsumerFiles:
         matcher = _LiteralMatches.of(frozenset(names_by_leaf))
         files: dict[str, list[SourceFileDigest]] = {name: [] for name in pending}
         for source_file in self.context.source_index.files:
-            if (path := source_file.file_path) not in self.context.module_nodes_by_file_path:
-                continue
+            if (path := source_file.file_path) not in self.context.module_nodes_by_file_path: continue
             reached = {name for leaf in matcher.matching(self.context.sources_by_file_path[path]) for name in names_by_leaf[leaf]}
-            for parent in PurePosixPath(path).parents:
-                reached.update(names_by_package.get(parent.as_posix().rstrip('/') + '/', ()))
-            for name in reached:
-                files[name].append(source_file)
+            for parent in PurePosixPath(path).parents: reached.update(names_by_package.get(parent.as_posix().rstrip('/') + '/', ()))
+            for name in reached: files[name].append(source_file)
         self._files_by_module.update({name: tuple(items) for name, items in files.items()})
-
     def matching_files(self, module_name: str) -> Iterator[tuple[SourceFileDigest, ParsedModule]]:
         self.prepare((module_name,))
-        for source_file in self._files_by_module[module_name]:
-            yield source_file, self.context.parsed_module_for_source_path(source_file.file_path)
+        for source_file in self._files_by_module[module_name]: yield (source_file, self.context.parsed_module_for_source_path(source_file.file_path))

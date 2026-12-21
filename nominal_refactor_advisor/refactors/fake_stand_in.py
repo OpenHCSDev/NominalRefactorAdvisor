@@ -1,9 +1,7 @@
 from __future__ import annotations
-
 import ast
 import re
 from dataclasses import dataclass
-
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -11,24 +9,17 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
 
-
 @dataclass(frozen=True, kw_only=True)
 class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImport):
     """Add a stateless production ABC base class onto a conforming test class."""
-
     contract_file_path: str
     contract_name: str
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_identifier, target_digest, node = self.target_node_from_context(snapshot)
-        if not isinstance(node, ast.ClassDef):
-            raise NeedsInput(f'target {target_digest.qualname!r} is not a class declaration', NeededInput.PROOF)
-        if node.bases or node.keywords:
-            raise NeedsInput(f'class {node.name!r} already declares bases or class keywords', NeededInput.SOURCE_CHANGE)
+        if not isinstance(node, ast.ClassDef): raise NeedsInput(f'target {target_digest.qualname!r} is not a class declaration', NeededInput.PROOF)
+        if node.bases or node.keywords: raise NeedsInput(f'class {node.name!r} already declares bases or class keywords', NeededInput.SOURCE_CHANGE)
         source_path = target_digest.file_path
         return (*(() if source_path == self.contract_file_path else self.declared_name_import_edits(snapshot, source_path, self.contract_name, self.scanned_import_source(snapshot, source_path, self.contract_file_path, self.contract_name), self.rationale_text(f'Import declared contract `{self.contract_name}`.'))), self._class_header_edit(snapshot, source_path, node))
-
-
     def _class_header_edit(self, snapshot: CodemodSourceSnapshot, source_path: str, node: ast.ClassDef) -> NominalSourceEdit:
         source_text = snapshot.sources_by_file_path[source_path]
         geometry = SourceTextGeometry(source_text)

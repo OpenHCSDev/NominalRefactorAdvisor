@@ -1,12 +1,10 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, Generic, Protocol, TypeVar, cast
-
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -37,109 +35,65 @@ from nominal_refactor_advisor.declaration_dependencies import ModuleBindingResol
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from dataclasses import replace
 
-
 @dataclass(frozen=True)
 class CandidateCollectorMigration:
     """One source-proved detector collector migration."""
-
     candidate: CandidateCollectorBoilerplateCandidate
     target: AstTargetDigest
     node: ast.ClassDef
     source: str
     import_source: str | None
     rationale: str
-
     replaced_base: ast.expr
-
     @property
-    def contextual_base_source(self) -> str:
-        return f'{self.candidate.recommended_base_name}[{self.candidate.candidate_type_source}]'
-
+    def contextual_base_source(self) -> str: return f'{self.candidate.recommended_base_name}[{self.candidate.candidate_type_source}]'
     def source_edits(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         RepositoryModuleBindingProof(context.parsed_modules).require_native_type_in_class(context.parsed_module_for_source_path(self.target.file_path), self.node, self.candidate.collector_descriptor_type)
         class_body_reference_capture_require_preserved(context.parsed_module_for_source_path(self.target.file_path), self.node, self.candidate_method, self.candidate.forwarding.callee)
         if any((ClassDeclarationPromotionStatement(statement).name == self.candidate.collector_declaration_name for statement in self.node.body)):
             raise ValueError(f'{self.node.name!r} already declares {self.candidate.collector_declaration_name}')
         return (*(() if self.import_source is None else EnsureImportOperation(target=SourceRewriteTarget(file_path=self.target.file_path), import_source=self.import_source, rationale=self.rationale).source_edits(context)), *self.class_header_replacements(), self.candidate_declaration_insertion(), self.candidate_method_deletion())
-
     def class_header_replacements(self) -> tuple[PhysicalSourceEdit, ...]:
         header = ClassHeaderSpanSourceAuthority(node=self.node, source=self.source)
-        return header.source_edits(
-            header.with_replaced_base(
-                ast.unparse(self.replaced_base), self.contextual_base_source
-            ),
-            file_path=self.target.file_path,
-            rationale=self.rationale
-            or f"Derive {self.node.name!r} candidate traversal from its collector.",
-        )
-
+        return header.source_edits(header.with_replaced_base(ast.unparse(self.replaced_base), self.contextual_base_source), file_path=self.target.file_path, rationale=self.rationale or f'Derive {self.node.name!r} candidate traversal from its collector.')
     def candidate_declaration_insertion(self) -> SourceInsertion:
         body = ClassBodySourceAuthority(node=self.node, source=self.source)
         anchor = next((statement for statement in self.node.body if isinstance(statement, ast.FunctionDef) and statement.name == IssueDetector._collect_findings.__name__), None)
         return SourceInsertion(file_path=self.target.file_path, insertion_line=NamedDeclarationSourceAuthority(anchor, self.source).declaration_line_span.start_line if anchor is not None else body.declaration_insert_line + 1, inserted_lines=SourceTargetEditor.source_lines(f'{body.indentation}{self.candidate.collector_declaration_source}\n\n'), rationale=self.rationale or 'Declare the detector candidate collector strategy.')
-
     @cached_property
     def candidate_method(self) -> ast.FunctionDef:
         if (method := next((statement for statement in self.node.body if isinstance(statement, ast.FunctionDef) and statement.name == self.candidate.method_name), None)) is None:
             raise ValueError(f'{self.candidate.symbol!r} is no longer declared by the target class')
         return method
-
-    def candidate_method_deletion(self) -> SourceSpanDeletion:
-        return NamedDeclarationSourceAuthority(self.candidate_method, self.source).declaration_line_span.line_deletion(file_path=self.target.file_path, rationale=self.rationale or 'Delete candidate traversal now owned by the collector base.')
-
+    def candidate_method_deletion(self) -> SourceSpanDeletion: return NamedDeclarationSourceAuthority(self.candidate_method, self.source).declaration_line_span.line_deletion(file_path=self.target.file_path, rationale=self.rationale or 'Delete candidate traversal now owned by the collector base.')
 
 SourceRecipeCandidateT = TypeVar('SourceRecipeCandidateT', bound=ModuleCollectedLineWitnessCandidate)
-
-
-SourceRecipeNodeT = TypeVar("SourceRecipeNodeT", bound=ast.AST)
-
-
+SourceRecipeNodeT = TypeVar('SourceRecipeNodeT', bound=ast.AST)
 CurrentLineWitness = declare_record('CurrentLineWitness', [('target', 'AstTargetDigest'), ('node', 'SourceRecipeNodeT'), ('candidate', 'SourceRecipeCandidateT'), ('module', 'ParsedModule')], _bases=(Generic[SourceRecipeCandidateT, SourceRecipeNodeT],))
 
-
 @dataclass(frozen=True, kw_only=True)
-class LineWitnessSourceReprovedOperation(
-    RepositorySourceReprovedOperation,
-    Generic[SourceRecipeCandidateT, SourceRecipeNodeT],
-    ABC,
-):
+class LineWitnessSourceReprovedOperation(RepositorySourceReprovedOperation, Generic[SourceRecipeCandidateT, SourceRecipeNodeT], ABC):
     """Persist a target; rederive its candidate and edits on every execution."""
-
     candidate_type: ClassVar[type[ModuleCollectedLineWitnessCandidate]]
     target_node_kind: ClassVar[AstTargetNodeKind]
-
     def required_witness(self, snapshot: CodemodSourceSnapshot) -> CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]:
         _identifier, target, node = self.target_node_from_context(snapshot)
         target.require_kind(type(self).target_node_kind, 'Unexpected line witness target kind')
-        if not type(self).target_node_kind.accepts(node):
-            raise ValueError('Line witness source does not match its indexed target kind')
+        if not type(self).target_node_kind.accepts(node): raise ValueError('Line witness source does not match its indexed target kind')
         module = snapshot.parsed_module_for_source_path(target.file_path)
         if len((candidates := tuple((candidate for candidate in type(self).candidate_type.from_module(module) if candidate.witness_name == target.qualname and candidate.line == target.line)))) != 1:
             raise ValueError(f'{target.qualname!r} belongs to {len(candidates)} current {type(self).candidate_type.__name__} witnesses')
         return CurrentLineWitness(target, cast(SourceRecipeNodeT, node), cast(SourceRecipeCandidateT, candidates[0]), module)
-
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        return self.source_edits_for_witness(snapshot, self.required_witness(snapshot))
-
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.source_edits_for_witness(snapshot, self.required_witness(snapshot))
     @abstractmethod
-    def source_edits_for_witness(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
-
+    def source_edits_for_witness(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
-class DeriveCandidateCollectorOperation(
-    LineWitnessSourceReprovedOperation[
-        CandidateCollectorBoilerplateCandidate, ast.FunctionDef
-    ],
-):
+class DeriveCandidateCollectorOperation(LineWitnessSourceReprovedOperation[CandidateCollectorBoilerplateCandidate, ast.FunctionDef]):
     """Replace one proved forwarding method with its collector declaration."""
-
     candidate_type = CandidateCollectorBoilerplateCandidate
     target_node_kind = AstTargetNodeKind.METHOD
-
-    def source_edits_for_witness(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[CandidateCollectorBoilerplateCandidate, ast.FunctionDef]) -> tuple[NominalSourceEdit, ...]:
-        return self.required_migration(snapshot, witness).source_edits(snapshot)
-
+    def source_edits_for_witness(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[CandidateCollectorBoilerplateCandidate, ast.FunctionDef]) -> tuple[NominalSourceEdit, ...]: return self.required_migration(snapshot, witness).source_edits(snapshot)
     def required_migration(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[CandidateCollectorBoilerplateCandidate, ast.FunctionDef]) -> CandidateCollectorMigration:
         candidate = witness.candidate
         owner = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=candidate.file_path, qualname=candidate.class_name))
@@ -151,20 +105,12 @@ class DeriveCandidateCollectorOperation(
         SourceNativeClassMro(snapshot, DerivedCandidateCollectorMixin.registered_collector_base_types()).require_inherited_method(NativeClassBaseSubstitution(snapshot.required_class_family_index.classes_by_symbol[owner.required_symbol(snapshot)], replaced_bases[0], NativeClassMroDeclaration(candidate.recommended_base_type)), candidate.method_name)
         return CandidateCollectorMigration(candidate=candidate, target=owner, node=owner.node, source=snapshot.sources_by_file_path[owner.file_path], import_source=replacement.required_import_source(snapshot), rationale=self.rationale, replaced_base=replaced_bases[0])
 
-
-class SourceReprovedLineWitnessFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
+class SourceReprovedLineWitnessFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer):
     """Compile evidence into an operation that owns current-source reproof."""
-
     operation_type: ClassVar[type[LineWitnessSourceReprovedOperation]]
-
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation('line-witness recipe synthesis requires source context', (NeededInput.PROOF,))
-        if (evidence := finding.primary_evidence) is None:
-            return self.rejected_evaluation('line-witness recipe synthesis requires primary evidence', (NeededInput.PROOF,))
+        if context is None: return self.rejected_evaluation('line-witness recipe synthesis requires source context', (NeededInput.PROOF,))
+        if (evidence := finding.primary_evidence) is None: return self.rejected_evaluation('line-witness recipe synthesis requires primary evidence', (NeededInput.PROOF,))
         try:
             source_path = SourcePathResolutionAuthority.from_source_index(evidence.file_path, context.source_index).required_path()
             if len((target_ids := SourceIndexTargetSelector(node_kinds=(type(self).operation_type.target_node_kind,), file_paths=(source_path,), qualnames=(evidence.subject_symbol,)).target_ids(context))) != 1:
@@ -175,84 +121,53 @@ class SourceReprovedLineWitnessFindingRecipeSynthesizer(
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
-
 class NamedPythonDeclaration(Protocol):
     """Python declaration metadata shared by imported classes and functions."""
-
     __module__: str
-
     @property
     def __name__(self) -> str: ...
 
-
 @dataclass(frozen=True, kw_only=True)
-class CollectorDeclarationOperation(
-    LineWitnessSourceReprovedOperation[SourceRecipeCandidateT, SourceRecipeNodeT],
-):
+class CollectorDeclarationOperation(LineWitnessSourceReprovedOperation[SourceRecipeCandidateT, SourceRecipeNodeT]):
     """Derive a declaration rewrite and its import from current collector source."""
-
     declaration_factory: ClassVar[NamedPythonDeclaration]
-
     def source_edits_for_witness(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]) -> tuple[NominalSourceEdit, ...]:
         CandidateCollectorBaseReference.require_for_target(witness.module, witness.node)
         if SourceTextSpan.from_offsets(SourceTextGeometry((source := snapshot.sources_by_file_path[witness.target.file_path])).required_node_offsets(witness.node)).contains_comment(source):
             raise ValueError('declaration source contains comments')
-        if (original := witness.module.source_segments.segment_for_node(witness.node)) is None:
-            raise ValueError('declaration source is unavailable')
+        if (original := witness.module.source_segments.segment_for_node(witness.node)) is None: raise ValueError('declaration source is unavailable')
         replacement = type(self).replacement_source(witness)
         factory = type(self).declaration_factory
         operations = (EnsureImportOperation(target=SourceRewriteTarget(file_path=witness.target.file_path), import_source=f'from {factory.__module__} import {factory.__name__}\n'), PatchTargetOperation(target=SourceRewriteTarget(target_id=witness.target.target_id), replacements=(SourceTextReplacement(old_source=original, new_source=replacement),)))
         return tuple((edit for operation in operations for edit in operation.source_edits(snapshot)))
-
     @classmethod
     @abstractmethod
-    def replacement_source(cls, witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]) -> str:
-        raise NotImplementedError
-
+    def replacement_source(cls, witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]) -> str: raise NotImplementedError
 
 @dataclass(frozen=True, kw_only=True)
-class DeclareCandidateFindingRendererOperation(
-    CollectorDeclarationOperation[
-        DirectBuildFindingRendererCandidate,
-        ast.FunctionDef,
-    ],
-):
+class DeclareCandidateFindingRendererOperation(CollectorDeclarationOperation[DirectBuildFindingRendererCandidate, ast.FunctionDef]):
     """Replace one direct finding-builder method with a typed renderer value."""
-
     candidate_type = DirectBuildFindingRendererCandidate
     target_node_kind = AstTargetNodeKind.METHOD
     declaration_factory = CallableCandidateFindingRenderer
-
     @staticmethod
-    def renderer_lambda(parameter_name: str, value: ast.expr) -> ast.Lambda:
-        return ast.Lambda(args=ast.arguments(posonlyargs=[], args=[ast.arg(arg='self'), ast.arg(arg=parameter_name)], kwonlyargs=[], kw_defaults=[], defaults=[]), body=value)
-
+    def renderer_lambda(parameter_name: str, value: ast.expr) -> ast.Lambda: return ast.Lambda(args=ast.arguments(posonlyargs=[], args=[ast.arg(arg='self'), ast.arg(arg=parameter_name)], kwonlyargs=[], kw_defaults=[], defaults=[]), body=value)
     @classmethod
     def replacement_source(cls, witness: CurrentLineWitness[DirectBuildFindingRendererCandidate, ast.FunctionDef]) -> str:
-        if (call := witness.candidate.build_call(witness.node)) is None:
-            raise ValueError('finding renderer call is no longer derivable')
+        if (call := witness.candidate.build_call(witness.node)) is None: raise ValueError('finding renderer call is no longer derivable')
         return ast.unparse(ast.fix_missing_locations(ast.Assign(targets=[ast.Name(id=DetectorDeclaration.finding_renderer_field_name, ctx=ast.Store())], value=ast.Call(func=ast.Name(id=cls.declaration_factory.__name__, ctx=ast.Load()), args=[cls.renderer_lambda(witness.candidate.parameter_name, call)], keywords=[]))))
 
-
 @dataclass(frozen=True, kw_only=True)
-class DeclareDetectorClassOperation(
-    CollectorDeclarationOperation[
-        DeclarativeDetectorClassCandidate,
-        ast.ClassDef,
-    ],
-):
+class DeclareDetectorClassOperation(CollectorDeclarationOperation[DeclarativeDetectorClassCandidate, ast.ClassDef]):
     """Replace one metadata-only detector shell with its declaration call."""
-
     candidate_type = DeclarativeDetectorClassCandidate
     target_node_kind = AstTargetNodeKind.CLASS
     declaration_factory = staticmethod(declare_module_detector)
-
     @classmethod
     def replacement_source(cls, witness: CurrentLineWitness[DeclarativeDetectorClassCandidate, ast.ClassDef]) -> str:
         candidate, node = (witness.candidate, witness.node)
         ModuleLexicalDependencyProjection.require_class_body_independence(node)
-        if (assignment_values := candidate.assignment_values(node)) is None:
-            raise ValueError(f'{candidate.class_name!r} is no longer a declarative detector shell')
+        if (assignment_values := candidate.assignment_values(node)) is None: raise ValueError(f'{candidate.class_name!r} is no longer a declarative detector shell')
         arguments = [ast.Name(id=candidate.candidate_type_name, ctx=ast.Load())]
         derived_names = DetectorDeclaration.derived_class_shell_field_names()
         keywords = [ast.keyword(arg=name, value=assignment_values[name]) for name in assignment_values if name not in derived_names]
@@ -261,16 +176,8 @@ class DeclareDetectorClassOperation(
             keywords.append(ast.keyword(arg=DetectorDeclarationOptions.detector_name_field_name, value=ast.Constant(value=candidate.class_name)))
         return ast.unparse(ast.Call(func=ast.Name(id=cls.declaration_factory.__name__, ctx=ast.Load()), args=arguments, keywords=keywords))
 
-
-
-
-
-
-
-
 def class_body_reference_capture_require_preserved(module: ParsedModule, owner: ast.ClassDef, method: ast.FunctionDef | ast.AsyncFunctionDef, reference: ast.expr) -> None:
-    if not isinstance(reference, ast.Name):
-        raise ValueError('Callable capture requires a proved bare module binding')
+    if not isinstance(reference, ast.Name): raise ValueError('Callable capture requires a proved bare module binding')
     projection = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[method], type_ignores=[]))
     if len((surfaces := tuple((surface for surface in projection.name_surfaces if SourceByteSpan.require_node(surface.reference) == SourceByteSpan.require_node(reference))))) != 1:
         raise ValueError('Callable capture requires one external module reference')

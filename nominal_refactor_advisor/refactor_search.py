@@ -26,7 +26,6 @@ never ran. Inherited pairs are scored on each state's own source text.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 from contextlib import contextmanager
 from contextvars import ContextVar
 from ctypes import c_int
@@ -44,7 +43,6 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardSuite
@@ -74,22 +72,16 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.package_walks import ModuleWalks
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
-
-
 StateScore = declare_record('StateScore', [('findings', 'int'), ('derived', 'int'), ('add_member_edits', 'int')], _bases=(SemanticRecord,))
-
-
 # Characters per token of Python source, for the token cost of a diff: a stated
 # approximation of tokenizer output, not a measurement of any one tokenizer.
 CHARACTERS_PER_TOKEN = 4
-
 
 def edit_tokens(before: Mapping[str, str], after: Mapping[str, str]) -> int:
     """Tokens of every line a diff from `before` to `after` removes or writes."""
     characters = 0
     for path in before.keys() | after.keys():
-        if (old_text := before.get(path, '')) == (new_text := after.get(path, '')):
-            continue
+        if (old_text := before.get(path, '')) == (new_text := after.get(path, '')): continue
         old = old_text.splitlines(keepends=True)
         new = new_text.splitlines(keepends=True)
         prefix = 0
@@ -109,55 +101,39 @@ def edit_tokens(before: Mapping[str, str], after: Mapping[str, str]) -> int:
                 characters += sum(map(len, new_mid[new_start:new_end]))
     return -(-characters // CHARACTERS_PER_TOKEN)
 
-
 @dataclass(frozen=True)
 class SearchMove(SemanticRecord, ABC):
     """What one concept's goal search did from one state."""
-
     concept: str
-
     @abstractmethod
     def dominates(self, other: ScoredMove) -> bool:
         """Whether this move is at least as good as `other` on every axis and better on one."""
         raise NotImplementedError
-
     @abstractmethod
     def front_member(self, moves: tuple[SearchMove, ...]) -> tuple[ScoredMove, ...]:
         """This move, when no move of the turn dominates it; otherwise nothing."""
         raise NotImplementedError
-
     @abstractmethod
     def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
-        """This move, played from `scan`, with the best continuations from its
-            end state when it is widened."""
+        """This move, played from `scan`, with the best continuations from its end state when it is widened."""
         raise NotImplementedError
-
     def capped_entry(self) -> tuple[CappedMove, ...]:
         """Return `(self,)` when this move was skipped due to `budget.max_targets`."""
         return ()
-
     @abstractmethod
     def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
         """What a report says about this move when it is not on the front."""
         raise NotImplementedError
-
     def reused_for_subconcept(self, concept_key: str) -> SearchMove | None:
         """Equivalent move for a sub-concept with identical targets and proof, if achieved cleanly."""
         return None
-
     def encode_for_worker(self, scan):
         """Encode this search move for worker transport."""
         return self
 
-
 UnscoredMove = declare_record('UnscoredMove', [('reason', 'str')], _bases=(SearchMove,), namespace={'dominates': lambda self, other: False, 'front_member': lambda self, moves: (), 'looked_past': lambda self, search, scan, widened, depth: self, 'off_front': lambda self, front: (f'not played {self.concept}: {self.reason}',)})
-
-
 CappedMove = declare_record('CappedMove', [('target_count', 'int'), ('max_targets', 'int')], _bases=(UnscoredMove,), namespace={'capped_entry': lambda self: (self,)})
-
-
 ScoredMove = declare_record('ScoredMove', [('stages', 'int'), ('tokens', 'int'), ('before', 'StateScore'), ('after', 'StateScore'), ('following', 'tuple[ScoredMove, ...]', ())], _bases=(SearchMove,), namespace={'findings_removed': json_report_property()(lambda self: self.before.findings - self.after.findings), 'derived_gained': json_report_property()(lambda self: self.after.derived - self.before.derived), 'add_member_edits_removed': json_report_property()(lambda self: self.before.add_member_edits - self.after.add_member_edits), 'line': property(lambda self: (self, *(self.following[0].line if self.following else ()))), 'line_findings_removed': json_report_property()(lambda self: sum((move.findings_removed for move in self.line))), 'line_tokens': json_report_property()(lambda self: sum((move.tokens for move in self.line))), 'line_add_member_edits_removed': json_report_property()(lambda self: sum((move.add_member_edits_removed for move in self.line))), 'line_derived_gained': json_report_property()(lambda self: sum((move.derived_gained for move in self.line))), 'slop_per_kilotoken': json_report_property()(lambda self: 1000 * self.line_findings_removed / max(self.line_tokens, 1)), 'axes': property(lambda self: (self.slop_per_kilotoken, self.line_add_member_edits_removed, self.line_derived_gained)), 'front_order': property(lambda self: (-self.slop_per_kilotoken, -self.line_add_member_edits_removed, -self.line_derived_gained, self.concept)), 'dominates': lambda self, other: self.axes != other.axes and all((mine >= theirs for mine, theirs in zip(self.axes, other.axes))), 'front_member': lambda self, moves: () if any((move.dominates(self) for move in moves)) else (self,), 'looked_past': lambda self, search, scan, widened, depth: self, 'off_front': lambda self, front: () if self in front else (f'dominated {self.concept}: -{self.findings_removed} finding(s) for {self.tokens} token(s), -{self.add_member_edits_removed} add-member edit(s), +{self.derived_gained} derived',)})
-
 
 @dataclass(frozen=True)
 class EndState:
@@ -165,59 +141,35 @@ class EndState:
     Python sources the move wrote or created, the other files it rewrote, and
     the findings proved on them. The search rebuilds the scanned state from the
     one the move started from, so only what the move changed is carried."""
-
     sources: Mapping[str, str]
     text_files: Mapping[str, FileText]
     findings: tuple[RefactorFinding, ...]
     coverage: FindingCoverage
-
     @classmethod
     def of(cls, start: CodemodWorkflowScan, end: CodemodWorkflowScan) -> EndState:
         before = start.sources_by_file_path
         after = end.sources_by_file_path
-        if removed := sorted(before.keys() - after.keys()):
-            raise ValueError(f"an end state removes source files: {', '.join(removed)}")
-        return cls(
-            sources={path: text for path, text in after.items() if before.get(path) != text},
-            text_files=dict(end.text_files),
-            findings=tuple(end.findings),
-            coverage=end.coverage,
-        )
-
-    def scan_from(self, start: CodemodWorkflowScan) -> CodemodWorkflowScan:
-        return ProvedWorkflowScan(findings=list(self.findings), coverage=self.coverage, proved=start.source_snapshot.with_virtual_sources(self.sources).with_text_files(self.text_files))
-
+        if (removed := sorted(before.keys() - after.keys())): raise ValueError(f"an end state removes source files: {', '.join(removed)}")
+        return cls(sources={path: text for path, text in after.items() if before.get(path) != text}, text_files=dict(end.text_files), findings=tuple(end.findings), coverage=end.coverage)
+    def scan_from(self, start: CodemodWorkflowScan) -> CodemodWorkflowScan: return ProvedWorkflowScan(findings=list(self.findings), coverage=self.coverage, proved=start.source_snapshot.with_virtual_sources(self.sources).with_text_files(self.text_files))
 
 @dataclass(frozen=True, kw_only=True)
 class PlayableMove(ScoredMove):
     """A scored move that still carries its end state, so lookahead can play from it."""
-
     end: EndState = json_report_field(included=False, compare=False, repr=False)
-
     def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
         played = ScoredMove(concept=self.concept, stages=self.stages, tokens=self.tokens, before=self.before, after=self.after)
         return played if self.concept not in widened else replace(played, following=search.turn(self.end.scan_from(scan), self.after, depth).front)
-
-    def encode_for_worker(self, scan):
-        return (type(self), self.concept, self.stages, self.tokens, self.before, self.after, _DeltaEndState.encode(scan, self.end))
-
+    def encode_for_worker(self, scan): return (type(self), self.concept, self.stages, self.tokens, self.before, self.after, _DeltaEndState.encode(scan, self.end))
 
 AchievedOneStagePlayableMove = declare_record('AchievedOneStagePlayableMove', _bases=(PlayableMove,), kw_only=True, namespace={'reused_for_subconcept': lambda self, concept_key: replace(self, concept=concept_key)})
-
-
 SearchTurn = declare_record('SearchTurn', [('start', 'StateScore'), ('moves', 'tuple[SearchMove, ...]')], _bases=(SemanticRecord,), namespace={'front': json_report_property()(lambda self: tuple(sorted((member for move in self.moves for member in move.front_member(self.moves)), key=lambda move: move.front_order))), 'capped_concepts': json_report_property()(lambda self: tuple((capped for move in self.moves for capped in move.capped_entry()))), 'frontier_status': json_report_property()(lambda self: 'moves_available' if self.front else 'capped_unexplored' if self.capped_concepts else 'exhausted')})
-
-
 SearchBudget = declare_record('SearchBudget', [('depth', 'int', field(default=2, metadata={'cli_help': 'how many moves ahead to look'})), ('width', 'int', field(default=2, metadata={'cli_help': 'how many best moves to look past'})), ('max_targets', 'int', field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})), ('workers', 'int', field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'}))], _bases=(SemanticRecord,))
-
 
 class SearchWorkerBudget(ABC):
     """Worker share available to one concept's inner scans."""
-
     @abstractmethod
-    def available(self) -> int:
-        raise NotImplementedError
-
+    def available(self) -> int: raise NotImplementedError
     @contextmanager
     def scope(self) -> Iterator[None]:
         token = _ACTIVE_SEARCH_WORKER_BUDGET.set(self)
@@ -225,69 +177,40 @@ class SearchWorkerBudget(ABC):
             yield
         finally:
             _ACTIVE_SEARCH_WORKER_BUDGET.reset(token)
-
     @staticmethod
-    def current() -> SearchWorkerBudget:
-        return _ACTIVE_SEARCH_WORKER_BUDGET.get()
-
+    def current() -> SearchWorkerBudget: return _ACTIVE_SEARCH_WORKER_BUDGET.get()
 
 FixedSearchWorkerBudget = declare_record('FixedSearchWorkerBudget', [('workers', 'int', 1)], _bases=(SearchWorkerBudget,), namespace={'available': lambda self: max(1, self.workers)})
-
-
 _ACTIVE_SEARCH_WORKER_BUDGET: ContextVar[SearchWorkerBudget] = ContextVar('nra_search_worker_budget', default=FixedSearchWorkerBudget())
-
 
 @dataclass(frozen=True)
 class SharedSearchWorkerBudget(SearchWorkerBudget):
     """Share idle search workers across the remaining forked plays via shared memory."""
-
     total_workers: int
     active_plays: c_int
-
     @classmethod
-    def create(cls, total_workers: int) -> SharedSearchWorkerBudget:
-        return cls(total_workers=max(1, total_workers), active_plays=multiprocessing.RawValue(c_int, 1))
-
-    def set_active(self, active: int) -> None:
-        self.active_plays.value = max(1, active)
-
+    def create(cls, total_workers: int) -> SharedSearchWorkerBudget: return cls(total_workers=max(1, total_workers), active_plays=multiprocessing.RawValue(c_int, 1))
+    def set_active(self, active: int) -> None: self.active_plays.value = max(1, active)
     def available(self) -> int:
         # Forking a populated search worker copies its page tables (~150ms/worker),
         # so cap inner workers at 6 to balance fork overhead against prewarm/detector
         # fan-out when only a few plays remain.
         return min(6, max(1, self.total_workers // max(1, int(self.active_plays.value))))
 
-
 BudgetedCodemodRefactorGoalRunner = declare_record('BudgetedCodemodRefactorGoalRunner', [('worker_budget', 'SearchWorkerBudget', field(default_factory=FixedSearchWorkerBudget))], _bases=(CodemodRefactorGoalRunner,), kw_only=True, namespace={'effective_analysis_workers': lambda self: self.worker_budget.available(), '_pooled_exact_reproof_workers': lambda self, effective_workers: min(6, effective_workers)})
-
 
 @dataclass(frozen=True)
 class RefactorSearch:
     """Plays every concept from a state, scores the results, and looks ahead."""
-
     roots: tuple[Path, ...]
     config: DetectorConfig
     budget: SearchBudget = field(default_factory=SearchBudget)
     introspection: IntrospectionSource = field(default_factory=NoTrace)
-
     def score(self, scan: CodemodWorkflowScan) -> StateScore:
-        if ScanCache.active() is not None:
-            TypeCheckerSession.seed_incremental(SourceTexts(tuple(scan.modules)))
+        if ScanCache.active() is not None: TypeCheckerSession.seed_incremental(SourceTexts(tuple(scan.modules)))
         snapshot = scan.source_snapshot
-        census = MemberAwarenessCensusBuilder.from_sources(
-            CensusCorpus(
-                tuple(scan.modules),
-                self.config,
-                precomputed_projections=snapshot.compact_class_projections,
-                precomputed_class_index=snapshot.compact_class_index,
-            )
-        ).report(self.introspection, include_owners=False)
-        return StateScore(
-            findings=len(scan.findings),
-            derived=census.derived_total,
-            add_member_edits=census.add_member_edits,
-        )
-
+        census = MemberAwarenessCensusBuilder.from_sources(CensusCorpus(tuple(scan.modules), self.config, precomputed_projections=snapshot.compact_class_projections, precomputed_class_index=snapshot.compact_class_index)).report(self.introspection, include_owners=False)
+        return StateScore(findings=len(scan.findings), derived=census.derived_total, add_member_edits=census.add_member_edits)
     def _prewarm_turn_baselines(
         self,
         scan: CodemodWorkflowScan,
@@ -298,7 +221,6 @@ class RefactorSearch:
         """Populate incremental detector baselines in parallel forked workers
         while the parent resolves semantic descent, identities and sibling
         overrides in-process (avoiding multi-megabyte IPC)."""
-
         projs = tuple(settled_ctx.projections)
         class_index = settled_ctx.class_index
         if (
@@ -310,10 +232,8 @@ class RefactorSearch:
             _ = verdicts.candidates
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
             return
-
         raw_class_projs = scan.source_snapshot.compact_class_projections
         raw_class_index = scan.source_snapshot.compact_class_index
-
         need_rb = _base_restated_base_slot()[0] is None
         need_ro = _base_restated_override_slot()[0] is None
         need_hi = _base_hidden_import_plan_slot()[0] is None
@@ -366,7 +286,6 @@ class RefactorSearch:
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
             scan.populate_concept_findings(concepts)
             return
-
         def _work_pop_lr_es_mf() -> object:
             lr_val = None
             if need_lr:
@@ -414,7 +333,6 @@ class RefactorSearch:
                 for concept in concepts
             }
             return (lr_val, es_val, mf_val, pop_indices)
-
         def _work_ro_rb() -> object:
             ro_val = None
             if need_ro:
@@ -432,7 +350,6 @@ class RefactorSearch:
                 rb_val = None if rb_entry is None else rb_entry[2]
             imp_from_val = scan.source_snapshot._import_from_names_by_target_module
             return (ro_val, rb_val, imp_from_val)
-
         # Two balanced tiny-IPC workers (~0.40s, ~0.48s; <700KB total IPC) run
         # pop+lr+es+mf and ro+rb+import_froms while parent runs so+sos+hrr+ri+ig+walks,
         # keeping ri's 7.6MB baseline local to parent CoW.
@@ -450,23 +367,20 @@ class RefactorSearch:
                 pid = os.fork()
                 if pid == 0:
                     os.close(reader)
-                    for fd in list(children):
-                        os.close(fd)
+                    for fd in list(children): os.close(fd)
                     gc.disable()
                     try:
                         try:
                             payload = pickle.dumps((True, fn()))  # type: ignore[operator]
                         except BaseException:  # noqa: BLE001
                             payload = pickle.dumps((False, traceback.format_exc()))
-                        with os.fdopen(writer, "wb") as out:
-                            out.write(payload)
+                        with os.fdopen(writer, "wb") as out: out.write(payload)
                         sys.stdout.flush()
                         sys.stderr.flush()
                     finally:
                         os._exit(0)
                 os.close(writer)
                 children[reader] = (name, pid, bytearray())
-
             if need_hi:
                 hidden_projs = tuple(
                     item
@@ -494,10 +408,8 @@ class RefactorSearch:
                     sem_repo,
                     self.config,
                 )
-            if need_so:
-                sibling_override_candidates(verdicts)
-            if need_sos:
-                sibling_override_step_candidates(verdicts, projs)
+            if need_so: sibling_override_candidates(verdicts)
+            if need_sos: sibling_override_step_candidates(verdicts, projs)
             if need_ri:
                 decl_projs = tuple(
                     item
@@ -527,30 +439,22 @@ class RefactorSearch:
                     for module in scan.modules
                     for item in module.family_batch(ModuleReferenceFamily).items
                 )
-                if len(ref_projs) >= 20:
-                    ReferenceIndex.from_facts(ref_projs)
+                if len(ref_projs) >= 20: ReferenceIndex.from_facts(ref_projs)
             ProjectEntryPoints.declared_for(Path(m.file_path) for m in scan.modules)
             _ = scan.source_snapshot.module_import_graph.import_edges_by_module
-            for module in scan.modules:
-                module.fact(ModuleWalks)
-
+            for module in scan.modules: module.fact(ModuleWalks)
             projs_by_path = {proj.file_path: proj for proj in projs}
             methods_by_class: dict[str, dict[str, object]] = {}
             if need_mf:
                 for proj in projs:
-                    for m in proj.class_methods:
-                        methods_by_class.setdefault(m.class_symbol, {})[m.method_name] = m
-
+                    for m in proj.class_methods: methods_by_class.setdefault(m.class_symbol, {})[m.method_name] = m
             def _apply_worker_result(worker_name: str, raw_buf: bytes) -> None:
                 ok, val = pickle.loads(raw_buf)
-                if not ok:
-                    return
+                if not ok: return
                 if worker_name == "ro_rb":
                     ro_val, rb_val, imp_from_val = val  # type: ignore[misc]
-                    if ro_val is not None:
-                        _base_restated_override_slot()[0] = (projs, class_index, ro_val)
-                    if rb_val is not None:
-                        _base_restated_base_slot()[0] = (projs, class_index, rb_val)
+                    if ro_val is not None: _base_restated_override_slot()[0] = (projs, class_index, ro_val)
+                    if rb_val is not None: _base_restated_base_slot()[0] = (projs, class_index, rb_val)
                     if imp_from_val is not None:
                         scan.source_snapshot.__dict__[
                             "_import_from_names_by_target_module"
@@ -595,11 +499,9 @@ class RefactorSearch:
                         by_concept = scan._findings_by_concept
                         for concept, idxs in pop_indices.items():  # type: ignore[attr-defined]
                             by_concept[concept] = tuple(all_findings[i] for i in idxs)
-
             populated_from_worker = False
             with selectors.DefaultSelector() as selector:
-                for fd in children:
-                    selector.register(fd, selectors.EVENT_READ)
+                for fd in children: selector.register(fd, selectors.EVENT_READ)
                 while children:
                     for key, _ in selector.select():
                         fd = key.fd
@@ -614,8 +516,7 @@ class RefactorSearch:
                         ScanCache.defer_child_reap(pid)
                         if buf:
                             _apply_worker_result(name, bytes(buf))
-                            if name == "pop_lr_es_mf":
-                                populated_from_worker = True
+                            if name == "pop_lr_es_mf": populated_from_worker = True
         finally:
             for fd, (_name, pid, _buf) in children.items():
                 os.close(fd)
@@ -624,10 +525,7 @@ class RefactorSearch:
                 except ProcessLookupError:
                     pass
                 os.waitpid(pid, 0)
-
-        if not populated_from_worker or not scan._findings_by_concept:
-            scan.populate_concept_findings(concepts)
-
+        if not populated_from_worker or not scan._findings_by_concept: scan.populate_concept_findings(concepts)
     def turn(self, scan: CodemodWorkflowScan, start: StateScore, depth: int) -> SearchTurn:
         """Every concept played from `scan`, whose score is `start`, looking `depth` moves ahead."""
         with ScanCache.scope():
@@ -638,21 +536,17 @@ class RefactorSearch:
             settled_ctx = CompactClassRepositoryContext.from_projections(scan.source_snapshot.compact_class_projections, self.config)
             verdicts = settled_ctx.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(settled_ctx.projections), settled_ctx.class_index))
             TypeCheckerSession.seed_incremental(SourceTexts(tuple(scan.modules)))
-            if (gc_was_enabled := gc.isenabled()):
-                gc.disable()
+            if (gc_was_enabled := gc.isenabled()): gc.disable()
             try:
                 _ = verdicts.candidates
                 self._prewarm_turn_baselines(scan, concepts, settled_ctx, verdicts)
                 moves = self.played(scan, start, concepts)
             finally:
-                if gc_was_enabled:
-                    gc.enable()
+                if gc_was_enabled: gc.enable()
             turn = SearchTurn(start, moves)
-            if depth <= 1:
-                return turn
+            if depth <= 1: return turn
             widened = frozenset((move.concept for move in turn.front[:self.budget.width]))
             return replace(turn, moves=tuple((move.looked_past(self, scan, widened, depth - 1) for move in turn.moves)))
-
     def played(self, scan: CodemodWorkflowScan, start: StateScore, concepts: tuple[type[RefactorConcept], ...]) -> tuple[SearchMove, ...]:
         """Every concept's move from `scan`, in the concepts' order.
 
@@ -672,8 +566,7 @@ class RefactorSearch:
                 playable.append(concept)
             else:
                 moves[concept] = unplayed
-        if scan is not None:
-            playable.sort(key=lambda concept: (concept.search_nice, -len(scan.concept_findings(concept))))
+        if scan is not None: playable.sort(key=lambda concept: (concept.search_nice, -len(scan.concept_findings(concept))))
         deferred_by_super: dict[type[RefactorConcept], list[type[RefactorConcept]]] = {}
         active_playable: list[type[RefactorConcept]] = []
         if scan is not None:
@@ -721,16 +614,13 @@ class RefactorSearch:
                                         waiting.append(sub_concept)
                             worker_budget.set_active(min(workers, len(running) + len(waiting)))
         finally:
-            for play in running.values():
-                play.abandon()
+            for play in running.values(): play.abandon()
         return tuple((moves[concept] for concept in concepts))
-
     def unplayed(self, scan: CodemodWorkflowScan, concept: type[RefactorConcept]) -> UnscoredMove | None:
         """Why `concept` has no move to play from `scan`, or None when it has one to play."""
         key = concept.concept_key()
         targets = len(scan.concept_findings(concept))
         return UnscoredMove(key, 'no targets') if not targets else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
-
     def move(self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]) -> SearchMove:
         key = concept.concept_key()
         if not (report := BudgetedCodemodRefactorGoalRunner(roots=self.roots, config=self.config, dry_run=True, guard_suite=ArchitectureGuardSuite(), initial_scan=scan, migration_type=concept, trajectory_budget=CodemodRefactorTrajectoryBudget(), worker_budget=SearchWorkerBudget.current()).run()).stop_reason.completed or not report.stages:
@@ -738,24 +628,20 @@ class RefactorSearch:
         end = report.trajectory_proof.proved_terminal.state.scan
         return (AchievedOneStagePlayableMove if report.stop_reason is CodemodWorkflowStopReason.ACHIEVED and len(report.stages) == 1 and (not report.trajectory_proof.obstacles) else PlayableMove)(concept=key, stages=len(report.stages), tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path), before=start, after=self.score(end), end=EndState.of(scan, end))
 
-
 @dataclass(frozen=True)
 class _DeltaEndState:
     """Compact wire representation of `EndState` relative to `start` across a fork pipe."""
-
     sources: Mapping[str, str]
     changed_text_files: Mapping[str, FileText]
     removed_text_files: tuple[str, ...]
     finding_refs: tuple[int | RefactorFinding, ...]
     coverage: FindingCoverage
-
     @classmethod
     def encode(cls, start: CodemodWorkflowScan, end: EndState) -> _DeltaEndState:
         start_findings = start.findings
         idx_by_id = {id(finding): idx for idx, finding in enumerate(start_findings)}
         idxs_by_stable: dict[str, list[int]] = {}
-        for idx, finding in enumerate(start_findings):
-            idxs_by_stable.setdefault(finding.stable_id, []).append(idx)
+        for idx, finding in enumerate(start_findings): idxs_by_stable.setdefault(finding.stable_id, []).append(idx)
         refs: list[int | RefactorFinding] = []
         for finding in end.findings:
             if (found_idx := idx_by_id.get(id(finding))) is None:
@@ -766,30 +652,18 @@ class _DeltaEndState:
             refs.append(finding if found_idx is None else found_idx)
         start_text_files = start.text_files
         return cls(sources=end.sources, changed_text_files={path: text for path, text in end.text_files.items() if start_text_files.get(path) != text}, removed_text_files=tuple((path for path in start_text_files if path not in end.text_files)), finding_refs=tuple(refs), coverage=end.coverage)
-
     def decode(self, start: CodemodWorkflowScan) -> EndState:
         start_findings = start.findings
-        findings = tuple(
-            start_findings[ref] if isinstance(ref, int) else ref
-            for ref in self.finding_refs
-        )
+        findings = tuple((start_findings[ref] if isinstance(ref, int) else ref for ref in self.finding_refs))
         text_files = dict(start.text_files)
-        for path in self.removed_text_files:
-            text_files.pop(path, None)
+        for path in self.removed_text_files: text_files.pop(path, None)
         text_files.update(self.changed_text_files)
-        return EndState(
-            sources=self.sources,
-            text_files=text_files,
-            findings=findings,
-            coverage=self.coverage,
-        )
-
+        return EndState(sources=self.sources, text_files=text_files, findings=findings, coverage=self.coverage)
 
 def _parse_cpu_list(spec: str) -> tuple[int, ...]:
     cpus: list[int] = []
     for part in spec.strip().split(','):
-        if not (part := part.strip()):
-            continue
+        if not (part := part.strip()): continue
         if '-' in part:
             lo_s, hi_s = part.split('-', 1)
             cpus.extend(range(int(lo_s), int(hi_s) + 1))
@@ -797,14 +671,12 @@ def _parse_cpu_list(spec: str) -> tuple[int, ...]:
             cpus.append(int(part))
     return tuple(cpus)
 
-
 def _background_play_cpu_affinity(priority_count: int, background_count: int) -> frozenset[int] | None:
     """On Linux SMT hosts, keep ``search_nice > 0`` background plays off a slice of
     physical cores reserved for ``search_nice == 0`` critical-path plays and their
     speculative/reproof children. Critical-path plays keep full host affinity so they
     get uncontended physical cores while still spilling across idle cores freely."""
-    if not sys.platform.startswith('linux') or priority_count <= 0 or background_count <= 0:
-        return None
+    if not sys.platform.startswith('linux') or priority_count <= 0 or background_count <= 0: return None
     try:
         allowed = os.sched_getaffinity(0)
     except OSError:
@@ -812,34 +684,27 @@ def _background_play_cpu_affinity(priority_count: int, background_count: int) ->
     seen: set[int] = set()
     cores: list[tuple[int, ...]] = []
     for cpu in sorted(allowed):
-        if cpu in seen:
-            continue
+        if cpu in seen: continue
         sib_path = Path(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list')
         try:
             siblings = tuple((c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed))
         except OSError:
             siblings = (cpu,)
-        if not siblings:
-            siblings = (cpu,)
+        if not siblings: siblings = (cpu,)
         seen.update(siblings)
         cores.append(siblings)
-    if len(cores) < 4 or not any((len(group) > 1 for group in cores)):
-        return None
+    if len(cores) < 4 or not any((len(group) > 1 for group in cores)): return None
     reserved_core_count = min(len(cores) // 2, priority_count + 1)
-    background_cpus = frozenset((cpu for group in cores[reserved_core_count:] for cpu in group))
-    return None if not background_cpus else background_cpus
-
+    return None if not (background_cpus := frozenset((cpu for group in cores[reserved_core_count:] for cpu in group))) else background_cpus
 
 @dataclass(eq=False)
 class ForkedPlay:
     """One concept's move being played in a worker process forked for it. The worker hands
     back the move and exits, returning the memory its projected states took."""
-
     concept: type[RefactorConcept]
     pid: int
     reader: int
     answer: bytearray = field(default_factory=bytearray)
-
     @classmethod
     def started(
         cls,
@@ -877,8 +742,7 @@ class ForkedPlay:
                     result = pickle.dumps((True, wire_move))
                 except BaseException:  # noqa: BLE001 - the search raises it from the parent
                     result = pickle.dumps((False, traceback.format_exc()))
-                with os.fdopen(writer, "wb") as out:
-                    out.write(result)
+                with os.fdopen(writer, "wb") as out: out.write(result)
                 sys.stdout.flush()
                 sys.stderr.flush()
             finally:
@@ -886,43 +750,27 @@ class ForkedPlay:
                 os._exit(0)
         os.close(writer)
         return cls(concept, pid, reader)
-
     def read_to_end(self) -> bool:
         """Take what the worker has written so far; True once it has closed its end."""
-
         chunk = os.read(self.reader, 1 << 20)
         self.answer += chunk
         return not chunk
-
     def move(self, scan: CodemodWorkflowScan) -> SearchMove:
         """The worker's move, once it has closed its end; its failure is raised here."""
-
         os.close(self.reader)
         key = self.concept.concept_key()
         if not self.answer:
             _, status = os.waitpid(self.pid, 0)
-            raise RuntimeError(
-                f"the worker playing {key} exited without a move (wait status {status})"
-            )
+            raise RuntimeError(f'the worker playing {key} exited without a move (wait status {status})')
         ScanCache.defer_child_reap(self.pid)
         completed, value = pickle.loads(bytes(self.answer))
-        if not completed:
-            raise RuntimeError(f"the worker playing {key} failed:\n{value}")
+        if not completed: raise RuntimeError(f'the worker playing {key} failed:\n{value}')
         if isinstance(value, tuple):
             move_cls, concept_key, stages, tokens, before, after, delta_end = value
-            return move_cls(
-                concept=concept_key,
-                stages=stages,
-                tokens=tokens,
-                before=before,
-                after=after,
-                end=delta_end.decode(scan),
-            )
+            return move_cls(concept=concept_key, stages=stages, tokens=tokens, before=before, after=after, end=delta_end.decode(scan))
         return value
-
     def abandon(self) -> None:
         """Another play failed: this worker's move will not be read."""
-
         os.close(self.reader)
         try:
             os.kill(self.pid, signal.SIGTERM)

@@ -10,12 +10,10 @@ turns the inherited capability into dead code.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
@@ -27,15 +25,9 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceTargetEditor, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_match import as_ast
-
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
-
-
 SeveredCooperativeSuperSpec = declare_record('SeveredCooperativeSuperSpec', [('file_path', 'str'), ('line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('mixin_qualname', 'str')], _bases=(CodemodPayloadRecord,))
-
-
 SeveredCooperativeSuperSite = declare_record('SeveredCooperativeSuperSite', [('spec', 'SeveredCooperativeSuperSpec'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int')])
-
 
 def _build_void_restore_edits(*, geometry: SourceTextGeometry, file_path: str, subclass_method: FunctionNode, mixin_method: FunctionNode, mixin_qualname: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
     """Restore a void lifecycle hook whose mixin executes `super().m(...)` as a statement."""
@@ -45,11 +37,9 @@ def _build_void_restore_edits(*, geometry: SourceTextGeometry, file_path: str, s
         raise NeedsInput(f'override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`', NeededInput.SOURCE_CHANGE)
     if any((isinstance(node, ast.Return) for node in _body_non_nested_nodes(subclass_method))):
         raise NeedsInput(f'override `{subclass_method.name}` has explicit return paths; add `{call_src}` in source', NeededInput.SOURCE_CHANGE)
-    if not (body_stmts := _strip_leading_docstring(subclass_method.body)):
-        raise NeedsInput(f'override `{subclass_method.name}` has an empty body', NeededInput.SOURCE_CHANGE)
+    if not (body_stmts := _strip_leading_docstring(subclass_method.body)): raise NeedsInput(f'override `{subclass_method.name}` has an empty body', NeededInput.SOURCE_CHANGE)
     insert_line = body_stmts[0].lineno
     return (SourceInsertion(file_path=file_path, insertion_line=insert_line, inserted_lines=SourceTargetEditor.source_lines(f"{geometry.line_indent(geometry.line_anchor_offset(insert_line))}{('await ' if isinstance(subclass_method, ast.AsyncFunctionDef) else '')}{call_src}\n"), rationale=rationale),)
-
 
 def _build_tuple_extend_restore_edits(*, geometry: SourceTextGeometry, file_path: str, subclass_method: FunctionNode, mixin_method: FunctionNode, mixin_qualname: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
     """Restore an additive tuple hook returning `(*super().m(...), ...)`."""
@@ -70,7 +60,6 @@ def _build_tuple_extend_restore_edits(*, geometry: SourceTextGeometry, file_path
             return (geometry.nominal_edit(file_path=file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=rationale),)
     raise NeedsInput(f'override `{subclass_method.name}` does not return a literal tuple; compose with `{mixin_qualname}.{mixin_method.name}` in source', NeededInput.SOURCE_CHANGE)
 
-
 def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
     if body:
         match body[0]:
@@ -78,110 +67,76 @@ def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
                 return tuple(body[1:])
     return tuple(body)
 
-
-_EMPTY_CONTAINER_CALL_NAMES = frozenset({"set", "frozenset", "tuple", "list", "dict"})
-_FALSY_DEFAULT_CONSTANTS = frozenset({False, 0, 0.0, "", b""})
-
+_EMPTY_CONTAINER_CALL_NAMES = frozenset({'set', 'frozenset', 'tuple', 'list', 'dict'})
+_FALSY_DEFAULT_CONSTANTS = frozenset({False, 0, 0.0, '', b''})
 
 def _default_return_expr_probe(_root):
     is_none = False
     is_falsy_default = False
     _in_empty_call = False
-
-    def _generic_visit(node: ast.AST) -> None:
-        return
-
+    def _generic_visit(node: ast.AST) -> None: return
     def _visit(_node):
         nonlocal _in_empty_call, is_falsy_default, is_none
         match _node:
             case ast.Constant() as node:
-                if _in_empty_call:
-                    return
+                if _in_empty_call: return
                 if (val := node.value) is None:
                     is_none = True
-                elif val in _FALSY_DEFAULT_CONSTANTS:
-                    is_falsy_default = True
+                elif val in _FALSY_DEFAULT_CONSTANTS: is_falsy_default = True
             case ast.Tuple() as node:
-                if not _in_empty_call:
-                    is_falsy_default = not node.elts
+                if not _in_empty_call: is_falsy_default = not node.elts
             case ast.List() as node:
-                if not _in_empty_call:
-                    is_falsy_default = not node.elts
+                if not _in_empty_call: is_falsy_default = not node.elts
             case ast.Dict() as node:
-                if not _in_empty_call:
-                    is_falsy_default = not node.keys
+                if not _in_empty_call: is_falsy_default = not node.keys
             case ast.Call() as node:
-                if _in_empty_call:
-                    return
+                if _in_empty_call: return
                 if not node.args and (not node.keywords):
                     _in_empty_call = True
                     _visit(node.func)
                     _in_empty_call = False
             case ast.Name() as node:
-                if _in_empty_call:
-                    is_falsy_default = node.id in _EMPTY_CONTAINER_CALL_NAMES
+                if _in_empty_call: is_falsy_default = node.id in _EMPTY_CONTAINER_CALL_NAMES
             case _:
                 _generic_visit(_node)
     _visit(_root)
     return (is_none, is_falsy_default)
 
-
-def _ellipsis_expr_probe(node: ast.AST):
-    node = as_ast(node, ast.Constant)
-    return False if node is None else (node.value is Ellipsis)
-
+def _ellipsis_expr_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else node.value is Ellipsis
 
 class _MethodBodyDefaultProbe(ast.NodeVisitor):
     """Classify a method body as noop stub, raise-only refusal, or falsy-default return."""
-
     def __init__(self) -> None:
         self._non_delete_count = 0
         self._all_noop = True
         self._saw_raise = False
         self._saw_falsy_return = False
-
     def classify(self, func: FunctionNode) -> tuple[bool, bool, bool]:
-        for stmt in _strip_leading_docstring(func.body):
-            self.visit(stmt)
+        for stmt in _strip_leading_docstring(func.body): self.visit(stmt)
         return (True, False, False) if self._non_delete_count == 0 else (self._all_noop, self._non_delete_count == 1 and self._saw_raise, self._non_delete_count == 1 and self._saw_falsy_return)
-
-    def visit_Delete(self, node: ast.Delete) -> None:
-        return
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self._non_delete_count += 1
-
+    def visit_Delete(self, node: ast.Delete) -> None: return
+    def visit_Pass(self, node: ast.Pass) -> None: self._non_delete_count += 1
     def visit_Expr(self, node: ast.Expr) -> None:
         self._non_delete_count += 1
-        if not _ellipsis_expr_probe(node.value):
-            self._all_noop = False
-
+        if not _ellipsis_expr_probe(node.value): self._all_noop = False
     def visit_Return(self, node: ast.Return) -> None:
         self._non_delete_count += 1
-        if not (value := node.value):
-            return
+        if not (value := node.value): return
         _probe_is_none, _probe_is_falsy_default = _default_return_expr_probe(value)
-        if _probe_is_none:
-            return
+        if _probe_is_none: return
         self._all_noop = False
-        if _probe_is_falsy_default:
-            self._saw_falsy_return = True
-
+        if _probe_is_falsy_default: self._saw_falsy_return = True
     def visit_Raise(self, node: ast.Raise) -> None:
         self._non_delete_count += 1
         self._all_noop = False
         self._saw_raise = True
-
     def generic_visit(self, node: ast.AST) -> None:
         self._non_delete_count += 1
         self._all_noop = False
 
-
 def _body_non_nested_nodes(func: FunctionNode) -> list[ast.AST]:
     """Walk statements/expressions inside `func` without descending into nested defs/classes."""
-
     found: list[ast.AST] = []
-
     def _visit(node: ast.AST) -> None:
         found.append(node)
         for child in ast.iter_child_nodes(node):
@@ -190,50 +145,31 @@ def _body_non_nested_nodes(func: FunctionNode) -> list[ast.AST]:
                     continue
                 case _:
                     _visit(child)
-
-    for stmt in func.body:
-        _visit(stmt)
+    for stmt in func.body: _visit(stmt)
     return found
-
 
 def _is_abstract_method(func: FunctionNode) -> bool:
     for dec in func.decorator_list:
-        if (chain := ExpressionReference.decoded(dec).attribute_chain) and chain[-1] == 'abstractmethod':
-            return True
+        if (chain := ExpressionReference.decoded(dec).attribute_chain) and chain[-1] == 'abstractmethod': return True
     return False
-
 
 def _is_super_call_to(node: ast.AST, method_name: str) -> bool:
     match node:
-        case ast.Call(
-            func=ast.Attribute(
-                value=ast.Call(func=ast.Name(id="super")),
-                attr=attr_name,
-            )
-        ) if attr_name == method_name:
+        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)) if attr_name == method_name:
             return True
     return False
-
 
 def _is_direct_mixin_call(node: ast.AST, mixin_names: frozenset[str], method_name: str) -> bool:
     match node:
-        case ast.Call(
-            func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)
-        ) if owner_name in mixin_names and attr_name == method_name:
+        case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)) if owner_name in mixin_names and attr_name == method_name:
             return True
     return False
 
-
-def _receiver_name(func: FunctionNode) -> str:
-    all_pos = (*func.args.posonlyargs, *func.args.args)
-    return '' if not all_pos else all_pos[0].arg
-
+def _receiver_name(func: FunctionNode) -> str: return '' if not (all_pos := (*func.args.posonlyargs, *func.args.args)) else all_pos[0].arg
 
 def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
-    """Own methods the function reaches: called (`self.helper()`) or handed on as a bound
-    method (`release.push_async_callback(self.close_client)`), which runs it all the same."""
-    if not (receiver := _receiver_name(func)):
-        return frozenset()
+    """Own methods the function reaches: called (`self.helper()`) or handed on as a bound method (`release.push_async_callback(self.close_client)`), which runs it all the same."""
+    if not (receiver := _receiver_name(func)): return frozenset()
     called: set[str] = set()
     for node in _body_non_nested_nodes(func):
         match node:
@@ -241,26 +177,19 @@ def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
                 called.add(helper_name)
     return frozenset(called)
 
-
 def _method_calls_super_or_mixin(methods: dict[str, FunctionNode], start_method: str, target_method_name: str, mixin_names: frozenset[str]) -> bool:
-    """Return True if `start_method` (or any transitive `self.` helper on the same class)
-    invokes `super().<target_method_name>(...)` or `<Mixin>.<target_method_name>(...)`."""
+    """Return True if `start_method` (or any transitive `self.` helper on the same class) invokes `super().<target_method_name>(...)` or `<Mixin>.<target_method_name>(...)`."""
     visited: set[str] = set()
     stack: list[str] = [start_method]
     while stack:
-        if (current := stack.pop()) in visited:
-            continue
+        if (current := stack.pop()) in visited: continue
         visited.add(current)
-        if (func := methods.get(current)) is None:
-            continue
+        if (func := methods.get(current)) is None: continue
         for node in _body_non_nested_nodes(func):
-            if _is_super_call_to(node, target_method_name) or _is_direct_mixin_call(node, mixin_names, target_method_name):
-                return True
+            if _is_super_call_to(node, target_method_name) or _is_direct_mixin_call(node, mixin_names, target_method_name): return True
         for helper in _called_own_helpers(func):
-            if helper in methods and helper not in visited:
-                stack.append(helper)
+            if helper in methods and helper not in visited: stack.append(helper)
     return False
-
 
 def _has_void_only_returns(func: FunctionNode) -> bool:
     for node in _body_non_nested_nodes(func):
@@ -271,13 +200,11 @@ def _has_void_only_returns(func: FunctionNode) -> bool:
                 return False
     return True
 
-
 def _is_annotated_none_return(func: FunctionNode) -> bool:
     match func.returns:
         case ast.Constant(value=None):
             return True
     return False
-
 
 def _build_cooperative_restore_edits(*, geometry: SourceTextGeometry, file_path: str, subclass_method: FunctionNode, mixin_method: FunctionNode, mixin_qualname: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
     method_name = mixin_method.name
@@ -289,11 +216,9 @@ def _build_cooperative_restore_edits(*, geometry: SourceTextGeometry, file_path:
         return _build_void_restore_edits(geometry=geometry, file_path=file_path, subclass_method=subclass_method, mixin_method=mixin_method, mixin_qualname=mixin_qualname, rationale=rationale)
     raise NeedsInput(f'cooperative mixin `{mixin_qualname}.{subclass_method.name}` wraps or guards `super().{subclass_method.name}`; restore MRO chaining or move the subclass specialization to a hook in source', NeededInput.SOURCE_CHANGE)
 
-
 def _render_forwarded_super_call(subclass_method: FunctionNode, mixin_method: FunctionNode) -> str | None:
     """Render `super().m(...)` forwarding all non-receiver parameters when signatures align."""
-    if isinstance(subclass_method, ast.AsyncFunctionDef) != isinstance(mixin_method, ast.AsyncFunctionDef):
-        return None
+    if isinstance(subclass_method, ast.AsyncFunctionDef) != isinstance(mixin_method, ast.AsyncFunctionDef): return None
     sub_pos = (*subclass_method.args.posonlyargs, *subclass_method.args.args)
     mix_pos = (*mixin_method.args.posonlyargs, *mixin_method.args.args)
     if not sub_pos or not mix_pos or len(sub_pos) != len(mix_pos) or ((sub_kwonly := [a.arg for a in subclass_method.args.kwonlyargs]) != [a.arg for a in mixin_method.args.kwonlyargs]) or (bool(subclass_method.args.vararg) != bool(mixin_method.args.vararg)) or (bool(subclass_method.args.kwarg) != bool(mixin_method.args.kwarg)):
@@ -302,20 +227,17 @@ def _render_forwarded_super_call(subclass_method: FunctionNode, mixin_method: Fu
     match subclass_method.args:
         case ast.arguments(vararg=ast.arg(arg=vararg_name)):
             parts.append(f'*{vararg_name}')
-    for kw in sub_kwonly:
-        parts.append(f'{kw}={kw}')
+    for kw in sub_kwonly: parts.append(f'{kw}={kw}')
     match subclass_method.args:
         case ast.arguments(kwarg=ast.arg(arg=kwarg_name)):
             parts.append(f'**{kwarg_name}')
     return f"super().{subclass_method.name}({', '.join(parts)})"
-
 
 def _collect_class_methods_by_symbol(modules: Sequence[ParsedModule], class_index: CompactClassFamilyIndex) -> tuple[dict[str, dict[str, FunctionNode]], dict[str, ast.ClassDef]]:
     """Map every scanned class symbol to its concrete method nodes and ClassDef AST."""
     methods_by_symbol: dict[str, dict[str, FunctionNode]] = {}
     class_nodes: dict[str, ast.ClassDef] = {}
     for module in modules:
-
         def _walk(stmts: Sequence[ast.stmt], prefix: tuple[str, ...]) -> None:
             for stmt in stmts:
                 match stmt:
@@ -333,7 +255,6 @@ def _collect_class_methods_by_symbol(modules: Sequence[ParsedModule], class_inde
         _walk(module.module.body, ())
     return (methods_by_symbol, class_nodes)
 
-
 def find_severed_cooperative_supers(modules: Sequence[ParsedModule]) -> tuple[SeveredCooperativeSuperSite, ...]:
     """Find every concrete subclass override that severs an inherited pure cooperative mixin."""
     class_index = CompactClassFamilyIndex.from_modules(modules)
@@ -342,37 +263,29 @@ def find_severed_cooperative_supers(modules: Sequence[ParsedModule]) -> tuple[Se
     for sym, methods in methods_by_symbol.items():
         ancestors = class_index.ancestor_symbols(sym)
         for method_name, func in methods.items():
-            if method_name.startswith('__') or _is_abstract_method(func) or (not any((_is_super_call_to(node, method_name) for node in _body_non_nested_nodes(func)))):
-                continue
+            if method_name.startswith('__') or _is_abstract_method(func) or (not any((_is_super_call_to(node, method_name) for node in _body_non_nested_nodes(func)))): continue
             is_pure_mixin = not any((method_name in (anc_methods := methods_by_symbol.get(anc, {})) and (not _is_abstract_method(anc_methods[method_name])) for anc in ancestors))
             cooperative_methods[sym, method_name] = (func, is_pure_mixin)
     sites: list[SeveredCooperativeSuperSite] = []
     for sym, methods in sorted(methods_by_symbol.items()):
-        if (indexed_sub := class_index.class_for(sym)) is None:
-            continue
+        if (indexed_sub := class_index.class_for(sym)) is None: continue
         sub_node = class_nodes.get(sym)
         is_multi_parent = sub_node is not None and len(sub_node.bases) >= 2
         ancestors = class_index.ancestor_symbols(sym)
         ancestor_simple_names = frozenset((anc_cls.simple_name for anc_sym in ancestors if (anc_cls := class_index.class_for(anc_sym)) is not None))
         for method_name, func in sorted(methods.items()):
-            if method_name.startswith('__') or _is_abstract_method(func):
-                continue
+            if method_name.startswith('__') or _is_abstract_method(func): continue
             coop_ancestors: list[tuple[CompactIndexedClass, FunctionNode]] = []
             for anc_sym in ancestors:
-                if (entry := cooperative_methods.get((anc_sym, method_name))) is None:
-                    continue
+                if (entry := cooperative_methods.get((anc_sym, method_name))) is None: continue
                 mixin_func, is_pure_mixin = entry
-                if not is_pure_mixin and (not is_multi_parent):
-                    continue
-                if (indexed_mixin := class_index.class_for(anc_sym)) is not None:
-                    coop_ancestors.append((indexed_mixin, mixin_func))
-            if not coop_ancestors or _method_calls_super_or_mixin(methods, method_name, method_name, ancestor_simple_names):
-                continue
+                if not is_pure_mixin and (not is_multi_parent): continue
+                if (indexed_mixin := class_index.class_for(anc_sym)) is not None: coop_ancestors.append((indexed_mixin, mixin_func))
+            if not coop_ancestors or _method_calls_super_or_mixin(methods, method_name, method_name, ancestor_simple_names): continue
             primary_mixin, primary_mixin_func = coop_ancestors[0]
             sites.append(SeveredCooperativeSuperSite(spec=SeveredCooperativeSuperSpec(file_path=indexed_sub.file_path, line=func.lineno, subclass_qualname=indexed_sub.qualname, method_name=method_name, mixin_qualname=primary_mixin.qualname), mixin_file_path=primary_mixin.file_path, mixin_method_line=primary_mixin_func.lineno))
     sites.sort(key=lambda s: (s.spec.file_path, s.spec.line, s.spec.method_name))
     return tuple(sites)
-
 
 def _find_method_on_class(class_node: ast.ClassDef, method_name: str) -> FunctionNode | None:
     for stmt in class_node.body:
@@ -381,15 +294,12 @@ def _find_method_on_class(class_node: ast.ClassDef, method_name: str) -> Functio
                 return stmt
     return None
 
-
 @dataclass(frozen=True, kw_only=True)
 class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
     """Restore cooperative `super()` chaining in a subclass overriding a void or tuple-append mixin."""
-
-    operation_key_value: ClassVar[str] = "restore_cooperative_super"
+    operation_key_value: ClassVar[str] = 'restore_cooperative_super'
     target: SourceRewriteTarget
     site: SeveredCooperativeSuperSpec
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         mixin_target = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         subclass_target = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=self.site.file_path, qualname=self.site.subclass_qualname))
@@ -409,8 +319,5 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
         if not has_terminal_base:
             raise NeedsInput(f'no scanned base after `{self.site.mixin_qualname}` declares `{self.site.method_name}`; cannot prove `super().{self.site.method_name}()` terminates', NeededInput.PROOF)
         return _build_cooperative_restore_edits(geometry=SourceTextGeometry(snapshot.sources_by_file_path[subclass_target.file_path]), file_path=subclass_target.file_path, subclass_method=subclass_method, mixin_method=mixin_method, mixin_qualname=self.site.mixin_qualname, rationale=self.rationale_text(f'Restore cooperative `super().{self.site.method_name}()` in `{self.site.subclass_qualname}` so `{self.site.mixin_qualname}` stays in C3 MRO.'))
-
-
-
 
 __all__ = ('RestoreCooperativeSuperOperation', 'SeveredCooperativeSuperFindingRecipeSynthesizer', 'SeveredCooperativeSuperSite', 'SeveredCooperativeSuperSpec', 'find_severed_cooperative_supers')

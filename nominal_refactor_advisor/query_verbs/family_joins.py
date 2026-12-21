@@ -9,51 +9,34 @@ companion members.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
-
-_LOOKUP_METHODS = frozenset({"member_named", "member_or_default"})
-_SELF_OR_CLS_NAMES = frozenset({"self", "cls"})
-
-
-def _ast_expr_tuple(expr: ast.expr | None) -> tuple[ast.expr, ...]:
-    return () if expr is None else (expr,)
-
+_LOOKUP_METHODS = frozenset({'member_named', 'member_or_default'})
+_SELF_OR_CLS_NAMES = frozenset({'self', 'cls'})
+def _ast_expr_tuple(expr: ast.expr | None) -> tuple[ast.expr, ...]: return () if expr is None else (expr,)
 
 def _string_constant_value(node: ast.Constant) -> tuple[bool, str]:
-    if (raw := node.value) is None:
-        return (False, '')
+    if (raw := node.value) is None: return (False, '')
     try:
         text: str = '' + raw
     except TypeError:
         return (False, '')
     return (True, text)
 
-
 _DirectKeyExpr = declare_record('_DirectKeyExpr', [('attr_name', 'str'), ('is_call', 'bool')])
-
-
 _HelperForwardSite = declare_record('_HelperForwardSite', [('callee_name', 'str'), ('arg_index', 'int'), ('key_expr', '_DirectKeyExpr')])
-
-
 _MemberNamedCallSite = declare_record('_MemberNamedCallSite', [('target_name', 'str'), ('lookup_method', 'str'), ('lineno', 'int'), ('direct_keys', 'tuple[_DirectKeyExpr, ...]'), ('enclosing_func', 'str'), ('param_index', 'int')], namespace={'candidate_key_exprs': lambda self, forward_sites: list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]})
-
-
 CompanionFamilyJoinEntry = declare_record('CompanionFamilyJoinEntry', [('source_fqn', 'str'), ('source_short', 'str'), ('resolved_key', 'str'), ('target_fqn', 'str'), ('target_location', 'str'), ('expected_module', 'str')], namespace={'is_missing': property(lambda self: not self.target_fqn), 'to_payload': lambda self: {'source_fqn': self.source_fqn, 'key': self.resolved_key, 'matched': not self.is_missing, 'target_fqn': self.target_fqn or None, 'target_location': self.target_location or None, 'expected_module': self.expected_module or None}})
-
 
 @dataclass(frozen=True)
 class CompanionFamilyJoin:
     """A traced join from a source `DeclaredFamily` into a companion `member_named` family."""
-
     source_family_fqn: str
     key_producer: str
     key_is_call: bool
@@ -62,15 +45,10 @@ class CompanionFamilyJoin:
     site_file: str
     site_line: int
     entries: tuple[CompanionFamilyJoinEntry, ...]
-
     @property
-    def matched_count(self) -> int:
-        return sum(1 for entry in self.entries if not entry.is_missing)
-
+    def matched_count(self) -> int: return sum((1 for entry in self.entries if not entry.is_missing))
     @property
-    def missing_count(self) -> int:
-        return sum(1 for entry in self.entries if entry.is_missing)
-
+    def missing_count(self) -> int: return sum((1 for entry in self.entries if entry.is_missing))
     def render_lines(self, focus_member_fqn: str='') -> list[str]:
         producer_label = f'{self.key_producer}()' if self.key_is_call else self.key_producer
         target_short = self.target_family_fqn.rsplit('.', 1)[-1]
@@ -83,17 +61,12 @@ class CompanionFamilyJoin:
                 target_member = entry.target_fqn.rsplit('.', 1)[-1]
                 lines.append(f'      {entry.source_short} -> {entry.resolved_key!r} -> {target_member} ({entry.target_location})')
         return lines
-
     def to_payload(self) -> dict[str, object]:
         return {'source_family': self.source_family_fqn, 'key_producer': self.key_producer, 'key_is_call': self.key_is_call, 'target_family': self.target_family_fqn, 'lookup_method': self.lookup_method, 'site_file': self.site_file, 'site_line': self.site_line, 'matched_count': self.matched_count, 'missing_count': self.missing_count, 'entries': [entry.to_payload() for entry in self.entries]}
 
-
 class _ShallowNodeProbe(ast.NodeVisitor):
     """Single-node AST matcher that never recurses into child nodes."""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
-
+    def generic_visit(self, node: ast.AST) -> None: del node
 
 def _name_probe(_node: ast.AST):
     identifier: str = ''
@@ -102,27 +75,21 @@ def _name_probe(_node: ast.AST):
             identifier = _node.id
     return identifier
 
-
 class _AttrProbe(_ShallowNodeProbe):
     """Extract `(base_name, attr_name)` for a direct `base.attr` node."""
-
     def __init__(self) -> None:
-        self.base_name: str = ""
-        self.attr_name: str = ""
-
+        self.base_name: str = ''
+        self.attr_name: str = ''
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self.attr_name = node.attr
         self.base_name = _name_probe(node.value)
 
-
 class _StringLiteralProbe(_ShallowNodeProbe):
     """Extract a string constant value (or distinguish `None` vs non-string)."""
-
     def __init__(self) -> None:
         self.has_string: bool = False
-        self.string_value: str = ""
+        self.string_value: str = ''
         self.is_none: bool = False
-
     def visit_Constant(self, node: ast.Constant) -> None:
         if node.value is None:
             self.is_none = True
@@ -132,332 +99,231 @@ class _StringLiteralProbe(_ShallowNodeProbe):
             self.has_string = True
             self.string_value = text
 
-
 def _key_arg_extractor(_node: ast.AST):
     keys: list[_DirectKeyExpr] = []
     match _node:
         case ast.Attribute():
             keys.append(_DirectKeyExpr(attr_name=_node.attr, is_call=False))
         case ast.Call():
-            if _node.args or _node.keywords:
-                return keys
+            if _node.args or _node.keywords: return keys
             attr_probe = _AttrProbe()
             attr_probe.visit(_node.func)
-            if attr_probe.attr_name:
-                keys.append(_DirectKeyExpr(attr_name=attr_probe.attr_name, is_call=True))
+            if attr_probe.attr_name: keys.append(_DirectKeyExpr(attr_name=attr_probe.attr_name, is_call=True))
     return keys
 
-
-def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]:
-    return tuple(_key_arg_extractor(expr))
-
-
-def _bare_name(expr: ast.AST) -> str:
-    return _name_probe(expr)
-
+def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]: return tuple(_key_arg_extractor(expr))
+def _bare_name(expr: ast.AST) -> str: return _name_probe(expr)
 
 def _callee_simple_name(func_expr: ast.AST) -> str:
-    if (direct := _bare_name(func_expr)):
-        return direct
+    if (direct := _bare_name(func_expr)): return direct
     attr_probe = _AttrProbe()
     attr_probe.visit(func_expr)
     return attr_probe.attr_name
 
-
 class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scan one module for `Target.member_named(...)` sites and helper/partial forwarders."""
-
     def __init__(self) -> None:
         self.lookup_sites: list[_MemberNamedCallSite] = []
         self.forward_sites: list[_HelperForwardSite] = []
         self.imports: dict[str, str] = {}
         self.local_classes: set[str] = set()
         self._func_stack: list[tuple[str, tuple[str, ...]]] = []
-
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module and node.level == 0:
-            for alias in node.names:
-                self.imports[alias.asname or alias.name] = f'{node.module}.{alias.name}'
-
+            for alias in node.names: self.imports[alias.asname or alias.name] = f'{node.module}.{alias.name}'
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.local_classes.add(node.name)
         self.generic_visit(node)
-
     def _enter_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if (params := [arg.arg for arg in node.args.posonlyargs + node.args.args]) and params[0] in _SELF_OR_CLS_NAMES:
-            params = params[1:]
+        if (params := [arg.arg for arg in node.args.posonlyargs + node.args.args]) and params[0] in _SELF_OR_CLS_NAMES: params = params[1:]
         self._func_stack.append((node.name, tuple(params)))
         self.generic_visit(node)
         self._func_stack.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._enter_function(node)
-
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._enter_function(node)
     def _resolve_enclosing_param(self, arg_name: str) -> tuple[str, int]:
-        if not arg_name or not self._func_stack:
-            return ('', -1)
+        if not arg_name or not self._func_stack: return ('', -1)
         fn_name, fn_params = self._func_stack[-1]
         return (fn_name, fn_params.index(arg_name)) if arg_name in fn_params else ('', -1)
-
     def _maybe_record_lookup_site(self, node: ast.Call, attr_probe: _AttrProbe) -> None:
-        if not attr_probe.base_name or attr_probe.attr_name not in _LOOKUP_METHODS or (not node.args):
-            return
+        if not attr_probe.base_name or attr_probe.attr_name not in _LOOKUP_METHODS or (not node.args): return
         arg0 = node.args[0]
         direct_keys = _extract_key_exprs(arg0)
         enclosing_func = ''
         param_index = -1
-        if not direct_keys:
-            enclosing_func, param_index = self._resolve_enclosing_param(_bare_name(arg0))
+        if not direct_keys: enclosing_func, param_index = self._resolve_enclosing_param(_bare_name(arg0))
         self.lookup_sites.append(_MemberNamedCallSite(target_name=attr_probe.base_name, lookup_method=attr_probe.attr_name, lineno=node.lineno, direct_keys=direct_keys, enclosing_func=enclosing_func, param_index=param_index))
-
     def _record_forwarded_args(self, callee_name: str, args: Sequence[ast.expr]) -> None:
         for idx, arg in enumerate(args):
-            for key_expr in _extract_key_exprs(arg):
-                self.forward_sites.append(_HelperForwardSite(callee_name=callee_name, arg_index=idx, key_expr=key_expr))
-
+            for key_expr in _extract_key_exprs(arg): self.forward_sites.append(_HelperForwardSite(callee_name=callee_name, arg_index=idx, key_expr=key_expr))
     def visit_Call(self, node: ast.Call) -> None:
         attr_probe = _AttrProbe()
         attr_probe.visit(node.func)
         self._maybe_record_lookup_site(node, attr_probe)
         if (callee := _callee_simple_name(node.func)) == 'partial' and len(node.args) >= 2:
-            if (target_callee := _callee_simple_name(node.args[0])):
-                self._record_forwarded_args(target_callee, node.args[1:])
-        elif callee:
-            self._record_forwarded_args(callee, node.args)
+            if (target_callee := _callee_simple_name(node.args[0])): self._record_forwarded_args(target_callee, node.args[1:])
+        elif callee: self._record_forwarded_args(callee, node.args)
         self.generic_visit(node)
-
 
 class _ClassMetadataCollector(ast.NodeVisitor):
     """Collect string `ClassVar` assignments, `discovery_package`, and method return ASTs."""
-
     def __init__(self, target_class_name: str) -> None:
         self.target_class_name = target_class_name
         self.string_attrs: dict[str, str] = {}
         self.none_attrs: set[str] = set()
         self.method_returns: dict[str, ast.expr] = {}
-        self.discovery_package: str = ""
-
+        self.discovery_package: str = ''
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if node.name != self.target_class_name:
             self.generic_visit(node)
             return
         for kw in node.keywords:
-            if kw.arg == "discovery_package":
+            if kw.arg == 'discovery_package':
                 lit = _StringLiteralProbe()
                 lit.visit(kw.value)
-                if lit.has_string:
-                    self.discovery_package = lit.string_value
-        for stmt in node.body:
-            self._collect_body_stmt(stmt)
-
+                if lit.has_string: self.discovery_package = lit.string_value
+        for stmt in node.body: self._collect_body_stmt(stmt)
     def _record_attr(self, attr_name: str, value_node: ast.expr) -> None:
         lit = _StringLiteralProbe()
         lit.visit(value_node)
         if lit.has_string:
             self.string_attrs[attr_name] = lit.string_value
-        elif lit.is_none:
-            self.none_attrs.add(attr_name)
-
-    def _collect_body_stmt(self, stmt: ast.stmt) -> None:
-        _class_body_item_collector(stmt, self)
-
+        elif lit.is_none: self.none_attrs.add(attr_name)
+    def _collect_body_stmt(self, stmt: ast.stmt) -> None: _class_body_item_collector(stmt, self)
 
 def _class_body_item_collector(_root, parent: _ClassMetadataCollector):
     _parent = parent
-
     def _visit(_node):
         match _node:
             case ast.Assign() as node:
                 for target in node.targets:
-                    if (name := _bare_name(target)):
-                        _parent._record_attr(name, node.value)
+                    if (name := _bare_name(target)): _parent._record_attr(name, node.value)
             case ast.AnnAssign() as node:
-                if not (name := _bare_name(node.target)):
-                    return
-                for value_node in _ast_expr_tuple(node.value):
-                    _parent._record_attr(name, value_node)
+                if not (name := _bare_name(node.target)): return
+                for value_node in _ast_expr_tuple(node.value): _parent._record_attr(name, value_node)
             case ast.FunctionDef() as node:
                 ret_probe = _SingleReturnProbe()
-                for body_stmt in node.body:
-                    ret_probe.visit(body_stmt)
-                if ret_probe.values:
-                    _parent.method_returns[node.name] = ret_probe.values[0]
+                for body_stmt in node.body: ret_probe.visit(body_stmt)
+                if ret_probe.values: _parent.method_returns[node.name] = ret_probe.values[0]
     _visit(_root)
-
 
 class _SingleReturnProbe(ast.NodeVisitor):
     """Capture the return expression of a simple helper method."""
-
-    def __init__(self) -> None:
-        self.values: list[ast.expr] = []
-
+    def __init__(self) -> None: self.values: list[ast.expr] = []
     def visit_Return(self, node: ast.Return) -> None:
-        if not self.values:
-            self.values.extend(_ast_expr_tuple(node.value))
-
+        if not self.values: self.values.extend(_ast_expr_tuple(node.value))
 
 class _KeyExprEvaluator(_ShallowNodeProbe):
     """Statically evaluate simple classmethod key expressions (`cls.x or f'{cls.declared_name}_panel'`)."""
-
     def __init__(self, declared_name: str, attrs: dict[str, str]) -> None:
         self.declared_name = declared_name
         self.attrs = attrs
-        self.resolved: str = ""
+        self.resolved: str = ''
         self.ok: bool = False
-
     def _eval(self, expr: ast.AST) -> tuple[bool, str]:
         sub = _KeyExprEvaluator(self.declared_name, self.attrs)
         sub.visit(expr)
-        return sub.ok, sub.resolved
-
+        return (sub.ok, sub.resolved)
     def visit_Constant(self, node: ast.Constant) -> None:
         if node.value is None:
-            self.resolved = ""
+            self.resolved = ''
             self.ok = True
             return
         is_str, text = _string_constant_value(node)
         if is_str:
             self.resolved = text
             self.ok = True
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _bare_name(node.value) not in _SELF_OR_CLS_NAMES:
-            return
+        if _bare_name(node.value) not in _SELF_OR_CLS_NAMES: return
         if node.attr == 'declared_name':
             self.resolved = self.declared_name
             self.ok = True
         elif node.attr in self.attrs:
             self.resolved = self.attrs[node.attr]
             self.ok = True
-
     def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        if ast.dump(node.op) != "Or()":
-            return
+        if ast.dump(node.op) != 'Or()': return
         for operand in node.values:
             ok, value = self._eval(operand)
             if ok and value:
                 self.resolved = value
                 self.ok = True
                 return
-
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         parts: list[str] = []
         for item in node.values:
             ok, value = self._eval(item)
-            if not ok:
-                return
+            if not ok: return
             parts.append(value)
-        self.resolved = "".join(parts)
+        self.resolved = ''.join(parts)
         self.ok = True
-
     def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
         ok, value = self._eval(node.value)
         if ok:
             self.resolved = value
             self.ok = True
 
-
-def _parse_module_cached(
-    index: RepositoryQueryIndex,
-    module_name: str,
-    cache: dict[str, ast.Module | None],
-) -> ast.Module | None:
-    if module_name in cache:
-        return cache[module_name]
+def _parse_module_cached(index: RepositoryQueryIndex, module_name: str, cache: dict[str, ast.Module | None]) -> ast.Module | None:
+    if module_name in cache: return cache[module_name]
     source_path = index.module_source_path(module_name)
     try:
-        tree = ast.parse(Path(source_path).read_text(encoding="utf-8"), filename=str(source_path))
+        tree = ast.parse(Path(source_path).read_text(encoding='utf-8'), filename=str(source_path))
     except (OSError, SyntaxError):
         tree = None
     cache[module_name] = tree
     return tree
 
-
 def _class_metadata(index: RepositoryQueryIndex, cls_record: QueryClassRecord, ast_cache: dict[str, ast.Module | None], meta_cache: dict[str, _ClassMetadataCollector]) -> _ClassMetadataCollector:
-    if cls_record.fqn in meta_cache:
-        return meta_cache[cls_record.fqn]
+    if cls_record.fqn in meta_cache: return meta_cache[cls_record.fqn]
     collector = _ClassMetadataCollector(cls_record.short_name)
-    if (tree := _parse_module_cached(index, cls_record.owner_module, ast_cache)) is not None:
-        collector.visit(tree)
+    if (tree := _parse_module_cached(index, cls_record.owner_module, ast_cache)) is not None: collector.visit(tree)
     meta_cache[cls_record.fqn] = collector
     return collector
-
 
 def _mro_attrs_and_return(index: RepositoryQueryIndex, member_cls: QueryClassRecord, key_producer: str, ast_cache: dict[str, ast.Module | None], meta_cache: dict[str, _ClassMetadataCollector]) -> tuple[dict[str, str], ast.expr | None]:
     attrs: dict[str, str] = {}
     return_expr: ast.expr | None = None
     for anc_fqn in index.c3_mro(member_cls.fqn):
-        if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-            continue
+        if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
         meta = _class_metadata(index, anc, ast_cache, meta_cache)
-        for attr_name, val in meta.string_attrs.items():
-            attrs.setdefault(attr_name, val)
-        for attr_name in meta.none_attrs:
-            attrs.setdefault(attr_name, '')
-        if return_expr is None and key_producer in meta.method_returns:
-            return_expr = meta.method_returns[key_producer]
+        for attr_name, val in meta.string_attrs.items(): attrs.setdefault(attr_name, val)
+        for attr_name in meta.none_attrs: attrs.setdefault(attr_name, '')
+        if return_expr is None and key_producer in meta.method_returns: return_expr = meta.method_returns[key_producer]
     return (attrs, return_expr)
 
-
-def _evaluate_member_key(
-    index: RepositoryQueryIndex,
-    member_cls: QueryClassRecord,
-    declared_name: str,
-    key_expr: _DirectKeyExpr,
-    ast_cache: dict[str, ast.Module | None],
-    meta_cache: dict[str, _ClassMetadataCollector],
-) -> str:
-    if key_expr.attr_name == "declared_name" and not key_expr.is_call:
-        return declared_name
-    attrs, return_expr = _mro_attrs_and_return(
-        index, member_cls, key_expr.attr_name, ast_cache, meta_cache
-    )
-    if not key_expr.is_call:
-        return attrs.get(key_expr.attr_name, "")
-    if return_expr is None:
-        return ""
+def _evaluate_member_key(index: RepositoryQueryIndex, member_cls: QueryClassRecord, declared_name: str, key_expr: _DirectKeyExpr, ast_cache: dict[str, ast.Module | None], meta_cache: dict[str, _ClassMetadataCollector]) -> str:
+    if key_expr.attr_name == 'declared_name' and (not key_expr.is_call): return declared_name
+    attrs, return_expr = _mro_attrs_and_return(index, member_cls, key_expr.attr_name, ast_cache, meta_cache)
+    if not key_expr.is_call: return attrs.get(key_expr.attr_name, '')
+    if return_expr is None: return ''
     evaluator = _KeyExprEvaluator(declared_name, attrs)
     evaluator.visit(return_expr)
-    return evaluator.resolved if evaluator.ok else ""
-
+    return evaluator.resolved if evaluator.ok else ''
 
 def enclosing_declared_family_root(index: RepositoryQueryIndex, target: QueryClassRecord) -> QueryClassRecord | None:
-    """Return `target` if it is a `DeclaredFamily` root with members, else its outermost
-    ancestor `DeclaredFamily` root that contains `target` as a member."""
-    if index.family_member_names(target):
-        return target
+    """Return `target` if it is a `DeclaredFamily` root with members, else its outermost ancestor `DeclaredFamily` root that contains `target` as a member."""
+    if index.family_member_names(target): return target
     outermost: QueryClassRecord | None = None
     for anc_fqn in index.c3_mro(target.fqn)[1:]:
-        if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-            continue
-        if target.fqn in index.family_member_names(anc).values():
-            outermost = anc
+        if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
+        if target.fqn in index.family_member_names(anc).values(): outermost = anc
     return outermost
 
-
 def _resolve_target_class(index: RepositoryQueryIndex, module_name: str, scanner: _ModuleJoinScanner, target_name: str) -> QueryClassRecord | None:
-    if target_name in scanner.local_classes and (local := index.classes_by_fqn.get(f'{module_name}.{target_name}')) is not None:
-        return local
-    if (imported_fqn := scanner.imports.get(target_name)) and (resolved := index.classes_by_fqn.get(imported_fqn)) is not None:
-        return resolved
-    matches = index.find_classes(target_name)
-    return matches[0] if len(matches) == 1 else None
-
+    if target_name in scanner.local_classes and (local := index.classes_by_fqn.get(f'{module_name}.{target_name}')) is not None: return local
+    if (imported_fqn := scanner.imports.get(target_name)) and (resolved := index.classes_by_fqn.get(imported_fqn)) is not None: return resolved
+    return matches[0] if len((matches := index.find_classes(target_name))) == 1 else None
 
 def _source_family_member_attrs(index: RepositoryQueryIndex, source_root: QueryClassRecord) -> frozenset[str]:
     names: set[str] = {'declared_name'}
     for anc_fqn in index.c3_mro(source_root.fqn):
-        if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
-            continue
+        if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
         names.update((member[0] for member in anc.members))
         names.update((field[0] for field in anc.dataclass_fields))
     return frozenset(names)
 
-
 def find_companion_family_joins(index: RepositoryQueryIndex, target: QueryClassRecord) -> tuple[CompanionFamilyJoin, ...]:
     """Trace `DeclaredFamily` -> companion `TargetFamily.member_named(...)` joins."""
-    if (source_root := enclosing_declared_family_root(index, target)) is None or not (source_members := index.family_member_names(source_root)):
-        return ()
+    if (source_root := enclosing_declared_family_root(index, target)) is None or not (source_members := index.family_member_names(source_root)): return ()
     valid_producers = _source_family_member_attrs(index, source_root)
     source_family_tokens = frozenset({source_root.short_name} | {fqn.rsplit('.', 1)[-1] for fqn in source_members.values()})
     ast_cache: dict[str, ast.Module | None] = {}
@@ -469,8 +335,7 @@ def find_companion_family_joins(index: RepositoryQueryIndex, target: QueryClassR
             source_text = Path(mod.source_path).read_text(encoding='utf-8')
         except OSError:
             continue
-        if 'member_named' not in source_text and 'member_or_default' not in source_text or (tree := _parse_module_cached(index, module_name, ast_cache)) is None:
-            continue
+        if 'member_named' not in source_text and 'member_or_default' not in source_text or (tree := _parse_module_cached(index, module_name, ast_cache)) is None: continue
         scanner = _ModuleJoinScanner()
         scanner.visit(tree)
         rel_file = index.relpath(mod.source_path)
@@ -495,41 +360,32 @@ def find_companion_family_joins(index: RepositoryQueryIndex, target: QueryClassR
                     joins.append(CompanionFamilyJoin(source_family_fqn=source_root.fqn, key_producer=key_expr.attr_name, key_is_call=key_expr.is_call, target_family_fqn=target_cls.fqn, lookup_method=site.lookup_method, site_file=rel_file, site_line=site.lineno, entries=tuple(entries)))
     return tuple(joins)
 
-
-
 def _insert_before_next_hint(lines: list[str], extra: Sequence[str]) -> list[str]:
     for idx, line in enumerate(lines):
-        if line.startswith("Next:"):
-            insert_at = idx - 1 if idx > 0 and not lines[idx - 1] else idx
+        if line.startswith('Next:'):
+            insert_at = idx - 1 if idx > 0 and (not lines[idx - 1]) else idx
             return [*lines[:insert_at], *extra, *lines[insert_at:]]
     return [*lines, *extra]
-
 
 def _with_companion_joins(index: RepositoryQueryIndex, result: QueryResult, target_cls: QueryClassRecord, *, focus_member_fqn: str) -> QueryResult:
     companion_joins = find_companion_family_joins(index, target_cls)
     serialized = [join.to_payload() for join in companion_joins]
-    if not companion_joins:
-        return result.extended((), companion_family_joins=serialized)
+    if not companion_joins: return result.extended((), companion_family_joins=serialized)
     join_lines = [f'  companion family joins ({len(companion_joins)}):']
-    for join in companion_joins:
-        join_lines.extend(join.render_lines(focus_member_fqn=focus_member_fqn))
+    for join in companion_joins: join_lines.extend(join.render_lines(focus_member_fqn=focus_member_fqn))
     return QueryResult.from_lines(_insert_before_next_hint(result.text.splitlines(), join_lines), {**result.json_payload, 'companion_family_joins': serialized}, exit_code=result.exit_code)
-
 
 def attach_mro_companion_joins(index: RepositoryQueryIndex, result: QueryResult) -> QueryResult:
     """Attach traced `DeclaredFamily` -> companion `member_named` joins to an `mro` result."""
     raw_fqn = result.json_payload.get('fqn')
     fqn_key = f'{raw_fqn}' if raw_fqn else ''
-    target_cls = index.classes_by_fqn.get(fqn_key) if fqn_key else None
-    return result if target_cls is None else _with_companion_joins(index, result, target_cls, focus_member_fqn='' if enclosing_declared_family_root(index, target_cls) is target_cls else target_cls.fqn)
-
+    return result if (target_cls := (index.classes_by_fqn.get(fqn_key) if fqn_key else None)) is None else _with_companion_joins(index, result, target_cls, focus_member_fqn='' if enclosing_declared_family_root(index, target_cls) is target_cls else target_cls.fqn)
 
 def attach_family_keys_companion_joins(index: RepositoryQueryIndex, result: QueryResult, re_execute: Callable[[str], QueryResult]) -> QueryResult:
     """Attach traced `DeclaredFamily` -> companion `member_named` joins to a `family-keys` result."""
     raw_family = result.json_payload.get('family')
     family_key = f'{raw_family}' if raw_family else ''
-    if (requested := (index.classes_by_fqn.get(family_key) if family_key else None)) is None:
-        return result
+    if (requested := (index.classes_by_fqn.get(family_key) if family_key else None)) is None: return result
     target_cls = requested
     focus_member_fqn = ''
     if not index.family_member_names(requested) and (enclosing := enclosing_declared_family_root(index, requested)) is not None:

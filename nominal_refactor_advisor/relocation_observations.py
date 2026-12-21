@@ -11,7 +11,6 @@ stays.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-
 from abc import ABC, abstractmethod
 import ast
 import builtins
@@ -21,9 +20,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import ClassVar, cast
-
 from metaclass_registry import AutoRegisterMeta
-
 from nominal_refactor_advisor.hidden_imports import top_level_imported_modules
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority, TypeWrapper
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, optional_values, variadic_parameters
@@ -44,7 +41,6 @@ from collections.abc import Iterable
 
 def statements_of(scope: ast.AST) -> list[ast.stmt]:
     """The statement list of a module, class or def."""
-
     match scope:
         case ast.Module(body=body) | ast.ClassDef(body=body):
             return body
@@ -52,58 +48,35 @@ def statements_of(scope: ast.AST) -> list[ast.stmt]:
             return body
     return []
 
-
 ScopedDefinition = declare_record('ScopedDefinition', [('qualname', 'str'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('owner', 'ast.AST')])
-
 
 def scoped_definitions(parsed_module: ParsedModule) -> Iterator[ScopedDefinition]:
     """Every def in the module, named by its enclosing classes and functions."""
-
     children = parsed_module.syntax_index.named_scope_children
     for prefix, scope in walk_scopes(parsed_module):
-        for nested in FunctionDefinition.within(children[scope]):
-            yield ScopedDefinition(
-                f"{prefix}{nested.name}",
-                cast(ast.FunctionDef | ast.AsyncFunctionDef, nested),
-                scope,
-            )
-
+        for nested in FunctionDefinition.within(children[scope]): yield ScopedDefinition(f'{prefix}{nested.name}', cast(ast.FunctionDef | ast.AsyncFunctionDef, nested), scope)
 
 def walk_scopes(parsed_module: ParsedModule) -> Iterator[tuple[str, ast.AST]]:
     """The module, every class and every def, each with the prefix of its members."""
-
     children = parsed_module.syntax_index.named_scope_children
-    stack: list[tuple[str, ast.AST]] = [("", parsed_module.module)]
+    stack: list[tuple[str, ast.AST]] = [('', parsed_module.module)]
     while stack:
         prefix, scope = stack.pop()
-        yield prefix, scope
-        for nested in children[scope]:
-            stack.append((f"{prefix}{nested.name}.", nested))
-
+        yield (prefix, scope)
+        for nested in children[scope]: stack.append((f'{prefix}{nested.name}.', nested))
 
 def scoped_classes(parsed_module: ParsedModule) -> Iterator[tuple[str, ast.ClassDef]]:
     """Every original class with its dotted name, retaining the scope walk's order."""
-
     children = parsed_module.syntax_index.named_scope_children
     for prefix, scope in walk_scopes(parsed_module):
         for nested in children[scope]:
-            if isinstance(nested, ast.ClassDef):
-                yield f"{prefix}{nested.name}", nested
+            if isinstance(nested, ast.ClassDef): yield (f'{prefix}{nested.name}', nested)
 
-
-def bound_classes(
-    parsed_module: ParsedModule,
-) -> Iterator[tuple[str, ast.ClassDef, ModuleNominalBindingSnapshot]]:
-    """Every class in the module with its dotted name and the module bindings its
-    body's decorators resolve through, taken in one pass."""
-
+def bound_classes(parsed_module: ParsedModule) -> Iterator[tuple[str, ast.ClassDef, ModuleNominalBindingSnapshot]]:
+    """Every class in the module with its dotted name and the module bindings its body's decorators resolve through, taken in one pass."""
     classes = tuple(scoped_classes(parsed_module))
-    snapshots = ModuleNominalBindingAuthority(parsed_module).snapshots_before(
-        node.lineno for _qualname, node in classes
-    )
-    for qualname, node in classes:
-        yield qualname, node, snapshots[node.lineno]
-
+    snapshots = ModuleNominalBindingAuthority(parsed_module).snapshots_before((node.lineno for _qualname, node in classes))
+    for qualname, node in classes: yield (qualname, node, snapshots[node.lineno])
 
 def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     match body:
@@ -111,99 +84,62 @@ def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
             return rest
     return body
 
-
 class _NameIdProbe(ShallowAstNodeProbe):
     """Read `node.id` when `node` is an `ast.Name`."""
-
-    def __init__(self) -> None:
-        self.name: str | None = None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name = node.id
-
+    def __init__(self) -> None: self.name: str | None = None
+    def visit_Name(self, node: ast.Name) -> None: self.name = node.id
 
 def _name_id_or_none(node: ast.AST) -> str | None:
     probe = _NameIdProbe()
     probe.visit(node)
     return probe.name
 
-
 def _delete_only_params_probe(node: ast.AST, parameters: frozenset[str]):
     node = as_ast(node, ast.Delete)
-    return False if node is None else (bool(node.targets) and all(((name := _name_id_or_none(target)) is not None and name in parameters for target in node.targets)))
-
-
-
+    return False if node is None else bool(node.targets) and all(((name := _name_id_or_none(target)) is not None and name in parameters for target in node.targets))
 
 def effective_method_statements(body: list[ast.stmt], parameters: frozenset[str]) -> list[ast.stmt]:
     """Body statements after any docstring and unused-parameter `del` statements."""
     return [statement for statement in statements_after_docstring(body) if not _delete_only_params_probe(statement, parameters)]
 
-
 def _ellipsis_or_not_implemented_probe(_root):
     is_stub = False
     _in_raise = False
-
     def _visit(_node):
         nonlocal _in_raise, is_stub
         match _node:
             case ast.Expr() as node:
                 _visit(node.value)
             case ast.Constant() as node:
-                if not _in_raise and node.value is builtins.Ellipsis:
-                    is_stub = True
+                if not _in_raise and node.value is builtins.Ellipsis: is_stub = True
             case ast.Raise() as node:
                 if node.exc is not None:
                     _in_raise = True
                     _visit(node.exc)
                     _in_raise = False
             case ast.Name() as node:
-                if _in_raise and node.id == 'NotImplementedError':
-                    is_stub = True
+                if _in_raise and node.id == 'NotImplementedError': is_stub = True
             case ast.Call() as node:
-                if _in_raise and _name_id_or_none(node.func) == 'NotImplementedError':
-                    is_stub = True
+                if _in_raise and _name_id_or_none(node.func) == 'NotImplementedError': is_stub = True
     _visit(_root)
     return is_stub
 
-
 def declares_abstract_stub(node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: ModuleNominalBindingSnapshot) -> bool:
-    """Whether `node` is an uncallable abstract stub (`@abstractmethod`, `@overload`,
-    `...`, or `raise NotImplementedError`), as distinct from a concrete `pass`/`return` no-op."""
-    if bindings.decorated_by(node, (ABSTRACT_METHOD_DECORATOR, OVERLOAD_DECORATOR)):
-        return True
-    statements = statements_after_docstring(node.body)
-    return False if len(statements) != 1 else _ellipsis_or_not_implemented_probe(statements[0])
+    """Whether `node` is an uncallable abstract stub (`@abstractmethod`, `@overload`, `...`, or `raise NotImplementedError`), as distinct from a concrete `pass`/`return` no-op."""
+    if bindings.decorated_by(node, (ABSTRACT_METHOD_DECORATOR, OVERLOAD_DECORATOR)): return True
+    return False if len((statements := statements_after_docstring(node.body))) != 1 else _ellipsis_or_not_implemented_probe(statements[0])
 
+def takes_only_receiver(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return len([*(arguments := node.args).posonlyargs, *arguments.args]) == 1 and (not variadic_parameters(arguments)) and (not arguments.kwonlyargs)
 
-def takes_only_receiver(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    arguments = node.args
-    return (
-        len([*arguments.posonlyargs, *arguments.args]) == 1
-        and not variadic_parameters(arguments)
-        and not arguments.kwonlyargs
-    )
-
-
-def declares_abstract(
-    node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: ModuleNominalBindingSnapshot
-) -> bool:
+def declares_abstract(node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: ModuleNominalBindingSnapshot) -> bool:
     """An abstract declaration asks the question; it answers nothing."""
-
-    if bindings.decorated_by(node, (ABSTRACT_METHOD_DECORATOR,)):
-        return True
+    if bindings.decorated_by(node, (ABSTRACT_METHOD_DECORATOR,)): return True
     match statements_after_docstring(node.body):
         case [] | [ast.Pass()] | [ast.Expr(value=ast.Constant(value=builtins.Ellipsis))]:
             return True
-        case [
-            ast.Raise(
-                exc=ast.Name(id="NotImplementedError")
-                | ast.Call(func=ast.Name(id="NotImplementedError"))
-            )
-        ]:
+        case [ast.Raise(exc=ast.Name(id='NotImplementedError') | ast.Call(func=ast.Name(id='NotImplementedError')))]:
             return True
     return False
-
 
 def is_frozen_record(node: ast.ClassDef, bindings: ModuleNominalBindingSnapshot) -> bool:
     """A frozen dataclass or a NamedTuple: its state is fixed once built.
@@ -211,133 +147,74 @@ def is_frozen_record(node: ast.ClassDef, bindings: ModuleNominalBindingSnapshot)
     The decorator and the base are resolved through the module's bindings, so a
     local class named `dataclass` or `NamedTuple` is not one.
     """
-
-    def resolves_to(reference: ast.expr, qualified_name: str) -> bool:
-        parts = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(reference)).attribute_chain
-        return parts is not None and bindings.reference_for(parts).has_bound_name(qualified_name)
+    def resolves_to(reference: ast.expr, qualified_name: str) -> bool: return (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(reference)).attribute_chain) is not None and bindings.reference_for(parts).has_bound_name(qualified_name)
     return True if any((resolves_to(base, 'typing.NamedTuple') for base in node.bases)) else any((isinstance(decorator, ast.Call) and resolves_to(decorator.func, 'dataclasses.dataclass') and any((keyword.arg == 'frozen' and isinstance(keyword.value, ast.Constant) and (keyword.value.value is True) for keyword in decorator.keywords)) for decorator in node.decorator_list))
-
 
 def function_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
     """The nodes of one function body, not of the functions or classes it nests."""
-    for statement in node.body:
-        yield from scope_nodes(statement)
-
+    for statement in node.body: yield from scope_nodes(statement)
 
 def scope_nodes(node: ast.AST) -> Iterator[ast.AST]:
     stack: list[ast.AST] = [node]
     while stack:
         current = stack.pop()
         yield current
-        if isinstance(current, (*FunctionDefinition.members, ast.ClassDef, ast.Lambda)):
-            continue
-        if (children := tuple(ast.iter_child_nodes(current))):
-            stack.extend(reversed(children))
-
+        if isinstance(current, (*FunctionDefinition.members, ast.ClassDef, ast.Lambda)): continue
+        if (children := tuple(ast.iter_child_nodes(current))): stack.extend(reversed(children))
 
 # ---- the class shapes every family join reads
-
-
 ConstantAnswer = declare_record('ConstantAnswer', [('member', 'str'), ('value', 'str'), ('lineno', 'int')])
-
-
 FoldDeclaration = declare_record('FoldDeclaration', [('member', 'str'), ('called_parameter', 'str'), ('lineno', 'int')])
-
-
 ChurchFamilySummary = declare_record('ChurchFamilySummary', [('behaviors', 'set[tuple[str, str]]', field(default_factory=set)), ('callback_invocations', 'int', 0), ('parametric_returns', 'set[str]', field(default_factory=set))], frozen=False, namespace={'is_church_encoded': lambda self: self.callback_invocations > 0 and len(self.behaviors) >= 2 or len(self.parametric_returns) >= 2})
-
 
 class ChurchDispatchRole(ABC, metaclass=AutoRegisterMeta):
     """How one family member overrides a Church-encoded dispatch method."""
-
-    __registry_key__ = "tag"
+    __registry_key__ = 'tag'
     tag: ClassVar[str]
-
     @classmethod
     @abstractmethod
-    def describe(cls, class_name: str, parameter: str) -> str:
-        raise NotImplementedError
-
+    def describe(cls, class_name: str, parameter: str) -> str: raise NotImplementedError
     @classmethod
     @abstractmethod
-    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
-        raise NotImplementedError
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None: raise NotImplementedError
 
-
-class NoOpChurchRole(ChurchDispatchRole):
-    tag = "noop"
-
-    @classmethod
-    def describe(cls, class_name: str, parameter: str) -> str:
-        return f'{class_name} is a no-op'
-
-    @classmethod
-    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
-        summary.behaviors.add((cls.tag, ''))
-
+NoOpChurchRole = declare_member('NoOpChurchRole', (ChurchDispatchRole,), tag='noop', describe=classmethod(lambda cls, class_name, parameter: f'{class_name} is a no-op'), record_in=classmethod(lambda cls, summary, parameter: (summary.behaviors.add((cls.tag, '')), None)[1]))
 
 class CallParamChurchRole(ChurchDispatchRole):
-    tag = "call_param"
-
+    tag = 'call_param'
     @classmethod
-    def describe(cls, class_name: str, parameter: str) -> str:
-        return f"{class_name} calls `{parameter}`"
-
+    def describe(cls, class_name: str, parameter: str) -> str: return f'{class_name} calls `{parameter}`'
     @classmethod
     def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
         summary.behaviors.add((cls.tag, parameter))
         summary.callback_invocations += 1
 
-
 ReturnParamChurchRole = declare_member('ReturnParamChurchRole', (ChurchDispatchRole,), describe=classmethod(lambda cls, class_name, parameter: f'{class_name} returns `{parameter}`'))
 
-
 class ParametricReturnChurchRole(ReturnParamChurchRole):
-    tag = "parametric_return"
-
+    tag = 'parametric_return'
     @classmethod
     def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
         summary.behaviors.add((cls.tag, parameter))
         summary.parametric_returns.add(parameter)
 
-
-class TypedReturnChurchRole(ReturnParamChurchRole):
-    tag = "typed_return"
-
-    @classmethod
-    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
-        summary.behaviors.add((cls.tag, parameter))
-
-
+TypedReturnChurchRole = declare_member('TypedReturnChurchRole', (ReturnParamChurchRole,), tag='typed_return', record_in=classmethod(lambda cls, summary, parameter: (summary.behaviors.add((cls.tag, parameter)), None)[1]))
 ChurchDispatchDeclaration = declare_record('ChurchDispatchDeclaration', [('member', 'str'), ('role', 'type[ChurchDispatchRole]'), ('parameter', 'str'), ('lineno', 'int')])
-
-
 _PARAMETRIC_QUALIFIED_ANNOTATIONS = frozenset({'typing.Any', 'typing_extensions.Any', 'builtins.object', 'typing.Callable', 'collections.abc.Callable'})
-
-
-
-
-def _call_or_none(node: ast.AST) -> ast.Call | None:
-    return as_ast(node, ast.Call)
-
+def _call_or_none(node: ast.AST) -> ast.Call | None: return as_ast(node, ast.Call)
 
 def _type_var_module_visitor(_roots: Iterable[ast.AST]):
     names: set[str] = set()
     for _node in _roots:
         match _node:
             case ast.Assign():
-                if len(_node.targets) != 1:
-                    continue
+                if len(_node.targets) != 1: continue
                 name = _name_id_or_none(_node.targets[0])
                 call = _call_or_none(_node.value)
-                if name is not None and call is not None and (ExpressionReference.decoded(call.func).terminal_name in ('TypeVar', 'ParamSpec')):
-                    names.add(name)
+                if name is not None and call is not None and (ExpressionReference.decoded(call.func).terminal_name in ('TypeVar', 'ParamSpec')): names.add(name)
     return names
 
-
-def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]:
-    return frozenset(_type_var_module_visitor(parsed_module.module.body))
-
+def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]: return frozenset(_type_var_module_visitor(parsed_module.module.body))
 
 def _subscript_base_probe_fn(_target: ast.AST, node: ast.AST) -> ast.AST:
     base: ast.AST = node
@@ -346,73 +223,43 @@ def _subscript_base_probe_fn(_target: ast.AST, node: ast.AST) -> ast.AST:
             base = node.value
     return base
 
-
 def _is_parametric_parameter(parameter: ast.arg, bindings: ModuleNominalBindingSnapshot, type_vars: frozenset[str]) -> bool:
     """Whether `parameter` is unannotated, a TypeVar, `Any`/`object`, or `Callable`."""
-    if not (annotations := declared_annotations(parameter)):
-        return True
-    if (parsed := NominalAnnotationSourceAuthority.expression_or_none(annotations[0])) is None:
-        return False
+    if not (annotations := declared_annotations(parameter)): return True
+    if (parsed := NominalAnnotationSourceAuthority.expression_or_none(annotations[0])) is None: return False
     base = _subscript_base_probe_fn(parsed, parsed)
-    if (name := _name_id_or_none(base)) is not None and name in type_vars:
-        return True
-    if (parts := ExpressionReference.decoded(base).attribute_chain) is None:
-        return False
+    if (name := _name_id_or_none(base)) is not None and name in type_vars: return True
+    if (parts := ExpressionReference.decoded(base).attribute_chain) is None: return False
     reference = bindings.reference_for(parts)
     return any((reference.has_bound_name(qualified) for qualified in _PARAMETRIC_QUALIFIED_ANNOTATIONS))
 
-
 class _NoneConstantProbe(ShallowAstNodeProbe):
     """Whether an AST expression is literally `None`."""
-
-    def __init__(self) -> None:
-        self.is_none_constant = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_none_constant = node.value is None
-
+    def __init__(self) -> None: self.is_none_constant = False
+    def visit_Constant(self, node: ast.Constant) -> None: self.is_none_constant = node.value is None
 
 def _is_none_constant(node: ast.AST) -> bool:
     probe = _NoneConstantProbe()
     probe.visit(node)
     return probe.is_none_constant
 
-
 def _call_uses_only_names(call: ast.Call, allowed_names: frozenset[str]) -> bool:
     argument_nodes = (*call.args, *(keyword.value for keyword in call.keywords))
-    return all(
-        (name := _name_id_or_none(argument)) is not None and name in allowed_names
-        for argument in argument_nodes
-    )
+    return all(((name := _name_id_or_none(argument)) is not None and name in allowed_names for argument in argument_nodes))
 
-
-def _tuple_elements_probe(node: ast.AST) -> tuple[ast.expr, ...]:
-    node = as_ast(node, ast.Tuple)
-    return () if node is None else (tuple(node.elts))
-
+def _tuple_elements_probe(node: ast.AST) -> tuple[ast.expr, ...]: return () if (node := as_ast(node, ast.Tuple)) is None else tuple(node.elts)
 
 class _ChurchStatementProbe(ShallowAstNodeProbe):
     """Classify one stripped method statement as no-op, parameter return, or parameter call."""
-
-    def __init__(
-        self,
-        parameter_args: Mapping[str, ast.arg],
-        allowed_call_args: frozenset[str],
-        bindings: ModuleNominalBindingSnapshot,
-        type_vars: frozenset[str],
-        receiver: str = "",
-    ) -> None:
+    def __init__(self, parameter_args: Mapping[str, ast.arg], allowed_call_args: frozenset[str], bindings: ModuleNominalBindingSnapshot, type_vars: frozenset[str], receiver: str='') -> None:
         self._parameter_args = parameter_args
         self._allowed_call_args = allowed_call_args
         self._bindings = bindings
         self._type_vars = type_vars
         self._receiver = receiver
         self.role: type[ChurchDispatchRole] | None = None
-        self.parameter = ""
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self.role = NoOpChurchRole
-
+        self.parameter = ''
+    def visit_Pass(self, node: ast.Pass) -> None: self.role = NoOpChurchRole
     def visit_Return(self, node: ast.Return) -> None:
         if not (returned := optional_values(node)) or _is_none_constant(returned[0]):
             self.role = NoOpChurchRole
@@ -439,61 +286,39 @@ class _ChurchStatementProbe(ShallowAstNodeProbe):
             self.parameter = selected
             return
         self._check_param_call(value)
-
     def _is_simple_tuple_element(self, expr: ast.expr) -> bool:
-        if _is_none_constant(expr):
-            return True
-        name = _name_id_or_none(expr)
-        return bool(name is not None and name in self._allowed_call_args or (self._receiver and _receiver_attr_or_none(expr, self._receiver) is not None))
-
+        if _is_none_constant(expr): return True
+        return bool((name := _name_id_or_none(expr)) is not None and name in self._allowed_call_args or (self._receiver and _receiver_attr_or_none(expr, self._receiver) is not None))
     def _param_call_name(self, expr: ast.expr) -> str | None:
-        if (call := _call_or_none(expr)) is None:
-            return None
-        called = _name_id_or_none(call.func)
-        return called if called is not None and called in self._parameter_args and _call_uses_only_names(call, self._allowed_call_args) else None
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self._check_param_call(node.value)
-
+        if (call := _call_or_none(expr)) is None: return None
+        return called if (called := _name_id_or_none(call.func)) is not None and called in self._parameter_args and _call_uses_only_names(call, self._allowed_call_args) else None
+    def visit_Expr(self, node: ast.Expr) -> None: self._check_param_call(node.value)
     def _check_param_call(self, expr: ast.expr) -> None:
         if (called := self._param_call_name(expr)) is not None:
             self.role = CallParamChurchRole
             self.parameter = called
-
-    def declaration(self, name: str, lineno: int) -> ChurchDispatchDeclaration | None:
-        return None if self.role is None else ChurchDispatchDeclaration(name, self.role, self.parameter, lineno)
-
+    def declaration(self, name: str, lineno: int) -> ChurchDispatchDeclaration | None: return None if self.role is None else ChurchDispatchDeclaration(name, self.role, self.parameter, lineno)
 
 def _classify_church_dispatch(name: str, statement: ast.FunctionDef | ast.AsyncFunctionDef, effective: list[ast.stmt], parameter_args: Mapping[str, ast.arg], allowed_call_args: frozenset[str], bindings: ModuleNominalBindingSnapshot, type_vars: frozenset[str], receiver: str='') -> ChurchDispatchDeclaration | None:
-    if name.startswith('__') and name.endswith('__') or not parameter_args:
-        return None
-    if not effective:
-        return ChurchDispatchDeclaration(name, NoOpChurchRole, '', statement.lineno)
-    if len(effective) != 1:
-        return None
+    if name.startswith('__') and name.endswith('__') or not parameter_args: return None
+    if not effective: return ChurchDispatchDeclaration(name, NoOpChurchRole, '', statement.lineno)
+    if len(effective) != 1: return None
     probe = _ChurchStatementProbe(parameter_args, allowed_call_args, bindings, type_vars, receiver=receiver)
     probe.visit(effective[0])
     return probe.declaration(name, statement.lineno)
 
-
 def absence_tuple_arities(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[int]:
-    """The arities a function returns when every return is `()` or `(x,)`
-    (absence spelled as a collection); empty when any return is something else."""
-
+    """The arities a function returns when every return is `()` or `(x,)` (absence spelled as a collection); empty when any return is something else."""
     arities: set[int] = set()
     for child in function_nodes(node):
         match child:
-            case ast.Return(value=ast.Tuple(elts=elements)) if len(
-                elements
-            ) <= 1 and not any(isinstance(element, ast.Starred) for element in elements):
+            case ast.Return(value=ast.Tuple(elts=elements)) if len(elements) <= 1 and (not any((isinstance(element, ast.Starred) for element in elements))):
                 arities.add(len(elements))
             case ast.Return():
                 return frozenset()
     return frozenset(arities)
 
-
 TupleArity = declare_record('TupleArity', [('member', 'str'), ('arities', 'frozenset[int]'), ('lineno', 'int')])
-
 
 @dataclass
 class ClassBodyReading:
@@ -504,7 +329,6 @@ class ClassBodyReading:
     assigned a bool or str constant. Abstract declarations and bare annotations
     answer nothing; every other declaration is computed.
     """
-
     bindings: ModuleNominalBindingSnapshot
     answers: list[ConstantAnswer]
     computed: set[str]
@@ -513,47 +337,27 @@ class ClassBodyReading:
     arities: list[TupleArity]
     church_dispatches: list[ChurchDispatchDeclaration]
     type_vars: frozenset[str] = frozenset()
-
     @classmethod
-    def of(
-        cls,
-        node: ast.ClassDef,
-        bindings: ModuleNominalBindingSnapshot,
-        module_type_vars: frozenset[str] = frozenset(),
-    ) -> ClassBodyReading:
+    def of(cls, node: ast.ClassDef, bindings: ModuleNominalBindingSnapshot, module_type_vars: frozenset[str]=frozenset()) -> ClassBodyReading:
         class_type_vars = module_type_vars | frozenset(TYPE_PARAMETERS.names(node))
         reading = cls(bindings, [], set(), set(), [], [], [], class_type_vars)
-        for statement in node.body:
-            reading.read(statement)
+        for statement in node.body: reading.read(statement)
         return reading
-
     def read(self, statement: ast.stmt) -> None:
         match statement:
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.Assign(
-                targets=[ast.Name(id=name)]
-            ) | ast.AnnAssign(target=ast.Name(id=name)):
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
                 self.declared.add(name)
         match statement:
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                 self.read_definition(name, statement)
-            case ast.Assign(
-                targets=[ast.Name(id=name)], value=ast.Constant(value=bool() as value)
-            ) if not name.startswith("__"):
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=bool() as value)) if not name.startswith('__'):
                 self.answers.append(ConstantAnswer(name, repr(value), statement.lineno))
-            case ast.AnnAssign(
-                target=ast.Name(id=name),
-                annotation=annotation,
-                value=ast.Constant(value=bool() | str() as value),
-            ) if not name.startswith("__") and "ClassVar" in ast.unparse(annotation):
+            case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=ast.Constant(value=bool() | str() as value)) if not name.startswith('__') and 'ClassVar' in ast.unparse(annotation):
                 self.answers.append(ConstantAnswer(name, repr(value), statement.lineno))
-            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr()) | ast.Assign(
-                targets=[ast.Name(id=name)]
-            ):
+            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr()) | ast.Assign(targets=[ast.Name(id=name)]):
                 self.computed.add(name)
-
     def read_definition(self, name: str, statement: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if (arities := absence_tuple_arities(statement)):
-            self.arities.append(TupleArity(name, arities, statement.lineno))
+        if (arities := absence_tuple_arities(statement)): self.arities.append(TupleArity(name, arities, statement.lineno))
         is_staticmethod = self.bindings.decorated_by(statement, (STATIC_METHOD_DECORATOR,))
         positional = [*statement.args.posonlyargs, *statement.args.args]
         value_args = [*positional, *statement.args.kwonlyargs] if is_staticmethod else [*positional[1:], *statement.args.kwonlyargs]
@@ -566,8 +370,7 @@ class ClassBodyReading:
             method_type_vars = self.type_vars | frozenset(TYPE_PARAMETERS.names(statement))
             if (church := _classify_church_dispatch(name, statement, effective, parameter_args, allowed_call_args, self.bindings, method_type_vars, receiver=receiver)) is not None:
                 self.church_dispatches.append(church)
-        if declares_abstract(statement, self.bindings):
-            return
+        if declares_abstract(statement, self.bindings): return
         match statements_after_docstring(statement.body):
             case [ast.Return(value=ast.Constant(value=bool() | str() as value))] if not name.startswith('__') and takes_only_receiver(statement):
                 self.answers.append(ConstantAnswer(name, repr(value), statement.lineno))
@@ -577,7 +380,6 @@ class ClassBodyReading:
                 self.folds.append(FoldDeclaration(name, called, statement.lineno))
         self.computed.add(name)
 
-
 @dataclass(frozen=True)
 class ClassShape:
     """The members one class declares, and which of them it computes.
@@ -585,79 +387,37 @@ class ClassShape:
     `symbol` is the class's module-qualified name, the key the compact class
     index (`CompactClassFamilyIndex`) resolves its bases under.
     """
-
     symbol: str
     declared: frozenset[str]
     computed: frozenset[str]
     zero_one_methods: frozenset[str] = frozenset()
     church_methods: frozenset[str] = frozenset()
-
     @classmethod
-    def of(
-        cls,
-        parsed_module: ParsedModule,
-        qualname: str,
-        node: ast.ClassDef,
-        bindings: ModuleNominalBindingSnapshot,
-        module_type_vars: frozenset[str] = frozenset(),
-    ) -> ClassShape:
+    def of(cls, parsed_module: ParsedModule, qualname: str, node: ast.ClassDef, bindings: ModuleNominalBindingSnapshot, module_type_vars: frozenset[str]=frozenset()) -> ClassShape:
         reading = ClassBodyReading.of(node, bindings, module_type_vars)
-        return cls(
-            symbol=f"{parsed_module.module_name}.{qualname}",
-            declared=frozenset(reading.declared),
-            computed=frozenset(reading.computed),
-            zero_one_methods=frozenset(arity.member for arity in reading.arities),
-            church_methods=frozenset(item.member for item in reading.church_dispatches),
-        )
-
+        return cls(symbol=f'{parsed_module.module_name}.{qualname}', declared=frozenset(reading.declared), computed=frozenset(reading.computed), zero_one_methods=frozenset((arity.member for arity in reading.arities)), church_methods=frozenset((item.member for item in reading.church_dispatches)))
 
 ClassShapesModule = declare_record('ClassShapesModule', [('module_name', 'str'), ('classes', 'tuple[ClassShape, ...]')])
 
-
 class ClassShapeFamily(ShapeFamily[ClassShapesModule]):
     """Each class's bases and the member answers family joins compare."""
-
     item_type = ClassShapesModule
-
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ClassShapesModule]:
         module_type_vars = _module_type_var_names(parsed_module)
-        return [
-            ClassShapesModule(
-                parsed_module.module_name,
-                tuple(
-                    ClassShape.of(parsed_module, qualname, node, bindings, module_type_vars)
-                    for qualname, node, bindings in bound_classes(parsed_module)
-                ),
-            )
-        ]
-
+        return [ClassShapesModule(parsed_module.module_name, tuple((ClassShape.of(parsed_module, qualname, node, bindings, module_type_vars) for qualname, node, bindings in bound_classes(parsed_module))))]
 
 # ---- consumers: where an answer selects a branch, or a call passes lambdas
-
-
 MemberUse = declare_record('MemberUse', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('member', 'str'), ('receiver', 'ProbeOwner')], _bases=(LinenoSymbolObservationMixin,))
-
-
 BranchRead = declare_record('BranchRead', [('called', 'bool'), ('body_sources', 'tuple[str, ...]')], _bases=(MemberUse,))
-
-
 LambdaCall = declare_record('LambdaCall', [('lambdas', 'int')], _bases=(MemberUse,))
-
-
 ConsumerShapesModule = declare_record('ConsumerShapesModule', [('module_name', 'str'), ('branch_reads', 'tuple[BranchRead, ...]'), ('lambda_calls', 'tuple[LambdaCall, ...]'), ('imported_modules', 'tuple[str, ...]')])
-
 
 def branch_bodies(node: ast.AST) -> Iterator[ast.AST]:
     """The code a branch test at this node selects between."""
-
-    for block in ConditionalBlock.within((node,)):
-        yield from (*block.body, *block.orelse)
-    for expression in ConditionalExpression.within((node,)):
-        yield from (expression.body, expression.orelse)
-    for case in MatchCase.within((node,)):
-        yield from case.body
-
+    for block in ConditionalBlock.within((node,)): yield from (*block.body, *block.orelse)
+    for expression in ConditionalExpression.within((node,)): yield from (expression.body, expression.orelse)
+    for case in MatchCase.within((node,)): yield from case.body
 
 def _imported_name_sources(parsed_module: ParsedModule) -> Mapping[str, str]:
     """Each name a top-level import binds, with the module it comes from."""
@@ -670,10 +430,8 @@ def _imported_name_sources(parsed_module: ParsedModule) -> Mapping[str, str]:
     for imported in ImportFromStatement.within(body):
         if (resolved := parsed_module.module_path_identity.resolve_import_from_module(imported_module=imported.module, level=imported.level)) is not None:
             for alias in imported.names:
-                if alias.name != '*':
-                    sources[alias.asname or alias.name] = resolved
+                if alias.name != '*': sources[alias.asname or alias.name] = resolved
     return sources
-
 
 def branch_tests(node: ast.AST) -> Iterator[ast.expr]:
     """The expressions whose truth selects a branch at this node."""
@@ -685,55 +443,42 @@ def branch_tests(node: ast.AST) -> Iterator[ast.expr]:
         case ast.match_case(guard=ast.expr() as guard):
             yield guard
 
-
 def tested_reads(test: ast.expr) -> Iterator[tuple[ast.expr, str, bool]]:
     """Attribute reads a branch test decides on, through `not`, `and` and `or`."""
     match test:
         case ast.UnaryOp(op=ast.Not(), operand=operand):
             yield from tested_reads(operand)
         case ast.BoolOp(values=values):
-            for value in values:
-                yield from tested_reads(value)
+            for value in values: yield from tested_reads(value)
         case ast.Attribute(attr=member):
             yield (test, member, False)
         case ast.Call(func=ast.Attribute(attr=member), args=[], keywords=[]):
             yield (test, member, True)
 
-
 def enclosing_symbols(parsed_module: ParsedModule) -> dict[int, str]:
     """The dotted name of the def or class enclosing each node."""
-
     children = parsed_module.syntax_index.named_scope_children
     symbols: dict[int, str] = {}
     for prefix, scope in walk_scopes(parsed_module):
-        symbol = prefix.rstrip(".") or "<module>"
+        symbol = prefix.rstrip('.') or '<module>'
         for statement in statements_of(scope):
-            for node in scope_nodes(statement):
-                symbols[id(node)] = symbol
+            for node in scope_nodes(statement): symbols[id(node)] = symbol
         for nested in children[scope]:
             for child in ast.iter_child_nodes(nested):
                 if not isinstance(child, ast.stmt):
-                    for node in ast.walk(child):
-                        symbols.setdefault(id(node), symbol)
+                    for node in ast.walk(child): symbols.setdefault(id(node), symbol)
     return symbols
-
 
 class ConsumerShapeFamily(ShapeFamily[ConsumerShapesModule]):
     """Branch tests that read a member, and calls that pass two or more lambdas."""
-
     item_type = ConsumerShapesModule
-
     @staticmethod
     def receiver(node: ast.expr, resolver: ProbeOwnerResolver) -> ProbeOwner:
         """The object `node.member` or `node.member()` is read from, as its module declares it."""
-
         match node:
-            case ast.Attribute(value=receiver) | ast.Call(
-                func=ast.Attribute(value=receiver)
-            ):
+            case ast.Attribute(value=receiver) | ast.Call(func=ast.Attribute(value=receiver)):
                 return resolver.owner(receiver)
-        return UnresolvedProbeOwner(f"`{ast.unparse(node)}` reads no member")
-
+        return UnresolvedProbeOwner(f'`{ast.unparse(node)}` reads no member')
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ConsumerShapesModule]:
         index = parsed_module.syntax_index
@@ -744,8 +489,7 @@ class ConsumerShapeFamily(ShapeFamily[ConsumerShapesModule]):
         sources = _imported_name_sources(parsed_module)
         for node_type in (ast.If, ast.While, ast.IfExp, ast.comprehension, ast.match_case):
             for node_index, node in index.indexed_nodes_of_type(node_type):
-                if not (tests := tuple(branch_tests(node))):
-                    continue
+                if not (tests := tuple(branch_tests(node))): continue
                 symbol = index.lexical_symbol(node_index)
                 for test in tests:
                     for read, member, called in tested_reads(test):
@@ -757,110 +501,68 @@ class ConsumerShapeFamily(ShapeFamily[ConsumerShapesModule]):
                         calls.append(LambdaCall(file_path, node.lineno, index.lexical_symbol(node_index), member, cls.receiver(node, resolver), lambdas))
         return [ConsumerShapesModule(parsed_module.module_name, tuple(reads), tuple(calls), top_level_imported_modules(parsed_module))]
 
-
 # ---- site families, one per relocation detector
-
 
 @dataclass(frozen=True)
 class ModuleClassBodyReadings(ParsedModuleFact):
     """Per-class body readings derived once per module and shared across site families."""
-
     entries: tuple[tuple[str, ClassBodyReading], ...]
-
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleClassBodyReadings:
         module_type_vars = _module_type_var_names(parsed_module)
-        return cls(
-            tuple(
-                (qualname, ClassBodyReading.of(node, bindings, module_type_vars))
-                for qualname, node, bindings in bound_classes(parsed_module)
-            )
-        )
-
+        return cls(tuple(((qualname, ClassBodyReading.of(node, bindings, module_type_vars)) for qualname, node, bindings in bound_classes(parsed_module))))
 
 class ConstantAnswerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """A member declaration that answers with one constant: `group` is the member."""
-
     item_type = RestatingSiteModule
     focused_report_local_only = False
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for qualname, reading in parsed_module.fact(ModuleClassBodyReadings).entries:
             for answer in reading.answers:
                 yield RestatingSite(parsed_module.file_path, answer.lineno, f'{qualname}.{answer.member}', answer.member, (f'{parsed_module.module_name}.{qualname}', answer.value))
 
-
 def reads_through_self(expression: ast.expr) -> bool:
     """An attribute chain whose root is `self`: another of the record's own fields."""
-
     match expression:
-        case ast.Name(id="self"):
+        case ast.Name(id='self'):
             return True
         case ast.Attribute(value=inner):
             return reads_through_self(inner)
     return False
 
-
-def _mutated_module_state(
-    parsed_module: ParsedModule,
-) -> tuple[frozenset[tuple[str, str]], frozenset[str]]:
+def _mutated_module_state(parsed_module: ParsedModule) -> tuple[frozenset[tuple[str, str]], frozenset[str]]:
     """Class attributes and module globals mutated after import inside functions.
 
     Comparing a frozen field against a mutable `ClassVar` (e.g.
     `self.generation == Declarations.generation` where `Declarations.changed`
     increments `cls.generation`) or a mutated module global is not fixed at
     construction."""
-
     mutated_attrs: set[tuple[str, str]] = set()
     mutated_globals: set[str] = set()
-
-    def record_target(
-        target: ast.AST,
-        receiver_owners: dict[str, str],
-        declared_globals: frozenset[str],
-    ) -> None:
+    def record_target(target: ast.AST, receiver_owners: dict[str, str], declared_globals: frozenset[str]) -> None:
         match target:
             case ast.Attribute(value=ast.Name(id=owner), attr=attr):
                 mutated_attrs.add((receiver_owners.get(owner, owner), attr))
             case ast.Name(id=name) if name in declared_globals:
                 mutated_globals.add(name)
             case ast.Tuple(elts=elts) | ast.List(elts=elts):
-                for elt in elts:
-                    record_target(elt, receiver_owners, declared_globals)
-
+                for elt in elts: record_target(elt, receiver_owners, declared_globals)
     for definition in scoped_definitions(parsed_module):
         positional = (*definition.node.args.posonlyargs, *definition.node.args.args)
-        receiver_owners = (
-            {positional[0].arg: definition.owner.name}
-            if isinstance(definition.owner, ast.ClassDef) and positional
-            else {}
-        )
-        declared_globals = frozenset(
-            name
-            for node in ast.walk(definition.node)
-            if isinstance(node, ast.Global)
-            for name in node.names
-        )
+        receiver_owners = {positional[0].arg: definition.owner.name} if isinstance(definition.owner, ast.ClassDef) and positional else {}
+        declared_globals = frozenset((name for node in ast.walk(definition.node) if isinstance(node, ast.Global) for name in node.names))
         for node in ast.walk(definition.node):
             match node:
                 case ast.Assign(targets=targets):
-                    for target in targets:
-                        record_target(target, receiver_owners, declared_globals)
-                case ast.AugAssign(target=target) | ast.AnnAssign(
-                    target=target, value=ast.expr()
-                ):
+                    for target in targets: record_target(target, receiver_owners, declared_globals)
+                case ast.AugAssign(target=target) | ast.AnnAssign(target=target, value=ast.expr()):
                     record_target(target, receiver_owners, declared_globals)
                 case ast.Delete(targets=targets):
-                    for target in targets:
-                        record_target(target, receiver_owners, declared_globals)
-                case ast.Call(
-                    func=ast.Name(id="setattr" | "delattr"),
-                    args=[ast.Name(id=owner), ast.Constant(value=str() as attr), *_],
-                ):
+                    for target in targets: record_target(target, receiver_owners, declared_globals)
+                case ast.Call(func=ast.Name(id='setattr' | 'delattr'), args=[ast.Name(id=owner), ast.Constant(value=str() as attr), *_]):
                     mutated_attrs.add((receiver_owners.get(owner, owner), attr))
-    return frozenset(mutated_attrs), frozenset(mutated_globals)
-
+    return (frozenset(mutated_attrs), frozenset(mutated_globals))
 
 def own_state_probes(expression: ast.expr, *, mutated_attrs: frozenset[tuple[str, str]]=frozenset(), mutated_globals: frozenset[str]=frozenset()) -> Iterator[str]:
     """Each direct probe of one of the record's own fields: absence or a kind.
@@ -886,147 +588,85 @@ def own_state_probes(expression: ast.expr, *, mutated_attrs: frozenset[tuple[str
             case ast.Compare(left=ast.Attribute(value=ast.Name(id='self')) as field, ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() | ast.In() | ast.NotIn()], comparators=[ast.Constant() | ast.Name() | ast.Attribute()]):
                 yield f'compares `{ast.unparse(field)}` with a kind'
 
-
 PURE_BUILTINS = frozenset(('all', 'any', 'bool', 'frozenset', 'isinstance', 'issubclass', 'len', 'max', 'min', 'set', 'sorted', 'sum', 'tuple'))
 
-
-def calls_only_pure_builtins(
-    expression: ast.expr, snapshot: ModuleNominalBindingSnapshot
-) -> bool:
+def calls_only_pure_builtins(expression: ast.expr, snapshot: ModuleNominalBindingSnapshot) -> bool:
     """Every call in the expression is a pure builtin the module does not shadow.
 
     A call of anything else (a method of a field, a global's accessor) can read
     state the record does not hold, so the answer is not fixed at construction.
     """
-
     for node in ast.walk(expression):
         match node:
-            case ast.Call(func=ast.Name(id=name)) if name in PURE_BUILTINS and (
-                snapshot.resolves_unshadowed_builtin(name)
-            ):
+            case ast.Call(func=ast.Name(id=name)) if name in PURE_BUILTINS and snapshot.resolves_unshadowed_builtin(name):
                 pass
             case ast.Call():
                 return False
     return True
 
-
 class OwnStateBoolSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """A `-> bool` property or zero-argument method of a frozen record whose
-    answer is a state of the record: its one return probes an own field for
-    absence or a kind, and calls nothing but pure builtins."""
-
+    """A `-> bool` property or zero-argument method of a frozen record whose answer is a state of the record: its one return probes an own field for absence or a kind, and calls nothing but pure builtins."""
     item_type = RestatingSiteModule
     focused_report_local_only = False
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         mutated_attrs, mutated_globals = _mutated_module_state(parsed_module)
         for qualname, node, bindings in bound_classes(parsed_module):
-            if not is_frozen_record(node, bindings):
-                continue
+            if not is_frozen_record(node, bindings): continue
             for statement in node.body:
                 match statement:
-                    case ast.FunctionDef(
-                        name=name,
-                        returns=ast.Name(id="bool"),
-                        body=body,
-                    ) if takes_only_receiver(statement):
+                    case ast.FunctionDef(name=name, returns=ast.Name(id='bool'), body=body) if takes_only_receiver(statement):
                         pass
                     case _:
                         continue
                 match statements_after_docstring(body):
-                    case [ast.Return(value=ast.expr() as expression)] if calls_only_pure_builtins(
-                        expression, bindings
-                    ):
-                        probes = list(
-                            own_state_probes(
-                                expression,
-                                mutated_attrs=mutated_attrs,
-                                mutated_globals=mutated_globals,
-                            )
-                        )
+                    case [ast.Return(value=ast.expr() as expression)] if calls_only_pure_builtins(expression, bindings):
+                        probes = list(own_state_probes(expression, mutated_attrs=mutated_attrs, mutated_globals=mutated_globals))
                     case _:
                         continue
                 match probes:
                     case [first, *_]:
-                        accessed = (
-                            "property"
-                            if bindings.decorated_by(
-                                statement, PROPERTY_DECORATORS
-                            )
-                            else "method"
-                        )
-                        yield RestatingSite(
-                            parsed_module.file_path,
-                            statement.lineno,
-                            f"{qualname}.{name}",
-                            name,
-                            (
-                                f"{parsed_module.module_name}.{qualname}",
-                                accessed,
-                                first,
-                            ),
-                        )
-
+                        accessed = 'property' if bindings.decorated_by(statement, PROPERTY_DECORATORS) else 'method'
+                        yield RestatingSite(parsed_module.file_path, statement.lineno, f'{qualname}.{name}', name, (f'{parsed_module.module_name}.{qualname}', accessed, first))
 
 class LambdaFoldSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """A method returning a call of exactly one of its callable parameters."""
-
     item_type = RestatingSiteModule
     focused_report_local_only = False
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for qualname, reading in parsed_module.fact(ModuleClassBodyReadings).entries:
             for fold in reading.folds:
                 yield RestatingSite(parsed_module.file_path, fold.lineno, f'{qualname}.{fold.member}', fold.member, (f'{parsed_module.module_name}.{qualname}', fold.called_parameter))
 
-
-class ChurchDispatchSiteFamily(
-    PresenceSiteModuleFamilyMixin, RestatingSiteFamily[RestatingSiteModule]
-):
+class ChurchDispatchSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily[RestatingSiteModule]):
     """A concrete class-family override that only picks/calls a parameter or no-ops."""
-
     item_type = RestatingSiteModule
     focused_report_local_only = False
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for qualname, reading in parsed_module.fact(ModuleClassBodyReadings).entries:
             for item in reading.church_dispatches:
                 yield RestatingSite(parsed_module.file_path, item.lineno, f'{qualname}.{item.member}', item.member, (f'{parsed_module.module_name}.{qualname}', item.role.tag, item.parameter))
 
-
 class _ReceiverAttrProbe(ShallowAstNodeProbe):
     """Read `<attr>` from `<receiver>.<attr>`."""
-
     def __init__(self, receiver: str) -> None:
         self._receiver = receiver
         self.attr: str | None = None
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _name_id_or_none(node.value) == self._receiver:
-            self.attr = node.attr
-
+        if _name_id_or_none(node.value) == self._receiver: self.attr = node.attr
 
 def _receiver_attr_or_none(node: ast.AST, receiver: str) -> str | None:
     probe = _ReceiverAttrProbe(receiver)
     probe.visit(node)
     return probe.attr
 
-
 class _IdentityCompareOpProbe(ShallowAstNodeProbe):
     """Whether a comparison operator is `is` or `is not`."""
-
-    def __init__(self) -> None:
-        self.is_identity = False
-
-    def visit_Is(self, node: ast.Is) -> None:
-        self.is_identity = True
-
-    def visit_IsNot(self, node: ast.IsNot) -> None:
-        self.is_identity = True
-
+    def __init__(self) -> None: self.is_identity = False
+    def visit_Is(self, node: ast.Is) -> None: self.is_identity = True
+    def visit_IsNot(self, node: ast.IsNot) -> None: self.is_identity = True
 
 def _optional_trampoline_body_visitor(_roots, receiver: str, class_name: str, parameters: frozenset[str]):
     _receiver = receiver
@@ -1036,13 +676,9 @@ def _optional_trampoline_body_visitor(_roots, receiver: str, class_name: str, pa
     (callback_calls): list[tuple[ast.Call, str]] = []
     (wrapped_by_owner): set[int] = set()
     has_other_calls = False
-
     def _is_owner_constructor(call: ast.Call) -> bool:
-        if _name_id_or_none(call.func) == _class_name:
-            return True
-        func_call = _call_or_none(call.func)
-        return func_call is not None and _name_id_or_none(func_call.func) == 'type' and (len(func_call.args) == 1) and (not func_call.keywords) and (_name_id_or_none(func_call.args[0]) == _receiver)
-
+        if _name_id_or_none(call.func) == _class_name: return True
+        return (func_call := _call_or_none(call.func)) is not None and _name_id_or_none(func_call.func) == 'type' and (len(func_call.args) == 1) and (not func_call.keywords) and (_name_id_or_none(func_call.args[0]) == _receiver)
     def _visit(_node):
         nonlocal has_other_calls
         match _node:
@@ -1052,10 +688,8 @@ def _optional_trampoline_body_visitor(_roots, receiver: str, class_name: str, pa
                     op_probe.visit(node.ops[0])
                     if op_probe.is_identity:
                         if _is_none_constant(node.comparators[0]):
-                            if (attr := _receiver_attr_or_none(node.left, _receiver)) is not None:
-                                probed_attrs.add(attr)
-                        elif _is_none_constant(node.left) and (attr := _receiver_attr_or_none(node.comparators[0], _receiver)) is not None:
-                            probed_attrs.add(attr)
+                            if (attr := _receiver_attr_or_none(node.left, _receiver)) is not None: probed_attrs.add(attr)
+                        elif _is_none_constant(node.left) and (attr := _receiver_attr_or_none(node.comparators[0], _receiver)) is not None: probed_attrs.add(attr)
             case ast.Call() as node:
                 if (callee := _name_id_or_none(node.func)) is not None and callee in _parameters:
                     callback_calls.append((node, callee))
@@ -1063,12 +697,9 @@ def _optional_trampoline_body_visitor(_roots, receiver: str, class_name: str, pa
                 has_other_calls = True
                 if _is_owner_constructor(node):
                     for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
-                        if _call_or_none(argument) is not None:
-                            wrapped_by_owner.add(id(argument))
-    for _item in _roots:
-        _visit(_item)
+                        if _call_or_none(argument) is not None: wrapped_by_owner.add(id(argument))
+    for _item in _roots: _visit(_item)
     return (probed_attrs, callback_calls, has_other_calls, wrapped_by_owner)
-
 
 def _simple_trampoline_statement_probe(node: ast.AST, parameters: frozenset[str]):
     match node:
@@ -1082,14 +713,9 @@ def _simple_trampoline_statement_probe(node: ast.AST, parameters: frozenset[str]
         case _:
             return False
 
+def _is_simple_trampoline_statement(statement: ast.stmt, parameters: frozenset[str]) -> bool: return _simple_trampoline_statement_probe(statement, parameters)
 
-def _is_simple_trampoline_statement(statement: ast.stmt, parameters: frozenset[str]) -> bool:
-    return _simple_trampoline_statement_probe(statement, parameters)
-
-
-def _callback_passes_probed_attr(call: ast.Call, receiver: str, probed_attrs: frozenset[str]) -> bool:
-    return any(((attr := _receiver_attr_or_none(argument, receiver)) is not None and attr in probed_attrs for argument in (*call.args, *(keyword.value for keyword in call.keywords))))
-
+def _callback_passes_probed_attr(call: ast.Call, receiver: str, probed_attrs: frozenset[str]) -> bool: return any(((attr := _receiver_attr_or_none(argument, receiver)) is not None and attr in probed_attrs for argument in (*call.args, *(keyword.value for keyword in call.keywords))))
 
 def _class_method_collector(_roots: Iterable[ast.AST]):
     methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
@@ -1099,13 +725,9 @@ def _class_method_collector(_roots: Iterable[ast.AST]):
                 methods.append(_node)
     return methods
 
-
 class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """An instance method that probes `self.<attr> is [not] None` solely to forward
-    to caller-supplied callback parameters instead of splitting into state subtypes."""
-
+    """An instance method that probes `self.<attr> is [not] None` solely to forward to caller-supplied callback parameters instead of splitting into state subtypes."""
     item_type = RestatingSiteModule
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for qualname, node, bindings in bound_classes(parsed_module):
@@ -1113,19 +735,15 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
                 if (name := statement.name).startswith('__') and name.endswith('__') or declares_abstract_stub(statement, bindings) or bindings.decorated_by(statement, (CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)) or (not (positional := [*statement.args.posonlyargs, *statement.args.args])):
                     continue
                 receiver = positional[0].arg
-                if not (parameters := frozenset((argument.arg for argument in (*positional[1:], *statement.args.kwonlyargs)))):
-                    continue
+                if not (parameters := frozenset((argument.arg for argument in (*positional[1:], *statement.args.kwonlyargs)))): continue
                 _body_visitor_probed_attrs, _body_visitor_callback_calls, _body_visitor_has_other_calls, _body_visitor_wrapped_by_owner = _optional_trampoline_body_visitor(function_nodes(statement), receiver, node.name, parameters)
-                if not _body_visitor_probed_attrs or not _body_visitor_callback_calls:
-                    continue
+                if not _body_visitor_probed_attrs or not _body_visitor_callback_calls: continue
                 probed_attrs = frozenset(_body_visitor_probed_attrs)
                 effective = effective_method_statements(statement.body, parameters)
                 is_pure_trampoline = not _body_visitor_has_other_calls and bool(effective) and all((_is_simple_trampoline_statement(child, parameters) for child in effective))
                 forwards_probed_attr = any((id(call) not in _body_visitor_wrapped_by_owner and _callback_passes_probed_attr(call, receiver, probed_attrs) for call, _callee in _body_visitor_callback_calls))
-                if not (is_pure_trampoline or forwards_probed_attr):
-                    continue
+                if not (is_pure_trampoline or forwards_probed_attr): continue
                 yield RestatingSite(parsed_module.file_path, statement.lineno, f'{qualname}.{name}', name, (f'{parsed_module.module_name}.{qualname}', ', '.join(sorted(probed_attrs)), ', '.join(sorted({callee for _call, callee in _body_visitor_callback_calls}))))
-
 
 class ZeroOneTupleSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """A function whose every return is `()` or a one-element tuple, with both.
@@ -1133,16 +751,12 @@ class ZeroOneTupleSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     Overrides that each return one arity are left out: a family whose members
     contribute zero or one item already splits present from absent.
     """
-
     item_type = RestatingSiteModule
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for definition in scoped_definitions(parsed_module):
-            if absence_tuple_arities(definition.node) != {0, 1}:
-                continue
+            if absence_tuple_arities(definition.node) != {0, 1}: continue
             yield RestatingSite(parsed_module.file_path, definition.node.lineno, definition.qualname, definition.node.name, ())
-
 
 def spells_none(node: ast.AST) -> bool:
     match node:
@@ -1150,37 +764,26 @@ def spells_none(node: ast.AST) -> bool:
             return True
     return False
 
-
 def optional_annotation(annotation: ast.expr | None) -> bool:
     match annotation:
         case ast.BinOp(op=ast.BitOr()):
-            return any(spells_none(part) for part in ast.walk(annotation))
-        case ast.Subscript(value=wrapper) if TypeWrapper.OPTIONAL.spelled_by(
-            ExpressionReference.decoded(wrapper).terminal_name
-        ):
+            return any((spells_none(part) for part in ast.walk(annotation)))
+        case ast.Subscript(value=wrapper) if TypeWrapper.OPTIONAL.spelled_by(ExpressionReference.decoded(wrapper).terminal_name):
             return True
         case ast.Constant(value=str() as text):
-            return "| None" in text or "None |" in text or text.startswith("Optional[")
+            return '| None' in text or 'None |' in text or text.startswith('Optional[')
     return False
-
 
 def undefaulted_parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]:
     positional = [*node.args.posonlyargs, *node.args.args]
-    undefaulted = positional[: len(positional) - len(node.args.defaults)]
-    undefaulted.extend(
-        argument
-        for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults)
-        if not isinstance(default, ast.expr)
-    )
+    undefaulted = positional[:len(positional) - len(node.args.defaults)]
+    undefaulted.extend((argument for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults) if not isinstance(default, ast.expr)))
     return undefaulted
 
-
-REACTIVE_DECLARERS = frozenset({"reactive", "var", "Reactive"})
+REACTIVE_DECLARERS = frozenset({'reactive', 'var', 'Reactive'})
 """Textual's reactive descriptors: a class attribute assigned one of these is a reactive."""
-
-REACTIVE_CALLBACK = re.compile(r"_?(?:watch|validate)_(?P<reactive>\w+)")
+REACTIVE_CALLBACK = re.compile('_?(?:watch|validate)_(?P<reactive>\\w+)')
 """Textual calls `watch_x`/`validate_x` (or `_watch_x`/`_validate_x`) with reactive `x`'s value."""
-
 
 def reactive_names(owner: ast.ClassDef) -> frozenset[str]:
     """The reactives the class body declares: `x = reactive(...)` or `x: T = var(...)`."""
@@ -1191,26 +794,13 @@ def reactive_names(owner: ast.ClassDef) -> frozenset[str]:
                 names.add(name)
     return frozenset(names)
 
-
-
-
-
-
 def _none_default(node: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
     """Whether the parameter's default is `None`."""
-
     positional = [*node.args.posonlyargs, *node.args.args]
     defaulted = positional[len(positional) - len(node.args.defaults):]
-    defaults: dict[str, ast.expr] = {
-        argument.arg: default for argument, default in zip(defaulted, node.args.defaults)
-    }
-    defaults |= {
-        argument.arg: default
-        for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults)
-        if default is not None
-    }
+    defaults: dict[str, ast.expr] = {argument.arg: default for argument, default in zip(defaulted, node.args.defaults)}
+    defaults |= {argument.arg: default for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults) if default is not None}
     return name in defaults and spells_none(defaults[name])
-
 
 @dataclass(frozen=True)
 class OptionalParameterThread:
@@ -1221,79 +811,52 @@ class OptionalParameterThread:
     absence starts at the caller, so the copy is not reported and the caller's
     `None` default is, once (IDEN-5: the same sentinel restated at every level it
     is passed through)."""
-
     definition: ScopedDefinition
     optional: frozenset[str]
-
     @classmethod
-    def of(cls, definition: ScopedDefinition) -> OptionalParameterThread:
-        return cls(definition, frozenset((argument.arg for argument in undefaulted_parameters(definition.node) if optional_annotation(argument.annotation))))
-
+    def of(cls, definition: ScopedDefinition) -> OptionalParameterThread: return cls(definition, frozenset((argument.arg for argument in undefaulted_parameters(definition.node) if optional_annotation(argument.annotation))))
     @property
-    def private(self) -> bool:
-        name = self.definition.node.name
-        return name.startswith("_") and not name.endswith("__")
-
+    def private(self) -> bool: return (name := self.definition.node.name).startswith('_') and (not name.endswith('__'))
     def passed(self, call: ast.Call, parameter: str, on_receiver: bool) -> ast.expr | None:
         """What the call passes for the parameter, when the call spells it."""
-
         for keyword in call.keywords:
-            if keyword.arg == parameter:
-                return keyword.value
+            if keyword.arg == parameter: return keyword.value
         node = self.definition.node
         positional = [argument.arg for argument in (*node.args.posonlyargs, *node.args.args)]
-        if on_receiver:
-            positional = positional[1:]
-        if parameter not in positional or positional.index(parameter) >= len(call.args):
-            return None
-        argument = call.args[positional.index(parameter)]
-        return None if isinstance(argument, ast.Starred) else argument
-
+        if on_receiver: positional = positional[1:]
+        if parameter not in positional or positional.index(parameter) >= len(call.args): return None
+        return None if isinstance((argument := call.args[positional.index(parameter)]), ast.Starred) else argument
 
 _BOUNDARY_CALLBACK_DECORATORS = AstNameFamily.from_names(frozenset({'boundary_decoder', 'pyqtSlot', 'Slot'}))
-
 
 def _signal_connected_slot_collector(root: ast.AST) -> set[str]:
     return {arg_chain[1] for node in iter_ast_nodes(root, ast.Call) if (func_chain := ExpressionReference.decoded(node.func).attribute_chain) and len(func_chain) >= 2 and (func_chain[-1] == 'connect') for arg in (*node.args, *(kw.value for kw in node.keywords)) if (arg_chain := ExpressionReference.decoded(arg).attribute_chain) and len(arg_chain) == 2 and (arg_chain[0] in ('self', 'cls'))}
 
-
 class _ClassNodeProbe(ShallowAstNodeProbe):
     """Test whether an owner node is a class body and collect signal-connected slots."""
-
-    def __init__(self) -> None:
-        self.slots: frozenset[str] = frozenset()
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.slots = frozenset(_signal_connected_slot_collector(node))
-
+    def __init__(self) -> None: self.slots: frozenset[str] = frozenset()
+    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.slots = frozenset(_signal_connected_slot_collector(node))
     def connected_slots_of(self, owner: ast.AST) -> frozenset[str]:
         self.slots = frozenset()
         self.visit(owner)
         return self.slots
-
 
 def _enclosing_function_callback_collector(_root: ast.AST, target_node: ast.AST, callback_name: str) -> tuple[bool, list[tuple[str, ...] | None]]:
     called_directly = False
     callee_chains: list[tuple[str, ...] | None] = []
     stack: list[ast.AST] = [_root]
     while stack:
-        if (_node := stack.pop()) is target_node:
-            continue
+        if (_node := stack.pop()) is target_node: continue
         match _node:
             case ast.Call():
-                if (callee_ref := ExpressionReference.decoded(_node.func)).identifier == callback_name:
-                    called_directly = True
+                if (callee_ref := ExpressionReference.decoded(_node.func)).identifier == callback_name: called_directly = True
                 for arg in (*_node.args, *(kw.value for kw in _node.keywords)):
-                    if ExpressionReference.decoded(arg).identifier == callback_name:
-                        callee_chains.append(callee_ref.attribute_chain)
-        if (children := list(ast.iter_child_nodes(_node))):
-            stack.extend(reversed(children))
+                    if ExpressionReference.decoded(arg).identifier == callback_name: callee_chains.append(callee_ref.attribute_chain)
+        if (children := list(ast.iter_child_nodes(_node))): stack.extend(reversed(children))
     return (called_directly, callee_chains)
-
 
 def _enclosing_function_probe(owner: ast.AST) -> bool:
     is_function = False
-
     def _visit(_node):
         nonlocal is_function
         match _node:
@@ -1303,20 +866,14 @@ def _enclosing_function_probe(owner: ast.AST) -> bool:
     _visit(owner)
     return is_function
 
-
 def _is_external_callee(chain: tuple[str, ...] | None, import_aliases: Mapping[str, str], root_package: str) -> bool:
-    if not chain or chain[0] not in import_aliases:
-        return False
-    resolved_root = import_aliases[chain[0]].partition('.')[0]
-    return bool(resolved_root) and resolved_root != root_package
-
+    if not chain or chain[0] not in import_aliases: return False
+    return bool((resolved_root := import_aliases[chain[0]].partition('.')[0])) and resolved_root != root_package
 
 def _is_direct_external_callback_closure(definition: ScopedDefinition, import_aliases: Mapping[str, str], root_package: str) -> bool:
-    if not _enclosing_function_probe(definition.owner):
-        return False
+    if not _enclosing_function_probe(definition.owner): return False
     _collector_called_directly, _collector_callee_chains = _enclosing_function_callback_collector(definition.owner, definition.node, definition.node.name)
     return False if _collector_called_directly or not _collector_callee_chains else all((_is_external_callee(chain, import_aliases, root_package) for chain in _collector_callee_chains))
-
 
 def _return_or_if_stmt_probe(node: ast.AST):
     match node:
@@ -1333,11 +890,9 @@ def _return_or_if_stmt_probe(node: ast.AST):
         case _:
             return ([], [])
 
-
 def _call_func_receiver_probe(_root):
     (callee_exprs): list[ast.expr] = []
     (receiver_exprs): list[ast.expr] = []
-
     def _visit(_node):
         match _node:
             case ast.Call() as node:
@@ -1348,41 +903,31 @@ def _call_func_receiver_probe(_root):
     _visit(_root)
     return (callee_exprs, receiver_exprs)
 
-
-def _owner_class_name_probe(node: ast.AST):
-    node = as_ast(node, ast.ClassDef)
-    return '' if node is None else (node.name)
-
+def _owner_class_name_probe(node: ast.AST): return '' if (node := as_ast(node, ast.ClassDef)) is None else node.name
 
 def _block_ends_with_return(stmts: list[ast.stmt]) -> bool:
-    if not stmts:
-        return False
+    if not stmts: return False
     for index, stmt in enumerate(stmts):
         _probe_returns, _probe_ifs = _return_or_if_stmt_probe(stmt)
         if _probe_returns or (_probe_ifs and _block_ends_with_return((if_stmt := _probe_ifs[0]).body) and (_block_ends_with_return(if_stmt.orelse) or _block_ends_with_return(stmts[index + 1:]))):
             return True
     return False
 
-
 def _collect_own_class_deciding_tests(stmts: list[ast.stmt], deciding: set[int]) -> None:
     for index, stmt in enumerate(stmts):
         _, _probe_ifs = _return_or_if_stmt_probe(stmt)
-        if not _probe_ifs:
-            continue
+        if not _probe_ifs: continue
         if _block_ends_with_return((if_stmt := _probe_ifs[0]).body) and (_block_ends_with_return(if_stmt.orelse) or _block_ends_with_return(stmts[index + 1:])):
             deciding.add(id(if_stmt.test))
             _collect_own_class_deciding_tests(if_stmt.body, deciding)
             _collect_own_class_deciding_tests(if_stmt.orelse, deciding)
 
-
 def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
     """Whether `definition` is a `@classmethod` whose non-optional return is its own class."""
     if not (owner_name := _owner_class_name_probe(definition.owner)) or not any((ExpressionReference.decoded(dec).terminal_name == 'classmethod' for dec in definition.node.decorator_list)) or (not (annotations := declared_annotations(definition.node))) or optional_annotation((ann := annotations[0])):
         return False
-    if not (terminal := (ExpressionReference.decoded(ann).terminal_name or '')):
-        terminal = _annotation_text_fallback_probe(ann).rsplit('.', 1)[-1]
+    if not (terminal := (ExpressionReference.decoded(ann).terminal_name or '')): terminal = _annotation_text_fallback_probe(ann).rsplit('.', 1)[-1]
     return terminal in {owner_name, 'Self'}
-
 
 class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """An undefaulted `X | None` parameter that its own body compares with None.
@@ -1402,9 +947,7 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     once, at the caller parameter whose `None` default starts the absence (see
     `OptionalParameterThread`).
     """
-
     item_type = RestatingSiteModule
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         resolver = TypeArgumentResolver(parsed_module)
@@ -1416,31 +959,24 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         slot_probe = _ClassNodeProbe()
         connected_slots_by_owner: dict[int, frozenset[str]] = {}
         for definition in definitions:
-            if (owner_id := id(definition.owner)) not in connected_slots_by_owner:
-                connected_slots_by_owner[owner_id] = slot_probe.connected_slots_of(definition.owner)
+            if (owner_id := id(definition.owner)) not in connected_slots_by_owner: connected_slots_by_owner[owner_id] = slot_probe.connected_slots_of(definition.owner)
         import_aliases = module_import_aliases(parsed_module)
         root_package = parsed_module.module_name.partition('.')[0]
         decided = frozenset((id(definition.node) for definition in definitions if cls.decides(definition, connected_slots=connected_slots_by_owner.get(id(definition.owner), frozenset()), import_aliases=import_aliases, root_package=root_package)))
         for definition in definitions:
-            if id(definition.node) in decided or not (optional := (threads[id(definition.node)].optional - copies.get(id(definition.node), frozenset()))):
-                continue
+            if id(definition.node) in decided or not (optional := (threads[id(definition.node)].optional - copies.get(id(definition.node), frozenset()))): continue
             yield from cls.probes(parsed_module, resolver, definition, optional)
         yield from cls.origins(parsed_module, resolver, definitions, threads, copies, decided, calls_by_target, optional_params_by_def)
-
     @staticmethod
     def decides(definition: ScopedDefinition, *, connected_slots: frozenset[str]=frozenset(), import_aliases: Mapping[str, str]=MappingProxyType({}), root_package: str='') -> bool:
-        """Whether the function is where absence is decided, by its own declaration: a
-                dunder, a `@boundary_decoder` / Qt slot, a signal-connected method, a direct
-                external-library callback closure, or a Textual callback of a reactive its class declares."""
+        """Whether the function is where absence is decided, by its own declaration: a dunder, a `@boundary_decoder` / Qt slot, a signal-connected method, a direct external-library callback closure, or a Textual callback of a reactive its class declares."""
         if (name := definition.node.name).startswith('__') and name.endswith('__') or any((_BOUNDARY_CALLBACK_DECORATORS.matches(decorator) for decorator in definition.node.decorator_list)) or name in connected_slots or (import_aliases and _is_direct_external_callback_closure(definition, import_aliases, root_package)):
             return True
         callback = REACTIVE_CALLBACK.fullmatch(name)
         return isinstance(definition.owner, ast.ClassDef) and callback is not None and (callback['reactive'] in reactive_names(definition.owner))
-
     @classmethod
     def probes(cls, parsed_module: ParsedModule, resolver: TypeArgumentResolver, definition: ScopedDefinition, optional: frozenset[str]) -> Iterator[RestatingSite]:
-        if not optional:
-            return
+        if not optional: return
         match definition.node.returns:
             case ast.expr() as declared:
                 settles = not optional_annotation(declared)
@@ -1454,30 +990,24 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 branches[id(node.test)] = (list(node.body), list(node.orelse))
             elif isinstance(node, ast.IfExp):
                 branches[id(node.test)] = ([node.body], [node.orelse])
-                if any((isinstance(arm, ast.Name) and arm.id in optional for arm in (node.body, node.orelse))):
-                    deciding.add(id(node.test))
+                if any((isinstance(arm, ast.Name) and arm.id in optional for arm in (node.body, node.orelse))): deciding.add(id(node.test))
             elif settles and isinstance(node, ast.Return) and isinstance(node.value, ast.IfExp):
                 deciding.add(id(node.value.test))
-            elif isinstance(node, ast.Compare):
-                compares.append(node)
+            elif isinstance(node, ast.Compare): compares.append(node)
         decodes_own_class = settles and _classmethod_decodes_own_class(definition)
         body_stmts = statements_after_docstring(definition.node.body)
-        if decodes_own_class:
-            _collect_own_class_deciding_tests(body_stmts, deciding)
+        if decodes_own_class: _collect_own_class_deciding_tests(body_stmts, deciding)
         for index, stmt in enumerate(body_stmts):
             _, _stmt_probe_ifs = _return_or_if_stmt_probe(stmt)
-            if not _stmt_probe_ifs or not _block_ends_with_return((if_stmt := _stmt_probe_ifs[0]).body):
-                continue
+            if not _stmt_probe_ifs or not _block_ends_with_return((if_stmt := _stmt_probe_ifs[0]).body): continue
             if not if_stmt.orelse and index + 1 < len(body_stmts):
                 _next_probe_returns, _ = _return_or_if_stmt_probe(body_stmts[index + 1])
-                if _next_probe_returns:
-                    branches[id(if_stmt.test)] = (list(if_stmt.body), [_next_probe_returns[0]])
+                if _next_probe_returns: branches[id(if_stmt.test)] = (list(if_stmt.body), [_next_probe_returns[0]])
         for node in compares:
             match node:
                 case ast.Compare(left=ast.Name(id=name), ops=[ast.Is() | ast.IsNot() as operator], comparators=[ast.Constant(value=None)]) if name in optional and id(node) not in deciding:
                     is_none = isinstance(operator, ast.Is)
                     yield RestatingSite(parsed_module.file_path, node.lineno, definition.qualname, name, ('is None' if is_none else 'is not None', '' if (node_branches := branches.get(id(node))) is None else cls.none_answer(resolver, definition, node_branches, is_none)))
-
     @staticmethod
     def none_answer(resolver: TypeArgumentResolver, definition: ScopedDefinition, branches: tuple[list[ast.AST], list[ast.AST]], is_none: bool) -> str:
         """The class the None branch answers with (`return C(...)`, `return C`), or ""."""
@@ -1488,49 +1018,33 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 return ''
         _call_probe_callee_exprs, _call_probe_receiver_exprs = _call_func_receiver_probe(answer)
         for candidate in (*_call_probe_callee_exprs, *_call_probe_receiver_exprs) if _call_probe_callee_exprs else (answer,):
-            if not ExpressionReference.decoded(candidate).attribute_chain:
-                continue
-            if (resolved := resolver.qualified_class_at(candidate, (definition.node,))):
-                return resolved
+            if not ExpressionReference.decoded(candidate).attribute_chain: continue
+            if (resolved := resolver.qualified_class_at(candidate, (definition.node,))): return resolved
         return ''
-
     @staticmethod
-    def index_calls(
-        definitions: list[ScopedDefinition],
-    ) -> dict[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]]:
+    def index_calls(definitions: list[ScopedDefinition]) -> dict[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]]:
         """Index every module-function call and `self`/`cls` method call once per module."""
-
-        indexed: dict[
-            tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]
-        ] = defaultdict(list)
+        indexed: dict[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]] = defaultdict(list)
         for caller in definitions:
             caller_owner_id = id(caller.owner)
             for node in function_nodes(caller.node):
-                if not isinstance(node, ast.Call):
-                    continue
+                if not isinstance(node, ast.Call): continue
                 match node.func:
                     case ast.Name(id=name):
-                        indexed[(None, name)].append((caller, node, False))
-                    case ast.Attribute(value=ast.Name(id="self" | "cls"), attr=name):
-                        indexed[(caller_owner_id, name)].append((caller, node, True))
+                        indexed[None, name].append((caller, node, False))
+                    case ast.Attribute(value=ast.Name(id='self' | 'cls'), attr=name):
+                        indexed[caller_owner_id, name].append((caller, node, True))
         return indexed
-
     @staticmethod
-    def calls_for(calls_by_target: Mapping[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]], callee: ScopedDefinition) -> list[tuple[ScopedDefinition, ast.Call, bool]]:
-        return calls_by_target.get((None if isinstance(callee.owner, ast.Module) else id(callee.owner), callee.node.name), [])
-
+    def calls_for(calls_by_target: Mapping[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]], callee: ScopedDefinition) -> list[tuple[ScopedDefinition, ast.Call, bool]]: return calls_by_target.get((None if isinstance(callee.owner, ast.Module) else id(callee.owner), callee.node.name), [])
     @staticmethod
     def calls(definitions: list[ScopedDefinition], callee: ScopedDefinition) -> Iterator[tuple[ScopedDefinition, ast.Call, bool]]:
-        """Each call of `callee` in this module: by name for a module function,
-            through `self`/`cls` from its own class's methods for a method."""
+        """Each call of `callee` in this module: by name for a module function, through `self`/`cls` from its own class's methods for a method."""
         yield from ThreadedAbsenceSiteFamily.calls_for(ThreadedAbsenceSiteFamily.index_calls(definitions), callee)
-
     @classmethod
     def threaded_copies(cls, definitions: list[ScopedDefinition], threads: dict[int, OptionalParameterThread], calls_by_target: Mapping[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]], optional_params_by_def: Mapping[int, dict[str, ast.arg]]) -> dict[int, frozenset[str]]:
-        """For each private function, the optional parameters that every call in the
-                module passes an optional parameter of its caller."""
+        """For each private function, the optional parameters that every call in the module passes an optional parameter of its caller."""
         return {id(definition.node): frozenset((parameter for parameter in thread.optional if all((isinstance((passed := thread.passed(call, parameter, on_receiver)), ast.Name) and passed.id in optional_params_by_def[id(caller.node)] for caller, call, on_receiver in calls)))) for definition in definitions if (thread := threads[id(definition.node)]).private if thread.optional if (calls := cls.calls_for(calls_by_target, definition))}
-
     @classmethod
     def origins(cls, parsed_module: ParsedModule, resolver: TypeArgumentResolver, definitions: list[ScopedDefinition], threads: dict[int, OptionalParameterThread], copies: dict[int, frozenset[str]], decided: frozenset[int], calls_by_target: Mapping[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]], optional_params_by_def: Mapping[int, dict[str, ast.arg]]) -> Iterator[RestatingSite]:
         """One site per caller parameter whose `None` reaches a threaded copy that
@@ -1541,8 +1055,7 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 nothing of the absence."""
         seen: set[tuple[int, str]] = set()
         for definition in definitions:
-            if not (copied := copies.get(id(definition.node))):
-                continue
+            if not (copied := copies.get(id(definition.node))): continue
             branches: dict[int, tuple[list[ast.AST], list[ast.AST]]] = {}
             compares: list[ast.Compare] = []
             for node in function_nodes(definition.node):
@@ -1550,15 +1063,13 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     branches[id(node.test)] = (list(node.body), list(node.orelse))
                 elif isinstance(node, ast.IfExp):
                     branches[id(node.test)] = ([node.body], [node.orelse])
-                elif isinstance(node, ast.Compare):
-                    compares.append(node)
+                elif isinstance(node, ast.Compare): compares.append(node)
             probed_answers: dict[str, str] = {}
             for node in compares:
                 match node:
                     case ast.Compare(left=ast.Name(id=pname), ops=[ast.Is() | ast.IsNot() as operator], comparators=[ast.Constant(value=None)]) if pname in copied:
                         answer = '' if (node_branches := branches.get(id(node))) is None else cls.none_answer(resolver, definition, node_branches, isinstance(operator, ast.Is))
-                        if pname not in probed_answers or answer:
-                            probed_answers[pname] = answer
+                        if pname not in probed_answers or answer: probed_answers[pname] = answer
             for parameter in sorted(probed_answers):
                 none_class = probed_answers[parameter]
                 pending = [(definition, parameter)]
@@ -1566,50 +1077,34 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     callee, name = pending.pop()
                     thread = threads[id(callee.node)]
                     for caller, call, on_receiver in cls.calls_for(calls_by_target, callee):
-                        if not isinstance((passed := thread.passed(call, name, on_receiver)), ast.Name) or (id(caller.node), passed.id) in seen:
-                            continue
+                        if not isinstance((passed := thread.passed(call, name, on_receiver)), ast.Name) or (id(caller.node), passed.id) in seen: continue
                         seen.add((id(caller.node), passed.id))
                         if passed.id in copies.get(id(caller.node), frozenset()):
                             pending.append((caller, passed.id))
                         elif id(caller.node) not in decided:
                             yield RestatingSite(parsed_module.file_path, optional_params_by_def[id(caller.node)][passed.id].lineno, caller.qualname, passed.id, (f'defaults to None, threaded to `{definition.node.name}`' if _none_default(caller.node, passed.id) else f'is passed on as `X | None` to `{definition.node.name}`', none_class))
 
-
 def _none_compare_probe(node: ast.AST):
-    if (node := as_ast(node, ast.Compare)) is None:
-        return False
+    if (node := as_ast(node, ast.Compare)) is None: return False
     _result = False
-    if len(node.ops) != 1 or len(node.comparators) != 1:
-        return _result
+    if len(node.ops) != 1 or len(node.comparators) != 1: return _result
     op_probe = _IdentityCompareOpProbe()
     op_probe.visit(node.ops[0])
     return _result if not op_probe.is_identity else _is_none_constant(node.comparators[0]) or _is_none_constant(node.left)
 
-
-def _is_none_comparison(expr: ast.expr) -> bool:
-    return _none_compare_probe(expr)
-
-
-
+def _is_none_comparison(expr: ast.expr) -> bool: return _none_compare_probe(expr)
 
 def _effective_iter_statements(stmts: list[ast.stmt]) -> list[ast.stmt]:
     """Statements after any docstring, dropping bare `pass`."""
     return [stmt for stmt in statements_after_docstring(stmts) if not is_ast(stmt, ast.Pass)]
 
-
 class _StarredExprProbe(ShallowAstNodeProbe):
     """Whether an AST expression is a starred unpack `*x`."""
-
-    def __init__(self) -> None:
-        self.is_starred = False
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self.is_starred = True
-
+    def __init__(self) -> None: self.is_starred = False
+    def visit_Starred(self, node: ast.Starred) -> None: self.is_starred = True
 
 def _zero_one_sequence_probe(_node: ast.AST):
     arities: frozenset[int] = frozenset()
-
     def _record_elts(elts: list[ast.expr]) -> None:
         nonlocal arities
         if not elts:
@@ -1617,8 +1112,7 @@ def _zero_one_sequence_probe(_node: ast.AST):
         elif len(elts) == 1:
             starred = _StarredExprProbe()
             starred.visit(elts[0])
-            if not starred.is_starred:
-                arities = frozenset({1})
+            if not starred.is_starred: arities = frozenset({1})
     match _node:
         case ast.Tuple():
             _record_elts(_node.elts)
@@ -1626,47 +1120,33 @@ def _zero_one_sequence_probe(_node: ast.AST):
             _record_elts(_node.elts)
     return arities
 
-
-def _sequence_literal_arities(expr: ast.expr) -> frozenset[int]:
-    return _zero_one_sequence_probe(expr)
-
+def _sequence_literal_arities(expr: ast.expr) -> frozenset[int]: return _zero_one_sequence_probe(expr)
 
 def _iter_expr_arity_probe(node: ast.AST) -> frozenset[int]:
     match node:
         case ast.Call():
             _result: frozenset[int] = frozenset()
-            if node.keywords:
-                return _result
-            if ExpressionReference.decoded(node.func).identifier == 'iter' and len(node.args) == 1:
-                return _sequence_literal_arities(node.args[0])
-            if not node.args:
-                _result = _iter_dunder_receiver_probe(node.func)
+            if node.keywords: return _result
+            if ExpressionReference.decoded(node.func).identifier == 'iter' and len(node.args) == 1: return _sequence_literal_arities(node.args[0])
+            if not node.args: _result = _iter_dunder_receiver_probe(node.func)
             return _result
         case ast.IfExp():
             _result: frozenset[int] = frozenset()
-            if not _is_none_comparison(node.test):
-                return _result
+            if not _is_none_comparison(node.test): return _result
             left = _expr_iter_arities(node.body)
             right = _expr_iter_arities(node.orelse)
-            if left and right:
-                _result = left | right
+            if left and right: _result = left | right
             return _result
         case _:
             return frozenset()
 
-
 def _iter_dunder_receiver_probe(node: ast.AST) -> frozenset[int]:
-    if (node := as_ast(node, ast.Attribute)) is None:
-        return frozenset()
+    if (node := as_ast(node, ast.Attribute)) is None: return frozenset()
     _result: frozenset[int] = frozenset()
-    if node.attr == '__iter__':
-        _result = _sequence_literal_arities(node.value)
+    if node.attr == '__iter__': _result = _sequence_literal_arities(node.value)
     return _result
 
-
-def _expr_iter_arities(expr: ast.expr) -> frozenset[int]:
-    return _iter_expr_arity_probe(expr)
-
+def _expr_iter_arities(expr: ast.expr) -> frozenset[int]: return _iter_expr_arity_probe(expr)
 
 def _yield_expr_arity_probe(node: ast.AST) -> frozenset[int]:
     match node:
@@ -1677,112 +1157,82 @@ def _yield_expr_arity_probe(node: ast.AST) -> frozenset[int]:
         case _:
             return frozenset()
 
-
-def _false_constant_probe(node: ast.AST):
-    node = as_ast(node, ast.Constant)
-    return False if node is None else (node.value is False)
-
+def _false_constant_probe(node: ast.AST): return False if (node := as_ast(node, ast.Constant)) is None else node.value is False
 
 def _iter_stmt_arity_probe(node: ast.AST) -> frozenset[int]:
     match node:
         case ast.Return():
             _result: frozenset[int] = frozenset()
-            values = optional_values(node)
-            return frozenset({0}) if not values else _expr_iter_arities(values[0])
+            return frozenset({0}) if not (values := optional_values(node)) else _expr_iter_arities(values[0])
         case ast.Expr():
             return _yield_expr_arity_probe(node.value)
         case ast.If():
             _result: frozenset[int] = frozenset()
-            if _false_constant_probe(node.test) and (not node.orelse) and (_block_iter_arities(node.body) == frozenset({1})):
-                return frozenset({0})
-            if not _is_none_comparison(node.test):
-                return _result
+            if _false_constant_probe(node.test) and (not node.orelse) and (_block_iter_arities(node.body) == frozenset({1})): return frozenset({0})
+            if not _is_none_comparison(node.test): return _result
             then_arities = _block_iter_arities(node.body)
             else_arities = _block_iter_arities(node.orelse) if node.orelse else frozenset({0})
-            if then_arities and else_arities:
-                _result = then_arities | else_arities
+            if then_arities and else_arities: _result = then_arities | else_arities
             return _result
         case _:
             return frozenset()
 
-
 def _block_iter_arities(stmts: list[ast.stmt]) -> frozenset[int]:
     """Arities `{0}`, `{1}`, or `{0, 1}` for a `__iter__` body or branch."""
-    effective = _effective_iter_statements(stmts)
-    return frozenset({0}) if not effective else frozenset() if len(effective) != 1 else _iter_stmt_arity_probe(effective[0])
-
+    return frozenset({0}) if not (effective := _effective_iter_statements(stmts)) else frozenset() if len(effective) != 1 else _iter_stmt_arity_probe(effective[0])
 
 def _iter_yield_arities(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, ...]:
     """Sorted subset of `(0, 1)` yielded by a pure zero-or-one `__iter__`, else `()`."""
-    effective = _effective_iter_statements(node.body)
-    return () if not effective else tuple(sorted(_block_iter_arities(effective)))
-
+    return () if not (effective := _effective_iter_statements(node.body)) else tuple(sorted(_block_iter_arities(effective)))
 
 class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
     """Detects `is None` branching between two constructor returns inside a factory."""
-
     def __init__(self) -> None:
         self.is_ternary_factory = False
         self.has_none_if = False
         self.return_calls = 0
-
     def visit_Return(self, node: ast.Return) -> None:
         for returned in optional_values(node):
             _expr_probe_is_call, _expr_probe_is_ternary_factory = _none_factory_return_expr_probe_fn(returned)
             if _expr_probe_is_ternary_factory:
                 self.is_ternary_factory = True
                 return
-            if _expr_probe_is_call:
-                self.return_calls += 1
-
+            if _expr_probe_is_call: self.return_calls += 1
     def visit_If(self, node: ast.If) -> None:
-        if _is_none_comparison(node.test):
-            self.has_none_if = True
-
+        if _is_none_comparison(node.test): self.has_none_if = True
 
 def _none_factory_return_expr_probe_fn(_target: ast.AST) -> tuple[bool, bool]:
     match _target:
         case ast.Call():
             return (True, False)
         case ast.IfExp(test=test, body=body, orelse=orelse):
-            if not _is_none_comparison(test):
-                return (False, False)
+            if not _is_none_comparison(test): return (False, False)
             left_call, _ = _none_factory_return_expr_probe_fn(body)
             right_call, _ = _none_factory_return_expr_probe_fn(orelse)
             return (False, left_call and right_call)
     return (False, False)
 
-
 def _is_none_dispatch_factory(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Whether a factory method branches on `is None` to return two constructed values."""
-
     probe = _NoneFactoryBodyProbe()
     for child in function_nodes(node):
         probe.visit(child)
-        if probe.is_ternary_factory:
-            return True
+        if probe.is_ternary_factory: return True
     return probe.has_none_if and probe.return_calls >= 2
 
-
 def _annotation_text_fallback_probe(node: ast.AST):
-    if (node := as_ast(node, ast.Constant)) is None:
-        return ''
+    if (node := as_ast(node, ast.Constant)) is None: return ''
     _result = str(value).split('[', 1)[0].strip() if (value := node.value) is not None and type(value).__name__ == 'str' else ''
     return _result
-
 
 def _resolved_annotation_base_symbol(annotation: ast.expr, import_aliases: Mapping[str, str], local_classes: frozenset[str], module_name: str) -> str:
     """Resolve a return annotation's outer class name (stripping `[T]`), or `""`."""
     chain = ExpressionReference.decoded(annotation).attribute_chain
-    if not (name := ('.'.join(chain) if chain else '')):
-        name = _annotation_text_fallback_probe(annotation)
-    if not name:
-        return ''
-    if name in import_aliases:
-        return import_aliases[name]
+    if not (name := ('.'.join(chain) if chain else '')): name = _annotation_text_fallback_probe(annotation)
+    if not name: return ''
+    if name in import_aliases: return import_aliases[name]
     head, dot, tail = name.partition('.')
     return f'{import_aliases[head]}.{tail}' if dot and head in import_aliases else f'{module_name}.{name}' if name in local_classes else ''
-
 
 def _module_top_level_name_collector(_roots: Iterable[ast.AST]):
     class_names: set[str] = set()
@@ -1796,18 +1246,12 @@ def _module_top_level_name_collector(_roots: Iterable[ast.AST]):
                 all_symbols.add(_node.name)
     return (all_symbols, class_names)
 
-
 ZeroOneIterableClassInfo = declare_record('ZeroOneIterableClassInfo', [('symbol', 'str'), ('iter_arities', 'tuple[int, ...]'), ('has_domain_methods', 'bool'), ('none_factories', 'tuple[str, ...]')])
-
-
 ZeroOneIterableModule = declare_record('ZeroOneIterableModule', [('module_name', 'str'), ('classes', 'tuple[ZeroOneIterableClassInfo, ...]'), ('return_types', 'tuple[tuple[str, str], ...]')])
-
 
 class ZeroOneIterableClassFamily(ShapeFamily[ZeroOneIterableModule]):
     """Classes whose `__iter__` yields zero or one item, plus `is None` factories."""
-
     item_type = ZeroOneIterableModule
-
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ZeroOneIterableModule]:
         import_aliases = module_import_aliases(parsed_module)
@@ -1822,19 +1266,15 @@ class ZeroOneIterableClassFamily(ShapeFamily[ZeroOneIterableModule]):
                 if (name := statement.name) == '__iter__':
                     iter_arities = _iter_yield_arities(statement)
                     continue
-                if name.startswith('__') and name.endswith('__'):
-                    continue
+                if name.startswith('__') and name.endswith('__'): continue
                 if bindings.decorated_by(statement, (CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)):
-                    if _is_none_dispatch_factory(statement):
-                        none_factories.append(name)
+                    if _is_none_dispatch_factory(statement): none_factories.append(name)
                     continue
-                if not declares_abstract_stub(statement, bindings):
-                    has_domain_methods = True
+                if not declares_abstract_stub(statement, bindings): has_domain_methods = True
             if iter_arities or has_domain_methods or none_factories:
                 classes.append(ZeroOneIterableClassInfo(symbol=f'{parsed_module.module_name}.{qualname}', iter_arities=iter_arities, has_domain_methods=has_domain_methods, none_factories=tuple(sorted(none_factories))))
         return_types: list[tuple[str, str]] = [(f'{parsed_module.module_name}.{definition.qualname}', target) for definition in scoped_definitions(parsed_module) for return_ann in declared_annotations(definition.node) if (target := _resolved_annotation_base_symbol(return_ann, import_aliases, local_classes, parsed_module.module_name))]
         return [ZeroOneIterableModule(module_name=parsed_module.module_name, classes=tuple(classes), return_types=tuple(return_types))]
-
 
 def _resolve_iterable_call(call: ast.Call, *, import_aliases: Mapping[str, str], local_symbols: frozenset[str], module_name: str, owner_qualname: str) -> tuple[str, str, str, str, str] | None:
     """Resolve `Cls.factory(x)`, `Cls(x)`, `fn(x)`, or `self.fn(x)` on an iterable call.
@@ -1844,48 +1284,27 @@ def _resolve_iterable_call(call: ast.Call, *, import_aliases: Mapping[str, str],
     arg_display = ''
     if call.args:
         arg_display = ast.unparse(call.args[0])
-    elif call.keywords:
-        arg_display = ast.unparse(call.keywords[0].value)
+    elif call.keywords: arg_display = ast.unparse(call.keywords[0].value)
     ref = ExpressionReference.decoded(call.func)
     if (chain := ref.attribute_chain) is not None and len(chain) == 2:
         receiver_name, attr_name = chain
         return (f'{module_name}.{owner_qualname}.{attr_name}', '', 'call', f'{receiver_name}.{attr_name}', arg_display) if receiver_name in {'self', 'cls'} and owner_qualname else (import_aliases[receiver_name], attr_name, 'factory', f'{receiver_name}.{attr_name}', arg_display) if receiver_name in import_aliases else (f'{module_name}.{receiver_name}', attr_name, 'factory', f'{receiver_name}.{attr_name}', arg_display) if receiver_name in local_symbols else None
     if (callee_name := ref.identifier) is not None:
-        if callee_name in import_aliases:
-            return (import_aliases[callee_name], '', 'call', callee_name, arg_display)
-        if callee_name in local_symbols:
-            return (f'{module_name}.{callee_name}', '', 'call', callee_name, arg_display)
+        if callee_name in import_aliases: return (import_aliases[callee_name], '', 'call', callee_name, arg_display)
+        if callee_name in local_symbols: return (f'{module_name}.{callee_name}', '', 'call', callee_name, arg_display)
     return None
-
 
 class _IterLoopCollector(ShallowAstNodeProbe):
     """Collects `(lineno, iter_expr, loop_kind)` for loops and comprehensions."""
-
-    def __init__(self) -> None:
-        self.targets: list[tuple[int, ast.expr, str]] = []
-
-    def visit_For(self, node: ast.For) -> None:
-        self.targets.append((node.lineno, node.iter, "for"))
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self.targets.append((node.lineno, node.iter, "async for"))
-
+    def __init__(self) -> None: self.targets: list[tuple[int, ast.expr, str]] = []
+    def visit_For(self, node: ast.For) -> None: self.targets.append((node.lineno, node.iter, 'for'))
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None: self.targets.append((node.lineno, node.iter, 'async for'))
     def _record_comp(self, lineno: int, generators: list[ast.comprehension]) -> None:
-        for generator in generators:
-            self.targets.append((lineno, generator.iter, "comprehension"))
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._record_comp(node.lineno, node.generators)
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._record_comp(node.lineno, node.generators)
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._record_comp(node.lineno, node.generators)
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._record_comp(node.lineno, node.generators)
-
+        for generator in generators: self.targets.append((lineno, generator.iter, 'comprehension'))
+    def visit_ListComp(self, node: ast.ListComp) -> None: self._record_comp(node.lineno, node.generators)
+    def visit_SetComp(self, node: ast.SetComp) -> None: self._record_comp(node.lineno, node.generators)
+    def visit_DictComp(self, node: ast.DictComp) -> None: self._record_comp(node.lineno, node.generators)
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None: self._record_comp(node.lineno, node.generators)
 
 def _iter_target_expr_probe_fn(_target: ast.AST, *, import_aliases: Mapping[str, str], local_symbols: frozenset[str], module_name: str, owner_qualname: str, local_bindings: Mapping[str, tuple[str, str, str, str, str]]=MappingProxyType({})) -> list[tuple[str, str, str, str, str]]:
     matches: list[tuple[str, str, str, str, str]] = []
@@ -1894,53 +1313,30 @@ def _iter_target_expr_probe_fn(_target: ast.AST, *, import_aliases: Mapping[str,
             if (resolved := _resolve_iterable_call(node, import_aliases=import_aliases, local_symbols=local_symbols, module_name=module_name, owner_qualname=owner_qualname)) is not None:
                 matches.append(resolved)
         case ast.Name() as node:
-            if (resolved := local_bindings.get(node.id)) is not None:
-                matches.append(resolved)
+            if (resolved := local_bindings.get(node.id)) is not None: matches.append(resolved)
     return matches
-
 
 class _LocalCallBindingCollector(ShallowAstNodeProbe):
     """Tracks single-variable assignments `var = call(...)` within one function scope."""
-
-    def __init__(
-        self,
-        *,
-        import_aliases: Mapping[str, str],
-        local_symbols: frozenset[str],
-        module_name: str,
-        owner_qualname: str,
-    ) -> None:
+    def __init__(self, *, import_aliases: Mapping[str, str], local_symbols: frozenset[str], module_name: str, owner_qualname: str) -> None:
         self.import_aliases = import_aliases
         self.local_symbols = local_symbols
         self.module_name = module_name
         self.owner_qualname = owner_qualname
         self.bindings: dict[str, tuple[str, str, str, str, str]] = {}
-
     def _record(self, target: ast.expr, value: ast.expr) -> None:
-        if (var_name := ExpressionReference.decoded(target).identifier) is None:
-            return
+        if (var_name := ExpressionReference.decoded(target).identifier) is None: return
         if (_expr_probe_matches := _iter_target_expr_probe_fn(value, import_aliases=self.import_aliases, local_symbols=self.local_symbols, module_name=self.module_name, owner_qualname=self.owner_qualname)):
             self.bindings[var_name] = _expr_probe_matches[0]
-
     def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            self._record(node.targets[0], node.value)
-
+        if len(node.targets) == 1: self._record(node.targets[0], node.value)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        for value in optional_values(node):
-            self._record(node.target, value)
+        for value in optional_values(node): self._record(node.target, value)
 
-
-
-
-class IteratedAbsenceSiteFamily(
-    PresenceSiteModuleFamilyMixin, RestatingSiteFamily[RestatingSiteModule]
-):
+class IteratedAbsenceSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily[RestatingSiteModule]):
     """`for` loops and comprehensions iterating over calls or locally bound wrapper calls."""
-
     focused_report_local_only = True
     item_type = RestatingSiteModule
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         import_aliases = module_import_aliases(parsed_module)

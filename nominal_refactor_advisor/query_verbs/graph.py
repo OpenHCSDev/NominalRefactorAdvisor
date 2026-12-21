@@ -1,11 +1,8 @@
 """Import-graph, external-dependency, call-site, and monolith-slicing verbs for `nra query`."""
-
 from __future__ import annotations
-
 import argparse
 from collections import defaultdict
 from pathlib import Path
-
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImportEdge, rank_scc_cut_edges
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.codemod_arguments import ExtractArguments, MoveArguments, MovePackageArguments
@@ -13,31 +10,19 @@ from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.query_verbs.slice import SliceQueryVerb
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 
-
 class DepsQueryVerb(UnscopedQueryVerb):
-    verb_name = "deps"
-    help_text = "Direct/transitive upstream and downstream module dependencies & cycles"
+    verb_name = 'deps'
+    help_text = 'Direct/transitive upstream and downstream module dependencies & cycles'
     unscoped_because = "One module's import edges: there is no list of sites for a path prefix to narrow."
-
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Dotted module name or path")
+        parser.add_argument('target', help='Dotted module name or path')
         cls.add_root_argument(parser)
-        parser.add_argument(
-            "--include-local",
-            action="store_true",
-            help="Include function-local imports in addition to top-level imports",
-        )
-        parser.add_argument(
-            "--transitive",
-            action="store_true",
-            help="List full transitive upstream closure",
-        )
-
+        parser.add_argument('--include-local', action='store_true', help='Include function-local imports in addition to top-level imports')
+        parser.add_argument('--transitive', action='store_true', help='List full transitive upstream closure')
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        if not (mod := index.find_module(args.target)):
-            return QueryResult.not_found('module', args.target, index.root, suggestions=index.suggest_modules(args.target))
+        if not (mod := index.find_module(args.target)): return QueryResult.not_found('module', args.target, index.root, suggestions=index.suggest_modules(args.target))
         upstream, downstream = index.internal_graph(include_local=args.include_local)
         direct_up = upstream.get(mod.import_name, ())
         direct_down = downstream.get(mod.import_name, ())
@@ -65,32 +50,25 @@ class DepsQueryVerb(UnscopedQueryVerb):
             scc_markers: dict[str, frozenset[str]] = {}
             by_name = index.modules_by_name
             for m_name in cycle_scc:
-                if (rec := by_name.get(m_name)) is None:
-                    continue
-                if rec.type_aliases:
-                    scc_aliases[m_name] = frozenset(rec.type_aliases)
-                if rec.marker_classes:
-                    scc_markers[m_name] = frozenset(rec.marker_classes)
+                if (rec := by_name.get(m_name)) is None: continue
+                if rec.type_aliases: scc_aliases[m_name] = frozenset(rec.type_aliases)
+                if rec.marker_classes: scc_markers[m_name] = frozenset(rec.marker_classes)
                 for target, imported_names, lineno, is_top_level in rec.import_edges:
-                    if not args.include_local and (not is_top_level):
-                        continue
+                    if not args.include_local and (not is_top_level): continue
                     if target in scc_set and target != m_name:
                         scc_edge_imports_mut[m_name, target].append(TopLevelImportEdge(target=target, lineno=lineno, members=imported_names, is_import_from=bool(imported_names)))
                     for imported_name in imported_names:
-                        if '*' in imported_name:
-                            continue
+                        if '*' in imported_name: continue
                         if (submod := f'{target}.{imported_name}') in scc_set and submod != m_name:
                             scc_edge_imports_mut[m_name, submod].append(TopLevelImportEdge(target=submod, lineno=lineno, members=(imported_name,), is_import_from=True))
             if (cut_edges := rank_scc_cut_edges(scc_modules=cycle_scc, adj=scc_adj, edge_imports={pair: tuple(items) for pair, items in scc_edge_imports_mut.items()}, type_aliases_by_module=scc_aliases, marker_classes_by_module=scc_markers, limit=5)):
                 lines.append(f'  cheapest cut edges ({len(cut_edges)}):')
-                for edge in cut_edges:
-                    lines.append(f'    {edge.format_prescription()}')
+                for edge in cut_edges: lines.append(f'    {edge.format_prescription()}')
         else:
             lines.append('  cycle scc: acyclic')
         if args.transitive and transitive_up:
             lines.append('  transitive upstream paths:')
-            for target_mod in transitive_up:
-                lines.append(f"    {' -> '.join(paths[target_mod])}")
+            for target_mod in transitive_up: lines.append(f"    {' -> '.join(paths[target_mod])}")
         lines.append('')
         source_path = str(index.module_source_path(mod.import_name))
         if cycle_scc:
@@ -99,7 +77,6 @@ class DepsQueryVerb(UnscopedQueryVerb):
             lines.append(f'Next: {slice_hint}  |  {extract_hint}')
         else:
             hints = [MoveArguments.example_command(source=source_path, root=str(index.root))]
-            if Path(rel_file).parent.as_posix() != '.':
-                hints.append(MovePackageArguments.example_command(source_dir=str(Path(source_path).parent), root=str(index.root)))
+            if Path(rel_file).parent.as_posix() != '.': hints.append(MovePackageArguments.example_command(source_dir=str(Path(source_path).parent), root=str(index.root)))
             lines.append('Next: ' + '  |  '.join(hints))
         return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'direct_upstream': list(direct_up), 'direct_downstream': list(direct_down), 'transitive_upstream': transitive_up, 'direct_external_roots': list(mod.external_roots), 'cycle_scc': list(cycle_scc), 'symbol_cycle_classification': cycle_class_payload, 'cheapest_cut_edges': [edge.to_json_dict() for edge in cut_edges]})

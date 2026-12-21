@@ -1,14 +1,11 @@
 """Detector for C3 MRO shadowing where a base no-op hook hides a sibling mixin's override."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_mro import ClassMroAuthority, DeclaredBases
@@ -20,99 +17,49 @@ from nominal_refactor_advisor.refactors.severed_cooperative_super import Functio
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-
-
 ShadowedSiblingMixinSite = declare_record('ShadowedSiblingMixinSite', [('subclass_file_path', 'str'), ('subclass_line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('base_file_path', 'str'), ('base_method_line', 'int'), ('base_qualname', 'str'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int'), ('mixin_qualname', 'str')], namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin `{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place it ahead of `{self.base_qualname}` in the base list).'})
-
-
 FieldShadowedSiblingMixinSite = declare_record('FieldShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.'})
-
-
 AbstractMethodShadowedSiblingMixinSite = declare_record('AbstractMethodShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."})
-
-
 ClassMethodStubSite = declare_record('ClassMethodStubSite', [('class_symbol', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_noop_stub', 'bool'), ('is_raise_only', 'bool'), ('is_property', 'bool', False), ('is_default_literal_return', 'bool', False)], _bases=(RestatingSite,), namespace={'is_concrete_implementation': lambda self: not self.is_abstract and (not self.is_raise_only), 'is_shadowing_base_default': lambda self: True if self.is_noop_stub or self.is_raise_only else self.is_default_literal_return, 'is_shadowed_by_base_default': lambda self, winner: not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()})
-
-
 ClassMethodStubModule = declare_record('ClassMethodStubModule', [('sites', 'tuple[ClassMethodStubSite, ...]')], _bases=(RestatingSiteModule,))
-
-
-_PROPERTY_DECORATOR_NAMES = frozenset({"property", "cached_property"})
-
-
-def _is_property_method(func: FunctionNode) -> bool:
-    return any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in func.decorator_list))
-
+_PROPERTY_DECORATOR_NAMES = frozenset({'property', 'cached_property'})
+def _is_property_method(func: FunctionNode) -> bool: return any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in func.decorator_list))
 
 class _ClassMethodStubCollector(ShallowMethodVisitor):
     """Collect per-method stub flags for all classes in one parsed module."""
-
     def __init__(self, parsed_module: ParsedModule) -> None:
         self._module = parsed_module
         self._class_stack: list[str] = []
         self.sites: list[ClassMethodStubSite] = []
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_stack.append(node.name)
-        for stmt in node.body:
-            self.visit(stmt)
+        for stmt in node.body: self.visit(stmt)
         self._class_stack.pop()
-
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not self._class_stack:
-            return
-        qualname = ".".join(self._class_stack)
-        class_symbol = f"{self._module.module_name}.{qualname}"
-        is_noop_stub, is_raise_only, is_default_literal_return = (
-            _MethodBodyDefaultProbe().classify(node)
-        )
-        self.sites.append(
-            ClassMethodStubSite(
-                file_path=self._module.file_path,
-                lineno=node.lineno,
-                symbol=f"{class_symbol}.{node.name}",
-                group=class_symbol,
-                detail=(node.name,),
-                class_symbol=class_symbol,
-                method_name=node.name,
-                is_abstract=_is_abstract_method(node),
-                is_noop_stub=is_noop_stub,
-                is_raise_only=is_raise_only,
-                is_property=_is_property_method(node),
-                is_default_literal_return=is_default_literal_return,
-            )
-        )
-
+        if not self._class_stack: return
+        qualname = '.'.join(self._class_stack)
+        class_symbol = f'{self._module.module_name}.{qualname}'
+        is_noop_stub, is_raise_only, is_default_literal_return = _MethodBodyDefaultProbe().classify(node)
+        self.sites.append(ClassMethodStubSite(file_path=self._module.file_path, lineno=node.lineno, symbol=f'{class_symbol}.{node.name}', group=class_symbol, detail=(node.name,), class_symbol=class_symbol, method_name=node.name, is_abstract=_is_abstract_method(node), is_noop_stub=is_noop_stub, is_raise_only=is_raise_only, is_property=_is_property_method(node), is_default_literal_return=is_default_literal_return))
 
 class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]):
     """Per-module compact projection of class method stub flags."""
-
     item_type = ClassMethodStubModule
     focused_report_local_only = False
-
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassMethodStubSite]:
         collector = _ClassMethodStubCollector(parsed_module)
         collector.visit(parsed_module.module)
         yield from collector.sites
 
-
-def _resolved_c3_mros(
-    class_index: CompactClassFamilyIndex,
-    symbols: Sequence[str] | None = None,
-) -> dict[str, tuple[str, ...]]:
+def _resolved_c3_mros(class_index: CompactClassFamilyIndex, symbols: Sequence[str] | None=None) -> dict[str, tuple[str, ...]]:
     authority = ClassMroAuthority(class_index.classes_by_symbol, DeclaredBases())
     targets = class_index.classes_by_symbol if symbols is None else symbols
-    return {
-        symbol: tuple(decl.symbol for decl in authority.lookup_prefix(symbol)) or (symbol,)
-        for symbol in targets
-    }
-
+    return {symbol: tuple((decl.symbol for decl in authority.lookup_prefix(symbol))) or (symbol,) for symbol in targets}
 
 def _is_overridden_in_subclasses(class_index: CompactClassFamilyIndex, winner: str, method_name: str, cache: dict[tuple[str, str], bool]) -> bool:
     key = (winner, method_name)
-    if (cached := cache.get(key)) is not None:
-        return cached
+    if (cached := cache.get(key)) is not None: return cached
     classes = class_index.classes_by_symbol
     found = False
     for desc in class_index.descendant_symbols(winner):
@@ -122,27 +69,21 @@ def _is_overridden_in_subclasses(class_index: CompactClassFamilyIndex, winner: s
     cache[key] = found
     return found
 
-
 def _overridden_in_subclasses(class_index: CompactClassFamilyIndex, c3_mros: dict[str, tuple[str, ...]]) -> set[tuple[str, str]]:
     overridden: set[tuple[str, str]] = set()
     classes = class_index.classes_by_symbol
     for sym, indexed in classes.items():
-        if not (concrete_methods := (frozenset(indexed.method_names) - frozenset(indexed.abstract_method_names))) or (mro := c3_mros.get(sym)) is None:
-            continue
+        if not (concrete_methods := (frozenset(indexed.method_names) - frozenset(indexed.abstract_method_names))) or (mro := c3_mros.get(sym)) is None: continue
         for ancestor in mro[1:]:
-            if (anc_cls := classes.get(ancestor)) is None or not anc_cls.method_names:
-                continue
-            for method_name in concrete_methods.intersection(anc_cls.method_names):
-                overridden.add((ancestor, method_name))
+            if (anc_cls := classes.get(ancestor)) is None or not anc_cls.method_names: continue
+            for method_name in concrete_methods.intersection(anc_cls.method_names): overridden.add((ancestor, method_name))
     return overridden
-
 
 def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub_modules: Sequence[ClassMethodStubModule], *, candidate_symbols: Sequence[str] | None=None, precomputed_mros: Mapping[str, tuple[str, ...]] | None=None) -> tuple[ShadowedSiblingMixinSite, ...]:
     methods_by_symbol: dict[str, dict[str, ClassMethodStubSite]] = defaultdict(dict)
     for mod in stub_modules:
         for site in mod.sites:
-            if site.class_symbol in class_index.classes_by_symbol:
-                methods_by_symbol[site.class_symbol][site.method_name] = site
+            if site.class_symbol in class_index.classes_by_symbol: methods_by_symbol[site.class_symbol][site.method_name] = site
     symbols_to_check = sorted(candidate_symbols) if candidate_symbols is not None else sorted(class_index.classes_by_symbol)
     if precomputed_mros is not None:
         c3_mros: Mapping[str, tuple[str, ...]] = precomputed_mros
@@ -153,8 +94,7 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
     sites: list[ShadowedSiblingMixinSite] = []
     for sym in symbols_to_check:
         indexed_sub = class_index.classes_by_symbol[sym]
-        if len((direct_bases := indexed_sub.resolved_base_symbols)) < 2 or len((ancestors := c3_mros.get(sym, (sym,))[1:])) < 2:
-            continue
+        if len((direct_bases := indexed_sub.resolved_base_symbols)) < 2 or len((ancestors := c3_mros.get(sym, (sym,))[1:])) < 2: continue
         own_methods = methods_by_symbol.get(sym, {})
         providers_by_method: dict[str, list[str]] = {}
         all_providers_by_method: dict[str, list[tuple[int, str, ClassMethodStubSite]]] = {}
@@ -163,35 +103,29 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
             anc_cls = class_index.classes_by_symbol.get(ancestor)
             ancestor_methods = methods_by_symbol.get(ancestor, {})
             for method_name, method_site in ancestor_methods.items():
-                if method_name.startswith('__') and method_name.endswith('__'):
-                    continue
+                if method_name.startswith('__') and method_name.endswith('__'): continue
                 all_providers_by_method.setdefault(method_name, []).append((anc_idx, ancestor, method_site))
-                if method_site.is_abstract:
-                    continue
+                if method_site.is_abstract: continue
                 providers_by_method.setdefault(method_name, []).append(ancestor)
             if anc_cls is not None:
                 for binding_name in anc_cls.member_binding_names:
-                    if binding_name not in ancestor_methods:
-                        first_non_method_binding_idx.setdefault(binding_name, anc_idx)
+                    if binding_name not in ancestor_methods: first_non_method_binding_idx.setdefault(binding_name, anc_idx)
         own_member_names = frozenset(own_methods) | indexed_sub.member_binding_names
         if not (indexed_sub.is_abstract or bool(indexed_sub.abstract_method_names) or 'affix' in indexed_sub.class_keyword_names or any((method_name not in own_member_names and method_name not in first_non_method_binding_idx and all((site.is_abstract for _, _, site in all_providers)) for method_name, all_providers in all_providers_by_method.items()))):
             for method_name, all_providers in sorted(all_providers_by_method.items()):
-                if method_name in own_member_names or len(all_providers) < 2:
-                    continue
+                if method_name in own_member_names or len(all_providers) < 2: continue
                 first_idx, first_anc, first_site = all_providers[0]
                 if not first_site.is_abstract or ((earlier_binding := first_non_method_binding_idx.get(method_name)) is not None and earlier_binding < first_idx) or (first_cls := class_index.classes_by_symbol.get(first_anc)) is None:
                     continue
                 first_mro = frozenset(c3_mros.get(first_anc, (first_anc,)))
                 for _, later_anc, later_site in all_providers[1:]:
-                    if not later_site.is_concrete_implementation() or later_anc in first_mro or (later_cls := class_index.classes_by_symbol.get(later_anc)) is None:
-                        continue
+                    if not later_site.is_concrete_implementation() or later_anc in first_mro or (later_cls := class_index.classes_by_symbol.get(later_anc)) is None: continue
                     sites.append(AbstractMethodShadowedSiblingMixinSite(subclass_file_path=indexed_sub.file_path, subclass_line=indexed_sub.line, subclass_qualname=indexed_sub.qualname, method_name=method_name, base_file_path=first_cls.file_path, base_method_line=first_site.lineno, base_qualname=first_cls.qualname, mixin_file_path=later_cls.file_path, mixin_method_line=later_site.lineno, mixin_qualname=later_cls.qualname))
                     break
         direct_base_set = frozenset(direct_bases)
         direct_base_mros = tuple((frozenset(c3_mros.get(base, (base,))) for base in direct_bases))
         for method_name, providers in sorted(providers_by_method.items()):
-            if method_name in own_methods or len(providers) < 2:
-                continue
+            if method_name in own_methods or len(providers) < 2: continue
             winner = providers[0]
             if (winner_cls := class_index.classes_by_symbol.get(winner)) is None or not (winner_site := methods_by_symbol.get(winner, {})[method_name]).is_shadowing_base_default() or (not (winner_cls.is_abstract or ((winner, method_name) in overridden_in_subclasses if overridden_in_subclasses is not None else _is_overridden_in_subclasses(class_index, winner, method_name, overridden_cache)))):
                 continue
@@ -205,48 +139,35 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
                 break
         field_providers: dict[str, list[str]] = {}
         for ancestor in ancestors:
-            if (anc_cls := class_index.classes_by_symbol.get(ancestor)) is None or not (dc_decl := anc_cls.dataclass_declaration):
-                continue
+            if (anc_cls := class_index.classes_by_symbol.get(ancestor)) is None or not (dc_decl := anc_cls.dataclass_declaration): continue
             for field_decl in dc_decl.fields:
-                if (field_name := field_decl.name).startswith('__') and field_name.endswith('__'):
-                    continue
+                if (field_name := field_decl.name).startswith('__') and field_name.endswith('__'): continue
                 field_providers.setdefault(field_name, []).append(ancestor)
         for field_name, field_ancestors in sorted(field_providers.items()):
-            if field_name in own_methods or not (method_providers := providers_by_method.get(field_name)):
-                continue
+            if field_name in own_methods or not (method_providers := providers_by_method.get(field_name)): continue
             matched = False
             for field_anc in field_ancestors:
-                if (field_cls := class_index.classes_by_symbol.get(field_anc)) is None:
-                    continue
+                if (field_cls := class_index.classes_by_symbol.get(field_anc)) is None: continue
                 field_mro = frozenset(c3_mros.get(field_anc, (field_anc,)))
                 for method_anc in method_providers:
-                    if method_anc == field_anc:
-                        continue
+                    if method_anc == field_anc: continue
                     method_mro = frozenset(c3_mros.get(method_anc, (method_anc,)))
                     if method_anc in field_mro or field_anc in method_mro or (method_site := methods_by_symbol[method_anc][field_name]).is_property or method_site.is_abstract or ((method_cls := class_index.classes_by_symbol.get(method_anc)) is None):
                         continue
                     sites.append(FieldShadowedSiblingMixinSite(subclass_file_path=indexed_sub.file_path, subclass_line=indexed_sub.line, subclass_qualname=indexed_sub.qualname, method_name=field_name, base_file_path=field_cls.file_path, base_method_line=field_cls.line, base_qualname=field_cls.qualname, mixin_file_path=method_cls.file_path, mixin_method_line=method_site.lineno, mixin_qualname=method_cls.qualname))
                     matched = True
                     break
-                if matched:
-                    break
+                if matched: break
     return tuple(sites)
-
 
 def find_base_methods_shadowing_sibling_mixins(modules: Sequence[ParsedModule]) -> tuple[ShadowedSiblingMixinSite, ...]:
     """Find MI classes where a base no-op hook appears before a sibling mixin's override in C3 MRO."""
     return _find_shadowed_sites_from_compact(CompactClassFamilyIndex.from_modules(tuple(modules)), tuple((ClassMethodStubModule(module_name=mod.module_name, sites=tuple(ClassMethodStubProjectionFamily.sites(mod))) for mod in modules)))
 
-
-class BaseMethodShadowsSiblingMixinDetector(
-    CompactClassIndexMultiProjectionDetector,
-    IssueDetector,
-):
+class BaseMethodShadowsSiblingMixinDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
     """Detect C3 MRO shadowing where a base no-op hook hides a sibling mixin's override."""
-
-    detector_id = "base_method_shadows_sibling_mixin"
+    detector_id = 'base_method_shadows_sibling_mixin'
     supports_focused_report_scope = True
-
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
         class_index = scope_context.class_index
@@ -257,18 +178,13 @@ class BaseMethodShadowsSiblingMixinDetector(
         for sym, indexed in classes.items():
             if len(indexed.resolved_base_symbols) < 2 or (indexed.file_path not in in_scope_paths and (not any((anc in classes and classes[anc].file_path in in_scope_paths for anc in class_index.ancestor_symbols(sym))))) or len((mro_syms := (tuple((decl.symbol for decl in authority.lookup_prefix(sym))) or (sym,)))) < 3:
                 continue
-            if any((anc in classes and classes[anc].file_path in in_scope_paths for anc in mro_syms)):
-                needed_symbols.update(mro_syms)
+            if any((anc in classes and classes[anc].file_path in in_scope_paths for anc in mro_syms)): needed_symbols.update(mro_syms)
         return {} if not needed_symbols else {ClassMethodStubProjectionFamily: scope_context.module_names_for_symbols(needed_symbols)}
     module_projection_families = (ClassMethodStubProjectionFamily, CompactModuleClassProjectionFamily)
-
     finding_spec = finding_spec_template(PatternId.BASE_METHOD_SHADOWS_SIBLING_MIXIN, 'Base no-op hook shadows sibling mixin override in C3 MRO (IMPL-12)', "A multiple-inheritance class inherits a concrete no-op base method earlier in C3 MRO than a sibling mixin's real implementation, where the base does not inherit from the mixin or call `super()` — silently turning the sibling mixin's override into dead code.", "have the sibling mixin inherit from the base class (or place the mixin before the base) so C3 MRO resolves the mixin's override first", 'MI class whose C3 MRO resolves a concrete method to a base no-op stub ahead of a sibling mixin', (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE), (ObservationTag.CLASS_FAMILY,))
-
     def _findings_from_sites(self, sites: Sequence[ShadowedSiblingMixinSite]) -> list[RefactorFinding]:
         return [self.build_finding(site.describe(), (SourceLocation(site.subclass_file_path, site.subclass_line, f'{site.subclass_qualname}.{site.method_name}'), SourceLocation(site.base_file_path, site.base_method_line, f'{site.base_qualname}.{site.method_name}'), SourceLocation(site.mixin_file_path, site.mixin_method_line, f'{site.mixin_qualname}.{site.method_name}'))) for site in sites]
-
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         return self._findings_from_sites(_find_shadowed_sites_from_compact(CompactClassFamilyIndex.require(context), ClassMethodStubProjectionFamily.modules_in(projections_by_family)))
-
 
 __all__ = ('AbstractMethodShadowedSiblingMixinSite', 'BaseMethodShadowsSiblingMixinDetector', 'ClassMethodStubModule', 'ClassMethodStubProjectionFamily', 'ClassMethodStubSite', 'FieldShadowedSiblingMixinSite', 'ShadowedSiblingMixinSite', 'find_base_methods_shadowing_sibling_mixins')

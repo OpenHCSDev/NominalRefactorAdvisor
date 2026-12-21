@@ -21,7 +21,6 @@ authority) either:
 
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
-
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -29,7 +28,6 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
@@ -48,61 +46,30 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynt
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-
-_PROTOCOL_BASE_NAME = "Protocol"
-_PROTECTED_FILENAMES = frozenset({"__init__.py", "__main__.py"})
-_CONTRACT_EXCLUDED_ATTRS = frozenset({"__slots__", "__doc__", "__all__", "__module__"})
-_TEST_DIR_NAMES = frozenset({"tests", "test"})
-_PHANTOM_FALLBACK_TYPES = frozenset({"Any", "object"})
-_TYPING_MODULE_NAMES = frozenset({"typing", "typing_extensions"})
+_PROTOCOL_BASE_NAME = 'Protocol'
+_PROTECTED_FILENAMES = frozenset({'__init__.py', '__main__.py'})
+_CONTRACT_EXCLUDED_ATTRS = frozenset({'__slots__', '__doc__', '__all__', '__module__'})
+_TEST_DIR_NAMES = frozenset({'tests', 'test'})
+_PHANTOM_FALLBACK_TYPES = frozenset({'Any', 'object'})
+_TYPING_MODULE_NAMES = frozenset({'typing', 'typing_extensions'})
 _NON_PHANTOM_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum', 'TypedDict', 'NamedTuple', 'BaseException', 'Exception', 'RuntimeError', 'ValueError', 'TypeError', 'KeyError', 'LookupError', 'OSError', 'IOError', 'AttributeError', 'IndexError', 'NotImplementedError', 'Warning', 'UserWarning', 'DeprecationWarning'})
-
-
-def _is_test_path(file_path: str) -> bool:
-    path = Path(file_path)
-    return True if path.name.startswith('test_') or path.name.endswith('_test.py') else any((part in _TEST_DIR_NAMES for part in path.parts))
-
-
-def _is_dunder(name: str) -> bool:
-    return name.startswith("__") and name.endswith("__")
-
-
-
+def _is_test_path(file_path: str) -> bool: return True if (path := Path(file_path)).name.startswith('test_') or path.name.endswith('_test.py') else any((part in _TEST_DIR_NAMES for part in path.parts))
+def _is_dunder(name: str) -> bool: return name.startswith('__') and name.endswith('__')
 
 class _DecoratorLeafProbe(_SingleValueAstProbe[str]):
     """Extract the leaf identifier from a decorator expression."""
+    def __init__(self) -> None: self.value = ''
+    def visit_Name(self, node: ast.Name) -> None: self.value = node.id
+    def visit_Attribute(self, node: ast.Attribute) -> None: self.value = node.attr
+    def visit_Call(self, node: ast.Call) -> None: self.visit(node.func)
 
-    def __init__(self) -> None:
-        self.value = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.value = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.value = node.attr
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.visit(node.func)
-
-
-def _decorator_leaf_name(decorator: ast.expr) -> str:
-    return _DecoratorLeafProbe.of(decorator)
-
-
-def _is_property_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(_decorator_leaf_name(dec) in {"property", "cached_property"} for dec in node.decorator_list)
-
-
-def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(_decorator_leaf_name(dec) == "abstractmethod" for dec in node.decorator_list)
-
+def _decorator_leaf_name(decorator: ast.expr) -> str: return _DecoratorLeafProbe.of(decorator)
+def _is_property_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((_decorator_leaf_name(dec) in {'property', 'cached_property'} for dec in node.decorator_list))
+def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((_decorator_leaf_name(dec) == 'abstractmethod' for dec in node.decorator_list))
 
 def _stub_statement_probe(stmt: ast.stmt) -> bool:
     is_stub = False
-
-    def _generic_visit(node: ast.AST) -> None:
-        return
-
+    def _generic_visit(node: ast.AST) -> None: return
     def _visit(_node):
         nonlocal is_stub
         match _node:
@@ -117,94 +84,61 @@ def _stub_statement_probe(stmt: ast.stmt) -> bool:
     _visit(stmt)
     return is_stub
 
-
-
-
 def _is_protocol_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
     """PEP 544: a class is a Protocol iff `Protocol` is listed directly in its own bases."""
     return any((base.rsplit('.', 1)[-1] == _PROTOCOL_BASE_NAME for base in cls.declared_base_names))
 
-
 class _ContractBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect a class body to classify contract methods, properties, and concrete code."""
-
     def __init__(self) -> None:
         self.required_methods: set[str] = set()
         self.required_attrs: set[str] = set()
         self.has_concrete_method = False
         self.has_concrete_state = False
-
     def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node.name == '__init__':
             self.has_concrete_state = True
             return
-        if not (_is_abstract_method(node) or all((_stub_statement_probe(stmt) for stmt in node.body))):
-            self.has_concrete_method = True
+        if not (_is_abstract_method(node) or all((_stub_statement_probe(stmt) for stmt in node.body))): self.has_concrete_method = True
         if _is_property_method(node):
-            if not _is_dunder(node.name):
-                self.required_attrs.add(node.name)
+            if not _is_dunder(node.name): self.required_attrs.add(node.name)
             return
-        if True if node.name == '__call__' else not _is_dunder(node.name):
-            self.required_methods.add(node.name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
+        if True if node.name == '__call__' else not _is_dunder(node.name): self.required_methods.add(node.name)
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_func(node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (name := _CollapseAstProbe().name_id(node.target)) is None or name in _CONTRACT_EXCLUDED_ATTRS:
-            return
-        if node.value is not None:
-            self.has_concrete_state = True
-        if not _is_dunder(name):
-            self.required_attrs.add(name)
-
+        if (name := _CollapseAstProbe().name_id(node.target)) is None or name in _CONTRACT_EXCLUDED_ATTRS: return
+        if node.value is not None: self.has_concrete_state = True
+        if not _is_dunder(name): self.required_attrs.add(name)
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
-            if (name := _CollapseAstProbe().name_id(target)) is None or name in _CONTRACT_EXCLUDED_ATTRS:
-                continue
+            if (name := _CollapseAstProbe().name_id(target)) is None or name in _CONTRACT_EXCLUDED_ATTRS: continue
             self.has_concrete_state = True
-            if not _is_dunder(name):
-                self.required_attrs.add(name)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
+            if not _is_dunder(name): self.required_attrs.add(name)
+    def generic_visit(self, node: ast.AST) -> None: return
     @classmethod
     def inspect(cls, class_node: ast.ClassDef) -> _ContractBodyInspector:
         inspector = cls()
-        for stmt in class_node.body:
-            inspector.visit(stmt)
+        for stmt in class_node.body: inspector.visit(stmt)
         return inspector
 
-
-def _has_dataclass_decorator(class_node: ast.ClassDef) -> bool:
-    return any(_decorator_leaf_name(dec) == "dataclass" for dec in class_node.decorator_list)
-
+def _has_dataclass_decorator(class_node: ast.ClassDef) -> bool: return any((_decorator_leaf_name(dec) == 'dataclass' for dec in class_node.decorator_list))
 
 def _has_non_phantom_base(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
     for base in cls.declared_base_names:
-        if base.rsplit('.', 1)[-1].split('[', 1)[0] in _NON_PHANTOM_BASE_NAMES:
-            return True
+        if base.rsplit('.', 1)[-1].split('[', 1)[0] in _NON_PHANTOM_BASE_NAMES: return True
     for anc_sym in class_index.ancestor_symbols(cls.symbol):
         if (anc := class_index.classes_by_symbol.get(anc_sym)) is None:
-            if anc_sym.rsplit('.', 1)[-1] in _NON_PHANTOM_BASE_NAMES:
-                return True
+            if anc_sym.rsplit('.', 1)[-1] in _NON_PHANTOM_BASE_NAMES: return True
             continue
-        if any((base.rsplit('.', 1)[-1].split('[', 1)[0] in _NON_PHANTOM_BASE_NAMES for base in anc.declared_base_names)):
-            return True
+        if any((base.rsplit('.', 1)[-1].split('[', 1)[0] in _NON_PHANTOM_BASE_NAMES for base in anc.declared_base_names)): return True
     return False
-
 
 def _is_pure_abstract_contract_abc(contract: OverlapClass, inspector: _ContractBodyInspector, class_index: CompactClassFamilyIndex | None=None, *, allow_empty_marker: bool=False) -> bool:
     return False if not contract.facts.is_abstract or _has_dataclass_decorator(contract.node) or (class_index is not None and _has_non_phantom_base(contract.facts, class_index)) or inspector.has_concrete_method or inspector.has_concrete_state else True if allow_empty_marker else bool(inspector.required_methods or inspector.required_attrs)
 
-
 def _base_generic_typevar_items(base: ast.expr, typevar_names: frozenset[str]) -> tuple[str, ...]:
     """Return ordered generic type-variable parameter items carried by `base` (e.g. `('T',)` or `('*Ts',)`)."""
     return subscript_typevar_items(base, typevar_names)
-
-
-
 
 def _module_scoped_typevar_names(snapshot: CodemodSourceSnapshot, file_path: str) -> frozenset[str]:
     """Collect `TypeVar`/`ParamSpec`/`TypeVarTuple` names declared in or imported into `file_path`."""
@@ -223,55 +157,43 @@ def _module_scoped_typevar_names(snapshot: CodemodSourceSnapshot, file_path: str
                 break
             seen.add(current)
             mod_name, dot, sym_name = current.rpartition('.')
-            if not dot or not (next_target := aliases_by_module.get(mod_name, {}).get(sym_name)):
-                break
+            if not dot or not (next_target := aliases_by_module.get(mod_name, {}).get(sym_name)): break
             current = next_target
     return frozenset(in_scope)
-
 
 def _direct_abstract_method_nodes(class_node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
     """Collect direct `@abstractmethod` function definitions in a class body."""
     return direct_abstract_methods(class_node)
 
-
 _TYPEVAR_CONSTRUCTOR_NAMES: frozenset[str] = frozenset({'TypeVar', 'ParamSpec', 'TypeVarTuple'})
-
 
 def _module_typevar_names(tree_mod: ast.Module) -> frozenset[str]:
     """Collect module-level `T = TypeVar(...)` / `ParamSpec(...)` / `TypeVarTuple(...)` names."""
     return module_typevar_names(tree_mod)
 
-
 def _type_param_names(params: Sequence[ast.type_param]) -> frozenset[str]:
     """Collect PEP 695 type parameter names without `isinstance`."""
     return type_param_names(params)
-
 
 def _collect_allowed_name_nodes(root: ast.AST, allowed: frozenset[str]) -> tuple[ast.Name, ...]:
     """Collect every `ast.Name` whose `id` is in `allowed`."""
     return collect_allowed_name_nodes(root, allowed)
 
-
 def _collect_names_excluding_subtrees(root: ast.AST, allowed: frozenset[str], excluded_ids: frozenset[int]) -> frozenset[str]:
     """Collect `ast.Name` IDs in `allowed`, skipping subtrees whose `id(node)` is excluded."""
     return collect_names_excluding_subtrees(root, allowed, excluded_ids)
-
 
 def _annotation_mentions_name(ann: ast.expr, target_name: str) -> bool:
     """True when type annotation `ann` references `target_name` directly or as a string annotation."""
     return annotation_mentions_name(ann, target_name)
 
-
 def _owner_wraps_contract_field(snapshot: CodemodSourceSnapshot, owner: OverlapClass, contract_name: str) -> str:
     """Return the wrapped field/parameter name if `owner` (or an ancestor) holds a `contract_name`-typed field."""
     index = snapshot.overlap_class_index
     for sym in (owner.symbol, *index.ancestor_symbols(owner.symbol)):
-        if sym not in index.classes_by_symbol:
-            continue
-        if (wrapped := class_wrapped_contract_field(OverlapClass.for_symbol(snapshot, sym).node, contract_name)):
-            return wrapped
+        if sym not in index.classes_by_symbol: continue
+        if (wrapped := class_wrapped_contract_field(OverlapClass.for_symbol(snapshot, sym).node, contract_name)): return wrapped
     return ''
-
 
 def _node_within_any_subscript(name_node: ast.Name, subscripts: Sequence[ast.Subscript]) -> bool:
     name_ends = end_column_offsets(name_node)
@@ -286,10 +208,8 @@ def _node_within_any_subscript(name_node: ast.Name, subscripts: Sequence[ast.Sub
         return True
     return False
 
-
 def _class_is_generic(class_node: ast.ClassDef, facts: CompactIndexedClass) -> bool:
     return True if class_node.type_params else any((base.rsplit('.', 1)[-1].split('[', 1)[0] in {'Generic', _PROTOCOL_BASE_NAME} and '[' in base for base in facts.declared_base_names)) or any((base.rsplit('.', 1)[-1] == 'Generic' for base in facts.declared_base_names))
-
 
 def _contract_required_members(snapshot: CodemodSourceSnapshot, contract: OverlapClass) -> tuple[frozenset[str], frozenset[str]]:
     """Return `(required_non_property_methods, required_attrs_and_properties)` for `contract`."""
@@ -298,100 +218,73 @@ def _contract_required_members(snapshot: CodemodSourceSnapshot, contract: Overla
     req_attrs = set(inspector.required_attrs)
     index = snapshot.overlap_class_index
     for anc_sym in index.ancestor_symbols(contract.symbol):
-        if (anc_facts := index.classes_by_symbol.get(anc_sym)) is None or not _is_protocol_class(anc_facts, index):
-            continue
+        if (anc_facts := index.classes_by_symbol.get(anc_sym)) is None or not _is_protocol_class(anc_facts, index): continue
         anc_inspector = _ContractBodyInspector.inspect(OverlapClass.for_symbol(snapshot, anc_sym).node)
         req_methods.update(anc_inspector.required_methods)
         req_attrs.update(anc_inspector.required_attrs)
     return (frozenset(req_methods), frozenset(req_attrs))
-
 
 def _mro_member_sets_for_class(class_index: CompactClassFamilyIndex, symbol: str) -> tuple[frozenset[str], frozenset[str]]:
     """Return `(all_mro_members, callable_mro_methods)` for `symbol`."""
     members: set[str] = set()
     methods: set[str] = set()
     for anc_sym in (symbol, *class_index.ancestor_symbols(symbol)):
-        if (anc := class_index.classes_by_symbol.get(anc_sym)) is None:
-            continue
+        if (anc := class_index.classes_by_symbol.get(anc_sym)) is None: continue
         members.update(anc.method_names)
         methods.update(anc.method_names)
-        for decl in anc.direct_member_declarations:
-            members.add(decl.name)
-        for body_decl in anc.body_declarations:
-            members.add(body_decl.name)
+        for decl in anc.direct_member_declarations: members.add(decl.name)
+        for body_decl in anc.body_declarations: members.add(body_decl.name)
         members.update((attr for attr, _ in anc.init_attribute_annotations))
-        if (dc_fields := class_index.standard_dataclass_field_names(anc_sym)) is not None:
-            members.update(dc_fields)
+        if (dc_fields := class_index.standard_dataclass_field_names(anc_sym)) is not None: members.update(dc_fields)
     return (frozenset(members), frozenset(methods))
-
 
 def _has_unscanned_external_base(class_index: CompactClassFamilyIndex, symbol: str) -> bool:
     for anc_sym in (symbol, *class_index.ancestor_symbols(symbol)):
-        if (anc := class_index.classes_by_symbol.get(anc_sym)) is None:
-            continue
+        if (anc := class_index.classes_by_symbol.get(anc_sym)) is None: continue
         for base_sym in anc.resolved_base_symbols:
-            if base_sym.rsplit('.', 1)[-1] in {'object', 'ABC', 'Generic', _PROTOCOL_BASE_NAME}:
-                continue
-            if base_sym not in class_index.classes_by_symbol:
-                return True
-        if len(anc.declared_base_names) > len(anc.resolved_base_symbols):
-            return True
+            if base_sym.rsplit('.', 1)[-1] in {'object', 'ABC', 'Generic', _PROTOCOL_BASE_NAME}: continue
+            if base_sym not in class_index.classes_by_symbol: return True
+        if len(anc.declared_base_names) > len(anc.resolved_base_symbols): return True
     return False
-
 
 class _StructuralSatisfierIndex:
     """One-pass inverted index over non-test non-Protocol classes for fast Protocol satisfaction lookup."""
-
     def __init__(self, class_index: CompactClassFamilyIndex) -> None:
         self._members_by_symbol: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         self._symbols_by_method: dict[str, set[str]] = {}
         for sym, cls in class_index.classes_by_symbol.items():
-            if _is_test_path(cls.file_path) or _is_protocol_class(cls, class_index):
-                continue
+            if _is_test_path(cls.file_path) or _is_protocol_class(cls, class_index): continue
             all_members, callable_methods = _mro_member_sets_for_class(class_index, sym)
-            if not callable_methods:
-                continue
+            if not callable_methods: continue
             self._members_by_symbol[sym] = (all_members, callable_methods)
-            for method_name in callable_methods:
-                self._symbols_by_method.setdefault(method_name, set()).add(sym)
-
+            for method_name in callable_methods: self._symbols_by_method.setdefault(method_name, set()).add(sym)
     def satisfiers(self, contract_symbol: str, req_methods: frozenset[str], req_attrs: frozenset[str]) -> tuple[str, ...]:
-        if not (req_all := (req_methods | req_attrs)) or not req_methods:
-            return ()
+        if not (req_all := (req_methods | req_attrs)) or not req_methods: return ()
         method_buckets = [self._symbols_by_method.get(m) for m in req_methods]
-        if any((bucket is None for bucket in method_buckets)):
-            return ()
+        if any((bucket is None for bucket in method_buckets)): return ()
         non_empty = [b for b in method_buckets if b is not None]
         non_empty.sort(key=len)
         candidates = set(non_empty[0])
         for bucket in non_empty[1:]:
             candidates.intersection_update(bucket)
-            if not candidates:
-                return ()
+            if not candidates: return ()
         candidates.discard(contract_symbol)
         return tuple(sorted(candidates)) if not req_attrs else tuple(sorted((sym for sym in candidates if req_all.issubset(self._members_by_symbol[sym][0]))))
 
-
 def _structural_satisfiers(class_index: CompactClassFamilyIndex, contract_symbol: str, req_methods: frozenset[str], req_attrs: frozenset[str], *, satisfier_index: _StructuralSatisfierIndex | None=None) -> tuple[str, ...]:
     """Return all non-test non-Protocol classes whose MRO supplies the contract."""
-    if not (req_all := (req_methods | req_attrs)):
-        return ()
-    if satisfier_index is not None and req_methods:
-        return satisfier_index.satisfiers(contract_symbol, req_methods, req_attrs)
+    if not (req_all := (req_methods | req_attrs)): return ()
+    if satisfier_index is not None and req_methods: return satisfier_index.satisfiers(contract_symbol, req_methods, req_attrs)
     satisfiers: list[str] = []
     for sym, cls in class_index.classes_by_symbol.items():
-        if sym == contract_symbol or _is_test_path(cls.file_path) or _is_protocol_class(cls, class_index):
-            continue
+        if sym == contract_symbol or _is_test_path(cls.file_path) or _is_protocol_class(cls, class_index): continue
         all_members, callable_methods = _mro_member_sets_for_class(class_index, sym)
-        if req_all.issubset(all_members) and req_methods.issubset(callable_methods):
-            satisfiers.append(sym)
+        if req_all.issubset(all_members) and req_methods.issubset(callable_methods): satisfiers.append(sym)
     return tuple(sorted(satisfiers))
-
 
 def _minimal_inheritance_roots(class_index: CompactClassFamilyIndex, symbols: Iterable[str]) -> tuple[str, ...]:
     sym_set = frozenset(symbols)
     return tuple([sym for sym in sorted(sym_set) if not any((anc in sym_set for anc in class_index.ancestor_symbols(sym)))])
-
 
 def _import_edge_collector(_root, module_name: str, known_modules: frozenset[str], *, ignored_module: str='', ignored_names: frozenset[str]=frozenset()):
     _module_name = module_name
@@ -399,51 +292,37 @@ def _import_edge_collector(_root, module_name: str, known_modules: frozenset[str
     _ignored_module = ignored_module
     _ignored_names = ignored_names
     (edges): set[str] = set()
-
     def _resolve_relative(node: ast.ImportFrom) -> str:
-        if node.level == 0:
-            return node.module or ''
+        if node.level == 0: return node.module or ''
         parts = _module_name.split('.')
         prefix = parts[:-node.level] if node.level <= len(parts) else []
         return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
-
     def _match_known(candidate: str) -> str:
-        if candidate in _known:
-            return candidate
+        if candidate in _known: return candidate
         dot = candidate.find('.')
         while dot != -1:
-            if (suffix := candidate[dot + 1:]) in _known:
-                return suffix
+            if (suffix := candidate[dot + 1:]) in _known: return suffix
             dot = candidate.find('.', dot + 1)
         return ''
-
-    def _is_ignored_import_from(base_mod: str, node: ast.ImportFrom) -> bool:
-        return False if not _ignored_module or not _ignored_names or (not _import_matches_module(base_mod, _ignored_module)) else all((alias.name in _ignored_names for alias in node.names))
-
+    def _is_ignored_import_from(base_mod: str, node: ast.ImportFrom) -> bool: return False if not _ignored_module or not _ignored_names or (not _import_matches_module(base_mod, _ignored_module)) else all((alias.name in _ignored_names for alias in node.names))
     def _visit(_node):
         match _node:
             case ast.If() as node:
                 if _CollapseAstProbe().name_id(node.test) == 'TYPE_CHECKING':
-                    for stmt in node.orelse:
-                        _visit(stmt)
+                    for stmt in node.orelse: _visit(stmt)
                     return
-                for stmt in node.body:
-                    _visit(stmt)
-                for stmt in node.orelse:
-                    _visit(stmt)
+                for stmt in node.body: _visit(stmt)
+                for stmt in node.orelse: _visit(stmt)
             case ast.Import() as node:
                 for alias in node.names:
-                    if (matched := _match_known(alias.name)):
-                        edges.add(matched)
+                    if (matched := _match_known(alias.name)): edges.add(matched)
             case ast.ImportFrom() as node:
                 base_mod = _resolve_relative(node)
                 if (matched := _match_known(base_mod)):
-                    if _is_ignored_import_from(base_mod, node):
-                        return
+                    if _is_ignored_import_from(base_mod, node): return
                     edges.add(matched)
                 for alias in node.names:
-                    if base_mod and (matched_sub := _match_known(f'{base_mod}.{alias.name}')):
-                        edges.add(matched_sub)
+                    if base_mod and (matched_sub := _match_known(f'{base_mod}.{alias.name}')): edges.add(matched_sub)
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 return
             case _:
@@ -451,53 +330,42 @@ def _import_edge_collector(_root, module_name: str, known_modules: frozenset[str
     _visit(_root)
     return edges
 
-
 def _module_import_adjacency(snapshot: CodemodSourceSnapshot, *, ignored_module: str='', ignored_names: frozenset[str]=frozenset()) -> dict[str, frozenset[str]]:
     known = frozenset((m.module_name for m in snapshot.parsed_modules))
     return {parsed.module_name: frozenset(_import_edge_collector(parsed.module, parsed.module_name, known, ignored_module=ignored_module, ignored_names=ignored_names)) for parsed in snapshot.parsed_modules}
 
-
 def _module_reaches(adjacency: dict[str, frozenset[str]], source_module: str, target_module: str) -> bool:
-    if source_module == target_module:
-        return True
+    if source_module == target_module: return True
     seen: set[str] = {source_module}
     queue: deque[str] = deque([source_module])
     while queue:
         for neighbor in adjacency.get(queue.popleft(), ()):
-            if neighbor == target_module:
-                return True
+            if neighbor == target_module: return True
             if neighbor not in seen:
                 seen.add(neighbor)
                 queue.append(neighbor)
     return False
 
-
 class _AnyReferenceFinder(ast.NodeVisitor):
     """Detect whether `target_name` appears anywhere outside excluded AST node ids."""
-
     def __init__(self, target_name: str, excluded_ids: frozenset[int]) -> None:
         self._target = target_name
         self._excluded = excluded_ids
         self.found = False
         self.first_lineno = 0
-
     def visit(self, node: ast.AST) -> None:
-        if self.found or id(node) in self._excluded:
-            return
+        if self.found or id(node) in self._excluded: return
         super().visit(node)
-
     def visit_Name(self, node: ast.Name) -> None:
         if node.id == self._target:
             self.found = True
             self.first_lineno = node.lineno
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
             self.found = True
             self.first_lineno = node.lineno
             return
         self.visit(node.value)
-
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
             if alias.name == self._target or alias.asname == self._target:
@@ -505,16 +373,13 @@ class _AnyReferenceFinder(ast.NodeVisitor):
                 self.first_lineno = node.lineno
                 return
 
-
 def _string_sequence_probe(_node: ast.AST):
     value = ()
-
     def _collect(elts: Sequence[ast.expr]) -> None:
         nonlocal value
         names: list[str] = []
         for elt in elts:
-            if not (text := _StringLiteralProbe.of(elt)):
-                return
+            if not (text := _StringLiteralProbe.of(elt)): return
             names.append(text)
         value = tuple(names)
     match _node:
@@ -524,52 +389,38 @@ def _string_sequence_probe(_node: ast.AST):
             _collect(_node.elts)
     return value
 
-
 class _StringLiteralProbe(_SingleValueAstProbe[str]):
     """Return string value for a string `ast.Constant`, else empty string."""
-
     def __init__(self) -> None:
-        self.value = ""
+        self.value = ''
         self.is_str = False
-
     def visit_Constant(self, node: ast.Constant) -> None:
         if type(node.value) is str:
             self.value = node.value
             self.is_str = True
-
     @classmethod
     def is_string(cls, node: ast.AST) -> bool:
         probe = cls()
         probe.visit(node)
         return probe.is_str
 
-
 class _AllExportFinder(ast.NodeVisitor):
     """Locate a module-level `__all__` assignment statement and own its exclusion/pruning."""
-
     def __init__(self) -> None:
         self._all_node: ast.Assign | ast.AnnAssign | None = None
         self.all_names: tuple[str, ...] = ()
-
     def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and _CollapseAstProbe().name_id(node.targets[0]) == "__all__":
+        if len(node.targets) == 1 and _CollapseAstProbe().name_id(node.targets[0]) == '__all__':
             self._all_node = node
             self.all_names = _string_sequence_probe(node.value)
-
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if _CollapseAstProbe().name_id(node.target) == "__all__" and node.value is not None:
+        if _CollapseAstProbe().name_id(node.target) == '__all__' and node.value is not None:
             self._all_node = node
             self.all_names = _string_sequence_probe(node.value)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def excluded_ids(self) -> frozenset[int]:
-        return frozenset() if self._all_node is None else frozenset((id(self._all_node),))
-
+    def generic_visit(self, node: ast.AST) -> None: return
+    def excluded_ids(self) -> frozenset[int]: return frozenset() if self._all_node is None else frozenset((id(self._all_node),))
     def append_prune_edit(self, edits: list[NominalSourceEdit], file_path: str, deleted_names: frozenset[str], rationale: str) -> None:
-        if self._all_node is None or not self.all_names or len((kept := tuple((name for name in self.all_names if name not in deleted_names)))) == len(self.all_names):
-            return
+        if self._all_node is None or not self.all_names or len((kept := tuple((name for name in self.all_names if name not in deleted_names)))) == len(self.all_names): return
         start_ln = self._all_node.lineno
         end_ln = self._all_node.end_lineno or start_ln
         if not kept:
@@ -578,43 +429,29 @@ class _AllExportFinder(ast.NodeVisitor):
         rendered_items = ', '.join((repr(name) for name in kept))
         suffix = ',' if len(kept) == 1 else ''
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=start_ln, end_line=end_ln, replacement_lines=(f'__all__ = ({rendered_items}{suffix})\n',), rationale=rationale))
-
     @classmethod
     def in_module(cls, tree: ast.Module) -> _AllExportFinder:
         finder = cls()
-        for stmt in tree.body:
-            finder.visit(stmt)
+        for stmt in tree.body: finder.visit(stmt)
         return finder
 
-
-
-
-def _extract_node_source_utf8(
-    source_lines_bytes: Sequence[bytes],
-    node: ast.expr,
-) -> str | None:
+def _extract_node_source_utf8(source_lines_bytes: Sequence[bytes], node: ast.expr) -> str | None:
     """Slice exact source text for an AST expression using UTF-8 byte offsets."""
     end_lineno = node.end_lineno
     end_col = node.end_col_offset
-    if end_lineno is None or end_col is None:
-        return None
+    if end_lineno is None or end_col is None: return None
     lineno = node.lineno
     col = node.col_offset
-    if lineno < 1 or end_lineno > len(source_lines_bytes):
-        return None
-    if lineno == end_lineno:
-        return source_lines_bytes[lineno - 1][col:end_col].decode("utf-8")
+    if lineno < 1 or end_lineno > len(source_lines_bytes): return None
+    if lineno == end_lineno: return source_lines_bytes[lineno - 1][col:end_col].decode('utf-8')
     parts: list[bytes] = [source_lines_bytes[lineno - 1][col:]]
-    for ln in range(lineno + 1, end_lineno):
-        parts.append(source_lines_bytes[ln - 1])
+    for ln in range(lineno + 1, end_lineno): parts.append(source_lines_bytes[ln - 1])
     parts.append(source_lines_bytes[end_lineno - 1][:end_col])
-    return b"".join(parts).decode("utf-8")
-
+    return b''.join(parts).decode('utf-8')
 
 def _reindent_unwrapped_expr(expr_text: str, *, call_col: int, expr_col: int) -> str:
     """Adjust continuation-line indentation when unwrapping a multiline `cast(T, expr)`."""
-    if '\n' not in expr_text or expr_col <= call_col:
-        return expr_text
+    if '\n' not in expr_text or expr_col <= call_col: return expr_text
     shift = expr_col - call_col
     lines = expr_text.splitlines(keepends=True)
     adjusted: list[str] = [lines[0]]
@@ -626,10 +463,8 @@ def _reindent_unwrapped_expr(expr_text: str, *, call_col: int, expr_col: int) ->
         adjusted.append(line[dedent:])
     return ''.join(adjusted)
 
-
 class _AtomicUnwrapExprProbe(_AtomExprProbe):
     """True when unwrapping `cast(T, expr)` to `expr` never alters parent operator precedence."""
-
     visit_List = _AtomExprProbe._mark
     visit_Tuple = _AtomExprProbe._mark
     visit_Set = _AtomExprProbe._mark
@@ -639,65 +474,51 @@ class _AtomicUnwrapExprProbe(_AtomExprProbe):
     visit_DictComp = _AtomExprProbe._mark
     visit_GeneratorExp = _AtomExprProbe._mark
     visit_JoinedStr = _AtomExprProbe._mark
-
     @classmethod
     def is_atomic(cls, node: ast.expr) -> bool:
         probe = cls()
         probe.visit(node)
         return probe.is_atom
 
-
-def self_attr_name(node: ast.AST) -> str:
-    return _self_attr_name(node) or ""
+def self_attr_name(node: ast.AST) -> str: return _self_attr_name(node) or ''
 
 def subscript_typevar_items(base: ast.expr, typevar_names: frozenset[str]) -> tuple[str, ...]:
-    if not typevar_names or (sub := as_ast(base, ast.Subscript)) is None:
-        return ()
+    if not typevar_names or (sub := as_ast(base, ast.Subscript)) is None: return ()
     starred_ids = {sid for st in iter_ast_nodes(sub.slice, ast.Starred) if (sid := name_id(st.value)) is not None and sid in typevar_names}
     items: list[str] = []
     seen: set[str] = set()
     for name_node in iter_ast_nodes(sub.slice, ast.Name):
-        if name_node.id not in typevar_names or name_node.id in seen:
-            continue
+        if name_node.id not in typevar_names or name_node.id in seen: continue
         seen.add(name_node.id)
         items.append(f"{('*' if name_node.id in starred_ids else '')}{name_node.id}")
     return tuple(items)
 
 def subscript_is_direct_typevar_passthrough(base: ast.expr, typevar_names: frozenset[str]) -> bool:
-    if not typevar_names or (sub := as_ast(base, ast.Subscript)) is None:
-        return False
+    if not typevar_names or (sub := as_ast(base, ast.Subscript)) is None: return False
     elts = tuple_or_list_elts(sub.slice) or (sub.slice,)
     seen: set[str] = set()
     for elt in elts:
         starred = as_ast(elt, ast.Starred)
-        if (tv_id := (name_id(starred.value) if starred is not None else name_id(elt))) is None or tv_id not in typevar_names or tv_id in seen:
-            return False
+        if (tv_id := (name_id(starred.value) if starred is not None else name_id(elt))) is None or tv_id not in typevar_names or tv_id in seen: return False
         seen.add(tv_id)
     return True
 
-def direct_abstract_methods(class_node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
-    return tuple((fn for stmt in class_node.body if (fn := (as_ast(stmt, ast.FunctionDef) or as_ast(stmt, ast.AsyncFunctionDef))) is not None and _is_abstract_method(fn)))
+def direct_abstract_methods(class_node: ast.ClassDef) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]: return tuple((fn for stmt in class_node.body if (fn := (as_ast(stmt, ast.FunctionDef) or as_ast(stmt, ast.AsyncFunctionDef))) is not None and _is_abstract_method(fn)))
 
-def module_typevar_names(tree_mod: ast.Module) -> frozenset[str]:
-    return frozenset((target_name for stmt in tree_mod.body if not ((assign := as_ast(stmt, ast.Assign)) is None or len(assign.targets) != 1) if (target_name := name_id(assign.targets[0])) is not None and direct_call_name(assign.value) in _TYPEVAR_CONSTRUCTOR_NAMES))
+def module_typevar_names(tree_mod: ast.Module) -> frozenset[str]: return frozenset((target_name for stmt in tree_mod.body if not ((assign := as_ast(stmt, ast.Assign)) is None or len(assign.targets) != 1) if (target_name := name_id(assign.targets[0])) is not None and direct_call_name(assign.value) in _TYPEVAR_CONSTRUCTOR_NAMES))
 
-def type_param_names(params: Sequence[ast.type_param]) -> frozenset[str]:
-    return frozenset() if not params else frozenset((tv.name for param in params if (tv := (as_ast(param, ast.TypeVar) or as_ast(param, ast.ParamSpec) or as_ast(param, ast.TypeVarTuple))) is not None))
+def type_param_names(params: Sequence[ast.type_param]) -> frozenset[str]: return frozenset() if not params else frozenset((tv.name for param in params if (tv := (as_ast(param, ast.TypeVar) or as_ast(param, ast.ParamSpec) or as_ast(param, ast.TypeVarTuple))) is not None))
 
-def collect_allowed_name_nodes(root: ast.AST, allowed: frozenset[str]) -> tuple[ast.Name, ...]:
-    return () if not allowed else tuple((n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed))
+def collect_allowed_name_nodes(root: ast.AST, allowed: frozenset[str]) -> tuple[ast.Name, ...]: return () if not allowed else tuple((n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed))
 
 def collect_names_excluding_subtrees(root: ast.AST, allowed: frozenset[str], excluded_ids: frozenset[int]) -> frozenset[str]:
-    if not allowed:
-        return frozenset()
+    if not allowed: return frozenset()
     found: set[str] = set()
     stack: list[ast.AST] = [root]
     while stack:
         cur = stack.pop()
-        if excluded_ids and id(cur) in excluded_ids:
-            continue
-        if (nm := as_ast(cur, ast.Name)) is not None and nm.id in allowed:
-            found.add(nm.id)
+        if excluded_ids and id(cur) in excluded_ids: continue
+        if (nm := as_ast(cur, ast.Name)) is not None and nm.id in allowed: found.add(nm.id)
         stack.extend(reversed(tuple(ast.iter_child_nodes(cur))))
     return frozenset(found)
 
@@ -711,86 +532,37 @@ def annotation_mentions_name(ann: ast.expr, target_name: str) -> bool:
 def class_wrapped_contract_field(class_node: ast.ClassDef, contract_name: str) -> str:
     for stmt in class_node.body:
         if (ann_assign := as_ast(stmt, ast.AnnAssign)) is not None:
-            if annotation_mentions_name(ann_assign.annotation, contract_name) and (attr_name := name_id(ann_assign.target)):
-                return attr_name
+            if annotation_mentions_name(ann_assign.annotation, contract_name) and (attr_name := name_id(ann_assign.target)): return attr_name
             continue
-        if (fn := as_ast(stmt, ast.FunctionDef)) is None or fn.name != '__init__':
-            continue
+        if (fn := as_ast(stmt, ast.FunctionDef)) is None or fn.name != '__init__': continue
         for param in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs, *vararg_parameters(fn.args), *kwarg_parameters(fn.args)):
             for ann in declared_annotations(param):
-                if annotation_mentions_name(ann, contract_name):
-                    return param.arg
+                if annotation_mentions_name(ann, contract_name): return param.arg
         for init_stmt in fn.body:
             if (init_ann := as_ast(init_stmt, ast.AnnAssign)) is not None and annotation_mentions_name(init_ann.annotation, contract_name) and (attr_pair := _self_attr_name(init_ann.target)):
                 return attr_pair
     return ''
 
-def is_bitor_binop(node: ast.expr) -> bool:
-    binop = as_ast(node, ast.BinOp)
-    return binop is not None and is_ast(binop.op, ast.BitOr)
+def is_bitor_binop(node: ast.expr) -> bool: return (binop := as_ast(node, ast.BinOp)) is not None and is_ast(binop.op, ast.BitOr)
 
 def cast_arg_matches_bare_target(arg: ast.expr, target_name: str) -> bool:
-    if name_id(arg) == target_name or ((sub := as_ast(arg, ast.Subscript)) is not None and name_id(sub.value) == target_name):
-        return True
-    if (text := constant_str(arg)):
-        stripped = text.strip()
-        return stripped == target_name or stripped.startswith(f'{target_name}[')
+    if name_id(arg) == target_name or ((sub := as_ast(arg, ast.Subscript)) is not None and name_id(sub.value) == target_name): return True
+    if (text := constant_str(arg)): return (stripped := text.strip()) == target_name or stripped.startswith(f'{target_name}[')
     return False
 
-def cast_attr_module_alias(func: ast.expr) -> str:
-    attr = as_ast(func, ast.Attribute)
-    return name_id(attr.value) or '' if attr is not None and attr.attr == 'cast' else ''
-
-def direct_call_name(expr: ast.expr) -> str:
-    call = as_ast(expr, ast.Call)
-    return (name_id(call.func) or "") if call is not None else ""
-
-def as_type_checking_if(stmt: ast.stmt) -> ast.If | None:
-    if_node = as_ast(stmt, ast.If)
-    return if_node if if_node is not None and name_id(if_node.test) == 'TYPE_CHECKING' and (not if_node.orelse) else None
-
-def collect_typing_import_aliases(imp: ast.stmt) -> tuple[str, ...]:
-    imp_node = as_ast(imp, ast.Import)
-    return () if imp_node is None else tuple((alias.asname or alias.name for alias in imp_node.names if alias.name in _TYPING_MODULE_NAMES))
-
-def imports_typing_any(stmt: ast.stmt) -> bool:
-    imp_from = as_ast(stmt, ast.ImportFrom)
-    return False if imp_from is None or imp_from.module not in _TYPING_MODULE_NAMES else any(((alias.asname or alias.name) == 'Any' for alias in imp_from.names))
-
+def cast_attr_module_alias(func: ast.expr) -> str: return name_id(attr.value) or '' if (attr := as_ast(func, ast.Attribute)) is not None and attr.attr == 'cast' else ''
+def direct_call_name(expr: ast.expr) -> str: return name_id(call.func) or '' if (call := as_ast(expr, ast.Call)) is not None else ''
+def as_type_checking_if(stmt: ast.stmt) -> ast.If | None: return if_node if (if_node := as_ast(stmt, ast.If)) is not None and name_id(if_node.test) == 'TYPE_CHECKING' and (not if_node.orelse) else None
+def collect_typing_import_aliases(imp: ast.stmt) -> tuple[str, ...]: return () if (imp_node := as_ast(imp, ast.Import)) is None else tuple((alias.asname or alias.name for alias in imp_node.names if alias.name in _TYPING_MODULE_NAMES))
+def imports_typing_any(stmt: ast.stmt) -> bool: return False if (imp_from := as_ast(stmt, ast.ImportFrom)) is None or imp_from.module not in _TYPING_MODULE_NAMES else any(((alias.asname or alias.name) == 'Any' for alias in imp_from.names))
 
 class _ProtocolRefCollector(_ScopedRefCollectorBase):
     """Collect safe type-position references and `cast(...)` unwraps for `target_name`."""
-
-    def __init__(
-        self,
-        target_name: str,
-        owner_name: str,
-        excluded_ids: frozenset[int],
-        *,
-        allow_isinstance_rewrite: bool,
-        in_owner_file: bool,
-        owner_lineno: int,
-        has_future_annotations: bool,
-        source: str = "",
-        unwrap_bare_cast: bool = False,
-        collapse_subscript: bool = False,
-        reject_subscript_refs: bool = False,
-        typing_module_aliases: frozenset[str] = _TYPING_MODULE_NAMES,
-        module_typevars: frozenset[str] = frozenset(),
-    ) -> None:
-        super().__init__(
-            target_name,
-            owner_name,
-            excluded_ids,
-            in_owner_file=in_owner_file,
-            owner_lineno=owner_lineno,
-            has_future_annotations=has_future_annotations,
-        )
+    def __init__(self, target_name: str, owner_name: str, excluded_ids: frozenset[int], *, allow_isinstance_rewrite: bool, in_owner_file: bool, owner_lineno: int, has_future_annotations: bool, source: str='', unwrap_bare_cast: bool=False, collapse_subscript: bool=False, reject_subscript_refs: bool=False, typing_module_aliases: frozenset[str]=_TYPING_MODULE_NAMES, module_typevars: frozenset[str]=frozenset()) -> None:
+        super().__init__(target_name, owner_name, excluded_ids, in_owner_file=in_owner_file, owner_lineno=owner_lineno, has_future_annotations=has_future_annotations)
         self._isinstance_allowed = allow_isinstance_rewrite
         self._source = source
-        self._source_lines_bytes = tuple(
-            line.encode("utf-8") for line in source.splitlines(keepends=True)
-        )
+        self._source_lines_bytes = tuple((line.encode('utf-8') for line in source.splitlines(keepends=True)))
         self._unwrap_bare_cast = unwrap_bare_cast
         self._collapse_subscript = collapse_subscript
         self._reject_subscript_refs = reject_subscript_refs
@@ -800,43 +572,32 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         self._active_fn_stack: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         self._class_tvar_stack: list[frozenset[str]] = []
         self._collapsed_subscripts_by_fn: dict[int, list[ast.Subscript]] = {}
-        self._word_re = re.compile(rf"\b{re.escape(target_name)}\b")
+        self._word_re = re.compile(f'\\b{re.escape(target_name)}\\b')
         self.string_annotation_lines: list[tuple[int, int, int]] = []
         self.range_replacements: list[tuple[int, int, int, int, str]] = []
         self.uses_owner_name = False
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         class_tvars: set[str] = set()
         if self._module_typevars:
             for base in node.bases:
-                if _base_simple_name(base) != self._target:
-                    class_tvars.update(
-                        n.id for n in _collect_allowed_name_nodes(base, self._module_typevars)
-                    )
+                if _base_simple_name(base) != self._target: class_tvars.update((n.id for n in _collect_allowed_name_nodes(base, self._module_typevars)))
         class_tvars.update(_type_param_names(node.type_params))
         self._class_tvar_stack.append(frozenset(class_tvars))
         try:
             super().visit_ClassDef(node)
         finally:
             self._class_tvar_stack.pop()
-
     def _check_function_collapsed_tvars(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not (collapsed := self._collapsed_subscripts_by_fn.pop(id(node), ())) or not self._module_typevars or self.unsafe_ref:
-            return
+        if not (collapsed := self._collapsed_subscripts_by_fn.pop(id(node), ())) or not self._module_typevars or self.unsafe_ref: return
         dropped_tvars: set[str] = set()
         collapsed_ids = frozenset((id(sub) for sub in collapsed))
-        for sub in collapsed:
-            dropped_tvars.update((n.id for n in _collect_allowed_name_nodes(sub.slice, self._module_typevars)))
-        if not dropped_tvars:
-            return
+        for sub in collapsed: dropped_tvars.update((n.id for n in _collect_allowed_name_nodes(sub.slice, self._module_typevars)))
+        if not dropped_tvars: return
         surviving_tvars: set[str] = set(_type_param_names(node.type_params))
-        for enclosing_tvars in self._class_tvar_stack:
-            surviving_tvars.update(enclosing_tvars)
+        for enclosing_tvars in self._class_tvar_stack: surviving_tvars.update(enclosing_tvars)
         for param in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *vararg_parameters(node.args), *kwarg_parameters(node.args)):
-            for ann in declared_annotations(param):
-                surviving_tvars.update(_collect_names_excluding_subtrees(ann, self._module_typevars, collapsed_ids))
-        if not (orphaned := frozenset(dropped_tvars - surviving_tvars)):
-            return
+            for ann in declared_annotations(param): surviving_tvars.update(_collect_names_excluding_subtrees(ann, self._module_typevars, collapsed_ids))
+        if not (orphaned := frozenset(dropped_tvars - surviving_tvars)): return
         for stmt in node.body:
             if (body_orphans := _collect_names_excluding_subtrees(stmt, orphaned, collapsed_ids)):
                 self.unsafe_ref = True
@@ -858,7 +619,6 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
                 return
             self.range_replacements.append((name_node.lineno, name_node.col_offset, end_lns[0], end_cols[0], self._owner_name))
             self.uses_owner_name = True
-
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._active_fn_stack.append(node)
         try:
@@ -866,7 +626,6 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         finally:
             self._active_fn_stack.pop()
         self._check_function_collapsed_tvars(node)
-
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._active_fn_stack.append(node)
         try:
@@ -874,49 +633,34 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         finally:
             self._active_fn_stack.pop()
         self._check_function_collapsed_tvars(node)
-
     def _visit_eager_type_expr(self, node: ast.AST) -> None:
         self._eager_annotation_depth += 1
         try:
             self._visit_annotation(node)
         finally:
             self._eager_annotation_depth -= 1
-
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if _base_simple_name(node.annotation) == 'TypeAlias':
             self.visit(node.target)
             self._visit_annotation(node.annotation)
-            if (value := node.value) is not None:
-                self._visit_eager_type_expr(value)
+            if (value := node.value) is not None: self._visit_eager_type_expr(value)
             return
         super().visit_AnnAssign(node)
-
-
     def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets:
-            self.visit(target)
+        for target in node.targets: self.visit(target)
         if (False if self._deferred_scope_depth != 0 or len(node.targets) != 1 else _CollapseAstProbe().name_id(node.targets[0]) is not None) and is_bitor_binop(node.value):
             self._visit_eager_type_expr(node.value)
             return
         self.visit(node.value)
-
-    def _allow_isinstance_rewrite(self) -> bool:
-        return self._isinstance_allowed
-
-    def _is_redundant_owner_cast_value(self, expr: ast.expr) -> bool:
-        return True if self._in_owner_class_body and _CollapseAstProbe().name_id(expr) == 'self' else direct_call_name(expr) == self._owner_name
-
-
+    def _is_redundant_owner_cast_value(self, expr: ast.expr) -> bool: return True if self._in_owner_class_body and _CollapseAstProbe().name_id(expr) == 'self' else direct_call_name(expr) == self._owner_name
     def _try_unwrap_cast_call(self, node: ast.Call) -> bool:
         if not (False if len(node.args) != 2 or node.keywords or (not self._source_lines_bytes) else False if not cast_arg_matches_bare_target(node.args[0], self._target) else self._unwrap_bare_cast or self._is_redundant_owner_cast_value(node.args[1])):
             return False
         call_end_ln = node.end_lineno
         call_end_col = node.end_col_offset
-        if call_end_ln is None or call_end_col is None:
-            return False
+        if call_end_ln is None or call_end_col is None: return False
         expr = node.args[1]
-        if (expr_src := _extract_node_source_utf8(self._source_lines_bytes, expr)) is None:
-            return False
+        if (expr_src := _extract_node_source_utf8(self._source_lines_bytes, expr)) is None: return False
         inner_finder = _AnyReferenceFinder(self._target, frozenset())
         inner_finder.visit(expr)
         if inner_finder.found:
@@ -928,75 +672,51 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
                 return True
             inner_ranges = _collect_all_range_replacements(self._source, inner_collector, self._target, self._owner_name)
             expr_src = _apply_ranges_to_slice(self._source_lines_bytes, expr.lineno, expr.col_offset, expr.end_lineno or expr.lineno, expr.end_col_offset or expr.col_offset, inner_ranges)
-            if inner_collector.uses_owner_name:
-                self.uses_owner_name = True
+            if inner_collector.uses_owner_name: self.uses_owner_name = True
         unwrapped = _reindent_unwrapped_expr(expr_src, call_col=node.col_offset, expr_col=expr.col_offset)
-        if not _AtomicUnwrapExprProbe.is_atomic(expr):
-            unwrapped = f'({unwrapped})'
+        if not _AtomicUnwrapExprProbe.is_atomic(expr): unwrapped = f'({unwrapped})'
         self.range_replacements.append((node.lineno, node.col_offset, call_end_ln, call_end_col, unwrapped))
         return True
-
     def _visit_cast_call(self, node: ast.Call) -> None:
-        if self._try_unwrap_cast_call(node):
-            return
+        if self._try_unwrap_cast_call(node): return
         super()._visit_cast_call(node)
-
     def visit_Call(self, node: ast.Call) -> None:
         if cast_attr_module_alias(node.func) in self._typing_module_aliases and len(node.args) >= 2:
             self._visit_cast_call(node)
             return
         super().visit_Call(node)
-
     def _try_collapse_target_subscript(self, node: ast.Subscript) -> bool:
-        if self._annotation_depth <= 0 or not self._collapse_subscript or _CollapseAstProbe().name_id(node.value) != self._target:
-            return False
+        if self._annotation_depth <= 0 or not self._collapse_subscript or _CollapseAstProbe().name_id(node.value) != self._target: return False
         end_ln = node.end_lineno
         end_col = node.end_col_offset
-        if end_ln is None or end_col is None:
-            return False
+        if end_ln is None or end_col is None: return False
         if not self._has_future_annotations and self._precedes_owner_at_import_time(node.lineno):
             self.unsafe_ref = True
             self.unsafe_reason = f'import-time annotation referencing `{self._target}` at line {node.lineno} precedes `{self._owner_name}` (line {self._owner_lineno}).'
             return True
         self.range_replacements.append((node.lineno, node.col_offset, end_ln, end_col, self._owner_name))
-        if self._active_fn_stack:
-            self._collapsed_subscripts_by_fn.setdefault(id(self._active_fn_stack[-1]), []).append(node)
+        if self._active_fn_stack: self._collapsed_subscripts_by_fn.setdefault(id(self._active_fn_stack[-1]), []).append(node)
         self.uses_owner_name = True
         return True
-
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if (
-            self._reject_subscript_refs
-            and _CollapseAstProbe().name_id(node.value) == self._target
-        ):
+        if self._reject_subscript_refs and _CollapseAstProbe().name_id(node.value) == self._target:
             self.unsafe_ref = True
-            self.unsafe_reason = (
-                f"cannot rewrite subscripted `{self._target}[...]` to partially-specialized "
-                f"`{self._owner_name}` at line {node.lineno}: generic parameter arity differs."
-            )
+            self.unsafe_reason = f'cannot rewrite subscripted `{self._target}[...]` to partially-specialized `{self._owner_name}` at line {node.lineno}: generic parameter arity differs.'
             return
-        if self._try_collapse_target_subscript(node):
-            return
+        if self._try_collapse_target_subscript(node): return
         super().visit_Subscript(node)
-
     def _reject_eager_forward_ref(self, node: ast.Name) -> bool:
-        if node.id != self._target or self._eager_annotation_depth <= 0 or (not self._precedes_owner_at_import_time(node.lineno)):
-            return False
+        if node.id != self._target or self._eager_annotation_depth <= 0 or (not self._precedes_owner_at_import_time(node.lineno)): return False
         self.unsafe_ref = True
         self.unsafe_reason = f'import-time type alias referencing `{self._target}` at line {node.lineno} precedes `{self._owner_name}` (line {self._owner_lineno}).'
         return True
-
     def visit_Name(self, node: ast.Name) -> None:
-        if self._reject_eager_forward_ref(node):
-            return
+        if self._reject_eager_forward_ref(node): return
         before = len(self.span_replacements)
         super().visit_Name(node)
-        if len(self.span_replacements) > before:
-            self.uses_owner_name = True
-
+        if len(self.span_replacements) > before: self.uses_owner_name = True
     def visit_Constant(self, node: ast.Constant) -> None:
-        if self._annotation_depth <= 0 or not (text := _StringLiteralProbe.of(node)) or (not self._word_re.search(text)):
-            return
+        if self._annotation_depth <= 0 or not (text := _StringLiteralProbe.of(node)) or (not self._word_re.search(text)): return
         if not (False if node.end_lineno is None or node.end_col_offset is None else node.end_lineno == node.lineno):
             self.unsafe_ref = True
             self.unsafe_reason = f'multiline string annotation referencing `{self._target}` at line {node.lineno} cannot be span-rewritten.'
@@ -1004,24 +724,16 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         if (end_col := node.end_col_offset) is not None:
             self.string_annotation_lines.append((node.lineno, node.col_offset, end_col))
             self.uses_owner_name = True
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
             self.unsafe_ref = True
-            self.unsafe_reason = (
-                f"attribute reference `.{self._target}` at line {node.lineno} "
-                "cannot be safely rewritten."
-            )
+            self.unsafe_reason = f'attribute reference `.{self._target}` at line {node.lineno} cannot be safely rewritten.'
             return
         if _CollapseAstProbe().name_id(node.value) == self._target:
             self.unsafe_ref = True
-            self.unsafe_reason = (
-                f"attribute access `{self._target}.{node.attr}` at line {node.lineno} "
-                "cannot be safely rewritten."
-            )
+            self.unsafe_reason = f'attribute access `{self._target}.{node.attr}` at line {node.lineno} cannot be safely rewritten.'
             return
         self.generic_visit(node)
-
 
 def _line_byte_starts(source_lines_bytes: Sequence[bytes]) -> list[int]:
     starts = [0]
@@ -1031,18 +743,10 @@ def _line_byte_starts(source_lines_bytes: Sequence[bytes]) -> list[int]:
         starts.append(offset)
     return starts
 
-
-def _apply_ranges_to_slice(
-    source_lines_bytes: Sequence[bytes],
-    start_ln: int,
-    start_col: int,
-    end_ln: int,
-    end_col: int,
-    ranges: Sequence[tuple[int, int, int, int, str]],
-) -> str:
+def _apply_ranges_to_slice(source_lines_bytes: Sequence[bytes], start_ln: int, start_col: int, end_ln: int, end_col: int, ranges: Sequence[tuple[int, int, int, int, str]]) -> str:
     """Apply `(ln0, col0, ln1, col1, repl)` replacements inside a sliced AST byte region."""
     starts = _line_byte_starts(source_lines_bytes)
-    full_bytes = b"".join(source_lines_bytes)
+    full_bytes = b''.join(source_lines_bytes)
     base_start = starts[start_ln - 1] + start_col
     base_end = starts[end_ln - 1] + end_col
     chunk = full_bytes[base_start:base_end]
@@ -1050,38 +754,21 @@ def _apply_ranges_to_slice(
     for ln0, c0, ln1, c1, repl in ranges:
         abs0 = starts[ln0 - 1] + c0
         abs1 = starts[ln1 - 1] + c1
-        if abs0 < base_start or abs1 > base_end:
-            continue
-        rel_edits.append((abs0 - base_start, abs1 - base_start, repl.encode("utf-8")))
-    for rel0, rel1, repl_b in sorted(rel_edits, key=lambda item: (item[0], item[1]), reverse=True):
-        chunk = chunk[:rel0] + repl_b + chunk[rel1:]
-    return chunk.decode("utf-8")
+        if abs0 < base_start or abs1 > base_end: continue
+        rel_edits.append((abs0 - base_start, abs1 - base_start, repl.encode('utf-8')))
+    for rel0, rel1, repl_b in sorted(rel_edits, key=lambda item: (item[0], item[1]), reverse=True): chunk = chunk[:rel0] + repl_b + chunk[rel1:]
+    return chunk.decode('utf-8')
 
-
-def _collect_all_range_replacements(
-    source: str,
-    collector: _ProtocolRefCollector,
-    old_name: str,
-    new_name: str,
-) -> list[tuple[int, int, int, int, str]]:
+def _collect_all_range_replacements(source: str, collector: _ProtocolRefCollector, old_name: str, new_name: str) -> list[tuple[int, int, int, int, str]]:
     """Combine single-line name spans, string annotations, and multiline range replacements."""
     out: list[tuple[int, int, int, int, str]] = list(collector.range_replacements)
-    for ln, c0, c1, repl in collector.span_replacements:
-        out.append((ln, c0, ln, c1, repl))
-    for ln, c0, c1, repl in _string_annotation_span_replacements(
-        source,
-        collector.string_annotation_lines,
-        old_name,
-        new_name,
-    ):
-        out.append((ln, c0, ln, c1, repl))
+    for ln, c0, c1, repl in collector.span_replacements: out.append((ln, c0, ln, c1, repl))
+    for ln, c0, c1, repl in _string_annotation_span_replacements(source, collector.string_annotation_lines, old_name, new_name): out.append((ln, c0, ln, c1, repl))
     return out
-
 
 def _apply_range_replacements_edits(file_path: str, source: str, replacements: Sequence[tuple[int, int, int, int, str]], rationale: str) -> tuple[SourceSpanEdit, ...]:
     """Emit minimal non-overlapping `SourceSpanEdit`s for UTF-8 AST range replacements."""
-    if not replacements:
-        return ()
+    if not replacements: return ()
     src_lines_bytes = [line.encode('utf-8') for line in source.splitlines(keepends=True)]
     starts = _line_byte_starts(src_lines_bytes)
     full_bytes = b''.join(src_lines_bytes)
@@ -1104,112 +791,65 @@ def _apply_range_replacements_edits(file_path: str, source: str, replacements: S
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=w_start, end_line=w_end, replacement_lines=tuple(chunk.decode('utf-8').splitlines(keepends=True)), rationale=rationale))
     return tuple(edits)
 
-
 def _string_annotation_span_replacements(source: str, string_spans: Sequence[tuple[int, int, int]], old_name: str, new_name: str) -> list[tuple[int, int, int, str]]:
     """Expand string-literal annotations containing `old_name` into exact UTF-8 span replacements."""
-    if not string_spans:
-        return []
+    if not string_spans: return []
     src_lines = source.splitlines(keepends=True)
     word_re = re.compile(f'\\b{re.escape(old_name)}\\b')
     out: list[tuple[int, int, int, str]] = []
     for lineno, col, end_col in string_spans:
         segment = src_lines[lineno - 1].encode('utf-8')[col:end_col].decode('utf-8')
-        for match in word_re.finditer(segment):
-            out.append((lineno, col + len(segment[:match.start()].encode('utf-8')), col + len(segment[:match.end()].encode('utf-8')), new_name))
+        for match in word_re.finditer(segment): out.append((lineno, col + len(segment[:match.start()].encode('utf-8')), col + len(segment[:match.end()].encode('utf-8')), new_name))
     return out
-
 
 class _TopLevelClassCollector(ast.NodeVisitor):
     """Collect top-level `ast.ClassDef` nodes from a module body."""
-
-    def __init__(self) -> None:
-        self.classes: list[ast.ClassDef] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.classes.append(node)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
+    def __init__(self) -> None: self.classes: list[ast.ClassDef] = []
+    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.classes.append(node)
+    def generic_visit(self, node: ast.AST) -> None: return
     @classmethod
     def in_module(cls, tree: ast.Module) -> tuple[ast.ClassDef, ...]:
         collector = cls()
-        for stmt in tree.body:
-            collector.visit(stmt)
+        for stmt in tree.body: collector.visit(stmt)
         return tuple(collector.classes)
-
 
 class _ThinModuleStatementProbe(ast.NodeVisitor):
     """True when a top-level statement is boilerplate allowed in an emptied contract module."""
-
-    def __init__(self) -> None:
-        self.allowed = False
-
-    def visit_Import(self, node: ast.Import) -> None:
-        self.allowed = True
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.allowed = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self.allowed = bool(_StringLiteralProbe.of(node.value))
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.allowed = len(node.targets) == 1 and _CollapseAstProbe().name_id(node.targets[0]) == '__all__'
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.allowed = _CollapseAstProbe().name_id(node.target) == "__all__"
-
-    def visit_If(self, node: ast.If) -> None:
-        self.allowed = _CollapseAstProbe().name_id(node.test) == 'TYPE_CHECKING' and (not node.orelse)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
+    def __init__(self) -> None: self.allowed = False
+    def visit_Import(self, node: ast.Import) -> None: self.allowed = True
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.allowed = True
+    def visit_Expr(self, node: ast.Expr) -> None: self.allowed = bool(_StringLiteralProbe.of(node.value))
+    def visit_Assign(self, node: ast.Assign) -> None: self.allowed = len(node.targets) == 1 and _CollapseAstProbe().name_id(node.targets[0]) == '__all__'
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self.allowed = _CollapseAstProbe().name_id(node.target) == '__all__'
+    def visit_If(self, node: ast.If) -> None: self.allowed = _CollapseAstProbe().name_id(node.test) == 'TYPE_CHECKING' and (not node.orelse)
+    def generic_visit(self, node: ast.AST) -> None: return
     @classmethod
     def is_boilerplate(cls, stmt: ast.stmt) -> bool:
         probe = cls()
         probe.visit(stmt)
         return probe.allowed
 
-
 class _ExternalImportRetentionProbe(ast.NodeVisitor):
     """True when an import node retains a non-deleted symbol or bare module import."""
-
-    def __init__(
-        self,
-        bindings: _TopLevelBindingsCollector,
-        module_name: str,
-        deleted_names: frozenset[str],
-    ) -> None:
+    def __init__(self, bindings: _TopLevelBindingsCollector, module_name: str, deleted_names: frozenset[str]) -> None:
         self._bindings = bindings
         self._module_name = module_name
         self._deleted_names = deleted_names
         self.retains = False
-
     def visit_Import(self, node: ast.Import) -> None:
-        if any(_import_matches_module(a.name, self._module_name) for a in node.names):
-            self.retains = True
-
+        if any((_import_matches_module(a.name, self._module_name) for a in node.names)): self.retains = True
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if not _import_matches_module(self._bindings._resolve_import_from_module(node), self._module_name):
-            return
-        if any((a.name not in self._deleted_names for a in node.names)):
-            self.retains = True
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
+        if not _import_matches_module(self._bindings._resolve_import_from_module(node), self._module_name): return
+        if any((a.name not in self._deleted_names for a in node.names)): self.retains = True
+    def generic_visit(self, node: ast.AST) -> None: return
 
 def _cascading_dead_helper_protocols(snapshot: CodemodSourceSnapshot, contract: OverlapClass) -> tuple[ast.ClassDef, ...]:
     """Find same-module `Protocol` or pure-abstract helper `ABC` classes only used inside deleted classes."""
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
-    if (contract_mod := _CollapseAstProbe().as_module(parsed_by_path[contract.file_path].module)) is None:
-        return ()
+    if (contract_mod := _CollapseAstProbe().as_module(parsed_by_path[contract.file_path].module)) is None: return ()
     index = snapshot.overlap_class_index
     candidate_nodes: list[tuple[str, ast.ClassDef]] = [(cls_node.name, cls_node) for cls_node in _TopLevelClassCollector.in_module(contract_mod) if id(cls_node) != id(contract.node) if (sym := index.symbol_for(file_path=contract.file_path, qualname=cls_node.name)) is not None if (facts := index.classes_by_symbol.get(sym)) is not None if not index.descendant_symbols(sym) if not (not _is_protocol_class(facts, index) and (not _is_pure_abstract_contract_abc((helper_oc := OverlapClass.for_symbol(snapshot, sym)), _ContractBodyInspector.inspect(cls_node), index) or _registered_family_refusal_reason(snapshot, helper_oc) or _open_extension_ancestor_refusal_reason(snapshot, helper_oc)))]
-    if not candidate_nodes:
-        return ()
+    if not candidate_nodes: return ()
     all_finder = _AllExportFinder.in_module(contract_mod)
     deleted_ids: set[int] = {id(contract.node), *all_finder.excluded_ids()}
     cascaded: list[ast.ClassDef] = []
@@ -1221,8 +861,7 @@ def _cascading_dead_helper_protocols(snapshot: CodemodSourceSnapshot, contract: 
             excluded_for_check = frozenset(deleted_ids | {id(cls_node)})
             referenced = False
             for parsed in snapshot.parsed_modules:
-                if cls_name not in parsed.source:
-                    continue
+                if cls_name not in parsed.source: continue
                 finder = _AnyReferenceFinder(cls_name, excluded_for_check if parsed.file_path == contract.file_path else frozenset())
                 finder.visit(parsed.module)
                 if finder.found:
@@ -1237,76 +876,57 @@ def _cascading_dead_helper_protocols(snapshot: CodemodSourceSnapshot, contract: 
         candidate_nodes = remaining
     return tuple(cascaded)
 
-
 def _is_module_emptied_by_deletions(snapshot: CodemodSourceSnapshot, file_path: str, module_name: str, deleted_class_nodes: Sequence[ast.ClassDef], deleted_names: frozenset[str]) -> bool:
     """True when deleting `deleted_class_nodes` leaves a thin contract module completely empty."""
-    if Path(file_path).name in _PROTECTED_FILENAMES:
-        return False
+    if Path(file_path).name in _PROTECTED_FILENAMES: return False
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
-    if (tree_mod := _CollapseAstProbe().as_module(parsed_by_path[file_path].module)) is None:
-        return False
+    if (tree_mod := _CollapseAstProbe().as_module(parsed_by_path[file_path].module)) is None: return False
     deleted_ids = frozenset((id(n) for n in deleted_class_nodes))
     for stmt in tree_mod.body:
-        if id(stmt) in deleted_ids:
-            continue
-        if not _ThinModuleStatementProbe.is_boilerplate(stmt):
-            return False
+        if id(stmt) in deleted_ids: continue
+        if not _ThinModuleStatementProbe.is_boilerplate(stmt): return False
     for other in snapshot.parsed_modules:
-        if other.file_path == file_path or module_name not in other.source:
-            continue
+        if other.file_path == file_path or module_name not in other.source: continue
         bindings = _TopLevelBindingsCollector(other.module_name)
         bindings.collect_module(other.module)
         probe = _ExternalImportRetentionProbe(bindings, module_name, deleted_names)
         for imp in bindings.import_nodes:
             probe.visit(imp)
-            if probe.retains:
-                return False
+            if probe.retains: return False
     return True
-
 
 def _import_matches_module(imported_module: str, target_module: str) -> bool:
     """True when `imported_module` equals `target_module` or shares it under a package prefix."""
     return True if imported_module == target_module else imported_module.endswith(f'.{target_module}')
 
-
 def _resolve_owner_import_module(owner_module: str, contract_module: str, imported_contract_modules: Sequence[str]) -> str:
     """Preserve any enclosing package prefix (e.g. `--root src/toad`) when importing `owner_module`."""
     suffix = f'.{contract_module}'
     for imp_mod in imported_contract_modules:
-        if imp_mod.endswith(suffix) and (not owner_module.startswith((prefix := imp_mod[:-len(contract_module)]))):
-            return f'{prefix}{owner_module}'
+        if imp_mod.endswith(suffix) and (not owner_module.startswith((prefix := imp_mod[:-len(contract_module)]))): return f'{prefix}{owner_module}'
     return owner_module
-
 
 def _binds_same_owner_import(bindings: _TopLevelBindingsCollector, owner_module_name: str, owner_name: str) -> bool:
     """True when `owner_name` in `bindings` already imports `owner_name` from `owner_module_name`."""
     for imp in bindings.import_nodes:
-        if (imp_from := _CollapseAstProbe().as_import_from(imp)) is None or not _import_matches_module(bindings._resolve_import_from_module(imp_from), owner_module_name):
-            continue
+        if (imp_from := _CollapseAstProbe().as_import_from(imp)) is None or not _import_matches_module(bindings._resolve_import_from_module(imp_from), owner_module_name): continue
         for alias in imp_from.names:
             bound = alias.asname or alias.name
-            if alias.name == owner_name and bound == owner_name:
-                return True
+            if alias.name == owner_name and bound == owner_name: return True
     return False
 
-
 def _import_from_remaining_line(imp: ast.ImportFrom, dropped_names: frozenset[str]) -> str:
-    if not (remaining := [alias for alias in imp.names if alias.name not in dropped_names]):
-        return ''
+    if not (remaining := [alias for alias in imp.names if alias.name not in dropped_names]): return ''
     indent = ' ' * imp.col_offset
     mod_str = f"{'.' * imp.level}{imp.module or ''}"
     rendered = [f'{a.name} as {a.asname}' if a.asname else a.name for a in remaining]
     return f"{indent}from {mod_str} import (\n{''.join((f'{indent}    {name},\n' for name in rendered))}{indent})\n" if (imp.end_lineno or imp.lineno) > imp.lineno and len(rendered) > 3 else f"{indent}from {mod_str} import {', '.join(rendered)}\n"
 
-
-def _type_checking_if_blocks(tree_mod: ast.Module) -> list[ast.If]:
-    return [if_block for stmt in tree_mod.body if (if_block := as_type_checking_if(stmt)) is not None]
-
+def _type_checking_if_blocks(tree_mod: ast.Module) -> list[ast.If]: return [if_block for stmt in tree_mod.body if (if_block := as_type_checking_if(stmt)) is not None]
 
 def _matches_deleted_contract_import(node: ast.AST, bindings: _TopLevelBindingsCollector, contract_module_name: str, deleted_names: frozenset[str]) -> ast.ImportFrom | None:
     imp_from = _CollapseAstProbe().as_import_from(node)
     return None if imp_from is None or not _import_matches_module(bindings._resolve_import_from_module(imp_from), contract_module_name) else None if not any((alias.name in deleted_names for alias in imp_from.names)) else imp_from
-
 
 def _matching_imports_in_module(tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract_module_name: str, deleted_names: frozenset[str]) -> tuple[list[ast.ImportFrom], list[tuple[ast.If, list[ast.ImportFrom]]]]:
     """Collect matching top-level and `if TYPE_CHECKING:` imports of `deleted_names`."""
@@ -1315,72 +935,49 @@ def _matching_imports_in_module(tree_mod: ast.Module, bindings: _TopLevelBinding
     for if_block in _type_checking_if_blocks(tree_mod):
         block_imps: list[ast.ImportFrom] = []
         for stmt in if_block.body:
-            if (imp_from := _matches_deleted_contract_import(stmt, bindings, contract_module_name, deleted_names)) is not None:
-                block_imps.append(imp_from)
-        if block_imps:
-            tc_matches.append((if_block, block_imps))
+            if (imp_from := _matches_deleted_contract_import(stmt, bindings, contract_module_name, deleted_names)) is not None: block_imps.append(imp_from)
+        if block_imps: tc_matches.append((if_block, block_imps))
     return (top_matches, tc_matches)
-
 
 def _has_local_contract_import(tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract_module_name: str, deleted_names: frozenset[str], handled_ids: frozenset[int]) -> int:
     """Return lineno of any unhandled local/conditional `ImportFrom` importing `deleted_names`, else 0."""
     for node in ast.walk(tree_mod):
-        if id(node) in handled_ids:
-            continue
-        if (imp_from := _matches_deleted_contract_import(node, bindings, contract_module_name, deleted_names)) is not None:
-            return imp_from.lineno
+        if id(node) in handled_ids: continue
+        if (imp_from := _matches_deleted_contract_import(node, bindings, contract_module_name, deleted_names)) is not None: return imp_from.lineno
     return 0
-
 
 def _typing_module_aliases_from_bindings(bindings: _TopLevelBindingsCollector) -> frozenset[str]:
     aliases: set[str] = set(_TYPING_MODULE_NAMES)
-    for imp in bindings.import_nodes:
-        aliases.update(collect_typing_import_aliases(imp))
+    for imp in bindings.import_nodes: aliases.update(collect_typing_import_aliases(imp))
     return frozenset(aliases)
-
 
 def _typing_any_bound_in_type_checking(tree_mod: ast.Module) -> bool:
     for if_block in _type_checking_if_blocks(tree_mod):
         for stmt in if_block.body:
-            if imports_typing_any(stmt):
-                return True
+            if imports_typing_any(stmt): return True
     return False
-
-
-
 
 def _is_phantom_contract_symbol(snapshot: CodemodSourceSnapshot, symbol: str) -> bool:
     index = snapshot.overlap_class_index
-    if (facts := index.classes_by_symbol.get(symbol)) is None:
-        return False
-    if _is_protocol_class(facts, index):
-        return True
-    cls = OverlapClass.for_symbol(snapshot, symbol)
-    return _is_pure_abstract_contract_abc(cls, _ContractBodyInspector.inspect(cls.node), index, allow_empty_marker=True)
-
+    if (facts := index.classes_by_symbol.get(symbol)) is None: return False
+    if _is_protocol_class(facts, index): return True
+    return _is_pure_abstract_contract_abc((cls := OverlapClass.for_symbol(snapshot, symbol)), _ContractBodyInspector.inspect(cls.node), index, allow_empty_marker=True)
 
 def _surviving_ancestors_have_abc(index: CompactClassFamilyIndex, subclass_symbol: str, contract_symbol: str, surviving_base_nodes: Sequence[ast.expr]) -> bool:
-    if any((_base_simple_name(b) == 'ABC' for b in surviving_base_nodes)):
-        return True
+    if any((_base_simple_name(b) == 'ABC' for b in surviving_base_nodes)): return True
     for anc_sym in index.ancestor_symbols(subclass_symbol):
-        if anc_sym == contract_symbol or contract_symbol in index.ancestor_symbols(anc_sym):
-            continue
-        if (anc_facts := index.classes_by_symbol.get(anc_sym)) is not None and anc_facts.is_abstract:
-            return True
+        if anc_sym == contract_symbol or contract_symbol in index.ancestor_symbols(anc_sym): continue
+        if (anc_facts := index.classes_by_symbol.get(anc_sym)) is not None and anc_facts.is_abstract: return True
     return False
-
 
 def _missing_abstract_method_nodes(index: CompactClassFamilyIndex, subclass: OverlapClass, contract: OverlapClass) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
     sub_own_members = subclass.facts.member_binding_names
     surviving_ancestor_members: set[str] = set()
     for anc_sym in index.ancestor_symbols(subclass.symbol):
-        if anc_sym == contract.symbol or contract.symbol in index.ancestor_symbols(anc_sym):
-            continue
-        if (anc_facts := index.classes_by_symbol.get(anc_sym)) is not None:
-            surviving_ancestor_members.update(anc_facts.method_names)
+        if anc_sym == contract.symbol or contract.symbol in index.ancestor_symbols(anc_sym): continue
+        if (anc_facts := index.classes_by_symbol.get(anc_sym)) is not None: surviving_ancestor_members.update(anc_facts.method_names)
     covered = sub_own_members | surviving_ancestor_members
     return tuple((abs_fn for abs_fn in _direct_abstract_method_nodes(contract.node) if abs_fn.name not in covered))
-
 
 def _carry_abstract_methods_edit(*, snapshot: CodemodSourceSnapshot, subclass: OverlapClass, contract: OverlapClass, carried_nodes: Sequence[ast.FunctionDef | ast.AsyncFunctionDef], rationale: str) -> SourceSpanEdit:
     sub_ends = end_line_numbers(subclass.node)
@@ -1405,10 +1002,8 @@ def _carry_abstract_methods_edit(*, snapshot: CodemodSourceSnapshot, subclass: O
                 dedented = raw_line[min_indent:]
                 rewritten = word_re.sub(subclass.facts.simple_name, dedented)
                 carried_blocks.append(f'{body_indent}{rewritten}')
-    if not (tail := sub_lines[sub_end_ln - 1]).endswith('\n'):
-        tail = f'{tail}\n'
+    if not (tail := sub_lines[sub_end_ln - 1]).endswith('\n'): tail = f'{tail}\n'
     return SourceSpanEdit.from_replacement_lines(file_path=subclass.file_path, start_line=sub_end_ln, end_line=sub_end_ln, replacement_lines=(tail, *carried_blocks), rationale=rationale)
-
 
 def _drop_base_from_subclass_edits(snapshot: CodemodSourceSnapshot, subclass: OverlapClass, contract: OverlapClass, rationale: str) -> tuple[tuple[NominalSourceEdit, ...], tuple[str, ...]]:
     """Drop `contract` from `subclass`'s base list, carrying `ABC`, `Generic[...]`, and unimplemented `@abstractmethod`s when needed."""
@@ -1441,7 +1036,6 @@ def _drop_base_from_subclass_edits(snapshot: CodemodSourceSnapshot, subclass: Ov
         edits.append(_carry_abstract_methods_edit(snapshot=snapshot, subclass=subclass, contract=contract, carried_nodes=carried_abstract_nodes, rationale=rationale))
     return (tuple(edits), tuple(needed_imports))
 
-
 def _require_explicit_owner(snapshot: CodemodSourceSnapshot, contract: OverlapClass, replacement_file_path: str, replacement_qualname: str, req_methods: frozenset[str], req_attrs: frozenset[str]) -> OverlapClass:
     """Resolve and validate an explicitly supplied replacement owner class."""
     index = snapshot.overlap_class_index
@@ -1455,42 +1049,26 @@ def _require_explicit_owner(snapshot: CodemodSourceSnapshot, contract: OverlapCl
         raise NeedsInput(f'`{owner.qualname}` does not declare required contract member(s): {missing}.', NeededInput.PROOF)
     return owner
 
-
-def _has_any_contract_ref(
-    snapshot: CodemodSourceSnapshot,
-    contract: OverlapClass,
-) -> bool:
+def _has_any_contract_ref(snapshot: CodemodSourceSnapshot, contract: OverlapClass) -> bool:
     contract_name = contract.facts.simple_name
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     contract_mod = _CollapseAstProbe().as_module(parsed_by_path[contract.file_path].module)
     excluded_in_self: set[int] = {id(contract.node)}
-    if contract_mod is not None:
-        excluded_in_self.update(_AllExportFinder.in_module(contract_mod).excluded_ids())
+    if contract_mod is not None: excluded_in_self.update(_AllExportFinder.in_module(contract_mod).excluded_ids())
     for parsed in snapshot.parsed_modules:
-        if contract_name not in parsed.source:
-            continue
-        finder = _AnyReferenceFinder(
-            contract_name,
-            frozenset(excluded_in_self) if parsed.file_path == contract.file_path else frozenset(),
-        )
+        if contract_name not in parsed.source: continue
+        finder = _AnyReferenceFinder(contract_name, frozenset(excluded_in_self) if parsed.file_path == contract.file_path else frozenset())
         finder.visit(parsed.module)
-        if finder.found:
-            return True
+        if finder.found: return True
     return False
 
-
 def _auto_resolve_owner(snapshot: CodemodSourceSnapshot, contract: OverlapClass, req_methods: frozenset[str], req_attrs: frozenset[str], *, allow_phantom_fallback: bool=False) -> tuple[OverlapClass | None, bool]:
-    """Resolve `(owner, is_dead)`:
-    - `(None, True)`: dead unreferenced contract (0 refs, 0 descendants)
-    - `(OverlapClass, False)`: unique single concrete nominal owner
-    - `(None, False)`: 0-subclass, 0-satisfier typing-only phantom handle (only when `allow_phantom_fallback=True`)
-    """
+    """Resolve `(owner, is_dead)`: - `(None, True)`: dead unreferenced contract (0 refs, 0 descendants) - `(OverlapClass, False)`: unique single concrete nominal owner - `(None, False)`: 0-subclass, 0-satisfier typing-only phantom handle (only when `allow_phantom_fallback=True`)"""
     index = snapshot.overlap_class_index
     has_any_ref = _has_any_contract_ref(snapshot, contract)
     all_descendants = tuple(index.descendant_symbols(contract.symbol))
     explicit_descendants = [desc_sym for desc_sym in all_descendants if (desc_cls := index.classes_by_symbol.get(desc_sym)) is not None and (not _is_test_path(desc_cls.file_path))]
-    if not has_any_ref and (not all_descendants):
-        return (None, True)
+    if not has_any_ref and (not all_descendants): return (None, True)
     if explicit_descendants:
         if len((roots := _minimal_inheritance_roots(index, explicit_descendants))) == 1:
             root_sym = roots[0]
@@ -1501,58 +1079,40 @@ def _auto_resolve_owner(snapshot: CodemodSourceSnapshot, contract: OverlapClass,
                 raise NeedsInput(f'`{contract.qualname}` only has abstract/Protocol descendant(s) ({child_names}) and zero concrete subclasses; collapse the leaf phantom descendant(s) first.', NeededInput.PROOF)
             return (OverlapClass.for_symbol(snapshot, root_sym), False)
         raise NeedsInput(f'`{contract.qualname}` has {len(roots)} distinct inheriting subclass root(s); supply explicit `replacement_file_path` / `replacement_qualname` if collapsing to a common owner.', NeededInput.PROOF)
-    if all_descendants:
-        raise NeedsInput(f'`{contract.qualname}` is subclassed in test file(s); cannot delete without migrating subclasses.', NeededInput.PROOF)
+    if all_descendants: raise NeedsInput(f'`{contract.qualname}` is subclassed in test file(s); cannot delete without migrating subclasses.', NeededInput.PROOF)
     if len(req_methods | req_attrs) >= 2 and bool(req_methods) or len(req_attrs) >= 3:
         if len((roots := _minimal_inheritance_roots(index, _structural_satisfiers(index, contract.symbol, req_methods, req_attrs)))) == 1:
             return (OverlapClass.for_symbol(snapshot, roots[0]), False)
         if len(roots) > 1:
             raise NeedsInput(f'`{contract.qualname}` has {len(roots)} structural owner root(s) in scanned sources; collapse-protocol requires 0 references (dead) or exactly 1 covering owner.', NeededInput.PROOF)
-        if allow_phantom_fallback:
-            return (None, False)
+        if allow_phantom_fallback: return (None, False)
         raise NeedsInput(f'`{contract.qualname}` has 0 structural owner root(s) in scanned sources; collapse-protocol requires 0 references (dead) or exactly 1 covering owner.', NeededInput.PROOF)
-    if allow_phantom_fallback:
-        return (None, False)
+    if allow_phantom_fallback: return (None, False)
     raise NeedsInput(f'`{contract.qualname}` has too few method requirements ({len(req_methods)} method(s), {len(req_attrs)} attr(s)) for automatic structural owner resolution; supply explicit `replacement_file_path` / `replacement_qualname`.', NeededInput.PROOF)
-
-
-
 
 class _ContractRewritePolicy(ABC):
     """Nominal replacement policy for rewriting references to a collapsed contract."""
-
     @property
     @abstractmethod
     def replacement_name(self) -> str: ...
-
     @property
     @abstractmethod
     def allow_isinstance_rewrite(self) -> bool: ...
-
     @property
     @abstractmethod
     def unwrap_bare_cast(self) -> bool: ...
-
     @property
     @abstractmethod
     def collapse_subscript(self) -> bool: ...
-
     reject_subscript_refs = ConstantProperty[bool](False)
-
     @abstractmethod
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str: ...
-
     @abstractmethod
-    def drop_subclass_bases(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, rationale: str) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]:
-        ...
-
+    def drop_subclass_bases(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, rationale: str) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]: ...
     @abstractmethod
     def owner_file_context(self, file_path: str) -> tuple[bool, int]: ...
-
     @abstractmethod
-    def resolve_import_line(self, *, parsed: ParsedModule, tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract: OverlapClass, contract_module: str, matching_imports: Sequence[ast.ImportFrom], has_future_ann: bool) -> str:
-        ...
-
+    def resolve_import_line(self, *, parsed: ParsedModule, tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract: OverlapClass, contract_module: str, matching_imports: Sequence[ast.ImportFrom], has_future_ann: bool) -> str: ...
 
 @dataclass(frozen=True, slots=True)
 class _OwnerRewritePolicy(_ContractRewritePolicy):
@@ -1562,22 +1122,13 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
     owner_is_generic: bool
     adjacency: dict[str, frozenset[str]]
     owner_partial_generic_specialization: bool = False
-
     replacement_name = AliasProperty[str]('owner.facts.simple_name')
-
     allow_isinstance_rewrite = AliasProperty[bool]('allow_isinstance')
-
     unwrap_bare_cast = ConstantProperty[bool](False)
-
     @property
-    def collapse_subscript(self) -> bool:
-        return not self.owner_is_generic
-
+    def collapse_subscript(self) -> bool: return not self.owner_is_generic
     reject_subscript_refs = AliasProperty[bool]('owner_partial_generic_specialization')
-
-    def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str:
-        return f"Rewrites single-owner contract `{contract.qualname}` directly to `{self.owner.qualname}` and deletes `{contract.qualname}`{(f' plus emptied thin contract module `{contract_module}`.' if module_emptied else '.')}"
-
+    def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str: return f"Rewrites single-owner contract `{contract.qualname}` directly to `{self.owner.qualname}` and deletes `{contract.qualname}`{(f' plus emptied thin contract module `{contract_module}`.' if module_emptied else '.')}"
     def drop_subclass_bases(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, rationale: str) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]:
         index = snapshot.overlap_class_index
         owner_lineage = frozenset((self.owner.symbol, *index.descendant_symbols(self.owner.symbol)))
@@ -1585,56 +1136,39 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
         dropped_base_owner_lines_by_file: dict[str, set[int]] = {}
         extra_imports_by_file: dict[str, list[str]] = {}
         for desc_sym in index.descendant_symbols(contract.symbol):
-            if (desc_facts := index.classes_by_symbol.get(desc_sym)) is None or contract.symbol not in desc_facts.resolved_base_symbols:
-                continue
+            if (desc_facts := index.classes_by_symbol.get(desc_sym)) is None or contract.symbol not in desc_facts.resolved_base_symbols: continue
             if desc_sym not in owner_lineage:
                 raise NeedsInput(f'`{desc_facts.qualname}` explicitly inherits `{contract.qualname}` without inheriting `{self.owner.qualname}`; collapse cannot drop that base safely.', NeededInput.PROOF)
             sub_cls = OverlapClass.for_symbol(snapshot, desc_sym)
             sub_edits, sub_imports = _drop_base_from_subclass_edits(snapshot, sub_cls, contract, rationale)
             edits.extend(sub_edits)
             for imp_line in sub_imports:
-                if imp_line not in (file_imps := extra_imports_by_file.setdefault(sub_cls.file_path, [])):
-                    file_imps.append(imp_line)
+                if imp_line not in (file_imps := extra_imports_by_file.setdefault(sub_cls.file_path, [])): file_imps.append(imp_line)
             dropped_base_owner_lines_by_file.setdefault(sub_cls.file_path, set()).add(sub_cls.node.lineno)
         return (edits, dropped_base_owner_lines_by_file, extra_imports_by_file)
-
-    def owner_file_context(self, file_path: str) -> tuple[bool, int]:
-        return (file_path == self.owner.file_path, self.owner.node.lineno)
-
+    def owner_file_context(self, file_path: str) -> tuple[bool, int]: return (file_path == self.owner.file_path, self.owner.node.lineno)
     def resolve_import_line(self, *, parsed: ParsedModule, tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract: OverlapClass, contract_module: str, matching_imports: Sequence[ast.ImportFrom], has_future_ann: bool) -> str:
         file_path = parsed.file_path
         contract_name = contract.facts.simple_name
         owner_name = self.replacement_name
         if False if file_path == self.owner.file_path or owner_name not in bindings.all_bound else not _binds_same_owner_import(bindings, self.owner_module, owner_name):
             raise NeedsInput(f'`{file_path}` already binds `{owner_name}` to another declaration; rewriting `{contract_name}` to `{owner_name}` would shadow it.', NeededInput.PROOF)
-        if file_path == self.owner.file_path or owner_name in bindings.all_bound:
-            return ''
+        if file_path == self.owner.file_path or owner_name in bindings.all_bound: return ''
         if _module_reaches(self.adjacency, self.owner_module, parsed.module_name):
             raise NeedsInput(f'rewriting `{contract.qualname}` to `{self.owner.qualname}` in `{parsed.module_name}` would introduce an import cycle (`{self.owner_module}` already reaches `{parsed.module_name}`).', NeededInput.PROOF)
         return f'from {_resolve_owner_import_module(self.owner_module, contract_module, tuple((bindings._resolve_import_from_module(imp) for imp in matching_imports)))} import {owner_name}'
 
-
 @dataclass(frozen=True, slots=True)
 class _PhantomFallbackPolicy(_ContractRewritePolicy):
     fallback_type: str
-
     replacement_name = AliasProperty[str]('fallback_type')
-
     allow_isinstance_rewrite = ConstantProperty[bool](False)
-
     unwrap_bare_cast = ConstantProperty[bool](True)
-
     collapse_subscript = ConstantProperty[bool](True)
-
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str:
         return f"Rewrites 0-subclass typing-only phantom `{contract.qualname}` to `{self.fallback_type}`, unwraps `cast({contract.facts.simple_name}, ...)`, and deletes `{contract.qualname}`{(f' plus emptied thin contract module `{contract_module}`.' if module_emptied else '.')}"
-
-    def drop_subclass_bases(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, rationale: str) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]:
-        return ([], {}, {})
-
-    def owner_file_context(self, file_path: str) -> tuple[bool, int]:
-        return (False, 0)
-
+    def drop_subclass_bases(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, rationale: str) -> tuple[list[NominalSourceEdit], dict[str, set[int]], dict[str, list[str]]]: return ([], {}, {})
+    def owner_file_context(self, file_path: str) -> tuple[bool, int]: return (False, 0)
     def resolve_import_line(self, *, parsed: ParsedModule, tree_mod: ast.Module, bindings: _TopLevelBindingsCollector, contract: OverlapClass, contract_module: str, matching_imports: Sequence[ast.ImportFrom], has_future_ann: bool) -> str:
         file_path = parsed.file_path
         contract_name = contract.facts.simple_name
@@ -1646,25 +1180,18 @@ class _PhantomFallbackPolicy(_ContractRewritePolicy):
             raise NeedsInput(f'`{file_path}` shadows builtin `{self.fallback_type}`; rewriting `{contract_name}` to `{self.fallback_type}` is unsafe.', NeededInput.PROOF)
         return ''
 
-
 @dataclass(frozen=True, kw_only=True)
 class CollapseProtocolOperation(RepositorySourceReprovedOperation):
     """Eliminate a dead, single-owner, or 0-subclass phantom Protocol / pure-abstract ABC husk."""
-
     replacement_file_path: str | None = None
     replacement_qualname: str | None = None
     phantom_fallback_type: str | None = None
-
     @classmethod
-    def to_owner(cls, target: SourceRewriteTarget, replacement: SourceRewriteTarget, *, rationale: str='') -> CollapseProtocolOperation:
-        return cls(target=target, replacement_file_path=replacement.file_path, replacement_qualname=replacement.qualname, rationale=rationale)
-
+    def to_owner(cls, target: SourceRewriteTarget, replacement: SourceRewriteTarget, *, rationale: str='') -> CollapseProtocolOperation: return cls(target=target, replacement_file_path=replacement.file_path, replacement_qualname=replacement.qualname, rationale=rationale)
     @classmethod
     def phantom(cls, target: SourceRewriteTarget, *, replacement: SourceRewriteTarget | None=None, fallback_type: str | None=None, rationale: str='') -> CollapseProtocolOperation:
         return cls(target=target, replacement_file_path=replacement.file_path if replacement is not None else None, replacement_qualname=replacement.qualname if replacement is not None else None, phantom_fallback_type=fallback_type, rationale=rationale)
-
     def _plan_outcome(self, snapshot: CodemodSourceSnapshot) -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
-
         def derive() -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
             if (fallback := self.phantom_fallback_type) is not None and fallback not in _PHANTOM_FALLBACK_TYPES:
                 raise NeedsInput(f'invalid phantom_fallback_type `{fallback}`; expected one of: Any, object.', NeededInput.OPERATION)
@@ -1675,15 +1202,12 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
             allow_empty_marker = fallback is not None or bool(index.descendant_symbols(contract.symbol))
             if not is_proto and (not _is_pure_abstract_contract_abc(contract, inspector, index, allow_empty_marker=allow_empty_marker)):
                 raise NeedsInput(f'`{contract.qualname}` is neither a `Protocol` nor a pure-abstract contract `ABC`; use `collapse-mixin` for concrete-method bases.', NeededInput.PROOF)
-            if (reg_reason := _registered_family_refusal_reason(snapshot, contract)):
-                raise NeedsInput(reg_reason, NeededInput.PROOF)
-            if (open_ext_reason := _open_extension_ancestor_refusal_reason(snapshot, contract)):
-                raise NeedsInput(open_ext_reason, NeededInput.PROOF)
+            if (reg_reason := _registered_family_refusal_reason(snapshot, contract)): raise NeedsInput(reg_reason, NeededInput.PROOF)
+            if (open_ext_reason := _open_extension_ancestor_refusal_reason(snapshot, contract)): raise NeedsInput(open_ext_reason, NeededInput.PROOF)
             parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
             contract_parsed = parsed_by_path[contract.file_path]
             contract_name = contract.facts.simple_name
-            if (string_ref_reason := _string_import_refusal_reason(snapshot, contract_parsed.module_name, contract_name)):
-                raise NeedsInput(string_ref_reason, NeededInput.PROOF)
+            if (string_ref_reason := _string_import_refusal_reason(snapshot, contract_parsed.module_name, contract_name)): raise NeedsInput(string_ref_reason, NeededInput.PROOF)
             req_methods, req_attrs = _contract_required_members(snapshot, contract)
             is_dead = False
             if self.replacement_file_path is not None and self.replacement_qualname is not None:
@@ -1711,10 +1235,8 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                 policy = _OwnerRewritePolicy(owner=owner, owner_module=owner_parsed.module_name, allow_isinstance=not _is_protocol_class(owner.facts, index) and (not other_satisfiers), owner_is_generic=_class_is_generic(owner.node, owner.facts) or bool(owner_carried_tvs), owner_partial_generic_specialization=owner_partial_generic_specialization, adjacency=_module_import_adjacency(snapshot, ignored_module=contract_parsed.module_name, ignored_names=deleted_names))
             return self._finalize_rewrite_edits(snapshot, contract, policy, deleted_class_nodes, deleted_names, module_emptied)
         return snapshot.retained_operation_derivation((self, CollapseProtocolOperation._plan_outcome), derive)
-
     def _finalize_dead_edits(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, deleted_class_nodes: tuple[ast.ClassDef, ...], deleted_names: frozenset[str], module_emptied: bool, rationale: str) -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
-        if module_emptied:
-            return ((), (SourceFileDeletion(operation_type=type(self), file_path=contract.file_path, rationale=rationale),))
+        if module_emptied: return ((), (SourceFileDeletion(operation_type=type(self), file_path=contract.file_path, rationale=rationale),))
         edits: list[NominalSourceEdit] = []
         for cls_node in deleted_class_nodes:
             start_ln, end_ln = _class_line_bounds(cls_node)
@@ -1723,7 +1245,6 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
         if (tree_mod := _CollapseAstProbe().as_module(parsed.module)) is not None:
             _AllExportFinder.in_module(tree_mod).append_prune_edit(edits, contract.file_path, deleted_names, rationale)
         return (tuple(edits), ())
-
     def _finalize_rewrite_edits(self, snapshot: CodemodSourceSnapshot, contract: OverlapClass, policy: _ContractRewritePolicy, deleted_class_nodes: tuple[ast.ClassDef, ...], deleted_names: frozenset[str], module_emptied: bool) -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
         contract_parsed = {m.file_path: m for m in snapshot.parsed_modules}[contract.file_path]
         contract_name = contract.facts.simple_name
@@ -1732,11 +1253,9 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
         edits, dropped_base_owner_lines_by_file, extra_imports_by_file = policy.drop_subclass_bases(snapshot, contract, rationale)
         deleted_class_lines = frozenset((node.lineno for node in deleted_class_nodes))
         for parsed in snapshot.parsed_modules:
-            if contract_name not in parsed.source:
-                continue
+            if contract_name not in parsed.source: continue
             file_path = parsed.file_path
-            if module_emptied and file_path == contract.file_path:
-                continue
+            if module_emptied and file_path == contract.file_path: continue
             syntax = parsed.syntax_index
             tree_mod = syntax.module
             bindings = _TopLevelBindingsCollector(parsed.module_name)
@@ -1750,8 +1269,7 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
             handled_import_ids = frozenset((id(imp) for imp in all_matching_imports))
             if (local_imp_ln := _has_local_contract_import(tree_mod, bindings, contract_parsed.module_name, deleted_names, handled_import_ids)):
                 raise NeedsInput(f'`{contract_name}` is imported inside a local scope at `{file_path}:{local_imp_ln}`; cannot rewrite safely without missing references.', NeededInput.PROOF)
-            if not file_path == contract.file_path and (not all_matching_imports):
-                continue
+            if not file_path == contract.file_path and (not all_matching_imports): continue
             for imp in all_matching_imports:
                 if any((alias.name == contract_name and alias.asname for alias in imp.names)):
                     raise NeedsInput(f'`{contract_name}` is imported with an alias in `{file_path}`.', NeededInput.PROOF)
@@ -1759,8 +1277,7 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
             in_owner_file, owner_lineno = policy.owner_file_context(file_path)
             collector = _ProtocolRefCollector(contract_name, replacement_name, frozenset(excluded_ids), allow_isinstance_rewrite=policy.allow_isinstance_rewrite, in_owner_file=in_owner_file, owner_lineno=owner_lineno, has_future_annotations=has_future_ann, source=parsed.source, unwrap_bare_cast=policy.unwrap_bare_cast, collapse_subscript=policy.collapse_subscript, reject_subscript_refs=policy.reject_subscript_refs, typing_module_aliases=_typing_module_aliases_from_bindings(bindings), module_typevars=_module_scoped_typevar_names(snapshot, file_path))
             collector.visit(tree_mod)
-            if collector.unsafe_ref:
-                raise NeedsInput(collector.unsafe_reason or f'`{contract_name}` has non-rewritable reference in `{file_path}`.', NeededInput.PROOF)
+            if collector.unsafe_ref: raise NeedsInput(collector.unsafe_reason or f'`{contract_name}` has non-rewritable reference in `{file_path}`.', NeededInput.PROOF)
             all_ranges = _collect_all_range_replacements(parsed.source, collector, contract_name, replacement_name)
             replacement_import_line = policy.resolve_import_line(parsed=parsed, tree_mod=tree_mod, bindings=bindings, contract=contract, contract_module=contract_parsed.module_name, matching_imports=all_matching_imports, has_future_ann=has_future_ann) if collector.uses_owner_name else ''
             extra_file_imports = [imp_line for imp_line in extra_imports_by_file.get(file_path, ()) if imp_line.rsplit(' ', 1)[-1] not in bindings.all_bound]
@@ -1793,8 +1310,7 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
                         edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=start_ln, end_line=end_ln, replacement_lines=(remaining_line,) if remaining_line else (), rationale=rationale))
             if all_added_imports and (not inserted_in_place):
                 edits.append(_append_import_lines_edit(file_path, parsed.source, tree_mod, bindings.import_nodes, tuple(all_added_imports), frozenset(skip_lines), rationale))
-            if all_ranges:
-                edits.extend(_apply_range_replacements_edits(file_path, parsed.source, all_ranges, rationale))
+            if all_ranges: edits.extend(_apply_range_replacements_edits(file_path, parsed.source, all_ranges, rationale))
         if module_emptied:
             edits = [edit for edit in edits if contract.file_path not in edit.affected_file_paths]
             deletions: tuple[SourceFileDeletion, ...] = (SourceFileDeletion(operation_type=type(self), file_path=contract.file_path, rationale=rationale),)
@@ -1805,21 +1321,14 @@ class CollapseProtocolOperation(RepositorySourceReprovedOperation):
         if (contract_tree := _CollapseAstProbe().as_module(contract_parsed.module)) is not None:
             _AllExportFinder.in_module(contract_tree).append_prune_edit(edits, contract.file_path, deleted_names, rationale)
         return (tuple(edits), ())
-
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        return self._plan_outcome(snapshot)[0]
-
-    def source_file_deletions(
-        self, context: CodemodSelectorContext
-    ) -> tuple[SourceFileDeletion, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self._plan_outcome(snapshot)[0]
+    def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
         snapshot = context.execution_snapshot()
         return self.required_reproof(lambda: self._plan_outcome(snapshot)[1])
 
-
 def evaluate_collapse_protocol_finding(synthesizer: FindingRecipeSynthesizer, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
     """Synthesize an executable collapse-protocol recipe for a P165 finding."""
-    if not finding.evidence:
-        return synthesizer.rejected_evaluation('a redundant-protocol finding names the target contract class', (NeededInput.PROOF,))
+    if not finding.evidence: return synthesizer.rejected_evaluation('a redundant-protocol finding names the target contract class', (NeededInput.PROOF,))
     index = context.execution_snapshot().overlap_class_index
     proto_ev = finding.evidence[0]
     if (proto_sym := index.symbol_for(file_path=proto_ev.file_path, qualname=proto_ev.symbol)) is None or proto_sym not in index.classes_by_symbol:
@@ -1839,6 +1348,5 @@ def evaluate_collapse_protocol_finding(synthesizer: FindingRecipeSynthesizer, fi
     except (NeedsInput, ValueError) as error:
         return synthesizer.stopped_evaluation(error)
     return synthesizer.executable_evaluation(recipe)
-
 
 __all__ = ('CollapseProtocolOperation', 'evaluate_collapse_protocol_finding')

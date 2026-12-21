@@ -1,62 +1,31 @@
 """CLI argv-builder audit verb (`nra query argv-builders`)."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-
 import argparse
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import _OptionalTargetQueryVerb
-
-
 _ArgvBuilderHit = declare_record('_ArgvBuilderHit', [('file', 'str'), ('lineno', 'int'), ('enclosing_scope', 'str'), ('builder_kind', 'str'), ('flags', 'tuple[str, ...]'), ('refs', 'tuple[str, ...]'), ('preview', 'str'), ('matched_reasons', 'tuple[str, ...]')], _bases=(QueryReportRow,))
 
-
 class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
-    verb_name = "argv-builders"
+    verb_name = 'argv-builders'
     help_text = 'Find hand-built CLI argv lists/tuples and shell/f-string commands restating flags, scripts, or action subcommands'
-
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "target",
-            nargs="?",
-            default="",
-            help=(
-                "Optional CLI action family/class (e.g. LiveVmAction), script path, "
-                "or subcommand substring; omit to list all builders in repo/subtree"
-            ),
-        )
+        parser.add_argument('target', nargs='?', default='', help='Optional CLI action family/class (e.g. LiveVmAction), script path, or subcommand substring; omit to list all builders in repo/subtree')
         cls.add_root_argument(parser)
-        cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
-        parser.add_argument(
-            "--flag",
-            dest="flags",
-            action="append",
-            default=[],
-            metavar="FLAG",
-            help="Only include builders containing this CLI flag (repeatable; e.g. --direction)",
-        )
-        parser.add_argument(
-            "--min-flags",
-            type=int,
-            default=0,
-            help="Minimum distinct --flags required on a builder site (default: 0)",
-        )
-        ResultLimit.add_argument(parser, default=40, what="Max builder sites")
-
+        cls.add_scope_argument(parser, 'Restrict results to relative file/directory prefix (repeatable)')
+        parser.add_argument('--flag', dest='flags', action='append', default=[], metavar='FLAG', help='Only include builders containing this CLI flag (repeatable; e.g. --direction)')
+        parser.add_argument('--min-flags', type=int, default=0, help='Minimum distinct --flags required on a builder site (default: 0)')
+        ResultLimit.add_argument(parser, default=40, what='Max builder sites')
     @staticmethod
-    def _normalize_flag(raw: str) -> str:
-        cleaned = raw.strip()
-        return '' if not cleaned else cleaned if cleaned.startswith('-') else f'--{cleaned}'
-
+    def _normalize_flag(raw: str) -> str: return '' if not (cleaned := raw.strip()) else cleaned if cleaned.startswith('-') else f'--{cleaned}'
     @staticmethod
     def _collect_family_contract(index: RepositoryQueryIndex, family_cls: QueryClassRecord) -> tuple[str, str, str, dict[str, str], dict[str, str], dict[str, str], set[str]]:
         owner_rel = index.relpath(index.module_source_path(family_cls.owner_module))
@@ -75,17 +44,12 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         family_flags: set[str] = set()
         for cls_rec in [family_cls, *index.all_subclasses(family_cls.fqn)]:
             for dc_field in cls_rec.dataclass_fields:
-                if not (fname := dc_field[0]) or fname.startswith('_'):
-                    continue
+                if not (fname := dc_field[0]) or fname.startswith('_'): continue
                 family_flags.add(f"--{fname.replace('_', '-')}")
                 family_flags.add(f'--{fname}')
         return (owner_rel, owner_name, owner_module, member_names, member_fqn_to_wire, unique_short_to_wire, family_flags)
-
     @staticmethod
-    def _preview_allows_python_subcommand(preview: str) -> bool:
-        head = preview.split(None, 1)[0] if preview else ''
-        return True if not head or head.startswith('{') else head.rsplit('/', 1)[-1] in ('python', 'python3', 'uv', 'cd', 'sh', 'bash', 'env')
-
+    def _preview_allows_python_subcommand(preview: str) -> bool: return True if not (head := (preview.split(None, 1)[0] if preview else '')) or head.startswith('{') else head.rsplit('/', 1)[-1] in ('python', 'python3', 'uv', 'cd', 'sh', 'bash', 'env')
     @classmethod
     def _match_family_site(cls, *, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str, owner_rel: str, owner_name: str, owner_module: str, member_names: dict[str, str], member_fqn_to_wire: dict[str, str], member_short_to_wire: dict[str, str], family_flags: set[str]) -> tuple[str, ...]:
         reasons: list[str] = []
@@ -94,42 +58,29 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         for ref in refs:
             if ref.startswith('@member:'):
                 raw_ref = ref[len('@member:'):]
-                if (wire := member_fqn_to_wire.get(raw_ref)) is None:
-                    wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
-                if wire is not None:
-                    matched_members.append(f'{wire} (@member)')
+                if (wire := member_fqn_to_wire.get(raw_ref)) is None: wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
+                if wire is not None: matched_members.append(f'{wire} (@member)')
                 continue
             if ref == owner_rel or ref.endswith(f'/{owner_name}'):
                 matched_scripts.append(ref)
-            elif ref == owner_name or ref == f'-m {owner_module}':
-                matched_scripts.append(ref)
+            elif ref == owner_name or ref == f'-m {owner_module}': matched_scripts.append(ref)
         allow_word_match = bool(matched_scripts) or cls._preview_allows_python_subcommand(preview)
         if not matched_members and allow_word_match:
             for wire in sorted(member_names):
-                if len(wire) < 3:
-                    continue
-                if re.search(f'(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])', preview):
-                    matched_members.append(wire)
+                if len(wire) < 3: continue
+                if re.search(f'(?<![A-Za-z0-9_-]){re.escape(wire)}(?![A-Za-z0-9_-])', preview): matched_members.append(wire)
         matched_flags = sorted(set(flags) & family_flags)
-        if matched_scripts:
-            reasons.append(f"script={','.join(dict.fromkeys(matched_scripts))}")
-        if matched_members:
-            reasons.append(f"member={','.join(dict.fromkeys(matched_members))}")
-        if matched_flags:
-            reasons.append(f"flags={','.join(matched_flags)}")
+        if matched_scripts: reasons.append(f"script={','.join(dict.fromkeys(matched_scripts))}")
+        if matched_members: reasons.append(f"member={','.join(dict.fromkeys(matched_members))}")
+        if matched_flags: reasons.append(f"flags={','.join(matched_flags)}")
         return tuple(reasons) if matched_scripts or matched_members else tuple(reasons) if len(matched_flags) >= 2 else tuple(reasons) if matched_flags and mod_rel == owner_rel else ()
-
     @staticmethod
-    def _matches_substring_target(*, needle: str, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str) -> bool:
-        return True if needle in preview.lower() or needle in mod_rel.lower() or any((needle in ref.lower() for ref in refs)) else any((needle in flag.lower() for flag in flags))
-
+    def _matches_substring_target(*, needle: str, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str) -> bool: return True if needle in preview.lower() or needle in mod_rel.lower() or any((needle in ref.lower() for ref in refs)) else any((needle in flag.lower() for flag in flags))
     @staticmethod
     def _cluster_key(hit: _ArgvBuilderHit) -> str:
         for ref in hit.refs:
-            if not ref.startswith('@member:'):
-                return ref
+            if not ref.startswith('@member:'): return ref
         return ' '.join(hit.flags[:4]) if len(hit.flags) >= 2 else ''
-
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         target, _root_path = cls._split_target_and_root(args)
@@ -142,35 +93,29 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             cls_matches = index.find_classes(target)
             if subtrees and len(cls_matches) > 1 and (scoped_cls := tuple((item for item in cls_matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
                 cls_matches = scoped_cls
-            if len(cls_matches) > 1:
-                return QueryResult.ambiguous_classes(index, target, cls_matches)
-            if len(cls_matches) == 1:
-                family_cls = cls_matches[0]
+            if len(cls_matches) > 1: return QueryResult.ambiguous_classes(index, target, cls_matches)
+            if len(cls_matches) == 1: family_cls = cls_matches[0]
         family_contract = cls._collect_family_contract(index, family_cls) if family_cls is not None else None
         needle = target.lower()
         hits: list[_ArgvBuilderHit] = []
         for mod in index.modules:
             mod_rel = index.relpath(mod.source_path)
-            if subtrees and (not matches_subtrees(mod_rel, subtrees)):
-                continue
+            if subtrees and (not matches_subtrees(mod_rel, subtrees)): continue
             for lineno, scope, kind, flags, refs, preview in mod.argv_builders:
-                if len(flags) < min_flags or (req_flag_set and (not req_flag_set.issubset(flags))):
-                    continue
+                if len(flags) < min_flags or (req_flag_set and (not req_flag_set.issubset(flags))): continue
                 matched_reasons: tuple[str, ...] = ()
                 if family_contract is not None:
                     owner_rel, owner_name, owner_module, member_names, member_fqn_to_wire, member_short_to_wire, family_flags = family_contract
                     if not (matched_reasons := cls._match_family_site(mod_rel=mod_rel, flags=flags, refs=refs, preview=preview, owner_rel=owner_rel, owner_name=owner_name, owner_module=owner_module, member_names=member_names, member_fqn_to_wire=member_fqn_to_wire, member_short_to_wire=member_short_to_wire, family_flags=family_flags)):
                         continue
                 elif needle:
-                    if not cls._matches_substring_target(needle=needle, mod_rel=mod_rel, flags=flags, refs=refs, preview=preview):
-                        continue
+                    if not cls._matches_substring_target(needle=needle, mod_rel=mod_rel, flags=flags, refs=refs, preview=preview): continue
                     matched_reasons = (f'match={target}',)
                 hits.append(_ArgvBuilderHit(location=f'{mod_rel}:{lineno}', file=mod_rel, lineno=lineno, enclosing_scope=scope, builder_kind=kind, flags=flags, refs=refs, preview=preview, matched_reasons=matched_reasons))
         hits.sort(key=lambda item: (-len(item.matched_reasons), -len(item.flags), item.file, item.lineno))
         clusters_map: dict[str, list[_ArgvBuilderHit]] = defaultdict(list)
         for hit in hits:
-            if (ckey := cls._cluster_key(hit)):
-                clusters_map[ckey].append(hit)
+            if (ckey := cls._cluster_key(hit)): clusters_map[ckey].append(hit)
         repeated_clusters = sorted(((ckey, rows) for ckey, rows in clusters_map.items() if len(rows) >= 2), key=lambda kv: (-len(kv[1]), kv[0]))
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ''
         flag_note = f" flags={','.join(req_flags)}" if req_flags else ''

@@ -9,7 +9,6 @@ or capability mixin), or `Enum` authority.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-
 import ast
 import re
 from abc import ABC, abstractmethod
@@ -17,7 +16,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
-
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -34,57 +32,30 @@ from nominal_refactor_advisor.refactors.mapping_read_decode import OutcomeBacked
 from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorImportBoundary, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.semantic_descent import AutoRegisterClassAuthority, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
-
-_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-
-
+_CAMEL_BOUNDARY_RE = re.compile('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 FamilyCollectionProjectionSpec = declare_record('FamilyCollectionProjectionSpec', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(CodemodPayloadRecord,))
-
-
-_INLINE_PROJECTION_SUFFIXES = frozenset((":for", ":return", ":if"))
-_ENUM_BASE_NAMES = frozenset(("Enum", "StrEnum", "IntEnum"))
-
+_INLINE_PROJECTION_SUFFIXES = frozenset((':for', ':return', ':if'))
+_ENUM_BASE_NAMES = frozenset(('Enum', 'StrEnum', 'IntEnum'))
 
 class _CollectionShape(ABC):
     """Nominal shape of a literal collection container (tuple, list, set, frozenset)."""
-
-    def allows_unknown_order(self, *, order_independent: bool) -> bool:
-        return order_independent
-
-    def matches_items(self, items: tuple[str, ...], expected: tuple[str, ...], *, order_independent: bool=False) -> bool:
-        return len(items) == len(expected) and set(items) == set(expected) if order_independent else items == expected
-
+    def allows_unknown_order(self, *, order_independent: bool) -> bool: return order_independent
+    def matches_items(self, items: tuple[str, ...], expected: tuple[str, ...], *, order_independent: bool=False) -> bool: return len(items) == len(expected) and set(items) == set(expected) if order_independent else items == expected
     @abstractmethod
-    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
-        raise NotImplementedError
-
+    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str: raise NotImplementedError
     @abstractmethod
-    def comprehension_expr(self, generator_clause: str) -> str:
-        raise NotImplementedError
-
+    def comprehension_expr(self, generator_clause: str) -> str: raise NotImplementedError
 
 _UnorderedCollectionShape = declare_member('_UnorderedCollectionShape', (_CollectionShape,), allows_unknown_order=lambda self, *, order_independent: True, matches_items=lambda self, items, expected, *, order_independent=False: len(items) == len(expected) and set(items) == set(expected))
-
-
 _TupleShape = declare_member('_TupleShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: base_expr if already_tuple else f'tuple({base_expr})', comprehension_expr=lambda self, generator_clause: f'tuple({generator_clause})')
-
-
 _ListShape = declare_member('_ListShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'list({base_expr})', comprehension_expr=lambda self, generator_clause: f'[{generator_clause}]')
-
-
 _SetShape = declare_member('_SetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'set({base_expr})', comprehension_expr=lambda self, generator_clause: f'{{{generator_clause}}}')
-
-
 _FrozensetShape = declare_member('_FrozensetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'frozenset({base_expr})', comprehension_expr=lambda self, generator_clause: f'frozenset({generator_clause})')
-
-
 _FamilyMemberFact = declare_record('_FamilyMemberFact', [('class_name', 'str'), ('key_name', 'str'), ('string_attrs', 'tuple[tuple[str, str], ...]')], namespace={'from_descendant': classmethod(lambda cls, desc, *, key_name, attrs: cls(class_name=desc.simple_name, key_name=key_name, string_attrs=tuple(sorted(attrs.items()))))})
-
 
 @dataclass(frozen=True, kw_only=True)
 class _ClosedFamilyModel(ABC):
     """Nominal closed-family model owning how keys, classes, and imports derive."""
-
     authority_name: str
     authority_file_path: str
     members: tuple[_FamilyMemberFact, ...]
@@ -92,47 +63,20 @@ class _ClosedFamilyModel(ABC):
     member_class_names: frozenset[str]
     member_file_paths: frozenset[str]
     cross_file_order_unknown: bool = False
-
-    def last_end_line_in(self, file_path: str) -> int:
-        for path, end_line in self.last_member_end_line_by_file:
-            if path == file_path:
-                return end_line
-        return 0
-
-    def ordered_keys(self) -> tuple[str, ...]:
-        return tuple(member.key_name for member in self.members)
-
-    def ordered_class_names(self) -> tuple[str, ...]:
-        return tuple(member.class_name for member in self.members)
-
+    def last_end_line_in(self, file_path: str) -> int: return next((end_line for path, end_line in self.last_member_end_line_by_file if path == file_path), 0)
+    def ordered_keys(self) -> tuple[str, ...]: return tuple((member.key_name for member in self.members))
+    def ordered_class_names(self) -> tuple[str, ...]: return tuple((member.class_name for member in self.members))
     def required_imports(self) -> tuple[tuple[str, str], ...]:
         """Return `((file_path, symbol_name), ...)` needed by generated expressions."""
         return ((self.authority_file_path, self.authority_name),)
-
-    def derive_keys_expr(self, shape: _CollectionShape) -> str:
-        return shape.wrap_expr(self.keys_expr(), already_tuple=self.keys_already_tuple)
-
-    def derive_classes_expr(self, shape: _CollectionShape) -> str:
-        return shape.wrap_expr(self.classes_expr(), already_tuple=self.classes_already_tuple)
-
-    def derive_uniform_dict_expr(self, const_repr: str) -> str:
-        return f"{{key: {const_repr} for key in {self.keys_expr()}}}"
-
-    def derive_canonical_dict_expr(self, dict_keys: tuple[str, ...], const_repr: str) -> str | None:
-        return self.derive_uniform_dict_expr(const_repr) if dict_keys == self.ordered_keys() else None
-
-    def derive_canonical_keys_expr(self, shape: _CollectionShape, items: tuple[str, ...], *, order_independent: bool=False) -> str | None:
-        return self.derive_keys_expr(shape) if shape.matches_items(items, self.ordered_keys(), order_independent=order_independent) else None
-
-    def derive_uniform_class_dict_expr(self, const_repr: str) -> str:
-        return f"{{member: {const_repr} for member in {self.classes_expr()}}}"
-
-    def derive_class_names_expr(self, shape: _CollectionShape) -> str:
-        return shape.comprehension_expr(f"member.__name__ for member in {self.classes_expr()}")
-
-    def accepts_collection_shape(self, shape: _CollectionShape, *, order_independent: bool) -> bool:
-        return not self.cross_file_order_unknown or shape.allows_unknown_order(order_independent=order_independent)
-
+    def derive_keys_expr(self, shape: _CollectionShape) -> str: return shape.wrap_expr(self.keys_expr(), already_tuple=self.keys_already_tuple)
+    def derive_classes_expr(self, shape: _CollectionShape) -> str: return shape.wrap_expr(self.classes_expr(), already_tuple=self.classes_already_tuple)
+    def derive_uniform_dict_expr(self, const_repr: str) -> str: return f'{{key: {const_repr} for key in {self.keys_expr()}}}'
+    def derive_canonical_dict_expr(self, dict_keys: tuple[str, ...], const_repr: str) -> str | None: return self.derive_uniform_dict_expr(const_repr) if dict_keys == self.ordered_keys() else None
+    def derive_canonical_keys_expr(self, shape: _CollectionShape, items: tuple[str, ...], *, order_independent: bool=False) -> str | None: return self.derive_keys_expr(shape) if shape.matches_items(items, self.ordered_keys(), order_independent=order_independent) else None
+    def derive_uniform_class_dict_expr(self, const_repr: str) -> str: return f'{{member: {const_repr} for member in {self.classes_expr()}}}'
+    def derive_class_names_expr(self, shape: _CollectionShape) -> str: return shape.comprehension_expr(f'member.__name__ for member in {self.classes_expr()}')
+    def accepts_collection_shape(self, shape: _CollectionShape, *, order_independent: bool) -> bool: return not self.cross_file_order_unknown or shape.allows_unknown_order(order_independent=order_independent)
     def derive_member_collection_expr(self, value_expr: ast.expr, *, order_independent: bool=False) -> str | None:
         ordered_classes = self.ordered_class_names()
         if (name_coll := _extract_name_collection(value_expr)) is not None:
@@ -144,163 +88,97 @@ class _ClosedFamilyModel(ABC):
             if self.accepts_collection_shape(shape, order_independent=order_independent) and shape.matches_items(cls_names, ordered_classes, order_independent=order_independent):
                 return shape.comprehension_expr(f'member.{attr_name} for member in {self.classes_expr()}')
         return None
-
     keys_already_tuple = ConstantProperty[bool](False)
-
     classes_already_tuple = ConstantProperty[bool](False)
-
     @abstractmethod
-    def keys_expr(self) -> str:
-        raise NotImplementedError
-
+    def keys_expr(self) -> str: raise NotImplementedError
     @abstractmethod
-    def classes_expr(self) -> str:
-        raise NotImplementedError
-
+    def classes_expr(self) -> str: raise NotImplementedError
 
 _AutoRegisterFamilyModel = declare_record('_AutoRegisterFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.__registry__', 'classes_expr': lambda self: f'{self.authority_name}.__registry__.values()'})
-
-
 _InitSubclassRegistryFamilyModel = declare_record('_InitSubclassRegistryFamilyModel', [('registry_attr', 'str', '')], _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.{self.registry_attr}', 'classes_expr': lambda self: f'{self.authority_name}.{self.registry_attr}.values()'})
-
-
 _DirectSubclassesFamilyModel = declare_record('_DirectSubclassesFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'derive_canonical_dict_expr': lambda self, dict_keys, const_repr: None, 'derive_canonical_keys_expr': lambda self, shape, items, *, order_independent=False: None, 'keys_expr': lambda self: '', 'classes_expr': lambda self: f'{self.authority_name}.__subclasses__()'})
-
-
 _DeclaredFamilyBaseModel = declare_record('_DeclaredFamilyBaseModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'classes_already_tuple': ConstantProperty[bool](True)})
-
 
 @dataclass(frozen=True, kw_only=True)
 class _DeclaredFamilyModel(_DeclaredFamilyBaseModel):
     """Root or intermediate `DeclaredFamily` subclass (both inherit `.names()` and `.members_with()`)."""
-
     keys_already_tuple = ConstantProperty[bool](True)
-
-    def keys_expr(self) -> str:
-        return f"{self.authority_name}.names()"
-
-    def classes_expr(self) -> str:
-        return f"{self.authority_name}.members_with({self.authority_name})"
-
+    def keys_expr(self) -> str: return f'{self.authority_name}.names()'
+    def classes_expr(self) -> str: return f'{self.authority_name}.members_with({self.authority_name})'
 
 @dataclass(frozen=True, kw_only=True)
 class _CapabilityMixinFamilyModel(_DeclaredFamilyBaseModel):
     """Capability mixin whose closed concrete descendants all belong to one root `DeclaredFamily`."""
-
     root_name: str
     root_file_path: str
-
-    def required_imports(self) -> tuple[tuple[str, str], ...]:
-        return ((self.authority_file_path, self.authority_name),) if (self.root_file_path, self.root_name) == (self.authority_file_path, self.authority_name) else ((self.root_file_path, self.root_name), (self.authority_file_path, self.authority_name))
-
-    def keys_expr(self) -> str:
-        return f"tuple(member.declared_name for member in {self.classes_expr()})"
-
-    def derive_keys_expr(self, shape: _CollectionShape) -> str:
-        return shape.comprehension_expr(f'member.declared_name for member in {self.classes_expr()}')
-
-    def derive_uniform_dict_expr(self, const_repr: str) -> str:
-        return f"{{member.declared_name: {const_repr} for member in {self.classes_expr()}}}"
-
-    def classes_expr(self) -> str:
-        return f"{self.root_name}.members_with({self.authority_name})"
-
+    def required_imports(self) -> tuple[tuple[str, str], ...]: return ((self.authority_file_path, self.authority_name),) if (self.root_file_path, self.root_name) == (self.authority_file_path, self.authority_name) else ((self.root_file_path, self.root_name), (self.authority_file_path, self.authority_name))
+    def keys_expr(self) -> str: return f'tuple(member.declared_name for member in {self.classes_expr()})'
+    def derive_keys_expr(self, shape: _CollectionShape) -> str: return shape.comprehension_expr(f'member.declared_name for member in {self.classes_expr()}')
+    def derive_uniform_dict_expr(self, const_repr: str) -> str: return f'{{member.declared_name: {const_repr} for member in {self.classes_expr()}}}'
+    def classes_expr(self) -> str: return f'{self.root_name}.members_with({self.authority_name})'
 
 @dataclass(frozen=True, kw_only=True)
 class _EnumFamilyModel(_ClosedFamilyModel):
     """Closed `Enum` / `StrEnum` / `IntEnum` authority."""
-
-    def keys_expr(self) -> str:
-        return f"tuple(member.value for member in {self.authority_name})"
-
-    def derive_keys_expr(self, shape: _CollectionShape) -> str:
-        return shape.comprehension_expr(f"member.value for member in {self.authority_name}")
-
-    def derive_uniform_dict_expr(self, const_repr: str) -> str:
-        return f"{{member.value: {const_repr} for member in {self.authority_name}}}"
-
-    def derive_class_names_expr(self, shape: _CollectionShape) -> str:
-        return shape.comprehension_expr(f"member.name for member in {self.classes_expr()}")
-
+    def keys_expr(self) -> str: return f'tuple(member.value for member in {self.authority_name})'
+    def derive_keys_expr(self, shape: _CollectionShape) -> str: return shape.comprehension_expr(f'member.value for member in {self.authority_name}')
+    def derive_uniform_dict_expr(self, const_repr: str) -> str: return f'{{member.value: {const_repr} for member in {self.authority_name}}}'
+    def derive_class_names_expr(self, shape: _CollectionShape) -> str: return shape.comprehension_expr(f'member.name for member in {self.classes_expr()}')
     def derive_member_collection_expr(self, value_expr: ast.expr, *, order_independent: bool=False) -> str | None:
         if (enum_coll := _extract_enum_member_collection(value_expr, self.authority_name)) is not None:
             shape, member_names = enum_coll
-            if shape.matches_items(member_names, self.ordered_class_names(), order_independent=order_independent):
-                return self.derive_classes_expr(shape)
+            if shape.matches_items(member_names, self.ordered_class_names(), order_independent=order_independent): return self.derive_classes_expr(shape)
         return None
-
-    def classes_expr(self) -> str:
-        return self.authority_name
-
+    def classes_expr(self) -> str: return self.authority_name
 
 _LocatedProjectionExpr = declare_record('_LocatedProjectionExpr', [('stmt', 'ast.stmt'), ('value', 'ast.expr'), ('enclosing_class_names', 'frozenset[str]'), ('at_module_top_level', 'bool'), ('order_independent', 'bool', False)])
 
-
-
-
 def _class_keyword_literal_str(class_node: ast.ClassDef, kw_name: str) -> tuple[bool, str]:
     """Return `(found, value_or_empty)` for a class keyword argument."""
-
     for kw in class_node.keywords:
-        if kw.arg != kw_name:
-            continue
+        if kw.arg != kw_name: continue
         match kw.value:
             case ast.Constant(value=str() as text):
-                return True, text
-        return True, ""
-    return False, ""
-
+                return (True, text)
+        return (True, '')
+    return (False, '')
 
 def _class_keyword_is_none(class_node: ast.ClassDef, kw_name: str) -> bool:
     for kw in class_node.keywords:
-        if kw.arg != kw_name:
-            continue
+        if kw.arg != kw_name: continue
         match kw.value:
             case ast.Constant(value=None):
                 return True
         return False
     return False
 
-
 def _class_string_attr_assignments(class_node: ast.ClassDef) -> dict[str, str]:
     attrs: dict[str, str] = {}
     for stmt in class_node.body:
         match stmt:
-            case ast.Assign(
-                targets=[ast.Name(id=attr_name)],
-                value=ast.Constant(value=str() as str_val),
-            ):
+            case ast.Assign(targets=[ast.Name(id=attr_name)], value=ast.Constant(value=str() as str_val)):
                 attrs[attr_name] = str_val
-            case ast.AnnAssign(
-                target=ast.Name(id=attr_name),
-                value=ast.Constant(value=str() as str_val),
-            ):
+            case ast.AnnAssign(target=ast.Name(id=attr_name), value=ast.Constant(value=str() as str_val)):
                 attrs[attr_name] = str_val
     return attrs
-
 
 def _has_declared_family_base(class_node: ast.ClassDef) -> bool:
     declared_family_name = DeclaredFamily.__name__
     for base in class_node.bases:
-        if (chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) and chain[-1] == declared_family_name:
-            return True
+        if (chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) and chain[-1] == declared_family_name: return True
     return False
-
 
 def _has_enum_base(class_node: ast.ClassDef) -> bool:
     for base in class_node.bases:
-        if (chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) and chain[-1] in _ENUM_BASE_NAMES:
-            return True
+        if (chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) and chain[-1] in _ENUM_BASE_NAMES: return True
     return False
-
 
 def _declared_family_root_for(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass | None:
     """Return the ancestor (or self) that directly inherits `DeclaredFamily`, if unique."""
-    if (indexed := class_index.class_for(symbol)) is not None and _has_declared_family_base(indexed.node):
-        return indexed
+    if (indexed := class_index.class_for(symbol)) is not None and _has_declared_family_base(indexed.node): return indexed
     roots: list[IndexedClass] = [anc_indexed for anc_sym in class_index.ancestor_symbols(symbol) if (anc_indexed := class_index.class_for(anc_sym)) is not None and _has_declared_family_base(anc_indexed.node)]
     return roots[0] if len(roots) == 1 else None
-
 
 def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...] | None:
     """Extract constant string/int enum members when every member assignment is a plain literal."""
@@ -309,71 +187,55 @@ def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...
     for stmt in class_node.body:
         match stmt:
             case ast.Assign(targets=[ast.Name(id=member_name)], value=val):
-                if member_name.startswith('_'):
-                    continue
+                if member_name.startswith('_'): continue
                 match val:
                     case ast.Constant(value=str() as text):
                         key_str = text
                     case _:
                         return None
-                if key_str in seen_keys:
-                    return None
+                if key_str in seen_keys: return None
                 seen_keys.add(key_str)
                 members.append(_FamilyMemberFact(class_name=member_name, key_name=key_str, string_attrs=()))
     return None if len(members) < 2 else tuple(members)
-
 
 def _declared_family_members(authority_qualname: str, root_node: ast.ClassDef, descendants: Sequence[IndexedClass]) -> tuple[_FamilyMemberFact, ...]:
     _, affix = _class_keyword_literal_str(root_node, 'affix')
     seen_keys: set[str] = set()
     members: list[_FamilyMemberFact] = []
     for desc in descendants:
-        if _class_keyword_is_none(desc.node, 'declared_name'):
-            continue
+        if _class_keyword_is_none(desc.node, 'declared_name'): continue
         has_explicit, explicit_name = _class_keyword_literal_str(desc.node, 'declared_name')
         if has_explicit:
-            if not explicit_name:
-                raise NeedsInput(f'member `{desc.qualname}` declares a non-literal `declared_name`', NeededInput.PROOF)
+            if not explicit_name: raise NeedsInput(f'member `{desc.qualname}` declares a non-literal `declared_name`', NeededInput.PROOF)
             key_str = explicit_name
         else:
             stem = desc.simple_name
-            if affix and stem.endswith(affix) and (len(stem) > len(affix)):
-                stem = stem[:-len(affix)]
+            if affix and stem.endswith(affix) and (len(stem) > len(affix)): stem = stem[:-len(affix)]
             key_str = _CAMEL_BOUNDARY_RE.sub('_', stem).lower()
-        if key_str in seen_keys:
-            raise NeedsInput(f'family `{authority_qualname}` has duplicate declared name {key_str!r}', NeededInput.PROOF)
+        if key_str in seen_keys: raise NeedsInput(f'family `{authority_qualname}` has duplicate declared name {key_str!r}', NeededInput.PROOF)
         seen_keys.add(key_str)
         members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=_class_string_attr_assignments(desc.node)))
-    if len(members) < 2:
-        raise NeedsInput(f'family `{authority_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
+    if len(members) < 2: raise NeedsInput(f'family `{authority_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
     return tuple(members)
-
 
 def _has_autoregister_metaclass(class_node: ast.ClassDef) -> bool:
     try:
         operand = AutoRegisterClassAuthority(class_node).metaclass_operand
     except ValueError:
         return False
-    chain = ExpressionReference.decoded(operand).attribute_chain
-    return bool(chain) and chain[-1] == "AutoRegisterMeta"
-
+    return bool((chain := ExpressionReference.decoded(operand).attribute_chain)) and chain[-1] == 'AutoRegisterMeta'
 
 def _resolve_registry_key_attr(class_index: ClassFamilyIndex, authority_symbol: str, authority_node: ast.ClassDef) -> str:
-    if (direct := AutoRegisterClassAuthority(authority_node).registry_key_attribute):
-        return direct
+    if (direct := AutoRegisterClassAuthority(authority_node).registry_key_attribute): return direct
     for anc_sym in class_index.ancestor_symbols(authority_symbol):
-        if (anc_indexed := class_index.class_for(anc_sym)) is None:
-            continue
-        if (anc_key := AutoRegisterClassAuthority(anc_indexed.node).registry_key_attribute):
-            return anc_key
+        if (anc_indexed := class_index.class_for(anc_sym)) is None: continue
+        if (anc_key := AutoRegisterClassAuthority(anc_indexed.node).registry_key_attribute): return anc_key
     raise NeedsInput(f'AutoRegisterMeta authority `{authority_node.name}` declares no `__registry_key__` attribute', NeededInput.PROOF)
-
 
 def _autoregister_root_for(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass | None:
     """Return the unique `AutoRegisterMeta` declaring ancestor of `symbol`, if any."""
     roots: list[IndexedClass] = [anc_indexed for anc_sym in class_index.ancestor_symbols(symbol) if (anc_indexed := class_index.class_for(anc_sym)) is not None and _has_autoregister_metaclass(anc_indexed.node) and AutoRegisterClassAuthority(anc_indexed.node).declares_registry]
     return roots[0] if len(roots) == 1 else None
-
 
 def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str, bool] | None:
     """Detect `reg: dict = {}` populated by `Owner.reg[cls.key] = cls` in `__init_subclass__`.
@@ -390,12 +252,10 @@ def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str,
                 empty_dict_attrs.add(attr_name)
             case ast.FunctionDef(name='__init_subclass__'):
                 init_subclass_node = stmt
-    if not empty_dict_attrs or init_subclass_node is None or (not init_subclass_node.args.args):
-        return None
+    if not empty_dict_attrs or init_subclass_node is None or (not init_subclass_node.args.args): return None
     cls_param = init_subclass_node.args.args[0].arg
     owner_names = frozenset((class_node.name, cls_param))
     found: list[tuple[str, str, bool]] = []
-
     def _scan_stmts(stmts: Sequence[ast.stmt], guarded: bool) -> None:
         for stmt in stmts:
             match stmt:
@@ -407,14 +267,11 @@ def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str,
     _scan_stmts(init_subclass_node.body, False)
     return None if len(found) != 1 else found[0]
 
-
 def _last_end_line_by_file(authority_file: str, authority_node: ast.ClassDef, descendants: Sequence[IndexedClass]) -> tuple[tuple[str, int], ...]:
     end_by_file: dict[str, int] = {authority_file: authority_node.end_lineno or authority_node.lineno}
     for desc in descendants:
-        if (end_line := (desc.node.end_lineno or desc.node.lineno)) > end_by_file.get(desc.file_path, 0):
-            end_by_file[desc.file_path] = end_line
+        if (end_line := (desc.node.end_lineno or desc.node.lineno)) > end_by_file.get(desc.file_path, 0): end_by_file[desc.file_path] = end_line
     return tuple(sorted(end_by_file.items()))
-
 
 def _guaranteed_loaded_modules(snapshot: CodemodSourceSnapshot, authority_file_path: str, proj_file: str) -> tuple[frozenset[str], frozenset[str]]:
     """Return `(all_loaded_mods, auth_loaded_mods)` guaranteed imported when `proj_file` loads."""
@@ -429,34 +286,28 @@ def _guaranteed_loaded_modules(snapshot: CodemodSourceSnapshot, authority_file_p
         all_loaded.update(graph.reachable_modules(proj_mod))
     return (frozenset(all_loaded), frozenset(auth_loaded))
 
-
 def _collect_closed_descendants(snapshot: CodemodSourceSnapshot, class_index: ClassFamilyIndex, authority_symbol: str, authority_file_path: str, authority_name: str, proj_file: str) -> list[IndexedClass]:
     loaded_mods, _ = _guaranteed_loaded_modules(snapshot, authority_file_path, proj_file)
     graph = snapshot.module_import_graph
     descendants: list[IndexedClass] = []
     for sym, indexed in class_index.classes_by_symbol.items():
-        if sym == authority_symbol or authority_symbol not in class_index.ancestor_symbols(sym):
-            continue
+        if sym == authority_symbol or authority_symbol not in class_index.ancestor_symbols(sym): continue
         if indexed.file_path != authority_file_path and indexed.file_path != proj_file and ((desc_mod := graph.module_name_for_file_path(indexed.file_path)) is None or desc_mod not in loaded_mods):
             raise NeedsInput(f'family `{authority_name}` has descendant `{indexed.qualname}` in `{indexed.file_path}` not guaranteed imported by `{proj_file}`', NeededInput.PROOF)
         descendants.append(indexed)
     descendants.sort(key=lambda item: (item.file_path, item.node.lineno))
     return descendants
 
-
 def _class_has_abstractmethod(class_node: ast.ClassDef) -> bool:
     for stmt in class_node.body:
         match stmt:
             case ast.FunctionDef(decorator_list=decorators) | ast.AsyncFunctionDef(decorator_list=decorators):
                 for dec in decorators:
-                    if (chain := ExpressionReference.decoded(dec).attribute_chain) and chain[-1] == 'abstractmethod':
-                        return True
+                    if (chain := ExpressionReference.decoded(dec).attribute_chain) and chain[-1] == 'abstractmethod': return True
     return False
 
-
 def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: ResolvedClassTarget, proj_file: str) -> _ClosedFamilyModel:
-    if '.' in authority.qualname:
-        raise NeedsInput(f'family authority `{authority.qualname}` is not a top-level class', NeededInput.SOURCE_CHANGE)
+    if '.' in authority.qualname: raise NeedsInput(f'family authority `{authority.qualname}` is not a top-level class', NeededInput.SOURCE_CHANGE)
     class_index = snapshot.required_class_family_index
     if (authority_symbol := class_index.symbol_for(file_path=authority.file_path, qualname=authority.qualname)) is None:
         raise NeedsInput(f'family authority `{authority.qualname}` is missing from class index', NeededInput.PROOF)
@@ -487,15 +338,12 @@ def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: Res
         members: list[_FamilyMemberFact] = []
         member_files: set[str] = set()
         for desc in descendants:
-            if key_attr not in (attrs := _class_string_attr_assignments(desc.node)):
-                continue
-            if (key_str := attrs[key_attr]) in seen_keys:
-                raise NeedsInput(f'family `{auth_qualname}` has duplicate registry key {key_str!r}', NeededInput.PROOF)
+            if key_attr not in (attrs := _class_string_attr_assignments(desc.node)): continue
+            if (key_str := attrs[key_attr]) in seen_keys: raise NeedsInput(f'family `{auth_qualname}` has duplicate registry key {key_str!r}', NeededInput.PROOF)
             seen_keys.add(key_str)
             member_files.add(desc.file_path)
             members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs))
-        if len(members) < 2:
-            raise NeedsInput(f'family `{auth_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
+        if len(members) < 2: raise NeedsInput(f'family `{auth_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
         return _AutoRegisterFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=tuple(members), last_member_end_line_by_file=end_by_file, member_class_names=member_class_names, member_file_paths=frozenset(member_files), cross_file_order_unknown=len(member_files) > 1)
     if declared_root is not None:
         concrete_descs = tuple((desc for desc in descendants if not _class_keyword_is_none(desc.node, 'declared_name')))
@@ -531,103 +379,44 @@ def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: Res
         return _DirectSubclassesFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=tuple((_FamilyMemberFact.from_descendant(desc, key_name='', attrs=_class_string_attr_assignments(desc.node)) for desc in direct_subclasses)), last_member_end_line_by_file=_last_end_line_by_file(auth_file, auth_node, direct_subclasses), member_class_names=frozenset({auth_name, *(desc.simple_name for desc in direct_subclasses)}), member_file_paths=direct_files, cross_file_order_unknown=len(direct_files) > 1)
     raise NeedsInput(f'authority `{auth_qualname}` is neither a root AutoRegisterMeta nor {DeclaredFamily.__name__} class', NeededInput.PROOF)
 
-
 def _inline_in_collections(expr: ast.expr, target_line: int) -> list[ast.expr]:
     """Return literal collection comparators of `in`/`not in` checks inside `expr` on `target_line`."""
-
     found: list[ast.expr] = []
     for node in ast.walk(expr):
         match node:
-            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[comp]) if (
-                (node.lineno == target_line or comp.lineno == target_line)
-                and _decode_collection_container(comp) is not None
-            ):
+            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[comp]) if (node.lineno == target_line or comp.lineno == target_line) and _decode_collection_container(comp) is not None:
                 found.append(comp)
     return found
 
-
-def _locate_projection_expr(
-    module_node: ast.Module,
-    spec: FamilyCollectionProjectionSpec,
-) -> _LocatedProjectionExpr:
+def _locate_projection_expr(module_node: ast.Module, spec: FamilyCollectionProjectionSpec) -> _LocatedProjectionExpr:
     matches: list[_LocatedProjectionExpr] = []
     symbol = spec.symbol
-    is_for_site = symbol.endswith(":for")
-    is_return_site = symbol.endswith(":return")
-    is_if_site = symbol.endswith(":if")
-    is_assignment_site = ":" not in symbol
-
-    def _walk_body(
-        stmts: Sequence[ast.stmt],
-        enclosing_classes: frozenset[str],
-        is_top_level: bool,
-    ) -> None:
+    is_for_site = symbol.endswith(':for')
+    is_return_site = symbol.endswith(':return')
+    is_if_site = symbol.endswith(':if')
+    is_assignment_site = ':' not in symbol
+    def _walk_body(stmts: Sequence[ast.stmt], enclosing_classes: frozenset[str], is_top_level: bool) -> None:
         for stmt in stmts:
             match stmt:
-                case ast.Assign(targets=[ast.Name(id=name)], value=val) if (
-                    is_assignment_site and name == symbol and stmt.lineno == spec.line
-                ):
-                    matches.append(
-                        _LocatedProjectionExpr(
-                            stmt=stmt,
-                            value=val,
-                            enclosing_class_names=enclosing_classes,
-                            at_module_top_level=is_top_level,
-                        )
-                    )
-                case ast.AnnAssign(
-                    target=ast.Name(id=name),
-                    value=ast.expr() as val,
-                ) if is_assignment_site and name == symbol and stmt.lineno == spec.line:
-                    matches.append(
-                        _LocatedProjectionExpr(
-                            stmt=stmt,
-                            value=val,
-                            enclosing_class_names=enclosing_classes,
-                            at_module_top_level=is_top_level,
-                        )
-                    )
-                case ast.Return(value=ast.expr() as val) if (
-                    is_return_site and (stmt.lineno == spec.line or val.lineno == spec.line)
-                ):
-                    matches.append(
-                        _LocatedProjectionExpr(
-                            stmt=stmt,
-                            value=val,
-                            enclosing_class_names=enclosing_classes,
-                            at_module_top_level=is_top_level,
-                        )
-                    )
+                case ast.Assign(targets=[ast.Name(id=name)], value=val) if is_assignment_site and name == symbol and (stmt.lineno == spec.line):
+                    matches.append(_LocatedProjectionExpr(stmt=stmt, value=val, enclosing_class_names=enclosing_classes, at_module_top_level=is_top_level))
+                case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as val) if is_assignment_site and name == symbol and (stmt.lineno == spec.line):
+                    matches.append(_LocatedProjectionExpr(stmt=stmt, value=val, enclosing_class_names=enclosing_classes, at_module_top_level=is_top_level))
+                case ast.Return(value=ast.expr() as val) if is_return_site and (stmt.lineno == spec.line or val.lineno == spec.line):
+                    matches.append(_LocatedProjectionExpr(stmt=stmt, value=val, enclosing_class_names=enclosing_classes, at_module_top_level=is_top_level))
                 case ast.ClassDef(name=cls_name, body=body):
                     _walk_body(body, enclosing_classes | {cls_name}, False)
                 case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body):
                     _walk_body(body, enclosing_classes, False)
-                case ast.For(iter=iter_expr, body=body, orelse=orelse) | ast.AsyncFor(
-                    iter=iter_expr, body=body, orelse=orelse
-                ):
+                case ast.For(iter=iter_expr, body=body, orelse=orelse) | ast.AsyncFor(iter=iter_expr, body=body, orelse=orelse):
                     if is_for_site and (stmt.lineno == spec.line or iter_expr.lineno == spec.line):
-                        matches.append(
-                            _LocatedProjectionExpr(
-                                stmt=stmt,
-                                value=iter_expr,
-                                enclosing_class_names=enclosing_classes,
-                                at_module_top_level=is_top_level,
-                            )
-                        )
+                        matches.append(_LocatedProjectionExpr(stmt=stmt, value=iter_expr, enclosing_class_names=enclosing_classes, at_module_top_level=is_top_level))
                     _walk_body(body, enclosing_classes, False)
                     _walk_body(orelse, enclosing_classes, False)
                 case ast.If(test=test_expr, body=body, orelse=orelse):
                     if is_if_site:
                         for comp in _inline_in_collections(test_expr, spec.line):
-                            matches.append(
-                                _LocatedProjectionExpr(
-                                    stmt=stmt,
-                                    value=comp,
-                                    enclosing_class_names=enclosing_classes,
-                                    at_module_top_level=is_top_level,
-                                    order_independent=True,
-                                )
-                            )
+                            matches.append(_LocatedProjectionExpr(stmt=stmt, value=comp, enclosing_class_names=enclosing_classes, at_module_top_level=is_top_level, order_independent=True))
                     _walk_body(body, enclosing_classes, False)
                     _walk_body(orelse, enclosing_classes, False)
                 case ast.While(body=body, orelse=orelse):
@@ -635,44 +424,29 @@ def _locate_projection_expr(
                     _walk_body(orelse, enclosing_classes, False)
                 case ast.With(body=body) | ast.AsyncWith(body=body):
                     _walk_body(body, enclosing_classes, False)
-                case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(
-                    body=body, handlers=handlers, orelse=orelse, finalbody=finalbody
-                ):
+                case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
                     _walk_body(body, enclosing_classes, False)
-                    for handler in handlers:
-                        _walk_body(handler.body, enclosing_classes, False)
+                    for handler in handlers: _walk_body(handler.body, enclosing_classes, False)
                     _walk_body(orelse, enclosing_classes, False)
                     _walk_body(finalbody, enclosing_classes, False)
-
     _walk_body(module_node.body, frozenset(), True)
-    if len(matches) != 1:
-        raise NeedsInput(
-            f"projection `{spec.symbol}` at {spec.file_path}:{spec.line} is not a unique collection expression",
-            NeededInput.PROOF,
-        )
+    if len(matches) != 1: raise NeedsInput(f'projection `{spec.symbol}` at {spec.file_path}:{spec.line} is not a unique collection expression', NeededInput.PROOF)
     return matches[0]
-
 
 def _decode_collection_container(expr: ast.expr) -> tuple[_CollectionShape, list[ast.expr]] | None:
     match expr:
         case ast.Tuple(elts=elts) if elts:
-            return _TupleShape(), elts
+            return (_TupleShape(), elts)
         case ast.List(elts=elts) if elts:
-            return _ListShape(), elts
+            return (_ListShape(), elts)
         case ast.Set(elts=elts) if elts:
-            return _SetShape(), elts
-        case ast.Call(
-            func=ast.Name(id="frozenset"),
-            args=[ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts)],
-            keywords=[],
-        ) if elts:
-            return _FrozensetShape(), elts
+            return (_SetShape(), elts)
+        case ast.Call(func=ast.Name(id='frozenset'), args=[ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts)], keywords=[]) if elts:
+            return (_FrozensetShape(), elts)
     return None
 
-
 def _extract_string_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[str, ...]] | None:
-    if (decoded := _decode_collection_container(expr)) is None:
-        return None
+    if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
     strings: list[str] = []
     for item in items:
@@ -683,10 +457,8 @@ def _extract_string_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[
                 return None
     return (shape, tuple(strings))
 
-
 def _extract_name_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[str, ...]] | None:
-    if (decoded := _decode_collection_container(expr)) is None:
-        return None
+    if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
     names: list[str] = []
     for item in items:
@@ -697,11 +469,9 @@ def _extract_name_collection(expr: ast.expr) -> tuple[_CollectionShape, tuple[st
                 return None
     return (shape, tuple(names))
 
-
 def _extract_class_attr_collection(expr: ast.expr) -> tuple[_CollectionShape, str, tuple[str, ...]] | None:
     """Decode `(ClsA.attr, ClsB.attr, ...)` into `(shape, attr_name, (ClsA, ClsB, ...))`."""
-    if (decoded := _decode_collection_container(expr)) is None:
-        return None
+    if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
     attr_names: set[str] = set()
     class_names: list[str] = []
@@ -714,11 +484,9 @@ def _extract_class_attr_collection(expr: ast.expr) -> tuple[_CollectionShape, st
                 return None
     return None if len(attr_names) != 1 else (shape, next(iter(attr_names)), tuple(class_names))
 
-
 def _extract_enum_member_collection(expr: ast.expr, authority_name: str) -> tuple[_CollectionShape, tuple[str, ...]] | None:
     """Decode `(EnumCls.A, EnumCls.B, ...)` into `(shape, ('A', 'B', ...))`."""
-    if (decoded := _decode_collection_container(expr)) is None:
-        return None
+    if (decoded := _decode_collection_container(expr)) is None: return None
     shape, items = decoded
     member_names: list[str] = []
     for item in items:
@@ -729,49 +497,40 @@ def _extract_enum_member_collection(expr: ast.expr, authority_name: str) -> tupl
                 return None
     return (shape, tuple(member_names))
 
-
 def _extract_uniform_constant_dict(expr: ast.expr) -> tuple[tuple[str, ...], str] | None:
     """Return `(ordered_keys, constant_value_repr)` for a `{str: C, ...}` dict with uniform constant `C`."""
-    if not isinstance(expr, ast.Dict) or not expr.keys:
-        return None
+    if not isinstance(expr, ast.Dict) or not expr.keys: return None
     keys: list[str] = []
     const_reprs: set[str] = set()
     for key_node, val_node in zip(expr.keys, expr.values, strict=True):
         match key_node:
             case ast.Constant(value=str() as key_str):
-                if (val_repr := _immutable_constant_repr(val_node)) is None:
-                    return None
+                if (val_repr := _immutable_constant_repr(val_node)) is None: return None
                 keys.append(key_str)
                 const_reprs.add(val_repr)
             case _:
                 return None
     return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
 
-
 def _extract_uniform_class_key_dict(expr: ast.expr) -> tuple[tuple[str, ...], str] | None:
     """Return `(ordered_class_names, constant_value_repr)` for `{ClsA: C, ClsB: C}`."""
-    if not isinstance(expr, ast.Dict) or not expr.keys:
-        return None
+    if not isinstance(expr, ast.Dict) or not expr.keys: return None
     keys: list[str] = []
     const_reprs: set[str] = set()
     for key_node, val_node in zip(expr.keys, expr.values, strict=True):
         match key_node:
             case ast.Name(id=cls_name):
-                if (val_repr := _immutable_constant_repr(val_node)) is None:
-                    return None
+                if (val_repr := _immutable_constant_repr(val_node)) is None: return None
                 keys.append(cls_name)
                 const_reprs.add(val_repr)
             case _:
                 return None
     return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
 
-
 def _common_string_attr_names(family: _ClosedFamilyModel) -> tuple[str, ...]:
     common_attrs = set(dict(family.members[0].string_attrs))
-    for member in family.members[1:]:
-        common_attrs &= set(dict(member.string_attrs))
+    for member in family.members[1:]: common_attrs &= set(dict(member.string_attrs))
     return tuple(sorted(common_attrs))
-
 
 def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, order_independent: bool=False) -> str:
     """Prove and render the derived RHS expression for `value_expr` from `family`."""
@@ -780,38 +539,30 @@ def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, 
     if not family.cross_file_order_unknown:
         if (uniform_dict := _extract_uniform_constant_dict(value_expr)) is not None:
             dict_keys, const_repr = uniform_dict
-            if (canonical_dict := family.derive_canonical_dict_expr(dict_keys, const_repr)) is not None:
-                return canonical_dict
+            if (canonical_dict := family.derive_canonical_dict_expr(dict_keys, const_repr)) is not None: return canonical_dict
             for attr_name in common_attrs:
                 if dict_keys == (attr_vals := tuple((dict(member.string_attrs)[attr_name] for member in family.members))):
                     return f'{{member.{attr_name}: {const_repr} for member in {family.classes_expr()}}}'
         if (uniform_class_dict := _extract_uniform_class_key_dict(value_expr)) is not None:
             dict_classes, const_repr = uniform_class_dict
-            if dict_classes == ordered_classes:
-                return family.derive_uniform_class_dict_expr(const_repr)
+            if dict_classes == ordered_classes: return family.derive_uniform_class_dict_expr(const_repr)
     if (str_coll := _extract_string_collection(value_expr)) is not None:
         shape, items = str_coll
         if family.accepts_collection_shape(shape, order_independent=order_independent):
-            if (canonical_keys := family.derive_canonical_keys_expr(shape, items, order_independent=order_independent)) is not None:
-                return canonical_keys
-            if shape.matches_items(items, ordered_classes, order_independent=order_independent):
-                return family.derive_class_names_expr(shape)
+            if (canonical_keys := family.derive_canonical_keys_expr(shape, items, order_independent=order_independent)) is not None: return canonical_keys
+            if shape.matches_items(items, ordered_classes, order_independent=order_independent): return family.derive_class_names_expr(shape)
             for attr_name in common_attrs:
                 if shape.matches_items(items, (attr_vals := tuple((dict(member.string_attrs)[attr_name] for member in family.members))), order_independent=order_independent):
                     return shape.comprehension_expr(f'member.{attr_name} for member in {family.classes_expr()}')
-    if (member_expr := family.derive_member_collection_expr(value_expr, order_independent=order_independent)) is not None:
-        return member_expr
+    if (member_expr := family.derive_member_collection_expr(value_expr, order_independent=order_independent)) is not None: return member_expr
     raise NeedsInput(f'literal collection does not match the exact closed members/keys of `{family.authority_name}`', NeededInput.PROOF)
-
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
     """Derive a literal collection or uniform-constant dict directly from a closed class family."""
-
-    operation_key_value: ClassVar[str] = "derive_family_collection"
+    operation_key_value: ClassVar[str] = 'derive_family_collection'
     target: SourceRewriteTarget
     projection: FamilyCollectionProjectionSpec
-
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         authority = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         proj_file = self.projection.file_path
@@ -836,8 +587,7 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
             if needs_proj_import_before and has_later_import:
                 raise NeedsInput(f'module-level `{self.projection.symbol}` appears before all top-level imports complete in `{proj_file}`', NeededInput.SOURCE_CHANGE)
         for req_file, req_name in family.required_imports():
-            if proj_file == req_file:
-                continue
+            if proj_file == req_file: continue
             if _name_conflicts_in_module(snapshot, proj_file, req_file, req_name):
                 raise NeedsInput(f'authority name `{req_name}` conflicts with an existing binding in `{proj_file}`', NeededInput.SOURCE_CHANGE)
         derived_rhs = _derive_collection_rhs(located.value, family, order_independent=located.order_independent)
@@ -847,19 +597,12 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
         start, end = geometry.required_node_offsets(located.value)
         edits: list[NominalSourceEdit] = [geometry.nominal_edit(file_path=proj_file, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=derived_rhs),), rationale=rationale)]
         for req_file, req_name in family.required_imports():
-            if (import_edit := _import_edit_for_class(snapshot, proj_file, req_file, req_name, rationale)) is not None:
-                edits.append(import_edit)
+            if (import_edit := _import_edit_for_class(snapshot, proj_file, req_file, req_name, rationale)) is not None: edits.append(import_edit)
         return tuple(edits)
 
-
 @dataclass(frozen=True, kw_only=True)
-class FamilyCollectionMirrorRecipeBuilder(
-    OutcomeBackedSemanticMirrorRecipeBuilder,
-    RegistrationSemanticMirrorRecipeBuilder,
-    AutoRegisterClassRegistryConcept,
-):
+class FamilyCollectionMirrorRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuilder, RegistrationSemanticMirrorRecipeBuilder, AutoRegisterClassRegistryConcept):
     """Auto-discovered builder deriving literal collections/dicts from closed class-family authorities."""
-
     @cached_property
     def _outcome(self) -> SemanticMirrorBuilderOutcome:
         if (seed := SemanticMirrorRecipeSeedLocations.from_finding(self.finding)) is None:
@@ -881,6 +624,5 @@ class FamilyCollectionMirrorRecipeBuilder(
         except ValueError as error:
             return SemanticMirrorBuilderOutcome(recipe=None, rejection_reason=str(error), rejection_needs=NeedsInput.needs_of(error) or (NeededInput.PROOF,))
         return SemanticMirrorBuilderOutcome(recipe=recipe, rejection_reason='family collection derivation has an executable recipe', rejection_needs=())
-
 
 __all__ = ('DeriveFamilyCollectionOperation', 'FamilyCollectionMirrorRecipeBuilder', 'FamilyCollectionProjectionSpec')

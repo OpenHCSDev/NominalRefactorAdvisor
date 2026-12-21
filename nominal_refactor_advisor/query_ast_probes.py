@@ -1,8 +1,6 @@
 """Leaf AST probes and constant/expression decoders for `nra query`."""
-
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
-
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from bisect import bisect_left
@@ -10,119 +8,70 @@ from dataclasses import dataclass
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 from typing import ClassVar, Self
-
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
-
 _PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset({'enumerate', 'reversed', 'sorted', 'iter', 'tuple', 'list', 'set', 'frozenset'})
-
-
 _ARGPARSE_DECL_CALL_NAMES: frozenset[str] = frozenset({'ArgumentParser', 'add_argument', 'add_parser', 'add_mutually_exclusive_group'})
-
-
-_COMMIT_PIN = re.compile(r"^[0-9a-f]{40}$")
-
+_COMMIT_PIN = re.compile('^[0-9a-f]{40}$')
 
 @dataclass(frozen=True)
 class _ConstantValueAdapter(ForeignValueAdapter):
     """Single-boundary MRO adapter for Python `ast.Constant.value` builtins."""
-
     __registry__: ClassVar[dict[type, type[_ConstantValueAdapter]]]
-    __registry_key__: ClassVar[str] = "adapts"
-
+    __registry_key__: ClassVar[str] = 'adapts'
     @classmethod
-    def decode(cls, value: object) -> _ConstantValueAdapter:
-        return cls.decode_with_fallback(value, cls.__registry__, _FallbackConstantAdapter)
-
-    def as_str_tuple(self) -> tuple[str, ...]:
-        return ()
-
-    def record_true_keyword(self, arg_name: str, target: set[str]) -> None:
-        del arg_name, target
-
-    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None:
-        del probe
-
+    def decode(cls, value: object) -> _ConstantValueAdapter: return cls.decode_with_fallback(value, cls.__registry__, _FallbackConstantAdapter)
+    def as_str_tuple(self) -> tuple[str, ...]: return ()
+    def record_true_keyword(self, arg_name: str, target: set[str]) -> None: del arg_name, target
+    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None: del probe
     def is_revision_literal(self) -> bool:
         """Whether this literal can be a revision someone bumps by hand (pattern 132)."""
         return False
 
-
-@dataclass(frozen=True)
-class _FallbackConstantAdapter(_ConstantValueAdapter):
-    adapts = object
-
-
+_FallbackConstantAdapter = declare_record('_FallbackConstantAdapter', _bases=(_ConstantValueAdapter,), namespace={'adapts': object})
 _IntConstantAdapter = declare_record('_IntConstantAdapter', [('value', 'int')], _bases=(_ConstantValueAdapter,), namespace={'adapts': int, 'is_revision_literal': lambda self: True})
-
 
 @dataclass(frozen=True)
 class _StrConstantAdapter(_ConstantValueAdapter):
     adapts = str
     value: str
-
-    def as_str_tuple(self) -> tuple[str, ...]:
-        return (self.value,)
-
-    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None:
-        probe.explicit_name = self.value
-
+    def as_str_tuple(self) -> tuple[str, ...]: return (self.value,)
+    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None: probe.explicit_name = self.value
     def is_revision_literal(self) -> bool:
         """A full commit hash pins an external revision; it is not a revision of this code."""
         return not _COMMIT_PIN.match(self.value)
-
 
 @dataclass(frozen=True)
 class _BoolConstantAdapter(_ConstantValueAdapter):
     adapts = bool
     value: bool
-
     def record_true_keyword(self, arg_name: str, target: set[str]) -> None:
-        if self.value:
-            target.add(arg_name)
-
+        if self.value: target.add(arg_name)
 
 @dataclass(frozen=True)
 class _NoneConstantAdapter(_ConstantValueAdapter):
     adapts = type(None)
     value: None
-
-    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None:
-        probe.is_unnamed = True
-
+    def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None: probe.is_unnamed = True
 
 def _constant_str_probe(node: ast.AST) -> list[str]:
-    if (node := as_ast(node, ast.Constant)) is None:
-        return []
+    if (node := as_ast(node, ast.Constant)) is None: return []
     _result: list[str] = []
     _result.extend(_ConstantValueAdapter.decode(node.value).as_str_tuple())
     return _result
 
-
-def _constant_str_values(node: ast.AST) -> tuple[str, ...]:
-    return tuple(_constant_str_probe(node))
-
-
-def _bare_name_id(node: ast.AST) -> str:
-    return ExpressionReference.decoded(node).identifier or ""
-
-
-def _name_or_attr_tail(node: ast.expr) -> str:
-    return ExpressionReference.decoded(node).terminal_name or ""
-
+def _constant_str_values(node: ast.AST) -> tuple[str, ...]: return tuple(_constant_str_probe(node))
+def _bare_name_id(node: ast.AST) -> str: return ExpressionReference.decoded(node).identifier or ''
+def _name_or_attr_tail(node: ast.expr) -> str: return ExpressionReference.decoded(node).terminal_name or ''
 
 def argparse_dest(call: ast.Call) -> str:
-    """The `argparse.Namespace` attribute an `add_argument(...)` call declares, as argparse
-    derives it: `dest=`, else the first long option (`--a-b` is `a_b`), else the first short
-    option, else the positional name; "" when no option is a literal string."""
+    """The `argparse.Namespace` attribute an `add_argument(...)` call declares, as argparse derives it: `dest=`, else the first long option (`--a-b` is `a_b`), else the first short option, else the positional name; "" when no option is a literal string."""
     for keyword in call.keywords:
-        if keyword.arg == 'dest':
-            return next(iter(_constant_str_values(keyword.value)), '')
+        if keyword.arg == 'dest': return next(iter(_constant_str_values(keyword.value)), '')
     options = [text for argument in call.args for text in _constant_str_values(argument)]
     return next((text for text in options if text.startswith('--')), next(iter(options), '')).lstrip('-').replace('-', '_')
-
 
 def _dotted_name_step_probe_fn(_target: ast.AST, parts: list[str]):
     next_expr: list[ast.expr] = []
@@ -138,58 +87,37 @@ def _dotted_name_step_probe_fn(_target: ast.AST, parts: list[str]):
             next_expr.append(node.value)
     return (next_expr, done)
 
-
 def _dotted_name(expr: ast.expr) -> str:
     """Extract a dotted identifier chain (`a.b.c`) in O(depth) without `ast.unparse`."""
-
     parts: list[str] = []
     cur = expr
     while True:
         _step_next_expr, _step_done = _dotted_name_step_probe_fn(cur, parts)
         if _step_done:
             parts.reverse()
-            return ".".join(parts)
-        if not _step_next_expr:
-            return ""
+            return '.'.join(parts)
+        if not _step_next_expr: return ''
         cur = _step_next_expr[0]
-
 
 class _CompactExprLabelProbe(ShallowAstNodeProbe):
     def __init__(self, max_len: int) -> None:
         self._max_len = max_len
-        self.label = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.label = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.label = f'{_compact_expr_label(node.value, max_len=self._max_len)}.{node.attr}'
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.label = f'{_compact_expr_label(node.func, max_len=self._max_len)}()'
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.label = f'{_compact_expr_label(node.value, max_len=self._max_len)}[...]'
-
-    def generic_visit(self, node: ast.AST) -> None:
-        self.label = " ".join(ast.unparse(node).split())
-
+        self.label = ''
+    def visit_Name(self, node: ast.Name) -> None: self.label = node.id
+    def visit_Attribute(self, node: ast.Attribute) -> None: self.label = f'{_compact_expr_label(node.value, max_len=self._max_len)}.{node.attr}'
+    def visit_Call(self, node: ast.Call) -> None: self.label = f'{_compact_expr_label(node.func, max_len=self._max_len)}()'
+    def visit_Subscript(self, node: ast.Subscript) -> None: self.label = f'{_compact_expr_label(node.value, max_len=self._max_len)}[...]'
+    def generic_visit(self, node: ast.AST) -> None: self.label = ' '.join(ast.unparse(node).split())
 
 def _compact_expr_label(expr: ast.expr, *, max_len: int=48) -> str:
     """Compact single-line receiver label for arbitrary expressions (calls, subscripts, ops)."""
     probe = _CompactExprLabelProbe(max_len)
     probe.visit(expr)
-    label = probe.label
-    return label if len(label) <= max_len else f'{label[:max_len - 3]}...'
-
+    return label if len((label := probe.label)) <= max_len else f'{label[:max_len - 3]}...'
 
 class _CallFuncUnwrapProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.funcs: list[ast.expr] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.funcs.append(node.func)
-
+    def __init__(self) -> None: self.funcs: list[ast.expr] = []
+    def visit_Call(self, node: ast.Call) -> None: self.funcs.append(node.func)
 
 def _property_decorator_probe_fn(_target: ast.AST):
     _NAME_TARGETS: ClassVar[frozenset[str]] = frozenset({'property', 'cached_property'})
@@ -202,170 +130,92 @@ def _property_decorator_probe_fn(_target: ast.AST):
             is_property = node.attr in _ATTR_TARGETS
     return is_property
 
-
-def _is_property_decorator(decorator: ast.expr) -> bool:
-    return _property_decorator_probe_fn(decorator)
-
+def _is_property_decorator(decorator: ast.expr) -> bool: return _property_decorator_probe_fn(decorator)
 
 class _DeclaredNameKwProbe(ShallowAstNodeProbe):
     """Extract `declared_name=None` vs `declared_name='...'` without AST `match`."""
-
     def __init__(self) -> None:
-        self.explicit_name = ""
+        self.explicit_name = ''
         self.is_unnamed = False
+    def visit_Constant(self, node: ast.Constant) -> None: _ConstantValueAdapter.decode(node.value).record_declared_name(self)
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        _ConstantValueAdapter.decode(node.value).record_declared_name(self)
-
-
-class _TupleDescentProbe(ShallowAstNodeProbe):
-    """Shared shallow-probe mixin descending into each element of an `ast.Tuple`."""
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        ast.NodeVisitor.generic_visit(self, node)
-
+_TupleDescentProbe = declare_member('_TupleDescentProbe', (ShallowAstNodeProbe,), visit_Tuple=lambda self, node: (ast.NodeVisitor.generic_visit(self, node), None)[1])
 
 class _BoundTargetCollector(_TupleDescentProbe):
-    def __init__(self, bound: set[str]) -> None:
-        self._bound = bound
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._bound.add(node.id)
-
+    def __init__(self, bound: set[str]) -> None: self._bound = bound
+    def visit_Name(self, node: ast.Name) -> None: self._bound.add(node.id)
     def visit_List(self, node: ast.List) -> None:
-        for elt in node.elts:
-            self.visit(elt)
+        for elt in node.elts: self.visit(elt)
+    def visit_Starred(self, node: ast.Starred) -> None: self.visit(node.value)
 
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self.visit(node.value)
-
-
-def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None:
-    _BoundTargetCollector(bound).visit(target)
-
+def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None: _BoundTargetCollector(bound).visit(target)
 
 class _CtxModeProbe(ShallowAstNodeProbe):
     def __init__(self) -> None:
         self.is_load = False
         self.is_write = False
-
-    def visit_Load(self, node: ast.Load) -> None:
-        self.is_load = True
-
-    def visit_Store(self, node: ast.Store) -> None:
-        self.is_write = True
-
-    def visit_Del(self, node: ast.Del) -> None:
-        self.is_write = True
-
+    def visit_Load(self, node: ast.Load) -> None: self.is_load = True
+    def visit_Store(self, node: ast.Store) -> None: self.is_write = True
+    def visit_Del(self, node: ast.Del) -> None: self.is_write = True
 
 class _SequenceEltsProbe(ShallowAstNodeProbe):
     """Read `.elts` of `Tuple`/`List`/`Set` literals without AST `match`."""
-
     def __init__(self) -> None:
         self.elts: tuple[ast.expr, ...] = ()
         self.is_sequence = False
-
     def visit_Tuple(self, node: ast.Tuple) -> None:
         self.elts = tuple(node.elts)
         self.is_sequence = True
-
     def visit_List(self, node: ast.List) -> None:
         self.elts = tuple(node.elts)
         self.is_sequence = True
-
     def visit_Set(self, node: ast.Set) -> None:
         self.elts = tuple(node.elts)
         self.is_sequence = True
 
-
 class _BitOrOpProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_bitor = False
-
-    def visit_BitOr(self, node: ast.BitOr) -> None:
-        self.is_bitor = True
-
+    def __init__(self) -> None: self.is_bitor = False
+    def visit_BitOr(self, node: ast.BitOr) -> None: self.is_bitor = True
 
 class _AttrAccessProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.matches: list[tuple[ast.expr, str]] = []
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.matches.append((node.value, node.attr))
-
-
-def _enumerate_call_probe(node: ast.AST):
-    node = as_ast(node, ast.Call)
-    return False if node is None else (_bare_name_id(node.func) == 'enumerate')
-
+    def __init__(self) -> None: self.matches: list[tuple[ast.expr, str]] = []
+    def visit_Attribute(self, node: ast.Attribute) -> None: self.matches.append((node.value, node.attr))
 
 class _LambdaNodeProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.lambdas: list[ast.Lambda] = []
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.lambdas.append(node)
-
+    def __init__(self) -> None: self.lambdas: list[ast.Lambda] = []
+    def visit_Lambda(self, node: ast.Lambda) -> None: self.lambdas.append(node)
 
 class _DottedOwnerProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_dotted_owner = False
+    def __init__(self) -> None: self.is_dotted_owner = False
+    def visit_Name(self, node: ast.Name) -> None: self.is_dotted_owner = True
+    def visit_Attribute(self, node: ast.Attribute) -> None: self.is_dotted_owner = True
 
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_dotted_owner = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_dotted_owner = True
-
-
-def _is_enumerate_call(node: ast.expr) -> bool:
-    return _enumerate_call_probe(node)
-
-
-def _items_call_probe(node: ast.AST):
-    node = as_ast(node, ast.Call)
-    return False if node is None else (not node.args and _name_or_attr_tail(node.func) == 'items' and (_bare_name_id(node.func) != 'items'))
-
+def _is_enumerate_call(node: ast.expr) -> bool: return False if (node := as_ast(node, ast.Call)) is None else _bare_name_id(node.func) == 'enumerate'
 
 def _is_items_call(node: ast.expr) -> bool:
     """`mapping.items()`: iteration yields `(key, value)` pairs."""
-    return _items_call_probe(node)
-
-
-
+    return False if (node := as_ast(node, ast.Call)) is None else not node.args and _name_or_attr_tail(node.func) == 'items' and (_bare_name_id(node.func) != 'items')
 
 def _leading_positional_args(call: ast.Call) -> tuple[ast.expr, ...]:
     """Positional arguments before the first `*args`: their positions are known."""
     leading: list[ast.expr] = []
     for arg in call.args:
-        if is_ast(arg, ast.Starred):
-            break
+        if is_ast(arg, ast.Starred): break
         leading.append(arg)
     return tuple(leading)
 
-
 class _DocstringConstantIdProbe(ShallowAstNodeProbe):
     """Record the `id()` of a leading docstring `Expr(Constant)` node."""
-
-    def __init__(self, target_ids: set[int]) -> None:
-        self._target_ids = target_ids
-
+    def __init__(self, target_ids: set[int]) -> None: self._target_ids = target_ids
     def visit_Expr(self, node: ast.Expr) -> None:
-        if _constant_str_values(node.value):
-            self._target_ids.add(id(node.value))
-
+        if _constant_str_values(node.value): self._target_ids.add(id(node.value))
 
 def _nested_blocks_probe(_node: ast.AST):
     blocks: list[Sequence[ast.stmt]] = []
-
     def _body_and_else(node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
         nonlocal blocks
         blocks += [node.body, node.orelse]
-
-    def _body(node: ast.With | ast.AsyncWith) -> None:
-        blocks.append(node.body)
-
+    def _body(node: ast.With | ast.AsyncWith) -> None: blocks.append(node.body)
     def _try(node: ast.Try | ast.TryStar) -> None:
         nonlocal blocks
         blocks += [node.body, *(handler.body for handler in node.handlers)]
@@ -381,48 +231,30 @@ def _nested_blocks_probe(_node: ast.AST):
             _try(_node)
     return blocks
 
-
 def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
-    """`body` and every statement list nested in its compound statements, not entering nested
-    functions or classes, whose statements run in another scope."""
+    """`body` and every statement list nested in its compound statements, not entering nested functions or classes, whose statements run in another scope."""
     yield body
     for stmt in body:
-        for block in _nested_blocks_probe(stmt):
-            yield from _statement_blocks(block)
-
-
-
-
-
+        for block in _nested_blocks_probe(stmt): yield from _statement_blocks(block)
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
     """(the call, its receiver, the method) when `node` calls a method on a receiver."""
-    if (call := as_ast(node, ast.Call)) is None:
-        return None
+    if (call := as_ast(node, ast.Call)) is None: return None
     probe = _AttrAccessProbe()
     probe.visit(call.func)
     return (call, *probe.matches[0]) if probe.matches else None
 
-
 class _ConstructionAssignProbe(ShallowAstNodeProbe):
     """`target = callee(...)` with one target: the bound expression and the call."""
-
-    def __init__(self) -> None:
-        self.bound: tuple[ast.expr, ast.Call] | None = None
-
+    def __init__(self) -> None: self.bound: tuple[ast.expr, ast.Call] | None = None
     def visit_Assign(self, node: ast.Assign) -> None:
         call = as_ast(node.value, ast.Call)
-        if len(node.targets) == 1 and call is not None:
-            self.bound = (node.targets[0], call)
-
+        if len(node.targets) == 1 and call is not None: self.bound = (node.targets[0], call)
     @classmethod
     def of(cls, stmt: ast.stmt) -> tuple[ast.expr, ast.Call] | None:
         probe = cls()
         probe.visit(stmt)
         return probe.bound
-
-
-
 
 def _statement_call_probe(node: ast.AST) -> ast.Call | None:
     match node:
@@ -433,25 +265,16 @@ def _statement_call_probe(node: ast.AST) -> ast.Call | None:
         case _:
             return None
 
-
 class _ModuleSyntaxProbe(AstNodeVisitor):
     """Cooperative syntax visitors share one complete, demand-driven module walk."""
-
     def __init__(self, tree: ast.Module) -> None:
         super().__init__()
         self._tree = tree
-
     @classmethod
-    def of(cls, tree: ast.Module) -> Self:
-        return cls(tree)
-
+    def of(cls, tree: ast.Module) -> Self: return cls(tree)
     @cached_property
-    def collected(self) -> None:
-        self.visit(self._tree)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.generic_visit(node)
-
+    def collected(self) -> None: self.visit(self._tree)
+    def visit_Call(self, node: ast.Call) -> None: self.generic_visit(node)
 
 class _FirstUseIndex(_ModuleSyntaxProbe):
     """First-use facts for every construction's bound target, across the whole module.
@@ -464,7 +287,6 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
     loop nesting depth so calls deferred into nested callbacks or loops are distinguished
     from straight-line post-construction calls.
     """
-
     def __init__(self, tree: ast.Module) -> None:
         super().__init__(tree)
         self._wanted: dict[type[ast.expr], dict[int, set[str]]] = {}
@@ -474,68 +296,49 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         self._stmt_depths: dict[tuple[int, int], tuple[int, int]] = {}
         self._fn_depth = 0
         self._loop_depth = 0
-
     @cached_property
     def _positions(self) -> dict[str, tuple[tuple[int, int], ...]]:
         _ = self.collected
         return {bound: tuple(sorted(uses)) for bound, uses in self._uses.items()}
-
     def label(self, node: ast.expr) -> str:
-        if node not in self._labels:
-            self._labels[node] = _bare_name_id(node) or ast.unparse(node)
+        if node not in self._labels: self._labels[node] = _bare_name_id(node) or ast.unparse(node)
         return self._labels[node]
-
     def _syntax_weight(self, node: ast.AST) -> int:
         pending = [(node, False)]
         while pending:
             current, expanded = pending.pop()
-            if current in self._weights:
-                continue
+            if current in self._weights: continue
             if expanded:
-                self._weights[current] = 1 + sum(
-                    self._weights[child] for child in ast.iter_child_nodes(current)
-                )
+                self._weights[current] = 1 + sum((self._weights[child] for child in ast.iter_child_nodes(current)))
             else:
                 pending.append((current, True))
-                pending.extend(
-                    (child, False)
-                    for child in ast.iter_child_nodes(current)
-                    if child not in self._weights
-                )
+                pending.extend(((child, False) for child in ast.iter_child_nodes(current) if child not in self._weights))
         return self._weights[node]
-
     def include_target(self, target: ast.expr) -> None:
         """Register an inferred construction before the shared syntax walk starts."""
         self._wanted.setdefault(type(target), {}).setdefault(self._syntax_weight(target), set()).add(self.label(target))
-
     def _note(self, node: ast.expr, rank: int, member: str='', call: ast.Call | None=None) -> None:
-        if (wanted := self._wanted.get(type(node))) is None:
-            return
+        if (wanted := self._wanted.get(type(node))) is None: return
         labels: set[str] | None
-        if (labels := (next(iter(wanted.values())) if _bare_name_id(node) else wanted.get(self._syntax_weight(node)))) is None or (bound := self.label(node)) not in labels:
-            return
+        if (labels := (next(iter(wanted.values())) if _bare_name_id(node) else wanted.get(self._syntax_weight(node)))) is None or (bound := self.label(node)) not in labels: return
         if rank > (uses := self._uses.setdefault(bound, {})).get((position := (node.lineno, node.col_offset)), (-1, '', False, 0, 0))[0]:
             uses[position] = (rank, member, call is not None and any((is_ast(arg, ast.Constant) for arg in (*call.args, *(keyword.value for keyword in call.keywords)))), self._fn_depth, self._loop_depth)
-
     def _visit_fn_scope(self, node: ast.AST) -> None:
         self._fn_depth += 1
         try:
             self.generic_visit(node)
         finally:
             self._fn_depth -= 1
-
     def _visit_loop_scope(self, node: ast.AST) -> None:
         self._loop_depth += 1
         try:
             self.generic_visit(node)
         finally:
             self._loop_depth -= 1
-
     visit_FunctionDef = _visit_fn_scope
     visit_AsyncFunctionDef = _visit_fn_scope
     visit_Lambda = _visit_fn_scope
     visit_ClassDef = _visit_fn_scope
-
     visit_For = _visit_loop_scope
     visit_AsyncFor = _visit_loop_scope
     visit_While = _visit_loop_scope
@@ -543,33 +346,23 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
     visit_SetComp = _visit_loop_scope
     visit_DictComp = _visit_loop_scope
     visit_GeneratorExp = _visit_loop_scope
-
     def visit_Assign(self, node: ast.Assign) -> None:
-        self._stmt_depths[(node.lineno, node.col_offset)] = (self._fn_depth, self._loop_depth)
+        self._stmt_depths[node.lineno, node.col_offset] = (self._fn_depth, self._loop_depth)
         self.generic_visit(node)
-
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._stmt_depths[(node.lineno, node.col_offset)] = (self._fn_depth, self._loop_depth)
+        self._stmt_depths[node.lineno, node.col_offset] = (self._fn_depth, self._loop_depth)
         self.generic_visit(node)
-
     def visit_Expr(self, node: ast.Expr) -> None:
-        if (call := _statement_call_probe(node.value)) is not None and (method := _method_call(call)) is not None:
-            self._note(method[1], 3, method[2], call)
+        if (call := _statement_call_probe(node.value)) is not None and (method := _method_call(call)) is not None: self._note(method[1], 3, method[2], call)
         self.generic_visit(node)
-
     def visit_Call(self, node: ast.Call) -> None:
-        if (method := _method_call(node)) is not None:
-            self._note(method[1], 2, method[2], node)
+        if (method := _method_call(node)) is not None: self._note(method[1], 2, method[2], node)
         super().visit_Call(node)
-
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self._note(node.value, 1)
         self._note(node, 0)
         self.generic_visit(node)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._note(node, 0)
-
+    def visit_Name(self, node: ast.Name) -> None: self._note(node, 0)
     def for_suffix(self, block: Sequence[ast.stmt], position: int, target: ast.expr) -> tuple[str, bool, bool]:
         """First use strictly in the subsequent sibling statements, not the assignment."""
         bound = self.label(target)
@@ -578,8 +371,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             ctor = block[position]
             ctor_fn, ctor_loop = self._stmt_depths.get((ctor.lineno, ctor.col_offset), (0, 0))
             first, last = (block[position + 1], block[-1])
-            if last.end_lineno is None or last.end_col_offset is None:
-                raise ValueError('First-use indexing requires positioned parsed statements')
+            if last.end_lineno is None or last.end_col_offset is None: raise ValueError('First-use indexing requires positioned parsed statements')
             start = (statement_start_line(first), first.col_offset)
             end = (last.end_lineno, last.end_col_offset)
             if (offset := bisect_left(positions, start)) < len(positions) and positions[offset] < end:
@@ -590,25 +382,19 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
 
 def _self_call(node: ast.expr, leading: str) -> str:
     """The method `node` calls on `self`/`cls` with `leading` as its first argument, or ""."""
-    if (method := _method_call(node)) is None:
-        return ''
+    if (method := _method_call(node)) is None: return ''
     call, receiver, member = method
     first = _bare_name_id(call.args[0]) if call.args else ''
     return member if _bare_name_id(receiver) in {'self', 'cls'} and first == leading else ''
-
-
-
 
 def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
     match node:
         case ast.BoolOp():
             _result: tuple[str, str] = ('', '')
-            if is_ast(node.op, ast.Or) and len(node.values) == 2:
-                _result = (_self_call(node.values[0], leading), '`or` default')
+            if is_ast(node.op, ast.Or) and len(node.values) == 2: _result = (_self_call(node.values[0], leading), '`or` default')
             return _result
         case ast.IfExp():
-            sibling = _self_call(node.body, leading) or _self_call(node.orelse, leading)
-            return (sibling, 'conditional default')
+            return (_self_call(node.body, leading) or _self_call(node.orelse, leading), 'conditional default')
         case ast.Call():
             _result: tuple[str, str] = ('', '')
             sibling = _self_call(node, leading)
@@ -622,61 +408,45 @@ def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
         case _:
             return ('', '')
 
-
-
-
 def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
     match node:
         case ast.Return():
             _result: tuple[str, str] = ('', '')
-            for value in optional_values(node):
-                _result = _answered_value_probe(value, leading)
+            for value in optional_values(node): _result = _answered_value_probe(value, leading)
             return _result
         case ast.Try():
             _result: tuple[str, str] = ('', '')
             returned = _ReturnedValueProbe.of(node.body)
             handled = [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers]
-            if returned is not None and handled == [True]:
-                _result = (_self_call(returned, leading), 'default on exception')
+            if returned is not None and handled == [True]: _result = (_self_call(returned, leading), 'default on exception')
             return _result
         case _:
             return ('', '')
-
 
 class _ReturnedValueProbe(ShallowAstNodeProbe):
     def __init__(self) -> None:
         self.returns_value = False
         self.value: ast.expr | None = None
-
     def visit_Return(self, node: ast.Return) -> None:
         self.returns_value = True
         self.value = next(iter(optional_values(node)), None)
-
     @classmethod
     def of(cls, body: Sequence[ast.stmt]) -> ast.expr | None:
         """The value of a body that is one `return value` statement."""
-        if len(body) != 1:
-            return None
+        if len(body) != 1: return None
         probe = cls()
         probe.visit(body[0])
         return probe.value
-
     @classmethod
     def returns(cls, body: Sequence[ast.stmt]) -> bool:
         """Whether a body is one `return` statement."""
-        if len(body) != 1:
-            return False
+        if len(body) != 1: return False
         probe = cls()
         probe.visit(body[0])
         return probe.returns_value
 
-
 def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
-    """(the sibling method a function body answers from, how it falls back) when the whole body,
-    docstring aside, returns that method's result on the function's own leading argument. A bare
-    forward to a private helper is implementation sharing, not a second name for one fact."""
+    """(the sibling method a function body answers from, how it falls back) when the whole body, docstring aside, returns that method's result on the function's own leading argument. A bare forward to a private helper is implementation sharing, not a second name for one fact."""
     docstring: set[int] = set()
-    if body:
-        _DocstringConstantIdProbe(docstring).visit(body[0])
-    statements = body[1:] if bool(docstring) else body
-    return ('', '') if len(statements) != 1 else _answering_statement_probe(statements[0], leading)
+    if body: _DocstringConstantIdProbe(docstring).visit(body[0])
+    return ('', '') if len((statements := (body[1:] if bool(docstring) else body))) != 1 else _answering_statement_probe(statements[0], leading)

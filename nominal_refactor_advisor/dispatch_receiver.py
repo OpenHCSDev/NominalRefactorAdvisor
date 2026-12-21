@@ -1,13 +1,4 @@
 """Receiver spellings shared by dispatch rewriting and measurement analysis."""
+from nominal_refactor_advisor.class_families.declarative import declare_member
 from typing import ClassVar
-
-
-class DispatchReceiver:
-    """The implicit parameter and decorators a dispatch method declares."""
-
-    receiver: ClassVar[str]
-    decorators: ClassVar[tuple[str, ...]] = ()
-
-
-
-
+DispatchReceiver = declare_member('DispatchReceiver', _annotations={'receiver': 'ClassVar[str]', 'decorators': 'ClassVar[tuple[str, ...]]'}, decorators=())

@@ -5,20 +5,16 @@ repository and lists every repeat with the measurement both calls reach, the own
 """
 
 from __future__ import annotations
-
 import argparse
 import ast
 from pathlib import Path
-
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.repeated_measurement import MeasurementGraph, collect_functions, repeated_measurements
 
-
 class RepeatedMeasurementsQueryVerb(SubtreeScopedQueryVerb):
-    verb_name = "repeated-measurements"
+    verb_name = 'repeated-measurements'
     help_text = 'Pure measurements (inference-mode forward passes) reached twice in one function on the same unchanged arguments, each with the measurement to memoize'
-
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         graph = MeasurementGraph(collect_functions(((index.relpath(module.source_path), module.import_name, ast.parse(Path(module.source_path).read_text())) for module in index.modules)))
