@@ -71,6 +71,22 @@ class OtherNraCode(RuntimeError):
     """The admitted request failed its code/zygote proof; it is never run a second time."""
 
 
+def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
+    """Run `request` here, in a worker the zygote forked and admitted for it, as `nra` would in its
+    directory, capturing what it prints. A run that raises answers as a process would: its
+    traceback on stderr and exit code 1, so the caller prints the failure instead of running it a
+    second time. Output a child process writes straight to file descriptors 1 and 2 is not
+    captured."""
+
+    saved_argv, saved_cwd = sys.argv, os.getcwd()
+    sys.argv = ["nra", *request.argv]
+    try:
+        os.chdir(request.cwd)
+        with HeavyRun.entered(operation=request.operation), ReceiptJournal.default().read_inputs(request.operation).activated():
+            return HeavyAnswer.capture(request.invoke)
+    finally:
+        sys.argv = saved_argv
+        os.chdir(saved_cwd)
 
 
 def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
@@ -79,8 +95,28 @@ def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
         return HeavyAnswer.capture(request.invoke)
 
 
+def _serve_forked_resident_fd(fd: int) -> None:
+    """Entry point for a `ResidentAnalyzer` forked directly from the pre-warmed `Zygote`."""
+    run_resident_analyzer(
+        Connection(fd),
+        _run_in_resident_process,
+        HeavyAnswer.failed,
+        HeavyRunServer._warm_forked_resident,
+    )
 
 
+def _serve_zygote_fd(fd: int, spawn_fd: int = -1) -> None:
+    """Entry point for a spawned single-threaded `Zygote` worker process."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    spawn_channel = socket.socket(fileno=spawn_fd) if spawn_fd >= 0 else None
+    run_zygote(
+        Connection(fd),
+        _run_in_this_process,
+        HeavyAnswer.failed,
+        HeavyRunServer._warm_zygote,
+        spawn_channel=spawn_channel,
+        spawn_resident=_serve_forked_resident_fd if spawn_channel is not None else None,
+    )
 
 
 def _serve_resident_fd(fd: int) -> None:
@@ -92,6 +128,10 @@ def _serve_resident_fd(fd: int) -> None:
         HeavyAnswer.failed,
         HeavyRunServer._warm_resident,
     )
+
+
+# Entry points invoked via ChildSearchPath.isolated_argv strings in subprocess workers.
+_CHILD_PROCESS_ENTRYPOINTS = (_serve_zygote_fd, _serve_resident_fd)
 
 
 type _WorkerProcess = subprocess.Popen[bytes] | _ForkedResidentProcess
