@@ -49,21 +49,7 @@ ScalarLiteralValue: TypeAlias = int | float | str | bool
 OwnerDefaultConstant = declare_record('OwnerDefaultConstant', [('owner_symbol', 'str'), ('owner_qualname', 'str'), ('owner_file_path', 'str'), ('constant_line', 'int'), ('constant_name', 'str'), ('param_name', 'str'), ('literal_value', 'ScalarLiteralValue'), ('literal_repr', 'str')])
 
 
-@dataclass(frozen=True)
-class OwnerDefaultLiteralOverrideSite:
-    """One call site passing a bare scalar literal for an owner-defaulted parameter."""
-
-    call_file_path: str
-    caller_symbol: str
-    call_line: int
-    call_col: int
-    owner_default: OwnerDefaultConstant
-    arg_value: ScalarLiteralValue
-    arg_repr: str
-
-    @property
-    def matches_owner_default(self) -> bool:
-        return _scalar_values_equal(self.arg_value, self.owner_default.literal_value)
+OwnerDefaultLiteralOverrideSite = declare_record('OwnerDefaultLiteralOverrideSite', [('call_file_path', 'str'), ('caller_symbol', 'str'), ('call_line', 'int'), ('call_col', 'int'), ('owner_default', 'OwnerDefaultConstant'), ('arg_value', 'ScalarLiteralValue'), ('arg_repr', 'str')], namespace={'matches_owner_default': property(lambda self: _scalar_values_equal(self.arg_value, self.owner_default.literal_value))})
 
 
 def _is_test_path(file_path: str) -> bool:

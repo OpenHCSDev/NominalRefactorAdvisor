@@ -224,14 +224,7 @@ class ModuleOnlyAssignObservationSpec(
         return observation.emit_module_assign(self, parsed_module, node)
 
 
-class FunctionAcceptanceMixin(ABC):
-    def accepts_function(
-        self,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> bool:
-        del function, observation
-        return True
+FunctionAcceptanceMixin = declare_member('FunctionAcceptanceMixin', (ABC,), accepts_function=lambda self, function, observation: True)
 
 
 class ShapeHelperBackedSpec(Generic[FamilyItemT], ABC):
@@ -800,16 +793,7 @@ def _empty_registry_declaration_name(statement: ast.stmt) -> str | None:
             return None
 
 
-class FactoryDecoratorRegistrationShapeSpec(RegistrationShapeSpec):
-    """Collect registry writes hidden behind a source-proved decorator factory."""
-
-    def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape]:
-        return list(
-            _factory_decorator_registration_shapes(
-                parsed_module,
-                parsed_module.module.body,
-            )
-        )
+FactoryDecoratorRegistrationShapeSpec = declare_member('FactoryDecoratorRegistrationShapeSpec', (RegistrationShapeSpec,), collect=lambda self, parsed_module: list(_factory_decorator_registration_shapes(parsed_module, parsed_module.module.body)))
 
 
 class FieldObservationSpec(AutoRegisteredModuleShapeSpec[FieldObservation]):

@@ -379,12 +379,7 @@ class AssignedValueReference(ExpressionReference):
         return (self.node.value,)
 
 
-class SpelledReference(ExpressionReference):
-    """A reference whose whole spelling is its source text."""
-
-    @property
-    def qualified_name(self) -> str | None:
-        return ast.unparse(self.node)
+SpelledReference = declare_member('SpelledReference', (ExpressionReference,), qualified_name=property(lambda self: ast.unparse(self.node)))
 
 
 class NameReference(SpelledReference):
@@ -431,20 +426,7 @@ class AttributeReference(SpelledReference):
         return ast.unparse(self.node.value), self.node.attr
 
 
-class SubscriptReference(ExpressionReference):
-    """A subscription, read as the reference it subscripts."""
-
-    adapts = ast.Subscript
-
-    @property
-    def subscripted(self) -> ExpressionReference:
-        return ExpressionReference.decoded(self.node.value)
-
-    referenced = AliasProperty[ast.expr]('subscripted.referenced')
-
-    terminal_name = AliasProperty[str | None]('subscripted.terminal_name')
-
-    attribute_chain = AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain')
+SubscriptReference = declare_member('SubscriptReference', (ExpressionReference,), adapts=ast.Subscript, subscripted=property(lambda self: ExpressionReference.decoded(self.node.value)), referenced=AliasProperty[ast.expr]('subscripted.referenced'), terminal_name=AliasProperty[str | None]('subscripted.terminal_name'), attribute_chain=AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain'))
 
 
 class CallReference(ExpressionReference):

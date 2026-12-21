@@ -1,6 +1,7 @@
 """Native call declarations own execution, returned values and installation separately."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -951,17 +952,7 @@ class NativeDataclassDefinitionApplicationABC(
         )
 
 
-@dataclass(frozen=True, eq=False)
-class NativeDataclassDefinitionApplication(
-    NativeDataclassDefinitionApplicationABC,
-):
-    """Direct ``@dataclass`` application selected by captured function identity."""
-
-    native_declarations = (DataclassRuntimeDeclaration.DATACLASS.native_declaration,)
-
-    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> None:
-        del parameter
-        return None
+NativeDataclassDefinitionApplication = declare_record('NativeDataclassDefinitionApplication', _bases=(NativeDataclassDefinitionApplicationABC,), eq=False, namespace={'native_declarations': (DataclassRuntimeDeclaration.DATACLASS.native_declaration,), 'explicit_parameter_value': lambda self, parameter: None})
 
 
 class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
@@ -1158,11 +1149,7 @@ class NativeDictionaryResultCall(NativeCallAuthority, ABC):
         )
 
 
-class NativeBorrowedNamespaceCall(NativeDictionaryResultCall, ABC):
-    """A native call returning an already admitted namespace's dictionary."""
-
-    def result(self) -> CapturedReferenceResolution:
-        return self.namespace().captured_dictionary()
+NativeBorrowedNamespaceCall = declare_member('NativeBorrowedNamespaceCall', (NativeDictionaryResultCall, ABC), result=lambda self: self.namespace().captured_dictionary())
 
 
 class NativeVarsCall(NativeBorrowedNamespaceCall):

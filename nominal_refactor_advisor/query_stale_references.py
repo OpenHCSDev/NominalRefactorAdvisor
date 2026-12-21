@@ -107,119 +107,19 @@ class StaleReference(QueryReportRow, DiffGateFinding):
 _MemberRead = declare_record('_MemberRead', [('expression', 'str'), ('member', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('expression')})
 
 
-@dataclass(frozen=True)
-class StaleMemberRead(_MemberRead):
-    """One read of a member no class of its receiver's family declares."""
-
-    receiver: str
-
-    title = "Diff writes a read of a member no class of its receiver declares"
-    why = (
-        "No class the receiver can be an instance of declares the member, so the read raises "
-        "`AttributeError` when it runs, and no test that skips it can tell "
-        "(Paper1 Theorem 4.7, Corollary 4.10)."
-    )
-    capability_gap = "read a member the family declares, or declare it on its owner"
-
-    @property
-    def relation(self) -> str:
-        return f"`{self.member}` read through a receiver typed `{self.receiver}`"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither "
-            f"`{self.receiver}` nor any class in its MRO or among its subclasses declares."
-        )
+StaleMemberRead = declare_record('StaleMemberRead', [('receiver', 'str')], _bases=(_MemberRead,), namespace={'title': 'Diff writes a read of a member no class of its receiver declares', 'why': 'No class the receiver can be an instance of declares the member, so the read raises `AttributeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': 'read a member the family declares, or declare it on its owner', 'relation': property(lambda self: f'`{self.member}` read through a receiver typed `{self.receiver}`'), 'summary': property(lambda self: f'`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither `{self.receiver}` nor any class in its MRO or among its subclasses declares.')})
 
 
-@dataclass(frozen=True)
-class DeletedMemberRead(_MemberRead):
-    """A read of a member the diff deleted from a class its receiver can be."""
-
-    owners: tuple[str, ...]
-    receiver_text: str
-    no_owner_text: str
-
-    pattern_id = PatternId.DELETED_OWNER_KEPT_READER
-    detector_id = "deleted_owner_kept_reader"
-    title = "Diff deletes a member a typed reader still reads"
-    why = (
-        "The diff removes the only declaration of a member while a reader typed as that class "
-        "family still reads it; the reader raises `AttributeError` at run time and no test that "
-        "skips it can tell (Paper1 Theorem 4.7, Corollary 4.10)."
-    )
-    capability_gap = "delete or migrate the reader in the same change, or keep the declaration"
-
-    @property
-    def _owner_list(self) -> str:
-        return ", ".join(f"`{owner}`" for owner in self.owners)
-
-    @property
-    def relation(self) -> str:
-        return f"`{self.member}` deleted from {self._owner_list}; read through {self.receiver_text}"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.expression}` in `{self.scope}` reads `{self.member}` through "
-            f"{self.receiver_text}, but this diff deleted `{self.member}` from "
-            f"{self._owner_list} and {self.no_owner_text}."
-        )
+DeletedMemberRead = declare_record('DeletedMemberRead', [('owners', 'tuple[str, ...]'), ('receiver_text', 'str'), ('no_owner_text', 'str')], _bases=(_MemberRead,), namespace={'pattern_id': PatternId.DELETED_OWNER_KEPT_READER, 'detector_id': 'deleted_owner_kept_reader', 'title': 'Diff deletes a member a typed reader still reads', 'why': 'The diff removes the only declaration of a member while a reader typed as that class family still reads it; the reader raises `AttributeError` at run time and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': 'delete or migrate the reader in the same change, or keep the declaration', '_owner_list': property(lambda self: ', '.join((f'`{owner}`' for owner in self.owners))), 'relation': property(lambda self: f'`{self.member}` deleted from {self._owner_list}; read through {self.receiver_text}'), 'summary': property(lambda self: f'`{self.expression}` in `{self.scope}` reads `{self.member}` through {self.receiver_text}, but this diff deleted `{self.member}` from {self._owner_list} and {self.no_owner_text}.')})
 
 
 _CallArgumentMismatch = declare_record('_CallArgumentMismatch', [('callee', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('callee')})
 
 
-@dataclass(frozen=True)
-class StaleKeywordArgument(_CallArgumentMismatch):
-    """One call passing a keyword no function it can reach accepts."""
-
-    keyword: str
-
-    title = "Diff leaves a call passing a keyword no callee accepts"
-    why = (
-        "No function the call can reach takes the keyword or `**kwargs`, so the call raises "
-        "`TypeError` when it runs, and no test that skips it can tell "
-        "(Paper1 Theorem 4.7, Corollary 4.10)."
-    )
-    capability_gap = "pass the parameter's new name, or keep the parameter"
-
-    @property
-    def relation(self) -> str:
-        return f"`{self.keyword}=` passed to `{self.callee}`"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.keyword}=` in `{self.scope}` is passed to `{self.callee}`, "
-            "which takes no such parameter and no `**kwargs`."
-        )
+StaleKeywordArgument = declare_record('StaleKeywordArgument', [('keyword', 'str')], _bases=(_CallArgumentMismatch,), namespace={'title': 'Diff leaves a call passing a keyword no callee accepts', 'why': 'No function the call can reach takes the keyword or `**kwargs`, so the call raises `TypeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': "pass the parameter's new name, or keep the parameter", 'relation': property(lambda self: f'`{self.keyword}=` passed to `{self.callee}`'), 'summary': property(lambda self: f'`{self.keyword}=` in `{self.scope}` is passed to `{self.callee}`, which takes no such parameter and no `**kwargs`.')})
 
 
-@dataclass(frozen=True)
-class MissingRequiredArgument(_CallArgumentMismatch):
-    """One dataclass construction call omitting a required parameter of its generated `__init__`."""
-
-    parameter: str
-
-    title = "Diff leaves a dataclass call omitting a required argument"
-    why = (
-        "The constructed dataclass's generated `__init__` (including inherited dataclass fields) "
-        "requires this parameter with no default, so the call raises `TypeError` at runtime."
-    )
-    capability_gap = "pass the required argument, or give the field a default"
-
-    @property
-    def relation(self) -> str:
-        return f"missing `{self.parameter}` in call to `{self.callee}`"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"Call in `{self.scope}` to `{self.callee}` omits required parameter "
-            f"`{self.parameter}`."
-        )
+MissingRequiredArgument = declare_record('MissingRequiredArgument', [('parameter', 'str')], _bases=(_CallArgumentMismatch,), namespace={'title': 'Diff leaves a dataclass call omitting a required argument', 'why': "The constructed dataclass's generated `__init__` (including inherited dataclass fields) requires this parameter with no default, so the call raises `TypeError` at runtime.", 'capability_gap': 'pass the required argument, or give the field a default', 'relation': property(lambda self: f'missing `{self.parameter}` in call to `{self.callee}`'), 'summary': property(lambda self: f'Call in `{self.scope}` to `{self.callee}` omits required parameter `{self.parameter}`.')})
 
 
 @dataclass(frozen=True)

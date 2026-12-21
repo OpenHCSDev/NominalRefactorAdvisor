@@ -121,21 +121,7 @@ class _ZeroOneReturnRewrite(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class _AbsentTupleReturn(_ZeroOneReturnRewrite):
-    """`return ()` -> `return AbsentFamily()`."""
-
-    def replacement_text(
-        self,
-        source_geometry: SourceTextGeometry,
-        absent_name: str,
-        held_name: str,
-    ) -> str:
-        del source_geometry, held_name
-        return f"{absent_name}()"
-
-    def arity(self) -> int:
-        return 0
+_AbsentTupleReturn = declare_record('_AbsentTupleReturn', _bases=(_ZeroOneReturnRewrite,), namespace={'replacement_text': lambda self, source_geometry, absent_name, held_name: f'{absent_name}()', 'arity': lambda self: 0})
 
 
 @dataclass(frozen=True)
@@ -503,44 +489,10 @@ class _ZeroOneConsumer(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class _IterableProtocolConsumer(_ZeroOneConsumer):
-    """A call site that consumes the result purely through Python's iteration protocol."""
-
-    file_path: str
-    line: int
-
-    @classmethod
-    def for_node(
-        cls, caller_mod: ParsedModule, node: ast.stmt | ast.expr
-    ) -> _IterableProtocolConsumer:
-        return cls(file_path=caller_mod.file_path, line=node.lineno)
-
-    def requires_iter(self) -> bool:
-        return True
-
-    def pushed_loop(self) -> _PushedForLoopConsumer | None:
-        return None
+_IterableProtocolConsumer = declare_record('_IterableProtocolConsumer', [('file_path', 'str'), ('line', 'int')], _bases=(_ZeroOneConsumer,), namespace={'for_node': classmethod(lambda cls, caller_mod, node: cls(file_path=caller_mod.file_path, line=node.lineno)), 'requires_iter': lambda self: True, 'pushed_loop': lambda self: None})
 
 
-@dataclass(frozen=True)
-class _PushedForLoopConsumer(_ZeroOneConsumer):
-    """A `for x in fn(...): <body>` site whose body moves cleanly onto `Held<Family>`."""
-
-    file_path: str
-    for_stmt: ast.For
-    call_expr: ast.expr
-    loop_var: str
-    rewritten_body: tuple[ast.stmt, ...]
-    param_names: tuple[str, ...]
-    call_arg_exprs: tuple[str, ...]
-    param_annotations: Mapping[str, ast.expr]
-
-    def requires_iter(self) -> bool:
-        return False
-
-    def pushed_loop(self) -> _PushedForLoopConsumer | None:
-        return self
+_PushedForLoopConsumer = declare_record('_PushedForLoopConsumer', [('file_path', 'str'), ('for_stmt', 'ast.For'), ('call_expr', 'ast.expr'), ('loop_var', 'str'), ('rewritten_body', 'tuple[ast.stmt, ...]'), ('param_names', 'tuple[str, ...]'), ('call_arg_exprs', 'tuple[str, ...]'), ('param_annotations', 'Mapping[str, ast.expr]')], _bases=(_ZeroOneConsumer,), namespace={'requires_iter': lambda self: False, 'pushed_loop': lambda self: self})
 
 
 @dataclass(frozen=True)

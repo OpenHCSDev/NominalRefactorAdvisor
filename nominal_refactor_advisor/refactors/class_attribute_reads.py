@@ -2,7 +2,7 @@
 across the scanned repository and installed ancestor packages."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -67,26 +67,10 @@ _AbcUpdateAbstractmethodsBasesReaderRule = declare_member('_AbcUpdateAbstractmet
 _DataclassesAddSlotsBasesReaderRule = declare_member('_DataclassesAddSlotsBasesReaderRule', (_StdlibBasesReaderRule,), _kwds={'name': 'dataclasses._add_slots'})
 
 
-class _TypingGenericInitSubclassBasesReaderRule(
-    _StdlibBasesReaderRule, name="typing._generic_init_subclass"
-):
-    @classmethod
-    def is_unaffected(cls, orders: dict[str, tuple[str, ...]]) -> bool:
-        return (
-            "typing.Generic" not in orders
-            and "typing_extensions.Generic" not in orders
-        )
+_TypingGenericInitSubclassBasesReaderRule = declare_member('_TypingGenericInitSubclassBasesReaderRule', (_StdlibBasesReaderRule,), _kwds={'name': 'typing._generic_init_subclass'}, is_unaffected=classmethod(lambda cls, orders: 'typing.Generic' not in orders and 'typing_extensions.Generic' not in orders))
 
 
-class _TypingInitSubclassBasesReaderRule(
-    _StdlibBasesReaderRule, name="typing.__init_subclass__"
-):
-    @classmethod
-    def is_unaffected(cls, orders: dict[str, tuple[str, ...]]) -> bool:
-        return (
-            "typing.Protocol" not in orders
-            and "typing_extensions.Protocol" not in orders
-        )
+_TypingInitSubclassBasesReaderRule = declare_member('_TypingInitSubclassBasesReaderRule', (_StdlibBasesReaderRule,), _kwds={'name': 'typing.__init_subclass__'}, is_unaffected=classmethod(lambda cls, orders: 'typing.Protocol' not in orders and 'typing_extensions.Protocol' not in orders))
 
 
 BASES_ATTRIBUTES = frozenset(("__bases__", "__orig_bases__"))
@@ -224,19 +208,7 @@ class _ModuleKeyExtractorReads(ParsedModuleFact):
         return cls(has_reads=visitor.found)
 
 
-@dataclass(frozen=True)
-class _KeyExtractorAttributeReads(ParsedModuleSetFact):
-    """Whether any scanned module reads `__key_extractor__` directly or by key."""
-
-    has_reads: bool
-
-    @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> _KeyExtractorAttributeReads:
-        return cls(
-            has_reads=any(
-                module.fact(_ModuleKeyExtractorReads).has_reads for module in modules
-            )
-        )
+_KeyExtractorAttributeReads = declare_record('_KeyExtractorAttributeReads', [('has_reads', 'bool')], _bases=(ParsedModuleSetFact,), namespace={'derive': classmethod(lambda cls, modules: cls(has_reads=any((module.fact(_ModuleKeyExtractorReads).has_reads for module in modules))))})
 
 
 def _module_expr_checker_probe(node: ast.AST, readers: ClassAttributeReaders, module: ParsedModule):
@@ -422,52 +394,14 @@ class GlobalTypeVariableSources(ParsedModuleFact):
         return cls(bindings, scopes)
 
 
-class _BoundScope:
-    """Lexical scope enclosing an expression evaluated for a class-receiver bound."""
-
-    def var_guarded_is_dataclass(
-        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
-    ) -> bool:
-        del readers, module, name
-        return False
-
-    def local_iterable_rhs(
-        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
-    ) -> ast.expr | None:
-        del readers, module, name
-        return None
-
-    def assigned_local_rhs(
-        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
-    ) -> ast.expr | None:
-        del readers, module, name
-        return None
+_BoundScope = declare_member('_BoundScope', var_guarded_is_dataclass=lambda self, readers, module, name: False, local_iterable_rhs=lambda self, readers, module, name: None, assigned_local_rhs=lambda self, readers, module, name: None)
 
 
 class _ModuleBoundScope(_BoundScope):
     """Module-level scope: no enclosing function locals or early-return guards."""
 
 
-@dataclass(frozen=True)
-class _FunctionBoundScope(_BoundScope):
-    """Function-level scope owning local single-assignment and guard lookups."""
-
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-
-    def var_guarded_is_dataclass(
-        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
-    ) -> bool:
-        return readers._var_guarded_is_dataclass(module, self.node, name)
-
-    def local_iterable_rhs(
-        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
-    ) -> ast.expr | None:
-        return readers._single_local_rhs(module, self.node, name)
-
-    def assigned_local_rhs(
-        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
-    ) -> ast.expr | None:
-        return readers._single_assigned_local_rhs(module, self.node, name)
+_FunctionBoundScope = declare_record('_FunctionBoundScope', [('node', 'ast.FunctionDef | ast.AsyncFunctionDef')], _bases=(_BoundScope,), namespace={'var_guarded_is_dataclass': lambda self, readers, module, name: readers._var_guarded_is_dataclass(module, self.node, name), 'local_iterable_rhs': lambda self, readers, module, name: readers._single_local_rhs(module, self.node, name), 'assigned_local_rhs': lambda self, readers, module, name: readers._single_assigned_local_rhs(module, self.node, name)})
 
 
 @dataclass(frozen=True)

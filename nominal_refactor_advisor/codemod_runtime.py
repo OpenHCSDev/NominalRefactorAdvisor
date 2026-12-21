@@ -2518,13 +2518,7 @@ class CodemodPlanDocumentPreflight:
         )
 
 
-@dataclass(frozen=True)
-class _ProjectedCodemodPayloadRecord(CodemodPayloadRecord):
-    """Payload record that decodes declared fields while ignoring sibling report metadata."""
-
-    @classmethod
-    def from_json_value(cls, value: JsonValue) -> Self:
-        return cls.from_payload_fields(cls.payload_fields(value))
+_ProjectedCodemodPayloadRecord = declare_record('_ProjectedCodemodPayloadRecord', _bases=(CodemodPayloadRecord,), namespace={'from_json_value': classmethod(lambda cls, value: cls.from_payload_fields(cls.payload_fields(value)))})
 
 
 _SynthesizedPlanDocumentWrapper = declare_record('_SynthesizedPlanDocumentWrapper', [('document', 'CodemodPlanDocument')], _bases=(_ProjectedCodemodPayloadRecord,))
@@ -3336,15 +3330,7 @@ class SourceRewriteSimulationResult(DataclassJsonReport):
         return SourceRewriteSimulationResult.report_bindings().payload(self)
 
 
-@dataclass(frozen=True)
-class RefactorRecipeSimulation(SourceRewriteSimulationResult):
-    """Simulation result for one refactor recipe."""
-
-    recipe: RefactorRecipe
-
-    @property
-    def guard_subject(self) -> str:
-        return f"Recipe {self.recipe.recipe_id!r}"
+RefactorRecipeSimulation = declare_record('RefactorRecipeSimulation', [('recipe', 'RefactorRecipe')], _bases=(SourceRewriteSimulationResult,), namespace={'guard_subject': property(lambda self: f'Recipe {self.recipe.recipe_id!r}')})
 
 
 @dataclass(frozen=True)
@@ -3406,31 +3392,7 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
 CodemodDocumentSimulationCarrier = declare_record('CodemodDocumentSimulationCarrier', [('document_simulation', 'CodemodPlanDocumentSimulation')])
 
 
-@dataclass(frozen=True)
-class CodemodPlanSequenceStageReport(
-    CodemodDocumentSimulationCarrier,
-    DataclassJsonReport,
-):
-    """One staged codemod document plus source indexes before and after it."""
-
-    document_simulation: CodemodPlanDocumentSimulation = field(
-        metadata=json_report_field_metadata(flattened=True)
-    )
-    before_source_index: SourceIndex
-    after_source_index: SourceIndex
-
-    def without_retained_snapshot(
-        self,
-        *,
-        anchor_snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanSequenceStageReport:
-        """Drop retained intermediate snapshot references from this committed stage report."""
-        return replace(
-            self,
-            document_simulation=self.document_simulation.without_retained_snapshot(
-                anchor_snapshot=anchor_snapshot
-            ),
-        )
+CodemodPlanSequenceStageReport = declare_record('CodemodPlanSequenceStageReport', [('document_simulation', 'CodemodPlanDocumentSimulation', field(metadata=json_report_field_metadata(flattened=True))), ('before_source_index', 'SourceIndex'), ('after_source_index', 'SourceIndex')], _bases=(CodemodDocumentSimulationCarrier, DataclassJsonReport), namespace={'without_retained_snapshot': lambda self, *, anchor_snapshot: replace(self, document_simulation=self.document_simulation.without_retained_snapshot(anchor_snapshot=anchor_snapshot))})
 
 
 DroppedCodemodRecipe = declare_record('DroppedCodemodRecipe', [('recipe_id', 'str'), ('operation_count', 'int'), ('reason', 'str')], _bases=(DataclassJsonReport,))
@@ -3671,22 +3633,7 @@ class FindingRecipeCandidatePairDisposition(StrEnum):
         return self is type(self).UNPROVED
 
 
-@dataclass(frozen=True)
-class FindingRecipeCandidatePairAssessment(DataclassJsonReport):
-    """One pairwise compatibility proof used by batch evaluation."""
-
-    left_index: int = field(
-        metadata=json_report_field_metadata(field_name="left_candidate_index")
-    )
-    right_index: int = field(
-        metadata=json_report_field_metadata(field_name="right_candidate_index")
-    )
-    disposition: FindingRecipeCandidatePairDisposition
-    reason: str
-
-    @property
-    def edge(self) -> tuple[int, int]:
-        return (self.left_index, self.right_index)
+FindingRecipeCandidatePairAssessment = declare_record('FindingRecipeCandidatePairAssessment', [('left_index', 'int', field(metadata=json_report_field_metadata(field_name='left_candidate_index'))), ('right_index', 'int', field(metadata=json_report_field_metadata(field_name='right_candidate_index'))), ('disposition', 'FindingRecipeCandidatePairDisposition'), ('reason', 'str')], _bases=(DataclassJsonReport,), namespace={'edge': property(lambda self: (self.left_index, self.right_index))})
 
 
 class FindingRecipeSetDisposition(StrEnum):
@@ -3965,30 +3912,7 @@ class FindingRecipeSynthesisRecord(DataclassJsonReport):
         return concept_type.concept_key()
 
 
-@dataclass(frozen=True)
-class FindingRecipePlanCandidate:
-    """One executable recipe observed in the current source snapshot."""
-
-    record: FindingRecipeSynthesisRecord
-
-    finding_id = AliasProperty[str]('record.finding_id')
-
-    @property
-    def stable_identity_key(
-        self,
-    ) -> tuple[tuple[tuple[str, str], ...], str, str]:
-        """Canonicalize traversal without assigning semantic precedence."""
-
-        return (
-            tuple(
-                sorted(
-                    (action_key.file_path, action_key.subject_name)
-                    for action_key in self.record.action_keys
-                )
-            ),
-            self.finding_id,
-            self.record.recipe_id,
-        )
+FindingRecipePlanCandidate = declare_record('FindingRecipePlanCandidate', [('record', 'FindingRecipeSynthesisRecord')], namespace={'finding_id': AliasProperty[str]('record.finding_id'), 'stable_identity_key': property(lambda self: (tuple(sorted(((action_key.file_path, action_key.subject_name) for action_key in self.record.action_keys))), self.finding_id, self.record.recipe_id))})
 
 
 @dataclass(frozen=True)
@@ -4033,21 +3957,7 @@ class FindingRecipeTrajectoryFrontier(DataclassJsonReport):
         return len(self.branches)
 
 
-@dataclass(frozen=True)
-class FindingRecipeCandidateBatchEnumeration:
-    """Bounded enumeration result that never presents truncation as completeness."""
-
-    candidate_index_batches: tuple[tuple[int, ...], ...]
-    truncated: bool
-
-    @classmethod
-    def from_batches(
-        cls,
-        batches: Iterable[tuple[int, ...]],
-        *,
-        truncated: bool,
-    ) -> FindingRecipeCandidateBatchEnumeration:
-        return cls(candidate_index_batches=tuple(batches), truncated=truncated)
+FindingRecipeCandidateBatchEnumeration = declare_record('FindingRecipeCandidateBatchEnumeration', [('candidate_index_batches', 'tuple[tuple[int, ...], ...]'), ('truncated', 'bool')], namespace={'from_batches': classmethod(lambda cls, batches, *, truncated: cls(candidate_index_batches=tuple(batches), truncated=truncated))})
 
 
 CurrentSnapshotRecipeConflictEvidence = declare_record('CurrentSnapshotRecipeConflictEvidence', [('component_candidate_indices', 'tuple[int, ...]'), ('component_finding_ids', 'tuple[str, ...]'), ('candidate_assessments', 'tuple[FindingRecipeSetAssessment, ...]'), ('pair_assessments', 'tuple[FindingRecipeCandidatePairAssessment, ...]')], _bases=(DataclassJsonReport,))

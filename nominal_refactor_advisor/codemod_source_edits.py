@@ -1,7 +1,7 @@
 """Physical source-edit algebra for codemod execution."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import io
@@ -177,10 +177,7 @@ class OpenBraceDelimiter(_OpeningDelimiter, name="{"):
     pass
 
 
-class CloseParenDelimiter(_ClosingDelimiter, name=")"):
-    @classmethod
-    def advance_reverse_call_parens(cls, depth: int) -> tuple[int, bool]:
-        return depth + 1, False
+CloseParenDelimiter = declare_member('CloseParenDelimiter', (_ClosingDelimiter,), _kwds={'name': ')'}, advance_reverse_call_parens=classmethod(lambda cls, depth: (depth + 1, False)))
 
 
 class CloseBracketDelimiter(_ClosingDelimiter, name="]"):
@@ -191,10 +188,7 @@ class CloseBraceDelimiter(_ClosingDelimiter, name="}"):
     pass
 
 
-class ColonDelimiter(SourceTokenDelimiter, name=":"):
-    @classmethod
-    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
-        return state.seen_open and state.depth == 0
+ColonDelimiter = declare_member('ColonDelimiter', (SourceTokenDelimiter,), _kwds={'name': ':'}, advance_signature_scan=classmethod(lambda cls, state: state.seen_open and state.depth == 0))
 
 
 class SourceNodeDecoratorPolicy(Case):
@@ -232,13 +226,7 @@ class SourceNodeDecoratorPolicy(Case):
         return node.lineno
 
 
-class Exclude(SourceNodeDecoratorPolicy):
-    value = "exclude"
-    includes_decorators = False
-
-    @classmethod
-    def node_start_line(cls, node, self):
-        return node.lineno
+Exclude = declare_member('Exclude', (SourceNodeDecoratorPolicy,), value='exclude', includes_decorators=False, node_start_line=classmethod(lambda cls, node, self: node.lineno))
 
 
 class Include(SourceNodeDecoratorPolicy):
@@ -590,15 +578,7 @@ class SourceEditWindowABC(SourceIntervalProjectionABC):
         """Derive the physical declaration consumed by the existing renderer."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class SingleFileNominalSourceEditABC(NominalSourceEdit):
-    """Nominal source edit targeting one file path."""
-
-    file_path: str
-
-    @property
-    def affected_file_paths(self) -> tuple[str, ...]:
-        return (self.file_path,)
+SingleFileNominalSourceEditABC = declare_record('SingleFileNominalSourceEditABC', [('file_path', 'str')], _bases=(NominalSourceEdit,), kw_only=True, namespace={'affected_file_paths': property(lambda self: (self.file_path,))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1446,24 +1426,10 @@ class TextFileCarryEnd(TextFileChange):
     def rewrite(self) -> TextFileRewrite: ...
 
 
-@dataclass(frozen=True, kw_only=True)
-class TextFileCreation(TextFileCarryEnd):
-    """The carried file at its destination, which must not exist yet."""
-
-    def rewrite(self) -> TextFileRewrite:
-        return TextFileRewrite(
-            file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text)
-        )
+TextFileCreation = declare_record('TextFileCreation', _bases=(TextFileCarryEnd,), kw_only=True, namespace={'rewrite': lambda self: TextFileRewrite(file_path=self.file_path, before=AbsentFileText(), after=PresentFileText(self.text))})
 
 
-@dataclass(frozen=True, kw_only=True)
-class TextFileRemoval(TextFileCarryEnd):
-    """The carried file leaving its source, which must still hold the text read."""
-
-    def rewrite(self) -> TextFileRewrite:
-        return TextFileRewrite(
-            file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText()
-        )
+TextFileRemoval = declare_record('TextFileRemoval', _bases=(TextFileCarryEnd,), kw_only=True, namespace={'rewrite': lambda self: TextFileRewrite(file_path=self.file_path, before=PresentFileText(self.text), after=AbsentFileText())})
 
 
 class FileText(ABC):
@@ -1486,19 +1452,7 @@ class FileText(ABC):
         is, and for a present file its text."""
 
 
-@dataclass(frozen=True)
-class PresentFileText(FileText):
-    text: str
-
-    def sources(self, file_path: str) -> Mapping[str, str]:
-        return {file_path: self.text}
-
-    def required_text(self, path: Path) -> str:
-        return self.text
-
-    @property
-    def identity(self) -> str:
-        return f"present\0{self.text}"
+PresentFileText = declare_record('PresentFileText', [('text', 'str')], _bases=(FileText,), namespace={'sources': lambda self, file_path: {file_path: self.text}, 'required_text': lambda self, path: self.text, 'identity': property(lambda self: f'present\x00{self.text}')})
 
 
 @dataclass(frozen=True)
@@ -1512,45 +1466,10 @@ class AbsentFileText(FileText):
     identity = ConstantProperty[str]('absent')
 
 
-@dataclass(frozen=True, kw_only=True)
-class TextFileRewrite:
-    """One file's text before and after a codemod, including auxiliary config changes."""
-
-    file_path: str
-    before: FileText
-    after: FileText
-
-    @staticmethod
-    def carried(
-        text_files: Mapping[str, FileText],
-        rewrites: Iterable[TextFileRewrite],
-    ) -> Mapping[str, FileText]:
-        """The files outside the index a plan has rewritten, after `rewrites` too."""
-
-        return {**text_files, **{rewrite.file_path: rewrite.after for rewrite in rewrites}}
+TextFileRewrite = declare_record('TextFileRewrite', [('file_path', 'str'), ('before', 'FileText'), ('after', 'FileText')], kw_only=True, namespace={'carried': staticmethod(lambda text_files, rewrites: {**text_files, **{rewrite.file_path: rewrite.after for rewrite in rewrites}})})
 
 
-@dataclass(frozen=True)
-class SourceOffsetSpan:
-    """Character interval shared independently of each source object's factory."""
-
-    start_offset: int
-    end_offset: int
-
-    def is_within(self, other: SourceOffsetSpan) -> bool:
-        return (
-            other.start_offset
-            <= self.start_offset
-            <= self.end_offset
-            <= other.end_offset
-        )
-
-    def overlaps(self, other: SourceOffsetSpan) -> bool:
-        """Retain interior insertions while excluding touching endpoints."""
-        return (
-            self.start_offset < other.end_offset
-            and other.start_offset < self.end_offset
-        )
+SourceOffsetSpan = declare_record('SourceOffsetSpan', [('start_offset', 'int'), ('end_offset', 'int')], namespace={'is_within': lambda self, other: other.start_offset <= self.start_offset <= self.end_offset <= other.end_offset, 'overlaps': lambda self, other: self.start_offset < other.end_offset and other.start_offset < self.end_offset})
 
 
 @dataclass(frozen=True)
@@ -1583,79 +1502,10 @@ class SourceTextSpan(SourceOffsetSpan):
         )
 
 
-@dataclass(frozen=True)
-class SourceTextSpanReplacement(
-    ReplacementSource, SourceOffsetSpan, SourceIntervalProjectionABC
-):
-    """Replacement of one character-offset span inside a source string."""
-
-    @property
-    def replacement_length(self) -> int:
-        return len(self.replacement_source)
-
-    def original_span(self, geometry: SourceTextGeometry) -> SourceOffsetSpan:
-        del geometry
-        return self
-
-    @classmethod
-    def from_offsets(
-        cls,
-        *,
-        start_offset: int,
-        end_offset: int,
-        replacement_source: str,
-    ) -> SourceTextSpanReplacement:
-        return cls(
-            start_offset=start_offset,
-            end_offset=end_offset,
-            replacement_source=replacement_source,
-        )
+SourceTextSpanReplacement = declare_record('SourceTextSpanReplacement', _bases=(ReplacementSource, SourceOffsetSpan, SourceIntervalProjectionABC), namespace={'replacement_length': property(lambda self: len(self.replacement_source)), 'original_span': lambda self, geometry: self, 'from_offsets': classmethod(lambda cls, *, start_offset, end_offset, replacement_source: cls(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement_source))})
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTextMutation(KeyedSourceEdit):
-    """Exact edits of one source revision, lowered together after semantic planning."""
-
-    revision: CodemodSourceRevision
-    replacements: tuple[SourceTextSpanReplacement, ...]
-
-    def resolved_windows(
-        self, context: CodemodSelectorContext
-    ) -> tuple[SourceEditWindowABC, ...]:
-        return self.resolved_peer_windows((self,), context)
-
-    def resolved_peer_windows(
-        self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
-    ) -> tuple[SourceEditWindowABC, ...]:
-        return tuple(
-            window
-            for resolution in self.peer_resolutions(
-                cast(tuple[Self, ...], peers), context
-            )
-            for window in resolution.windows
-        )
-
-    file_path = AliasProperty[str]('revision.file_path')
-
-    coalescence_key = AliasProperty[Hashable]('revision.file_path')
-
-    @classmethod
-    def peer_resolutions(
-        cls, peers: Iterable[Self], context: CodemodSelectorContext
-    ) -> tuple[ExactSourceEditResolution, ...]:
-        """Bind actual nominal peer groups to the source revision they edit."""
-        return tuple(
-            ExactSourceEditResolution(
-                group,
-                SourceTextGeometry(
-                    context.sources_by_file_path[group[0].revision.file_path]
-                ),
-                module_node=context.module_nodes_by_file_path.get(
-                    group[0].revision.file_path
-                ),
-            )
-            for group in cls.peer_groups(peers)
-        )
+SourceTextMutation = declare_record('SourceTextMutation', [('revision', 'CodemodSourceRevision'), ('replacements', 'tuple[SourceTextSpanReplacement, ...]')], _bases=(KeyedSourceEdit,), kw_only=True, namespace={'resolved_windows': lambda self, context: self.resolved_peer_windows((self,), context), 'resolved_peer_windows': lambda self, peers, context: tuple((window for resolution in self.peer_resolutions(cast(tuple[Self, ...], peers), context) for window in resolution.windows)), 'file_path': AliasProperty[str]('revision.file_path'), 'coalescence_key': AliasProperty[Hashable]('revision.file_path'), 'peer_resolutions': classmethod(lambda cls, peers, context: tuple((ExactSourceEditResolution(group, SourceTextGeometry(context.sources_by_file_path[group[0].revision.file_path]), module_node=context.module_nodes_by_file_path.get(group[0].revision.file_path)) for group in cls.peer_groups(peers))))})
 
 
 @dataclass(frozen=True)
@@ -1855,37 +1705,10 @@ class SourceTextPatch:
         return replacement_source
 
 
-@dataclass(frozen=True)
-class SourceNodeSpan:
-    """AST envelope; SourceTextGeometry resolves exact decorated source bounds."""
-
-    node: ast.stmt
-    decorator_policy: type[SourceNodeDecoratorPolicy] = Exclude
-
-    @property
-    def start_line(self) -> int:
-        return self.decorator_policy.start_line(self.node)
-
-    @property
-    def end_line(self) -> int:
-        return self.node.end_lineno or self.node.lineno
-
-    @property
-    def line_span(self) -> SourceLineSpan:
-        return SourceLineSpan(start_line=self.start_line, end_line=self.end_line)
+SourceNodeSpan = declare_record('SourceNodeSpan', [('node', 'ast.stmt'), ('decorator_policy', 'type[SourceNodeDecoratorPolicy]', Exclude)], namespace={'start_line': property(lambda self: self.decorator_policy.start_line(self.node)), 'end_line': property(lambda self: self.node.end_lineno or self.node.lineno), 'line_span': property(lambda self: SourceLineSpan(start_line=self.start_line, end_line=self.end_line))})
 
 
-@dataclass(frozen=True)
-class ExtendedNodeSpan(SourceNodeSpan):
-    """A statement and the statements right after it that move with it (the attribute
-    docstring documenting it, the statements a whole module's move carries with it):
-    the span ends where the last of them does."""
-
-    through: ast.stmt = field(kw_only=True)
-
-    @property
-    def end_line(self) -> int:
-        return self.through.end_lineno or self.through.lineno
+ExtendedNodeSpan = declare_record('ExtendedNodeSpan', [('through', 'ast.stmt', field(kw_only=True))], _bases=(SourceNodeSpan,), namespace={'end_line': property(lambda self: self.through.end_lineno or self.through.lineno)})
 
 
 @dataclass(frozen=True)

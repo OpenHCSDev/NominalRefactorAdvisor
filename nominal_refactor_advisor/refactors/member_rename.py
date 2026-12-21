@@ -26,6 +26,7 @@ What the rename needs before it edits, each said with where it is read:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import importlib.util
@@ -101,13 +102,7 @@ class FieldPassingCall:
     positional_fields = AliasProperty[list[ast.expr]]('call.args')
 
 
-class FieldReplacingCall(FieldPassingCall):
-    """`replace(instance, field=...)` on a family instance: its one positional argument is
-    the instance, so only its keywords bind fields."""
-
-    @property
-    def positional_fields(self) -> list[ast.expr]:
-        return self.call.args[1:]
+FieldReplacingCall = declare_member('FieldReplacingCall', (FieldPassingCall,), positional_fields=property(lambda self: self.call.args[1:]))
 
 
 @dataclass(frozen=True)

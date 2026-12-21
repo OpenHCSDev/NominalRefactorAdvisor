@@ -34,22 +34,10 @@ from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceF
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 
 
-@dataclass(frozen=True)
-class UnresolvedImport(ModuleNameSite, DataclassJsonReport):
-    """One `from module import name` the combined tree no longer satisfies."""
-
-    @property
-    def sentence(self) -> str:
-        return f"{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}"
+UnresolvedImport = declare_record('UnresolvedImport', _bases=(ModuleNameSite, DataclassJsonReport), namespace={'sentence': property(lambda self: f'{self.file_path}:{self.lineno} importing {self.name!r} from {self.module}')})
 
 
-@dataclass(frozen=True)
-class DeletedModuleImport(UnresolvedImport):
-    """An import reaching a module deleted by this batch."""
-
-    @property
-    def sentence(self) -> str:
-        return f"{self.file_path}:{self.lineno} importing deleted module {self.module}"
+DeletedModuleImport = declare_record('DeletedModuleImport', _bases=(UnresolvedImport,), namespace={'sentence': property(lambda self: f'{self.file_path}:{self.lineno} importing deleted module {self.module}')})
 
 
 ComposedImports = declare_record('ComposedImports', [('unresolved', 'tuple[UnresolvedImport, ...]')], _bases=(DataclassJsonReport,))
@@ -88,12 +76,7 @@ class ModuleImportableNames(ParsedModuleFact):
         return cls(names)
 
 
-@dataclass(frozen=True)
-class EveryNameImportable(ModuleImportableNames):
-    """A module with `__getattr__` or a star import: no name is provably missing."""
-
-    def binds(self, name: str) -> bool:
-        return True
+EveryNameImportable = declare_record('EveryNameImportable', _bases=(ModuleImportableNames,), namespace={'binds': lambda self, name: True})
 
 
 def _may_import_any_target(

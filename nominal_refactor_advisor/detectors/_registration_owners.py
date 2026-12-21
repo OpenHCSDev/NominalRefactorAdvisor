@@ -1,6 +1,7 @@
 """A class that registers its family by hand while a dependency already does (#71)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,22 +34,7 @@ from nominal_refactor_advisor.detectors._base import (
 )
 
 
-@dataclass(frozen=True)
-class HandRolledRegistration:
-    """A scanned class whose own creation path stores what it creates, and the
-    installed classes that already do."""
-
-    indexed_class: CompactIndexedClass
-    role: RegistrationRole
-    owners: tuple[InstalledOwner, ...]
-    """The installed owners, ranked."""
-    scope: RegistrationOwners
-
-    @property
-    def location(self) -> SourceLocation:
-        return SourceLocation(
-            self.indexed_class.file_path, self.indexed_class.line, self.indexed_class.symbol
-        )
+HandRolledRegistration = declare_record('HandRolledRegistration', [('indexed_class', 'CompactIndexedClass'), ('role', 'RegistrationRole'), ('owners', 'tuple[InstalledOwner, ...]'), ('scope', 'RegistrationOwners')], namespace={'location': property(lambda self: SourceLocation(self.indexed_class.file_path, self.indexed_class.line, self.indexed_class.symbol))})
 
 
 class HandRolledRegistrationDetector(

@@ -11,7 +11,7 @@ refusal lists each one at its file:line.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
@@ -426,13 +426,7 @@ class Family:
         return None
 
 
-class CaseAxis(ABC):
-    """The cases a fold decides between, and how a branch test names them."""
-
-    def case_guard(self, test: ast.expr, subject: str) -> Guard | None:
-        """The guard this axis recognises in ``test``; an axis adds none by default."""
-
-        return None
+CaseAxis = declare_member('CaseAxis', (ABC,), case_guard=lambda self, test, subject: None)
 
 
 @dataclass(frozen=True)
@@ -516,28 +510,13 @@ def _is_field_read(node: ast.AST, subject: str, field_name: str) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class AllOf(Guard):
-    parts: tuple[Guard, ...]
-
-    def decide(self, family: Family, leaf: str) -> bool:
-        return all(part.decide(family, leaf) for part in self.parts)
+AllOf = declare_record('AllOf', [('parts', 'tuple[Guard, ...]')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: all((part.decide(family, leaf) for part in self.parts))})
 
 
-@dataclass(frozen=True)
-class AnyOf(Guard):
-    parts: tuple[Guard, ...]
-
-    def decide(self, family: Family, leaf: str) -> bool:
-        return any(part.decide(family, leaf) for part in self.parts)
+AnyOf = declare_record('AnyOf', [('parts', 'tuple[Guard, ...]')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: any((part.decide(family, leaf) for part in self.parts))})
 
 
-@dataclass(frozen=True)
-class Negated(Guard):
-    part: Guard
-
-    def decide(self, family: Family, leaf: str) -> bool:
-        return not self.part.decide(family, leaf)
+Negated = declare_record('Negated', [('part', 'Guard')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: not self.part.decide(family, leaf)})
 
 
 @dataclass(frozen=True)
@@ -948,21 +927,7 @@ class Rewritten(Descent):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class PreparedEnumRewrite:
-    """Target binding and rewrite applicator prepared for one ``Enumerated`` descent."""
-
-    target_module: ParsedModule
-    target_name: str
-    apply: Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None]
-
-    @classmethod
-    def on_enum(
-        cls,
-        enum: EnumDeclaration,
-        apply: Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None],
-    ) -> PreparedEnumRewrite:
-        return cls(enum.module, enum.node.name, apply)
+PreparedEnumRewrite = declare_record('PreparedEnumRewrite', [('target_module', 'ParsedModule'), ('target_name', 'str'), ('apply', 'Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None]')], namespace={'on_enum': classmethod(lambda cls, enum, apply: cls(enum.module, enum.node.name, apply))})
 
 
 class Enumerated(Rewritten):
@@ -1249,38 +1214,13 @@ class Outcome(ABC):
         raise NotImplementedError
 
 
-class Abstract(Outcome):
-    """An abstract root whose children disagree declares the method abstract."""
-
-    def source(
-        self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str
-    ) -> str:
-        return f"@abstractmethod\n{branch.signature()}\n    ...\n"
+Abstract = declare_member('Abstract', (Outcome,), source=lambda self, branch, rewrite, family, class_name: f'@abstractmethod\n{branch.signature()}\n    ...\n')
 
 
-@dataclass(eq=False)
-class Arm(Outcome):
-    """One guarded arm of the chain."""
-
-    node: ast.If
-    guard: Guard
-
-    def source(
-        self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str
-    ) -> str:
-        return branch.body_source(rewrite, family, class_name, self.node.body)
+Arm = declare_record('Arm', [('node', 'ast.If'), ('guard', 'Guard')], _bases=(Outcome,), frozen=False, eq=False, namespace={'source': lambda self, branch, rewrite, family, class_name: branch.body_source(rewrite, family, class_name, self.node.body)})
 
 
-@dataclass(eq=False)
-class Tail(Outcome):
-    """The fall-through after every arm."""
-
-    statements: list[ast.stmt]
-
-    def source(
-        self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str
-    ) -> str:
-        return branch.tail_source(rewrite, family, class_name)
+Tail = declare_record('Tail', [('statements', 'list[ast.stmt]')], _bases=(Outcome,), frozen=False, eq=False, namespace={'source': lambda self, branch, rewrite, family, class_name: branch.tail_source(rewrite, family, class_name)})
 
 
 @dataclass
@@ -2141,24 +2081,7 @@ class Fold(Cases):
         )
 
 
-@dataclass(frozen=True)
-class ModuleNames:
-    """Local names one module binds to the enum and to the family root.
-
-    ``reexported`` arrive through another module's name; ``exported`` are names
-    another module imports through this one, so they stay bound here.
-    """
-
-    enum: frozenset[str]
-    root: frozenset[str]
-    reexported: frozenset[str] = frozenset()
-    exported: frozenset[str] = frozenset()
-
-    @property
-    def direct(self) -> frozenset[str]:
-        """Enum locals imported from the enum's own module."""
-
-        return self.enum - self.reexported
+ModuleNames = declare_record('ModuleNames', [('enum', 'frozenset[str]'), ('root', 'frozenset[str]'), ('reexported', 'frozenset[str]', frozenset()), ('exported', 'frozenset[str]', frozenset())], namespace={'direct': property(lambda self: self.enum - self.reexported)})
 
 
 def _is_any_name(node: ast.AST, names: Iterable[str]) -> bool:

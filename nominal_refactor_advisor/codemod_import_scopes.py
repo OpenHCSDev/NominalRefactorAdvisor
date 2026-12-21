@@ -1,6 +1,7 @@
 """Declaration-owned execution scopes for Python import mutations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterable, Iterator
@@ -148,21 +149,7 @@ class ModuleImportScope(AttributedStrEnum):
         return self.is_guarded or not available_scope.is_guarded
 
 
-@dataclass(frozen=True)
-class TypeCheckingGuardReference:
-    """One syntax reference proved to denote ``typing.TYPE_CHECKING``."""
-
-    expression: ast.expr
-
-    @property
-    def source(self) -> str:
-        return ast.unparse(self.expression)
-
-    def matches(self, expression: ast.expr) -> bool:
-        return ast.dump(self.expression, include_attributes=False) == ast.dump(
-            expression,
-            include_attributes=False,
-        )
+TypeCheckingGuardReference = declare_record('TypeCheckingGuardReference', [('expression', 'ast.expr')], namespace={'source': property(lambda self: ast.unparse(self.expression)), 'matches': lambda self, expression: ast.dump(self.expression, include_attributes=False) == ast.dump(expression, include_attributes=False)})
 
 
 @dataclass(frozen=True)

@@ -2718,23 +2718,7 @@ class NamespaceReaders(ClassAttributeReaders):
         return CreationReads.joined_str_avoids(value, deleted)
 
 
-@dataclass(frozen=True)
-class MemberDeletionCreationProof(ClassCreationProof):
-    """Deleting restated members leaves the class's creation unchanged: its order
-    stays, and only creation code reading its own namespace can see them go."""
-
-    bases_modified: bool = False
-    changed_direct_bases: frozenset[str] = frozenset()
-    bases_only_replaced_in_place: bool = False
-
-    def reads(self, code: CreationCode, roles: dict[str, Role]) -> CreationReads:
-        return MemberDeletionReads(self, code, roles)
-
-    def bases_unchanged(self) -> bool:
-        return not self.bases_modified
-
-    def changed_direct_bases_for_membership(self) -> frozenset[str] | None:
-        return self.changed_direct_bases
+MemberDeletionCreationProof = declare_record('MemberDeletionCreationProof', [('bases_modified', 'bool', False), ('changed_direct_bases', 'frozenset[str]', frozenset()), ('bases_only_replaced_in_place', 'bool', False)], _bases=(ClassCreationProof,), namespace={'reads': lambda self, code, roles: MemberDeletionReads(self, code, roles), 'bases_unchanged': lambda self: not self.bases_modified, 'changed_direct_bases_for_membership': lambda self: self.changed_direct_bases})
 
 
 @dataclass

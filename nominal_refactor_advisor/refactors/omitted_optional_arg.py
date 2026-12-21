@@ -256,31 +256,7 @@ class _EnclosingClass(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class _NoEnclosingClass(_EnclosingClass):
-    """Module-level function with no enclosing class."""
-
-    def has_first_param(self, function: FunctionNode, param_name: str) -> bool:
-        del function, param_name
-        return False
-
-    def owned_self_attrs(
-        self,
-        catalog: OptionalKwargMethodCatalog,
-        class_index: CompactClassFamilyIndex,
-    ) -> frozenset[str]:
-        del catalog, class_index
-        return frozenset()
-
-    def resolve_self_or_cls_symbol(
-        self,
-        receiver: ast.expr,
-        *,
-        has_self: bool,
-        has_cls: bool,
-    ) -> str | None:
-        del receiver, has_self, has_cls
-        return None
+_NoEnclosingClass = declare_record('_NoEnclosingClass', _bases=(_EnclosingClass,), namespace={'has_first_param': lambda self, function, param_name: False, 'owned_self_attrs': lambda self, catalog, class_index: frozenset(), 'resolve_self_or_cls_symbol': lambda self, receiver, *, has_self, has_cls: None})
 
 
 @dataclass(frozen=True)

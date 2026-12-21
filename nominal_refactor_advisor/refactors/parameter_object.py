@@ -4,6 +4,7 @@ proved caller and import across the repository.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import io
@@ -247,32 +248,10 @@ class _MethodCallWrap(_CallWrapStrategy):
         return f"{ctor_source}.{self.method_name}({', '.join(rem_items)})"
 
 
-@dataclass(frozen=True)
-class _DotConsumerWrap(_CallWrapStrategy):
-    dotted_method: str
-
-    def wrap(
-        self,
-        ctor_source: str,
-        remaining: Sequence[_ExtractedParameter],
-        bound: dict[str, str],
-    ) -> str:
-        del remaining, bound
-        return f"{ctor_source}{self.dotted_method}()"
+_DotConsumerWrap = declare_record('_DotConsumerWrap', [('dotted_method', 'str')], _bases=(_CallWrapStrategy,), namespace={'wrap': lambda self, ctor_source, remaining, bound: f'{ctor_source}{self.dotted_method}()'})
 
 
-@dataclass(frozen=True)
-class _FunctionConsumerWrap(_CallWrapStrategy):
-    consumer: str
-
-    def wrap(
-        self,
-        ctor_source: str,
-        remaining: Sequence[_ExtractedParameter],
-        bound: dict[str, str],
-    ) -> str:
-        del remaining, bound
-        return f"{self.consumer}({ctor_source})"
+_FunctionConsumerWrap = declare_record('_FunctionConsumerWrap', [('consumer', 'str')], _bases=(_CallWrapStrategy,), namespace={'wrap': lambda self, ctor_source, remaining, bound: f'{self.consumer}({ctor_source})'})
 
 
 def _validate_identifier(value: str, label: str) -> str:

@@ -1,7 +1,7 @@
 """Pre-edit file-context and MRO integrity alert verb (`nra query file-context`)."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import abc
 import argparse
@@ -123,68 +123,13 @@ class _MroAlertReceiverForm(ABC, metaclass=AutoRegisterMeta):
         )
 
 
-class _InstanceReceiverForm(_MroAlertReceiverForm):
-    """`self.attr`: a subclass may supply the attribute, so only same-file closed leaves are checked."""
-
-    form_name = "instance"
-
-    @classmethod
-    def names_receiver(cls, owner_hint: str, recv: str) -> bool:
-        return owner_hint == "self"
-
-    @classmethod
-    def admits_site(cls, src_path: str, mod_source_path: str) -> bool:
-        return src_path == mod_source_path
-
-    @classmethod
-    def checks_class(cls, cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
-        return _class_is_self_contained_leaf(cls_rec, index)
-
-    @classmethod
-    def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None:
-        return None if closed.instance_lookup_open else closed.attrs
+_InstanceReceiverForm = declare_member('_InstanceReceiverForm', (_MroAlertReceiverForm,), form_name='instance', names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint == 'self'), admits_site=classmethod(lambda cls, src_path, mod_source_path: src_path == mod_source_path), checks_class=classmethod(lambda cls, cls_rec, index: _class_is_self_contained_leaf(cls_rec, index)), known_attrs=classmethod(lambda cls, closed: None if closed.instance_lookup_open else closed.attrs))
 
 
-class _ExplicitClassReceiverForm(_MroAlertReceiverForm):
-    """`ClassName.attr`: resolves against ClassName's own MRO from any file, whatever its subclasses define."""
-
-    form_name = "explicit_class"
-    type_level_attrs = frozenset(
-        name
-        for name in dir(abc.ABCMeta)
-        if not (name.startswith("__") and name.endswith("__"))
-    )
-
-    @classmethod
-    def names_receiver(cls, owner_hint: str, recv: str) -> bool:
-        return owner_hint.rsplit(".", 1)[-1] == recv.rsplit(".", 1)[-1]
-
-    @classmethod
-    def admits_site(cls, src_path: str, mod_source_path: str) -> bool:
-        return True
-
-    @classmethod
-    def checks_class(cls, cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
-        return True
-
-    @classmethod
-    def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None:
-        return closed.attrs | cls.type_level_attrs
+_ExplicitClassReceiverForm = declare_member('_ExplicitClassReceiverForm', (_MroAlertReceiverForm,), form_name='explicit_class', type_level_attrs=frozenset((name for name in dir(abc.ABCMeta) if not (name.startswith('__') and name.endswith('__')))), names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint.rsplit('.', 1)[-1] == recv.rsplit('.', 1)[-1]), admits_site=classmethod(lambda cls, src_path, mod_source_path: True), checks_class=classmethod(lambda cls, cls_rec, index: True), known_attrs=classmethod(lambda cls, closed: closed.attrs | cls.type_level_attrs))
 
 
-@dataclass(frozen=True)
-class _MroAlertRead:
-    """One attribute read whose receiver resolves to a class declared in the file under context."""
-
-    form: type[_MroAlertReceiverForm]
-    src_path: str
-    lineno: int
-    owner_hint: str
-    attr_name: str
-
-    @property
-    def access(self) -> str:
-        return f"{self.owner_hint}.{self.attr_name}"
+_MroAlertRead = declare_record('_MroAlertRead', [('form', 'type[_MroAlertReceiverForm]'), ('src_path', 'str'), ('lineno', 'int'), ('owner_hint', 'str'), ('attr_name', 'str')], namespace={'access': property(lambda self: f'{self.owner_hint}.{self.attr_name}')})
 
 
 @dataclass(frozen=True)

@@ -226,12 +226,7 @@ class LongFunction(PatternMeasure):
         return False
 
 
-class ClassDefinition(PatternMeasure):
-    node_types = (ast.ClassDef,)
-
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        return True
+ClassDefinition = declare_member('ClassDefinition', (PatternMeasure,), node_types=(ast.ClassDef,), matches=classmethod(lambda cls, node: True))
 
 
 class AbstractBase(PatternMeasure):

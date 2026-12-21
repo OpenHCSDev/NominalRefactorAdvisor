@@ -5,6 +5,7 @@ repository and lists each slot with the facts every site feeds it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -51,20 +52,7 @@ class SlotFeed:
         return f"{self.line}: {', '.join(sorted(self.facts))}"
 
 
-@dataclass(frozen=True)
-class ParallelFacts:
-    file: str
-    function: str
-    slot: Slot
-    feeds: tuple[SlotFeed, ...]
-
-    @property
-    def line(self) -> int:
-        return self.feeds[0].line
-
-    @property
-    def summary(self) -> str:
-        return f"{self.function}: {self.slot} fed by " + " | ".join(map(str, self.feeds))
+ParallelFacts = declare_record('ParallelFacts', [('file', 'str'), ('function', 'str'), ('slot', 'Slot'), ('feeds', 'tuple[SlotFeed, ...]')], namespace={'line': property(lambda self: self.feeds[0].line), 'summary': property(lambda self: f'{self.function}: {self.slot} fed by ' + ' | '.join(map(str, self.feeds)))})
 
 
 def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:

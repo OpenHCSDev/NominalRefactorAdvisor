@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -60,23 +61,7 @@ class CodemodTargetSelector(
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class FindingEvidenceTargetSelector(CodemodTargetSelector):
-    """Select source-index targets connected to advisor finding evidence."""
-
-    finding_ids: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec()
-    )
-
-    @classmethod
-    def from_findings(
-        cls,
-        findings: Iterable[RefactorFinding],
-    ) -> FindingEvidenceTargetSelector:
-        return cls(tuple(finding.stable_id for finding in findings))
-
-    def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
-        return context.source_index.target_ids_for_finding_ids(self.finding_ids)
+FindingEvidenceTargetSelector = declare_record('FindingEvidenceTargetSelector', [('finding_ids', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'from_findings': classmethod(lambda cls, findings: cls(tuple((finding.stable_id for finding in findings)))), 'target_ids': lambda self, context: context.source_index.target_ids_for_finding_ids(self.finding_ids)})
 
 
 @dataclass(frozen=True)
@@ -265,22 +250,7 @@ class CallSiteSelector:
         )
 
 
-@dataclass(frozen=True)
-class CallSiteTargetSelector(CodemodTargetSelector):
-    """Select source-index targets that enclose matching call sites."""
-
-    callee_names: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec()
-    )
-
-    def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
-        return sorted_tuple(
-            {
-                site.enclosing_target_id
-                for site in CallSiteSelector(self.callee_names).call_sites(context)
-                if site.enclosing_target_id is not None
-            }
-        )
+CallSiteTargetSelector = declare_record('CallSiteTargetSelector', [('callee_names', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'target_ids': lambda self, context: sorted_tuple({site.enclosing_target_id for site in CallSiteSelector(self.callee_names).call_sites(context) if site.enclosing_target_id is not None})})
 
 
 @dataclass(frozen=True)

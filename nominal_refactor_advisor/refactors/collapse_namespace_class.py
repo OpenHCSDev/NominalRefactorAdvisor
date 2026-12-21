@@ -183,52 +183,7 @@ def _decorator_terminal(dec: ast.expr) -> tuple[str, str]:
     return _NamespaceAstProbe().decorator_terminal(dec)
 
 
-@dataclass(frozen=True, slots=True)
-class NamespaceMemberSpec:
-    """One stateless method or constant inside a namespace-bag class."""
-
-    name: str
-    stmt: ast.stmt
-    receiver_param: str = ""
-    strip_decorator_lines: tuple[int, ...] = ()
-    func_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-    value_expr: ast.expr | None = None
-    ann_node: ast.expr | None = None
-    classvar_slice: ast.expr | None = None
-
-    @classmethod
-    def for_method(
-        cls,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-        *,
-        receiver_param: str,
-        strip_decorator_lines: tuple[int, ...],
-    ) -> NamespaceMemberSpec:
-        return cls(
-            name=node.name,
-            stmt=node,
-            receiver_param=receiver_param,
-            strip_decorator_lines=strip_decorator_lines,
-            func_node=node,
-        )
-
-    @classmethod
-    def for_constant(
-        cls,
-        name: str,
-        stmt: ast.stmt,
-        *,
-        value_expr: ast.expr,
-        ann_node: ast.expr | None = None,
-        classvar_slice: ast.expr | None = None,
-    ) -> NamespaceMemberSpec:
-        return cls(
-            name=name,
-            stmt=stmt,
-            value_expr=value_expr,
-            ann_node=ann_node,
-            classvar_slice=classvar_slice,
-        )
+NamespaceMemberSpec = declare_record('NamespaceMemberSpec', [('name', 'str'), ('stmt', 'ast.stmt'), ('receiver_param', 'str', ''), ('strip_decorator_lines', 'tuple[int, ...]', ()), ('func_node', 'ast.FunctionDef | ast.AsyncFunctionDef | None', None), ('value_expr', 'ast.expr | None', None), ('ann_node', 'ast.expr | None', None), ('classvar_slice', 'ast.expr | None', None)], slots=True, namespace={'for_method': classmethod(lambda cls, node, *, receiver_param, strip_decorator_lines: cls(name=node.name, stmt=node, receiver_param=receiver_param, strip_decorator_lines=strip_decorator_lines, func_node=node)), 'for_constant': classmethod(lambda cls, name, stmt, *, value_expr, ann_node=None, classvar_slice=None: cls(name=name, stmt=stmt, value_expr=value_expr, ann_node=ann_node, classvar_slice=classvar_slice))})
 
 
 NamespaceClassInspection = declare_record('NamespaceClassInspection', [('ok', 'bool'), ('reason', 'str'), ('is_dataclass', 'bool'), ('members', 'tuple[NamespaceMemberSpec, ...]'), ('method_count', 'int'), ('constant_count', 'int')], slots=True)

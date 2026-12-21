@@ -1,6 +1,7 @@
 """A base another base of the same class already supplies."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -58,17 +59,7 @@ def _base_restated_base_slot() -> list[
     return [None]
 
 
-@dataclass(frozen=True)
-class RestatedBaseCandidate:
-    """One class and the bases it lists that another of its bases supplies."""
-
-    indexed: CompactIndexedClass
-    restated: tuple[tuple[str, str], ...]
-    """Each restated base, with the base whose order already holds it."""
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
+RestatedBaseCandidate = declare_record('RestatedBaseCandidate', [('indexed', 'CompactIndexedClass'), ('restated', 'tuple[tuple[str, str], ...]')], namespace={'evidence': property(lambda self: (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),))})
 
 
 class ClassRestatementDetector[

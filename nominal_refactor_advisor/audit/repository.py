@@ -4,6 +4,7 @@ Git's command lines and output formats are spelled only in Repository; every cal
 typed question. A path a revision lacks has one answer, owned here: its contents are empty
 and its identity is the empty string."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import io
@@ -29,21 +30,7 @@ from nominal_refactor_advisor.audit.measures import (
 )
 
 
-@dataclass(frozen=True)
-class Commit:
-    """One commit as a log lists it."""
-
-    sha: str
-    time: int
-    subject: str
-
-    # The log format each field is read from, separated by NUL.
-    format: ClassVar[str] = "--format=%h%x00%ct%x00%s"
-
-    @classmethod
-    def listed(cls, log: bytes) -> tuple[Commit, ...]:
-        return tuple(cls(sha, int(time), subject) for line in log.decode().splitlines()
-                     for sha, time, subject in (line.split("\x00", 2),))
+Commit = declare_record('Commit', [('sha', 'str'), ('time', 'int'), ('subject', 'str'), ('format', 'ClassVar[str]', '--format=%h%x00%ct%x00%s')], namespace={'listed': classmethod(lambda cls, log: tuple((cls(sha, int(time), subject) for line in log.decode().splitlines() for sha, time, subject in (line.split('\x00', 2),))))})
 
 
 GIT_SOURCE_VIRTUAL_DIR = ".nra-git-source"

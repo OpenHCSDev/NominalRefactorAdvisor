@@ -995,13 +995,7 @@ class SourceTopLevelDeclaration(
         return (self.node,)
 
 
-@dataclass(frozen=True)
-class BlockBoundarySourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
-    """Block-level top-level declaration separated by two blank lines at the destination."""
-
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return SourceInsertionBoundary.TWO_BLANK_LINES
+BlockBoundarySourceTopLevelDeclarationABC = declare_record('BlockBoundarySourceTopLevelDeclarationABC', _bases=(SourceTopLevelDeclaration,), namespace={'destination_boundary': property(lambda self: SourceInsertionBoundary.TWO_BLANK_LINES)})
 
 
 @dataclass(frozen=True)
@@ -1029,13 +1023,7 @@ class NamedSourceTopLevelDeclaration(BlockBoundarySourceTopLevelDeclarationABC):
         return NamedDeclarationSourceAuthority(self.node, source).name_span
 
 
-@dataclass(frozen=True)
-class AssignedBindingSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
-    """Top-level declaration whose bound names are introduced through assignment-like syntax."""
-
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset(self.bound_names)
+AssignedBindingSourceTopLevelDeclarationABC = declare_record('AssignedBindingSourceTopLevelDeclarationABC', _bases=(SourceTopLevelDeclaration,), namespace={'assigned_binding_names': property(lambda self: frozenset(self.bound_names))})
 
 
 @dataclass(frozen=True)
@@ -1273,32 +1261,7 @@ class AnnotatedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclaratio
         )
 
 
-@dataclass(frozen=True)
-class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
-    """A top-level declaration extended with companion statements that move with it."""
-
-    declaration: SourceTopLevelDeclaration
-
-    @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        """Wrapped declarations span multiple statements; `SourceTopLevelDeclarationIndex` builds them."""
-
-        return None
-
-    name = AliasProperty[str]('declaration.name')
-
-    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return self.declaration.name_span(source)
-
-    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
-
-    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
+WrappedSourceTopLevelDeclaration = declare_record('WrappedSourceTopLevelDeclaration', [('declaration', 'SourceTopLevelDeclaration')], _bases=(SourceTopLevelDeclaration,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None), 'name': AliasProperty[str]('declaration.name'), 'bound_names': AliasProperty[tuple[str, ...]]('declaration.bound_names'), 'name_span': lambda self, source: self.declaration.name_span(source), 'assigned_binding_names': AliasProperty[frozenset[str]]('declaration.assigned_binding_names'), 'destination_boundary': AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')})
 
 
 @dataclass(frozen=True)

@@ -866,16 +866,7 @@ class CompactValueDestinationKind(StrEnum):
             raise ValueError(f"{self.value} value binding does not match its use")
 
 
-@dataclass(frozen=True, slots=True)
-class CompactFunctionIdentity:
-    """Import-stable identity of one declared Python function."""
-
-    module_name: str
-    qualname: str
-
-    @property
-    def symbol(self) -> str:
-        return f"{self.module_name}.{self.qualname}"
+CompactFunctionIdentity = declare_record('CompactFunctionIdentity', [('module_name', 'str'), ('qualname', 'str')], slots=True, namespace={'symbol': property(lambda self: f'{self.module_name}.{self.qualname}')})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1240,28 +1231,7 @@ class BareCallTargetReference(LexicalCallTargetReference):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class CurrentClassMethodReference(LexicalCallableInput, CurrentClassCallTargetReference):
-    receiver_name: str
-    owner_class_qualname: str
-    method_name: str
-
-    def receiver_access(
-        self, caller: CompactFunctionDeclaration | None
-    ) -> CompactDescriptorAccess:
-        return (
-            CompactDescriptorAccess.UNKNOWN
-            if caller is None
-            else caller.binding_kind.receiver_access
-        )
-
-    def local_candidate_symbols(
-        self,
-        module_name: str,
-        lexical_scope_qualnames: tuple[str, ...],
-    ) -> tuple[str, ...]:
-        del lexical_scope_qualnames
-        return (f"{module_name}.{self.owner_class_qualname}.{self.method_name}",)
+CurrentClassMethodReference = declare_record('CurrentClassMethodReference', [('receiver_name', 'str'), ('owner_class_qualname', 'str'), ('method_name', 'str')], _bases=(LexicalCallableInput, CurrentClassCallTargetReference), slots=True, namespace={'receiver_access': lambda self, caller: CompactDescriptorAccess.UNKNOWN if caller is None else caller.binding_kind.receiver_access, 'local_candidate_symbols': lambda self, module_name, lexical_scope_qualnames: (f'{module_name}.{self.owner_class_qualname}.{self.method_name}',)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1331,28 +1301,10 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class InstanceMemberMethodReference(LexicalCallableInput, CurrentClassMemberMethodReference):
-    """Instance-member lookup with lexical capture and its exact access path."""
-
-    @property
-    def lexical_attribute_path(self) -> tuple[str, ...]:
-        return (self.member_name, self.method_name)
+InstanceMemberMethodReference = declare_record('InstanceMemberMethodReference', _bases=(LexicalCallableInput, CurrentClassMemberMethodReference), slots=True, namespace={'lexical_attribute_path': property(lambda self: (self.member_name, self.method_name))})
 
 
-@dataclass(frozen=True, slots=True)
-class RuntimeClassMemberMethodReference(CurrentClassMemberMethodReference):
-    """Runtime-class member lookup retaining evaluation and builtin shadow proof."""
-
-    lexical_attribute_path = ConstantProperty[None](None)
-
-    def resolve_current_class_target(
-        self,
-        resolver: CompactCallTargetResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-        position: CompactFlowPosition,
-    ) -> TargetResolutionT:
-        return resolver._runtime_class_member_method_resolution(context, self, position)
+RuntimeClassMemberMethodReference = declare_record('RuntimeClassMemberMethodReference', _bases=(CurrentClassMemberMethodReference,), slots=True, namespace={'lexical_attribute_path': ConstantProperty[None](None), 'resolve_current_class_target': lambda self, resolver, context, position: resolver._runtime_class_member_method_resolution(context, self, position)})
 
 
 @sheddable_lru_cache(maxsize=65536)
@@ -1379,44 +1331,13 @@ class QualifiedCallTargetReference(LexicalCallTargetReference):
     lexical_reference = AliasProperty[LexicalValueReference]('reference')
 
 
-@dataclass(frozen=True, slots=True)
-class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
-    """`<expression>.name`, where the receiver is no lexical path (`f().name`, `x[0].name`).
-
-    The access still selects attribute `name` of whatever the receiver
-    evaluates to. When the receiver is a call (`Cls.make(...).name`),
-    `receiver_call` is that call's target and `receiver_line` its line, so a
-    resolver that proves what the call returns can resolve the attribute on it;
-    otherwise the receiver is unknown and only the name bounds the target.
-    """
-
-    attribute_name: str
-    receiver_call: CompactCallTargetReference | None = None
-    receiver_line: int = 0
-
-    def resolve_target(
-        self,
-        resolver: CompactCallTargetResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-        position: CompactFlowPosition,
-    ) -> TargetResolutionT:
-        return resolver._returned_receiver_attribute_resolution(context, self)
-
-    terminal_name = AliasProperty[str]('attribute_name')
+ReceiverAttributeCallTargetReference = declare_record('ReceiverAttributeCallTargetReference', [('attribute_name', 'str'), ('receiver_call', 'CompactCallTargetReference | None', None), ('receiver_line', 'int', 0)], _bases=(CompactCallTargetReference,), slots=True, namespace={'resolve_target': lambda self, resolver, context, position: resolver._returned_receiver_attribute_resolution(context, self), 'terminal_name': AliasProperty[str]('attribute_name')})
 
 
 DynamicCallTargetReference = declare_record('DynamicCallTargetReference', _bases=(CompactCallTargetReference,), slots=True, namespace={'terminal_name': ConstantProperty[None](None)})
 
 
-@dataclass(frozen=True, slots=True)
-class CompactControlBranch:
-    parent_statement_index: int
-    kind: CompactControlBranchKind
-    alternative_index: int = 0
-    predicate_use: CompactCallableReferenceUse | None = None
-
-    def is_proved_excluded(self, resolver: CompactBranchPredicateResolverABC) -> bool:
-        return self.kind.is_proved_excluded(resolver, self.predicate_use)
+CompactControlBranch = declare_record('CompactControlBranch', [('parent_statement_index', 'int'), ('kind', 'CompactControlBranchKind'), ('alternative_index', 'int', 0), ('predicate_use', 'CompactCallableReferenceUse | None', None)], slots=True, namespace={'is_proved_excluded': lambda self, resolver: self.kind.is_proved_excluded(resolver, self.predicate_use)})
 
 
 CompactEvaluationBranch = declare_record('CompactEvaluationBranch', [('parent_event_index', 'int'), ('member_index', 'int')], slots=True)
@@ -1672,15 +1593,7 @@ class CompactLexicalBindingTargetABC(CompactAssignmentTargetABC):
         return roots.intersection((self.bound_name,))
 
 
-@dataclass(frozen=True, slots=True)
-class CompactImportTarget(CompactLexicalBindingTargetABC):
-    origin: ImportedNameOrigin
-
-    bound_name = AliasProperty[str]("origin.bound_name")
-    imported_origin = AliasProperty[ImportedNameOrigin]("origin")
-
-    def diagnostic_source(self, line: int) -> str:
-        return f"{self.origin.module_identity.path}:{line} `{self.origin.source.strip()}`"
+CompactImportTarget = declare_record('CompactImportTarget', [('origin', 'ImportedNameOrigin')], _bases=(CompactLexicalBindingTargetABC,), slots=True, namespace={'bound_name': AliasProperty[str]('origin.bound_name'), 'imported_origin': AliasProperty[ImportedNameOrigin]('origin'), 'diagnostic_source': lambda self, line: f'{self.origin.module_identity.path}:{line} `{self.origin.source.strip()}`'})
 
 
 @sheddable_lru_cache(maxsize=65536)
@@ -1727,26 +1640,7 @@ class CompactDefinitionTarget(CompactLexicalBindingTargetABC):
         return True
 
 
-@dataclass(frozen=True, slots=True)
-class CompactReceiverTarget(CompactAssignmentTargetABC):
-    receiver_use: CompactValueUse
-
-    def resolve_mutation(
-        self,
-        resolver: CompactMutationResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-        mutation: CompactMutation,
-    ) -> TargetResolutionT:
-        return resolver._receiver_mutation_resolution(
-            context, mutation, self.receiver_use
-        )
-
-    def affected_roots_within(
-        self,
-        flow: CompactFunctionFlow,
-        roots: frozenset[str],
-    ) -> frozenset[str]:
-        return self.receiver_use.origin_in(flow).candidate_roots_within(roots)
+CompactReceiverTarget = declare_record('CompactReceiverTarget', [('receiver_use', 'CompactValueUse')], _bases=(CompactAssignmentTargetABC,), slots=True, namespace={'resolve_mutation': lambda self, resolver, context, mutation: resolver._receiver_mutation_resolution(context, mutation, self.receiver_use), 'affected_roots_within': lambda self, flow, roots: self.receiver_use.origin_in(flow).candidate_roots_within(roots)})
 
 
 @dataclass(frozen=True)
@@ -1776,37 +1670,10 @@ class CompactAttributeTarget(CompactReceiverTarget):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class CompactItemTarget(CompactReceiverTarget):
-    index_use: CompactValueUse
-
-    def resolve_mutation(
-        self,
-        resolver: CompactMutationResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-        mutation: CompactMutation,
-    ) -> TargetResolutionT:
-        return resolver._item_mutation_resolution(
-            context, cast(CompactMutation[CompactItemTarget], mutation)
-        )
+CompactItemTarget = declare_record('CompactItemTarget', [('index_use', 'CompactValueUse')], _bases=(CompactReceiverTarget,), slots=True, namespace={'resolve_mutation': lambda self, resolver, context, mutation: resolver._item_mutation_resolution(context, cast(CompactMutation[CompactItemTarget], mutation))})
 
 
-@dataclass(frozen=True, slots=True)
-class CompactVariableAnnotationTarget(CompactItemTarget):
-    """A compiler-created ``__annotations__`` namespace write."""
-
-    annotation_name: str
-
-    def resolve_mutation(
-        self,
-        resolver: CompactMutationResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-        mutation: CompactMutation,
-    ) -> TargetResolutionT:
-        return resolver._annotation_mutation_resolution(
-            context,
-            cast(CompactMutation[CompactVariableAnnotationTarget], mutation),
-        )
+CompactVariableAnnotationTarget = declare_record('CompactVariableAnnotationTarget', [('annotation_name', 'str')], _bases=(CompactItemTarget,), slots=True, namespace={'resolve_mutation': lambda self, resolver, context, mutation: resolver._annotation_mutation_resolution(context, cast(CompactMutation[CompactVariableAnnotationTarget], mutation))})
 
 
 AssignmentTargetT = TypeVar("AssignmentTargetT", bound=CompactAssignmentTargetABC)
@@ -2175,59 +2042,10 @@ class UnresolvedCompactBindingSource(CompactBindingSource):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class OpenCompactBindingMutation(UnresolvedCompactBindingSource):
-    failure: CompactFunctionTargetResolutionViolation
-
-    target_lookup_violation = AliasProperty[CompactFunctionTargetResolutionViolation](
-        "failure"
-    )
-
-    def value_origin(
-        self,
-        flow: CompactFunctionFlow,
-        reference: LexicalValueReference,
-        visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]],
-    ) -> CompactValueOriginResolution:
-        return OpenCompactValueOrigin(
-            flow._possible_alias_origins(
-                reference, flow.mutations_by_root_name[reference.root_name]
-            ),
-            CompactValueOriginViolation.AMBIGUOUS_BINDING,
-        )
+OpenCompactBindingMutation = declare_record('OpenCompactBindingMutation', [('failure', 'CompactFunctionTargetResolutionViolation')], _bases=(UnresolvedCompactBindingSource,), slots=True, namespace={'target_lookup_violation': AliasProperty[CompactFunctionTargetResolutionViolation]('failure'), 'value_origin': lambda self, flow, reference, visited_bindings: OpenCompactValueOrigin(flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name]), CompactValueOriginViolation.AMBIGUOUS_BINDING)})
 
 
-@dataclass(frozen=True, slots=True)
-class InitialCompactParameterBinding(UnresolvedCompactBindingSource):
-    """The entry value of the exact parameter declared by the flow owner."""
-
-    parameter: CompactFunctionParameter
-
-    target_lookup_violation = CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING
-
-    @property
-    def initial_parameter_binding(self) -> InitialCompactParameterBinding:
-        return self
-
-    def resolve_binding(
-        self,
-        resolver: CompactBindingResolverABC[TargetResolutionT],
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        use_position: CompactFlowPosition | None,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> TargetResolutionT:
-        return resolver._initial_parameter_binding_resolution(
-            context, reference, self, use_position, pending_bindings
-        )
-
-    def value_origin(
-        self,
-        flow: CompactFunctionFlow,
-        reference: LexicalValueReference,
-        visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]],
-    ) -> CompactValueOriginResolution:
-        return ExactCompactValueOrigin(reference)
+InitialCompactParameterBinding = declare_record('InitialCompactParameterBinding', [('parameter', 'CompactFunctionParameter')], _bases=(UnresolvedCompactBindingSource,), slots=True, namespace={'target_lookup_violation': CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING, 'initial_parameter_binding': property(lambda self: self), 'resolve_binding': lambda self, resolver, context, reference, use_position, pending_bindings: resolver._initial_parameter_binding_resolution(context, reference, self, use_position, pending_bindings), 'value_origin': lambda self, flow, reference, visited_bindings: ExactCompactValueOrigin(reference)})
 
 
 class CompactValueOriginViolation(StrEnum):
@@ -2268,62 +2086,10 @@ class CompactValueOriginResolution(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class ExactCompactValueOrigin(CompactValueOriginResolution):
-    origin: LexicalValueReference
-    alias_chain: tuple[CompactMutation, ...] = ()
-
-    exact_origin = AliasProperty[LexicalValueReference]('origin')
-
-    @property
-    def possible_origins(self) -> tuple[LexicalValueReference, ...]:
-        return (self.origin,)
-
-    def through_alias(
-        self,
-        suffix: tuple[str, ...],
-        binding_mutation: CompactMutation,
-    ) -> ExactCompactValueOrigin:
-        return type(self)(
-            LexicalValueReference(
-                self.origin.root_name,
-                (*self.origin.attribute_path, *suffix),
-            ),
-            (*self.alias_chain, binding_mutation),
-        )
+ExactCompactValueOrigin = declare_record('ExactCompactValueOrigin', [('origin', 'LexicalValueReference'), ('alias_chain', 'tuple[CompactMutation, ...]', ())], _bases=(CompactValueOriginResolution,), slots=True, namespace={'exact_origin': AliasProperty[LexicalValueReference]('origin'), 'possible_origins': property(lambda self: (self.origin,)), 'through_alias': lambda self, suffix, binding_mutation: type(self)(LexicalValueReference(self.origin.root_name, (*self.origin.attribute_path, *suffix)), (*self.alias_chain, binding_mutation))})
 
 
-@dataclass(frozen=True, slots=True)
-class OpenCompactValueOrigin(CompactValueOriginResolution):
-    candidates: tuple[LexicalValueReference, ...]
-    violation: CompactValueOriginViolation
-
-    def candidate_roots_within(self, roots: frozenset[str]) -> frozenset[str]:
-        """Diagnostic origins do not bound an unresolved object's identity."""
-        return roots
-
-    exact_origin = ConstantProperty[None](None)
-
-    possible_origins = AliasProperty[tuple[LexicalValueReference, ...]]('candidates')
-
-    def through_alias(
-        self,
-        suffix: tuple[str, ...],
-        binding_mutation: CompactMutation,
-    ) -> OpenCompactValueOrigin:
-        del binding_mutation
-        return type(self)(
-            tuple(
-                dict.fromkeys(
-                    LexicalValueReference(
-                        candidate.root_name,
-                        (*candidate.attribute_path, *suffix),
-                    )
-                    for candidate in self.candidates
-                )
-            ),
-            self.violation,
-        )
+OpenCompactValueOrigin = declare_record('OpenCompactValueOrigin', [('candidates', 'tuple[LexicalValueReference, ...]'), ('violation', 'CompactValueOriginViolation')], _bases=(CompactValueOriginResolution,), slots=True, namespace={'candidate_roots_within': lambda self, roots: roots, 'exact_origin': ConstantProperty[None](None), 'possible_origins': AliasProperty[tuple[LexicalValueReference, ...]]('candidates'), 'through_alias': lambda self, suffix, binding_mutation: type(self)(tuple(dict.fromkeys((LexicalValueReference(candidate.root_name, (*candidate.attribute_path, *suffix)) for candidate in self.candidates))), self.violation)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2486,49 +2252,10 @@ class CompactTupleValue(
         return resolver._tuple_value_resolution(self, context)
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class AttributeResultValue(
-    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
-):
-    """One attribute result with its original, already evaluated receiver."""
-
-    receiver_use: CompactValueUse
-    attribute_name: str
-
-    def matches_receiver_production(
-        self,
-        operation: SourceFlowOperation,
-        receiver_operation: SourceFlowOperation,
-        position: CompactFlowPosition,
-    ) -> bool:
-        """Match this attribute's receiver at its original source evaluation cut."""
-        return not (
-            not isinstance(operation.node, ast.Attribute)
-            or operation.node.attr != self.attribute_name
-            or receiver_operation.node is not operation.node.value
-            or not self.receiver_use.position.dominates(position)
-        )
-
-    def resolve_value(
-        self,
-        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._attribute_result_value_resolution(self, context)
+AttributeResultValue = declare_record('AttributeResultValue', [('receiver_use', 'CompactValueUse'), ('attribute_name', 'str')], _bases=(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue), slots=True, eq=False, namespace={'matches_receiver_production': lambda self, operation, receiver_operation, position: not (not isinstance(operation.node, ast.Attribute) or operation.node.attr != self.attribute_name or receiver_operation.node is not operation.node.value or (not self.receiver_use.position.dominates(position))), 'resolve_value': lambda self, resolver, context: resolver._attribute_result_value_resolution(self, context)})
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompilerStoredValue(
-    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
-):
-    """An original expression whose stored value is supplied by the compiler."""
-
-    def resolve_value(
-        self,
-        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._compiler_stored_value_resolution(self, context)
+CompilerStoredValue = declare_record('CompilerStoredValue', _bases=(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue), slots=True, eq=False, namespace={'resolve_value': lambda self, resolver, context: resolver._compiler_stored_value_resolution(self, context)})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -2688,25 +2415,7 @@ class CompactCompilerOperandUse(CompactValueUse):
             raise ValueError("Compiler operand read requires its declared input role")
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactEvaluatedResult(DataclassGraphValue):
-    """An evaluated value and its immediate disposition, not a completed path proof.
-
-    A missing value use denotes the implicit None of a bare return.
-    The position records disposition after expression evaluation; a
-    finally suite or enclosing activation can still affect completion.
-    """
-
-    destination: CompactValueDestination
-    value_use: CompactValueUse | None
-    position: CompactFlowPosition
-    source_span: SourceByteSpan
-
-    line = AliasProperty[int]("source_span.start_line")
-
-    @property
-    def lexical_reference(self) -> LexicalValueReference | None:
-        return None if self.value_use is None else self.value_use.lexical_reference
+CompactEvaluatedResult = declare_record('CompactEvaluatedResult', [('destination', 'CompactValueDestination'), ('value_use', 'CompactValueUse | None'), ('position', 'CompactFlowPosition'), ('source_span', 'SourceByteSpan')], _bases=(DataclassGraphValue,), slots=True, eq=False, namespace={'line': AliasProperty[int]('source_span.start_line'), 'lexical_reference': property(lambda self: None if self.value_use is None else self.value_use.lexical_reference)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2813,52 +2522,13 @@ class CompactFunctionCall(DataclassGraphValue):
 CompactSubscription = declare_record('CompactSubscription', [('receiver_use', 'CompactValueUse'), ('argument_use', 'CompactValueUse'), ('position', 'CompactFlowPosition'), ('source_span', 'SourceByteSpan')], _bases=(DataclassGraphValue,), slots=True, eq=False, namespace={'line': AliasProperty[int]('source_span.start_line')})
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class ForwardedResultValue(
-    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
-):
-    """An expression forwards its retained value after its storage effects."""
-
-    result: CompactEvaluatedResult
-
-    def resolve_value(
-        self,
-        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._forwarded_result_value_resolution(self, context)
+ForwardedResultValue = declare_record('ForwardedResultValue', [('result', 'CompactEvaluatedResult')], _bases=(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue), slots=True, eq=False, namespace={'resolve_value': lambda self, resolver, context: resolver._forwarded_result_value_resolution(self, context)})
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CallResultValue(
-    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
-):
-    """A retained source call's value, without claiming completed execution."""
-
-    invocation: CompactFunctionCall
-
-    def resolve_value(
-        self,
-        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._call_result_value_resolution(self, context)
+CallResultValue = declare_record('CallResultValue', [('invocation', 'CompactFunctionCall')], _bases=(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue), slots=True, eq=False, namespace={'resolve_value': lambda self, resolver, context: resolver._call_result_value_resolution(self, context)})
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class SubscriptionResultValue(
-    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
-):
-    """An original subscription result, independent of its execution admission."""
-
-    invocation: CompactSubscription
-
-    def resolve_value(
-        self,
-        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._subscription_result_value_resolution(self, context)
+SubscriptionResultValue = declare_record('SubscriptionResultValue', [('invocation', 'CompactSubscription')], _bases=(DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue), slots=True, eq=False, namespace={'resolve_value': lambda self, resolver, context: resolver._subscription_result_value_resolution(self, context)})
 
 
 class CompactLocalSignatureObserver(StrEnum):
@@ -3064,32 +2734,7 @@ class CompactDefinitionFlowOwner(CompactFlowOwner):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class CompactClassDeclaration(CompactDefinitionFlowOwner):
-    """A positioned class body, independent of builder or metaclass results."""
-
-    qualname: str
-    capture: NativeClassCapture
-
-    source_span = AliasProperty[SourceByteSpan]("capture.source_span")
-
-    kind = ClassBody
-
-    def resolve_frame(
-        self,
-        resolver: FlowFrameResolverABC[TargetResolutionT],
-        context: CompactFlowContext,
-        position: CompactFlowPosition | None,
-    ) -> TargetResolutionT:
-        return resolver._class_flow_frame(context, position)
-
-    def resolve_definition(
-        self,
-        resolver: CompactDefinitionResolverABC[TargetResolutionT],
-        symbol: str,
-        binding: CompactMutation[CompactDefinitionTarget],
-    ) -> TargetResolutionT:
-        return resolver._selected_class_resolution(symbol, binding)
+CompactClassDeclaration = declare_record('CompactClassDeclaration', [('qualname', 'str'), ('capture', 'NativeClassCapture')], _bases=(CompactDefinitionFlowOwner,), slots=True, namespace={'source_span': AliasProperty[SourceByteSpan]('capture.source_span'), 'kind': ClassBody, 'resolve_frame': lambda self, resolver, context, position: resolver._class_flow_frame(context, position), 'resolve_definition': lambda self, resolver, symbol, binding: resolver._selected_class_resolution(symbol, binding)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -3197,55 +2842,7 @@ class NoOwnerClass(FunctionOwnerClass):
         return False
 
 
-@dataclass(frozen=True, slots=True)
-class OwnerClass(FunctionOwnerClass):
-    """The class whose body directly defines the method."""
-
-    qualname: str
-
-    def admits(self, binding_kind: CompactFunctionBindingKind) -> bool:
-        return binding_kind._class_owned
-
-    def is_class(self, class_qualname: str) -> bool:
-        return self.qualname == class_qualname
-
-    def require_qualname(self) -> str:
-        return self.qualname
-
-    def preserves_alias_call_binding(
-        self,
-        alias: CompactExactValueAlias,
-        owner: CompactFlowOwner,
-        declaring_module_name: str,
-        module_name: str,
-    ) -> bool:
-        return (
-            owner.kind.is_class_body_scope
-            and not alias.source.attribute_path
-            and declaring_module_name == module_name
-            and self.qualname == owner.qualname
-        )
-
-    def boundary_exposure_in(
-        self,
-        authority: ProductFlowRepository,
-        declaration: CompactFunctionDeclaration,
-    ) -> CompactPublicNameExposure:
-        return authority.public_exposure_index.exposure_for(
-            declaration.identity.module_name, self.qualname.split(".", 1)[0]
-        )
-
-    def leaves_method_family_incomplete(
-        self,
-        authority: ProductFlowRepository,
-        declaration: CompactFunctionDeclaration,
-        participant_symbols: frozenset[str],
-    ) -> bool:
-        return authority.method_family_leaves_participants(
-            f"{declaration.identity.module_name}.{self.qualname}",
-            declaration.identity.qualname.rsplit(".", 1)[-1],
-            participant_symbols,
-        )
+OwnerClass = declare_record('OwnerClass', [('qualname', 'str')], _bases=(FunctionOwnerClass,), slots=True, namespace={'admits': lambda self, binding_kind: binding_kind._class_owned, 'is_class': lambda self, class_qualname: self.qualname == class_qualname, 'require_qualname': lambda self: self.qualname, 'preserves_alias_call_binding': lambda self, alias, owner, declaring_module_name, module_name: owner.kind.is_class_body_scope and (not alias.source.attribute_path) and (declaring_module_name == module_name) and (self.qualname == owner.qualname), 'boundary_exposure_in': lambda self, authority, declaration: authority.public_exposure_index.exposure_for(declaration.identity.module_name, self.qualname.split('.', 1)[0]), 'leaves_method_family_incomplete': lambda self, authority, declaration, participant_symbols: authority.method_family_leaves_participants(f'{declaration.identity.module_name}.{self.qualname}', declaration.identity.qualname.rsplit('.', 1)[-1], participant_symbols)})
 
 
 @dataclass(frozen=True)
@@ -3831,17 +3428,7 @@ CompactDefinitionSource: TypeAlias = tuple[
 ]
 
 
-@dataclass(frozen=True, slots=True)
-class CompactFlowValue:
-    """An actual evaluated value with its canonical source-flow context."""
-
-    context: CompactFlowContext
-    use: CompactPositionedReference
-
-    def source_operation(
-        self, source: SourceProductFlowProjection
-    ) -> SourceFlowOperation:
-        return source.value_operation(self)
+CompactFlowValue = declare_record('CompactFlowValue', [('context', 'CompactFlowContext'), ('use', 'CompactPositionedReference')], slots=True, namespace={'source_operation': lambda self, source: source.value_operation(self)})
 
 
 @dataclass(frozen=True, slots=True)

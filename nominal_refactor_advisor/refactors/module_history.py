@@ -214,13 +214,7 @@ class _HistoryImportBoundary(ModuleNameRedirect):
                         )
 
 
-@dataclass(frozen=True)
-class _HistoryModuleRedirect(_HistoryImportBoundary, WholeModuleNameRedirect):
-    """A recorded whole-module move retains its original execution boundary."""
-
-    def requires_original_binding(self, name: str) -> bool:
-        """Every imported name changes owner in a whole-module move."""
-        return True
+_HistoryModuleRedirect = declare_record('_HistoryModuleRedirect', _bases=(_HistoryImportBoundary, WholeModuleNameRedirect), namespace={'requires_original_binding': lambda self, name: True})
 
 
 class _CallerManifestScope:
@@ -498,15 +492,7 @@ class GitModuleSource(CodemodPayloadRecord):
         return revision.identity(self.path).declared_import_root.relative_to(revision.root)
 
 
-@dataclass(frozen=True)
-class RecordedGitModuleMove(CodemodPayloadRecord):
-    """An explicitly declared cutover; repositories need not share Git history."""
-
-    before: GitModuleSource
-    after: GitModuleSource
-
-    def recorded_move(self) -> _RecordedModuleMove:
-        return _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())
+RecordedGitModuleMove = declare_record('RecordedGitModuleMove', [('before', 'GitModuleSource'), ('after', 'GitModuleSource')], _bases=(CodemodPayloadRecord,), namespace={'recorded_move': lambda self: _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())})
 
 
 @dataclass(frozen=True, kw_only=True)

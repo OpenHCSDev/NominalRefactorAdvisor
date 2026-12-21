@@ -1,6 +1,7 @@
 """Helpers for deriving public module export surfaces from declarative policies."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import inspect
 from dataclasses import dataclass
@@ -11,30 +12,7 @@ from typing import Any
 PYTHON_PUBLIC_EXPORT_ASSIGNMENT = "__all__"
 
 
-@dataclass(frozen=True)
-class PublicExportPolicy:
-    """Declarative policy for deriving a module's public export surface.
-
-    `package_reexports`: a package's surface also holds what it imports from
-    its own submodules, so a value declared in `module_name` or any module
-    below it counts as the package's.
-    """
-
-    module_name: str
-    types_only: bool = True
-    allow_callables: bool = False
-    include_enums: bool = False
-    exclude_abstract: bool = False
-    root_types: tuple[type[object], ...] = ()
-    explicit_names: frozenset[str] = frozenset()
-    package_reexports: bool = False
-
-    def owns_module(self, module_name: str) -> bool:
-        """Whether a value declared in `module_name` belongs to this surface."""
-
-        return module_name == self.module_name or (
-            self.package_reexports and module_name.startswith(f"{self.module_name}.")
-        )
+PublicExportPolicy = declare_record('PublicExportPolicy', [('module_name', 'str'), ('types_only', 'bool', True), ('allow_callables', 'bool', False), ('include_enums', 'bool', False), ('exclude_abstract', 'bool', False), ('root_types', 'tuple[type[object], ...]', ()), ('explicit_names', 'frozenset[str]', frozenset()), ('package_reexports', 'bool', False)], namespace={'owns_module': lambda self, module_name: module_name == self.module_name or (self.package_reexports and module_name.startswith(f'{self.module_name}.'))})
 
 
 def matches_public_export_policy(

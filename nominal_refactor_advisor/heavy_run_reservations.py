@@ -5,6 +5,7 @@ owns that claim, so a parent dying during handoff never leaves unreserved work r
 Only proven-dead owners are removed; an inaccessible owner retains its capacity.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -76,34 +77,10 @@ class HostMemory:
         return self.spare_kib_with_reserve(self.reserve_share, HeavyAuditLane.min_reserve_kib)
 
 
-@dataclass(frozen=True)
-class AdmissionBudget:
-    """An enforced bound needs its entire amount free before admission."""
-
-    def required_spare_kib(
-        self,
-        lane: AdmissionLane,
-        requested_kib: int,
-        *,
-        has_active_counted: bool,
-    ) -> int:
-        return requested_kib
+AdmissionBudget = declare_record('AdmissionBudget', namespace={'required_spare_kib': lambda self, lane, requested_kib, *, has_active_counted: requested_kib})
 
 
-@dataclass(frozen=True)
-class ForecastAdmissionBudget(AdmissionBudget):
-    """Estimated NRA peaks retain the lane's idle-host forecast policy."""
-
-    def required_spare_kib(
-        self,
-        lane: AdmissionLane,
-        requested_kib: int,
-        *,
-        has_active_counted: bool,
-    ) -> int:
-        return lane.required_budget_kib(
-            requested_kib, has_active_counted=has_active_counted
-        )
+ForecastAdmissionBudget = declare_record('ForecastAdmissionBudget', _bases=(AdmissionBudget,), namespace={'required_spare_kib': lambda self, lane, requested_kib, *, has_active_counted: lane.required_budget_kib(requested_kib, has_active_counted=has_active_counted)})
 
 
 @dataclass(frozen=True)
@@ -227,20 +204,7 @@ class AdmissionLane(ABC):
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
 
-@dataclass(frozen=True)
-class HeavyAuditLane(AdmissionLane):
-    """Default lane for full scans and `--diff-base` runs: 1 per repo, max(3.0 GiB, 20%) RAM reserve."""
-
-    lane_name: ClassVar[str] = "heavy-audit"
-    priority: ClassVar[int] = 2
-    aging_promotion_seconds: ClassVar[float] = 180.0
-    max_jobs: ClassVar[int] = 3
-    reserve_share: ClassVar[float] = HostMemory.reserve_share
-    min_reserve_kib: ClassVar[int] = 3_145_728
-    idle_admit_cap_kib: ClassVar[int] = 1_048_576
-
-    def channel_for(self, repository: str, directory: str) -> str:
-        return repository
+HeavyAuditLane = declare_record('HeavyAuditLane', [('lane_name', 'ClassVar[str]', 'heavy-audit'), ('priority', 'ClassVar[int]', 2), ('aging_promotion_seconds', 'ClassVar[float]', 180.0), ('max_jobs', 'ClassVar[int]', 3), ('reserve_share', 'ClassVar[float]', HostMemory.reserve_share), ('min_reserve_kib', 'ClassVar[int]', 3145728), ('idle_admit_cap_kib', 'ClassVar[int]', 1048576)], _bases=(AdmissionLane,), namespace={'channel_for': lambda self, repository, directory: repository})
 
 
 
@@ -320,67 +284,13 @@ class CodemodFastLane(IsolatedWorktreeLane):
         return self
 
 
-@dataclass(frozen=True)
-class ResidentDiffLane(IsolatedWorktreeLane):
-    """Shared resident-process lane for read-only `--diff-base` runs.
-
-    Concurrent callers run in worker threads inside one shared `ResidentAnalyzer` process
-    sharing immutable content-addressed `ParsedModule` hashes, `ModuleSummary` records,
-    and horizontal unification frontiers instead of forking a fresh 1.57 GiB worker per caller.
-    """
-
-    lane_name: ClassVar[str] = "resident-diff"
-    priority: ClassVar[int] = 1
-    aging_promotion_seconds: ClassVar[float] = 120.0
-    channel_prefix: ClassVar[str] = "resident"
-    max_jobs: ClassVar[int] = 4
-    reserve_share: ClassVar[float] = 0.10
-    min_reserve_kib: ClassVar[int] = HostMemory.emergency_floor_cap_kib
-    idle_admit_cap_kib: ClassVar[int] = 0
-    cold_fallback_cap_kib: ClassVar[int] = 393_216
-    cold_base_kib: ClassVar[int] = 393_216
-    cold_per_module_kib: ClassVar[int] = 1_536
-    cold_max_kib: ClassVar[int] = 2_621_440
-
-    def select_backend(self, backends: Any) -> Any:
-        return backends.resident_backend
+ResidentDiffLane = declare_record('ResidentDiffLane', [('lane_name', 'ClassVar[str]', 'resident-diff'), ('priority', 'ClassVar[int]', 1), ('aging_promotion_seconds', 'ClassVar[float]', 120.0), ('channel_prefix', 'ClassVar[str]', 'resident'), ('max_jobs', 'ClassVar[int]', 4), ('reserve_share', 'ClassVar[float]', 0.1), ('min_reserve_kib', 'ClassVar[int]', HostMemory.emergency_floor_cap_kib), ('idle_admit_cap_kib', 'ClassVar[int]', 0), ('cold_fallback_cap_kib', 'ClassVar[int]', 393216), ('cold_base_kib', 'ClassVar[int]', 393216), ('cold_per_module_kib', 'ClassVar[int]', 1536), ('cold_max_kib', 'ClassVar[int]', 2621440)], _bases=(IsolatedWorktreeLane,), namespace={'select_backend': lambda self, backends: backends.resident_backend})
 
 
-@dataclass(frozen=True)
-class ResidentQueryLane(ResidentDiffLane):
-    """Shared resident-process lane for read-only `nra query` invocations.
-
-    Routes queries into the COW-forked `ResidentAnalyzer` pool so repeat and
-    cross-worktree queries reuse warm in-memory `ResidentRepoStore` records
-    instead of spawning an isolated 800+ MiB CLI process per query.
-    """
-
-    lane_name: ClassVar[str] = "resident-query"
-    priority: ClassVar[int] = 0
-    shares_repo_peak_history: ClassVar[bool] = False
-    cold_fallback_cap_kib: ClassVar[int] = 131_072
-    cold_base_kib: ClassVar[int] = 131_072
-    cold_per_module_kib: ClassVar[int] = 256
-    cold_max_kib: ClassVar[int] = 524_288
-
-    def permits_second_slot(self, available_kib: int, min_available_kib: int) -> bool:
-        del available_kib, min_available_kib
-        return True
+ResidentQueryLane = declare_record('ResidentQueryLane', [('lane_name', 'ClassVar[str]', 'resident-query'), ('priority', 'ClassVar[int]', 0), ('shares_repo_peak_history', 'ClassVar[bool]', False), ('cold_fallback_cap_kib', 'ClassVar[int]', 131072), ('cold_base_kib', 'ClassVar[int]', 131072), ('cold_per_module_kib', 'ClassVar[int]', 256), ('cold_max_kib', 'ClassVar[int]', 524288)], _bases=(ResidentDiffLane,), namespace={'permits_second_slot': lambda self, available_kib, min_available_kib: True})
 
 
-@dataclass(frozen=True)
-class MemoryReservation:
-    execution_id: str
-    repository: str
-    owner: ProcessIdentity
-    peak_kib: int
-    remaining_kib: int
-    lane: AdmissionLane = HeavyAuditLane()
-    directory: str = ""
-
-    @property
-    def channel(self) -> str:
-        return self.lane.channel_for(self.repository, self.directory or self.repository)
+MemoryReservation = declare_record('MemoryReservation', [('execution_id', 'str'), ('repository', 'str'), ('owner', 'ProcessIdentity'), ('peak_kib', 'int'), ('remaining_kib', 'int'), ('lane', 'AdmissionLane', HeavyAuditLane()), ('directory', 'str', '')], namespace={'channel': property(lambda self: self.lane.channel_for(self.repository, self.directory or self.repository))})
 
 
 @dataclass(frozen=True)

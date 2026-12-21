@@ -8,6 +8,7 @@ once where the enclosing function first uses a closure, and calls through it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -63,19 +64,7 @@ def _expressions(slots: Iterable[ast.expr | None]) -> Iterator[ast.expr]:
     return cast(Iterator[ast.expr], Expression.within(slots))
 
 
-@dataclass(frozen=True)
-class _Reference:
-    """One name resolving to a captured local, and whether a nested scope reaches it."""
-
-    name: ast.Name
-    nested: bool
-
-    def before(self, mark: tuple[int, int]) -> bool:
-        return (self.name.lineno, self.name.col_offset) < mark
-
-    @property
-    def binds(self) -> bool:
-        return not any(NameRead.within((self.name.ctx,)))
+_Reference = declare_record('_Reference', [('name', 'ast.Name'), ('nested', 'bool')], namespace={'before': lambda self, mark: (self.name.lineno, self.name.col_offset) < mark, 'binds': property(lambda self: not any(NameRead.within((self.name.ctx,))))})
 
 
 @dataclass
@@ -273,34 +262,10 @@ class _Enclosure(ABC):
         return None
 
 
-@dataclass(frozen=True)
-class _ClassEnclosure(_Enclosure):
-    """A method: its `self` becomes an owner attribute named after the class."""
-
-    node: ast.ClassDef
-
-    def top(self, enclosing: _Function) -> ast.ClassDef:
-        return self.node
-
-    def qualname(self, enclosing: _Function) -> str:
-        return f"{self.node.name}.{enclosing.name}"
-
-    def attribute(self, name: str) -> str:
-        return snake_case(self.node.name) if name == "self" else name
-
-    def annotation(self, name: str) -> str | None:
-        return self.node.name if name == "self" else None
+_ClassEnclosure = declare_record('_ClassEnclosure', [('node', 'ast.ClassDef')], _bases=(_Enclosure,), namespace={'top': lambda self, enclosing: self.node, 'qualname': lambda self, enclosing: f'{self.node.name}.{enclosing.name}', 'attribute': lambda self, name: snake_case(self.node.name) if name == 'self' else name, 'annotation': lambda self, name: self.node.name if name == 'self' else None})
 
 
-@dataclass(frozen=True)
-class _ModuleEnclosure(_Enclosure):
-    """A module-level function."""
-
-    def top(self, enclosing: _Function) -> _Function:
-        return enclosing
-
-    def qualname(self, enclosing: _Function) -> str:
-        return enclosing.name
+_ModuleEnclosure = declare_record('_ModuleEnclosure', _bases=(_Enclosure,), namespace={'top': lambda self, enclosing: enclosing, 'qualname': lambda self, enclosing: enclosing.name})
 
 
 @dataclass(frozen=True)

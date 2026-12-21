@@ -1,7 +1,7 @@
 """Leaf records, schema constants, and pure helpers for `nra query`."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import builtins
 import difflib
@@ -434,25 +434,7 @@ def matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
     return False
 
 
-@dataclass(frozen=True, slots=True)
-class QueryDeclaration(FastSlottedState):
-    """Shared static identity and lexical metadata for indexed declarations."""
-
-    fqn: str
-    owner_module: str
-    local_qualname: str
-    line_span: tuple[int, int]
-    doc_summary: str
-    decorator_names: tuple[str, ...]
-    free_names: tuple[str, ...]
-
-    @property
-    def start_line(self) -> int:
-        return self.line_span[0]
-
-    @property
-    def stop_line(self) -> int:
-        return self.line_span[1]
+QueryDeclaration = declare_record('QueryDeclaration', [('fqn', 'str'), ('owner_module', 'str'), ('local_qualname', 'str'), ('line_span', 'tuple[int, int]'), ('doc_summary', 'str'), ('decorator_names', 'tuple[str, ...]'), ('free_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True, namespace={'start_line': property(lambda self: self.line_span[0]), 'stop_line': property(lambda self: self.line_span[1])})
 
 
 @dataclass(frozen=True, slots=True)
@@ -558,45 +540,7 @@ class TypeAliasDecl(ValueDecl):
     label = "type_alias"
 
 
-@dataclass(frozen=True, slots=True)
-class QuerySymbolRecord(QueryDeclaration):
-    """Top-level declaration record indexed for `symbol` and `slice` queries."""
-
-    decl_kind: str
-    call_sig: str
-    registered_owner: str
-    source_start_line: int
-
-    def declares(self, *kinds: type[LabelledKind]) -> bool:
-        """Whether this declaration is one of `kinds` (a kind may be a capability)."""
-        return DeclKind.admits(self.decl_kind, kinds)
-
-    @classmethod
-    def binding(
-        cls,
-        *,
-        owner_module: str,
-        name: str,
-        line_span: tuple[int, int],
-        free_names: tuple[str, ...],
-        decl_kind: str,
-        call_sig: str,
-    ) -> QuerySymbolRecord:
-        """Authoritative builder for top-level assignment and type-alias bindings."""
-
-        return cls(
-            fqn=f"{owner_module}.{name}",
-            owner_module=owner_module,
-            local_qualname=name,
-            line_span=line_span,
-            doc_summary="",
-            decorator_names=(),
-            free_names=free_names,
-            decl_kind=decl_kind,
-            call_sig=call_sig,
-            registered_owner="",
-            source_start_line=line_span[0],
-        )
+QuerySymbolRecord = declare_record('QuerySymbolRecord', [('decl_kind', 'str'), ('call_sig', 'str'), ('registered_owner', 'str'), ('source_start_line', 'int')], _bases=(QueryDeclaration,), slots=True, namespace={'declares': lambda self, *kinds: DeclKind.admits(self.decl_kind, kinds), 'binding': classmethod(lambda cls, *, owner_module, name, line_span, free_names, decl_kind, call_sig: cls(fqn=f'{owner_module}.{name}', owner_module=owner_module, local_qualname=name, line_span=line_span, doc_summary='', decorator_names=(), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner='', source_start_line=line_span[0]))})
 
 
 class AccessMode(LabelledKind, metaclass=AutoRegisterMeta):

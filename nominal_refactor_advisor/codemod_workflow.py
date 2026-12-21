@@ -859,42 +859,11 @@ class CodemodRefactorRecipeFrontierObstacle(CodemodRefactorTrajectoryObstacle):
         )
 
 
-@dataclass(frozen=True)
-class CodemodRefactorDepthBudgetObstacle(CodemodRefactorTrajectoryObstacle):
-    """Record a reachable state beyond the declared proof depth."""
+CodemodRefactorDepthBudgetObstacle = declare_record('CodemodRefactorDepthBudgetObstacle', [('max_depth', 'int')], _bases=(CodemodRefactorTrajectoryObstacle,), namespace={'kind': CodemodRefactorTrajectoryObstacleKind.DEPTH_BUDGET, 'reason': property(lambda self: f'reachable transitions exceed the declared depth limit of {self.max_depth}')})
 
-    kind = CodemodRefactorTrajectoryObstacleKind.DEPTH_BUDGET
-    max_depth: int
+CodemodRefactorStateBudgetObstacle = declare_record('CodemodRefactorStateBudgetObstacle', [('max_states', 'int')], _bases=(CodemodRefactorTrajectoryObstacle,), namespace={'kind': CodemodRefactorTrajectoryObstacleKind.STATE_BUDGET, 'reason': property(lambda self: f'reachable source states exceed the declared limit of {self.max_states}')})
 
-    @property
-    def reason(self) -> str:
-        return (
-            f"reachable transitions exceed the declared depth limit of {self.max_depth}"
-        )
-
-@dataclass(frozen=True)
-class CodemodRefactorStateBudgetObstacle(CodemodRefactorTrajectoryObstacle):
-    """Record a reachable state beyond the declared graph-size proof budget."""
-
-    kind = CodemodRefactorTrajectoryObstacleKind.STATE_BUDGET
-    max_states: int
-
-    @property
-    def reason(self) -> str:
-        return f"reachable source states exceed the declared limit of {self.max_states}"
-
-@dataclass(frozen=True)
-class CodemodRefactorTrajectoryState:
-    """One exact in-memory source state and the path that first reached it."""
-
-    scan: CodemodWorkflowScan = field(compare=False, repr=False)
-    stages: tuple[CodemodRefactorGoalStage, ...] = ()
-
-    source_state_id = AliasProperty[str]('scan.source_state_id')
-
-    @property
-    def depth(self) -> int:
-        return len(self.stages)
+CodemodRefactorTrajectoryState = declare_record('CodemodRefactorTrajectoryState', [('scan', 'CodemodWorkflowScan', field(compare=False, repr=False)), ('stages', 'tuple[CodemodRefactorGoalStage, ...]', ())], namespace={'source_state_id': AliasProperty[str]('scan.source_state_id'), 'depth': property(lambda self: len(self.stages))})
 
 
 @dataclass(frozen=True)
@@ -1112,22 +1081,7 @@ class CodemodRefactorUnjustifiedDebtTerminal(DataclassJsonReport):
             change.finding_count_increase for change in self.finding_class_changes
         )
 
-@dataclass(frozen=True)
-class CodemodRefactorReachingStage(DataclassJsonReport):
-    """One stage on the path to a reported state: the recipes it ran and the
-    findings it removed or added."""
-
-    recipe_ids: tuple[str, ...]
-    finding_delta: CodemodFindingDelta
-
-    @classmethod
-    def of(cls, stage: CodemodRefactorGoalStage) -> CodemodRefactorReachingStage:
-        return cls(
-            recipe_ids=tuple(
-                recipe.recipe_id for recipe in stage.simulation.document.recipes
-            ),
-            finding_delta=stage.finding_delta,
-        )
+CodemodRefactorReachingStage = declare_record('CodemodRefactorReachingStage', [('recipe_ids', 'tuple[str, ...]'), ('finding_delta', 'CodemodFindingDelta')], _bases=(DataclassJsonReport,), namespace={'of': classmethod(lambda cls, stage: cls(recipe_ids=tuple((recipe.recipe_id for recipe in stage.simulation.document.recipes)), finding_delta=stage.finding_delta))})
 
 
 @dataclass(frozen=True)
@@ -2404,30 +2358,7 @@ class _PendingTrajectoryEntry(ABC):
     def cleanup(self) -> None: ...
 
 
-@dataclass(frozen=True)
-class _ReadyTrajectoryEntry(_PendingTrajectoryEntry):
-    state: CodemodRefactorTrajectoryState
-
-    depth = AliasProperty[int]('state.depth')
-
-    source_state_id = AliasProperty[str]('state.source_state_id')
-
-    def open_fds(self) -> tuple[int, ...]:
-        return ()
-
-    def ready_state_for_preplan(self) -> CodemodRefactorTrajectoryState | None:
-        return self.state
-
-    def materialize(
-        self,
-        runner: CodemodRefactorGoalRunner,
-        preplanned: dict[str, tuple[int, int]],
-    ) -> CodemodRefactorTrajectoryState:
-        del runner, preplanned
-        return self.state
-
-    def cleanup(self) -> None:
-        return None
+_ReadyTrajectoryEntry = declare_record('_ReadyTrajectoryEntry', [('state', 'CodemodRefactorTrajectoryState')], _bases=(_PendingTrajectoryEntry,), namespace={'depth': AliasProperty[int]('state.depth'), 'source_state_id': AliasProperty[str]('state.source_state_id'), 'open_fds': lambda self: (), 'ready_state_for_preplan': lambda self: self.state, 'materialize': lambda self, runner, preplanned: self.state, 'cleanup': lambda self: None})
 
 
 @dataclass(frozen=True)

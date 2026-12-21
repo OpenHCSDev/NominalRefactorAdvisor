@@ -830,12 +830,4 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True)
-class _Member:
-    target: ResolvedClassTarget
-    node: ast.ClassDef
-    file_path: str
-
-    @property
-    def node_names(self) -> frozenset[str]:
-        return frozenset(method.name for method in _methods(self.node.body))
+_Member = declare_record('_Member', [('target', 'ResolvedClassTarget'), ('node', 'ast.ClassDef'), ('file_path', 'str')], namespace={'node_names': property(lambda self: frozenset((method.name for method in _methods(self.node.body))))})

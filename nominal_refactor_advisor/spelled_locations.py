@@ -199,74 +199,13 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._use(node, EXPORT_LINE.findall(text), writes=True)
 
 
-@dataclass(frozen=True)
-class LocationSpelledTwice(TextSiteFinding):
-    site: TextSite
-    location: Location
-    others: tuple[str, ...]
-
-    pattern_id = PatternId.LOCATION_SPELLED_TWICE
-    detector_id = "location_spelled_twice"
-    title = "Diff spells a location another site already spells"
-    why = (
-        "One directory built from the same base and segments at several sites has no owner: "
-        "moving it means finding every spelling, and a missed one silently writes elsewhere "
-        "(Paper1 Thm 4.7)."
-    )
-    capability_gap = "name the location once and have every site ask that owner"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` builds `{self.location}`, which is also built at "
-            f"{', '.join(f'`{other}`' for other in self.others[:3])}. Name it once."
-        )
+LocationSpelledTwice = declare_record('LocationSpelledTwice', [('site', 'TextSite'), ('location', 'Location'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LOCATION_SPELLED_TWICE, 'detector_id': 'location_spelled_twice', 'title': 'Diff spells a location another site already spells', 'why': 'One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).', 'capability_gap': 'name the location once and have every site ask that owner', 'summary': property(lambda self: f"`{self.site.text}` builds `{self.location}`, which is also built at {', '.join((f'`{other}`' for other in self.others[:3]))}. Name it once.")})
 
 
-@dataclass(frozen=True)
-class EnvironmentFactSpelledTwice(TextSiteFinding):
-    site: TextSite
-    key: str
-    others: tuple[str, ...]
-
-    pattern_id = PatternId.ENVIRONMENT_FACT_SPELLED_TWICE
-    detector_id = "environment_fact_spelled_twice"
-    title = "Diff spells an environment key another module also sets or reads"
-    why = (
-        "An environment variable set in one module and read or set in another is one fact with "
-        "several owners: a launcher that forgets the export runs without it, and nothing fails "
-        "(Paper1 Thm 4.7)."
-    )
-    capability_gap = "own the key in one class that sets and reads it, and export through it"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` spells `{self.key}`, also spelled at "
-            f"{', '.join(f'`{other}`' for other in self.others[:3])}. Own it in one place."
-        )
+EnvironmentFactSpelledTwice = declare_record('EnvironmentFactSpelledTwice', [('site', 'TextSite'), ('key', 'str'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_FACT_SPELLED_TWICE, 'detector_id': 'environment_fact_spelled_twice', 'title': 'Diff spells an environment key another module also sets or reads', 'why': 'An environment variable set in one module and read or set in another is one fact with several owners: a launcher that forgets the export runs without it, and nothing fails (Paper1 Thm 4.7).', 'capability_gap': 'own the key in one class that sets and reads it, and export through it', 'summary': property(lambda self: f"`{self.site.text}` spells `{self.key}`, also spelled at {', '.join((f'`{other}`' for other in self.others[:3]))}. Own it in one place.")})
 
 
-@dataclass(frozen=True)
-class EnvironmentReadWithoutWriter(TextSiteFinding):
-    site: TextSite
-    key: str
-
-    pattern_id = PatternId.ENVIRONMENT_READ_WITHOUT_WRITER
-    detector_id = "environment_read_without_writer"
-    title = "Diff reads a repository's environment key that nothing sets"
-    why = (
-        "A key named for this repository is set by nothing outside it, and nothing inside sets it "
-        "either: the read always takes its default, and the override it promises is dead."
-    )
-    capability_gap = "delete the dead override, or set the key where its owner decides it"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` reads `{self.key}`, which no code in the scan sets. "
-            "The override is dead: delete it or set it where it is decided."
-        )
+EnvironmentReadWithoutWriter = declare_record('EnvironmentReadWithoutWriter', [('site', 'TextSite'), ('key', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_READ_WITHOUT_WRITER, 'detector_id': 'environment_read_without_writer', 'title': "Diff reads a repository's environment key that nothing sets", 'why': 'A key named for this repository is set by nothing outside it, and nothing inside sets it either: the read always takes its default, and the override it promises is dead.', 'capability_gap': 'delete the dead override, or set the key where its owner decides it', 'summary': property(lambda self: f'`{self.site.text}` reads `{self.key}`, which no code in the scan sets. The override is dead: delete it or set it where it is decided.')})
 
 
 def spelled_locations_written(

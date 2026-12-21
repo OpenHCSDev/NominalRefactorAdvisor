@@ -1,7 +1,7 @@
 """Programmatic analysis entrypoints shared by CLI and proof tooling."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from collections import Counter, defaultdict
 from collections.abc import (
@@ -3473,28 +3473,10 @@ class CachedAnalysisResult(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class PersistedAnalysisResult(CachedAnalysisResult):
-    """Findings resolved under a validated request identity."""
-
-    cache_identity: AnalysisCacheIdentity
-
-    def answer(
-        self, question: AnalysisResultQuestion[AnalysisResultAnswerT]
-    ) -> AnalysisResultAnswerT:
-        return question.persisted(self)
+PersistedAnalysisResult = declare_record('PersistedAnalysisResult', [('cache_identity', 'AnalysisCacheIdentity')], _bases=(CachedAnalysisResult,), namespace={'answer': lambda self, question: question.persisted(self)})
 
 
-@dataclass(frozen=True)
-class UnpersistedAnalysisResult(CachedAnalysisResult):
-    """Findings analysed with persistence disabled: no identity was computed."""
-
-    cache_status: type[AnalysisCacheStatus] = Disabled
-
-    def answer(
-        self, question: AnalysisResultQuestion[AnalysisResultAnswerT]
-    ) -> AnalysisResultAnswerT:
-        return question.unpersisted(self)
+UnpersistedAnalysisResult = declare_record('UnpersistedAnalysisResult', [('cache_status', 'type[AnalysisCacheStatus]', Disabled)], _bases=(CachedAnalysisResult,), namespace={'answer': lambda self, question: question.unpersisted(self)})
 
 
 CompactPathAnalysisResult = declare_record('CompactPathAnalysisResult', [('preparation_seconds', 'float'), ('analysis_seconds', 'float'), ('projection_count', 'int'), ('semantic_descent_graph', 'SemanticDescentGraphHolding', NO_HELD_GRAPH)], _bases=(PersistedAnalysisResult,))
@@ -4962,64 +4944,7 @@ def changed_source_path_authority_paths(
     )
 
 
-@dataclass(frozen=True)
-class EvidenceLocalFindingReuseAuthority:
-    """Reuse cached findings whose evidence does not touch changed files."""
-
-    rerun_detector_types: tuple[type[IssueDetector], ...] = ()
-
-    @property
-    def rerun_detector_ids(self) -> frozenset[str]:
-        return frozenset(
-            detector_id
-            for detector_type in self.rerun_detector_types
-            for detector_id in (detector_type.effective_detector_id(),)
-            if detector_id is not None
-        )
-
-    @staticmethod
-    def finding_touches_any_path(
-        finding: RefactorFinding,
-        paths: frozenset[str],
-    ) -> bool:
-        return any(
-            resolved_source_path_text(evidence.file_path) in paths
-            for evidence in finding.evidence
-        )
-
-    @classmethod
-    def unchanged_findings(
-        cls,
-        findings: Iterable[RefactorFinding],
-        changed_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            finding
-            for finding in findings
-            if not cls.finding_touches_any_path(finding, changed_paths)
-        ]
-
-    def retained_changed_findings(
-        self,
-        findings: Iterable[RefactorFinding],
-        changed_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        del findings, changed_paths
-        return []
-
-    @staticmethod
-    def changed_findings(
-        findings: Iterable[RefactorFinding],
-        changed_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            finding
-            for finding in findings
-            if EvidenceLocalFindingReuseAuthority.finding_touches_any_path(
-                finding,
-                changed_paths,
-            )
-        ]
+EvidenceLocalFindingReuseAuthority = declare_record('EvidenceLocalFindingReuseAuthority', [('rerun_detector_types', 'tuple[type[IssueDetector], ...]', ())], namespace={'rerun_detector_ids': property(lambda self: frozenset((detector_id for detector_type in self.rerun_detector_types for detector_id in (detector_type.effective_detector_id(),) if detector_id is not None))), 'finding_touches_any_path': staticmethod(lambda finding, paths: any((resolved_source_path_text(evidence.file_path) in paths for evidence in finding.evidence))), 'unchanged_findings': classmethod(lambda cls, findings, changed_paths: [finding for finding in findings if not cls.finding_touches_any_path(finding, changed_paths)]), 'retained_changed_findings': lambda self, findings, changed_paths: [], 'changed_findings': staticmethod(lambda findings, changed_paths: [finding for finding in findings if EvidenceLocalFindingReuseAuthority.finding_touches_any_path(finding, changed_paths)])})
 
 
 def analyze_modules(
@@ -5285,62 +5210,25 @@ class ReusedCacheResult(FastCacheAnswer):
     semantic_descent_graph: SemanticDescentGraphHolding = NO_HELD_GRAPH
 
 
-@dataclass(frozen=True)
-class ExactCacheHit(ReusedCacheResult):
-    """The cache holds this exact request's findings."""
-
-    cache_status = Hit
-
-    def answer(
-        self, question: FastCacheQuestion[FastCacheAnswerT]
-    ) -> FastCacheAnswerT:
-        return question.exact(self)
+ExactCacheHit = declare_record('ExactCacheHit', _bases=(ReusedCacheResult,), namespace={'cache_status': Hit, 'answer': lambda self, question: question.exact(self)})
 
 
-@dataclass(frozen=True)
-class PartialCacheReuse(ReusedCacheResult):
-    """Previous findings reused where no changed path touched their evidence."""
-
-    cache_status = Partial
-
-    def answer(
-        self, question: FastCacheQuestion[FastCacheAnswerT]
-    ) -> FastCacheAnswerT:
-        return question.partial(self)
+PartialCacheReuse = declare_record('PartialCacheReuse', _bases=(ReusedCacheResult,), namespace={'cache_status': Partial, 'answer': lambda self, question: question.partial(self)})
 
 
-class FastCacheMiss(FastCacheAnswer):
-    """The cache serves nothing for this request: its consumer analyses it."""
-
-    def answer(
-        self, question: FastCacheQuestion[FastCacheAnswerT]
-    ) -> FastCacheAnswerT:
-        return question.miss()
+FastCacheMiss = declare_member('FastCacheMiss', (FastCacheAnswer,), answer=lambda self, question: question.miss())
 
 
 FAST_CACHE_MISS = FastCacheMiss()
 
 
-class NoGraphDemand(SemanticDescentGraphDemand):
-    """The consumer reads no graph: a reused result is served as it is."""
-
-    def serve(self, result: ReusedCacheResult) -> FastCacheAnswer:
-        return result
+NoGraphDemand = declare_member('NoGraphDemand', (SemanticDescentGraphDemand,), serve=lambda self, result: result)
 
 
 NO_GRAPH_DEMAND = NoGraphDemand()
 
 
-@dataclass(frozen=True)
-class CachedGraphDemand(SemanticDescentGraphDemand):
-    """The consumer reads the graph: serve only with the cached exact graph,
-    else with `fallback`; without either the request is a miss."""
-
-    cache_context: SemanticDescentGraphCacheContext
-    fallback: SemanticDescentGraphHolding
-
-    def serve(self, result: ReusedCacheResult) -> FastCacheAnswer:
-        return self.cache_context.held_graph().or_else(self.fallback).serve(result)
+CachedGraphDemand = declare_record('CachedGraphDemand', [('cache_context', 'SemanticDescentGraphCacheContext'), ('fallback', 'SemanticDescentGraphHolding')], _bases=(SemanticDescentGraphDemand,), namespace={'serve': lambda self, result: self.cache_context.held_graph().or_else(self.fallback).serve(result)})
 
 
 class LoadedAnalysisCache(ABC):
@@ -5358,57 +5246,19 @@ class LoadedAnalysisCache(ABC):
         return FAST_CACHE_MISS
 
 
-class DisabledAnalysisCache(LoadedAnalysisCache):
-    """No cache directory: nothing is held and no identity is computed."""
-
-    @property
-    def cached_result(self) -> CachedAnalysisResult:
-        return UnpersistedAnalysisResult([])
+DisabledAnalysisCache = declare_member('DisabledAnalysisCache', (LoadedAnalysisCache,), cached_result=property(lambda self: UnpersistedAnalysisResult([])))
 
 
 DISABLED_ANALYSIS_CACHE = DisabledAnalysisCache()
 
 
-@dataclass(frozen=True)
-class HeldExactFindings(LoadedAnalysisCache):
-    """The cache holds findings stored under this exact request identity."""
-
-    findings: tuple[RefactorFinding, ...]
-    cache_identity: AnalysisCacheIdentity
-
-    @property
-    def cached_result(self) -> CachedAnalysisResult:
-        return PersistedAnalysisResult(
-            list(self.findings), Hit, cache_identity=self.cache_identity
-        )
-
-    def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer:
-        return authority.serve(ExactCacheHit(list(self.findings), self.cache_identity))
+HeldExactFindings = declare_record('HeldExactFindings', [('findings', 'tuple[RefactorFinding, ...]'), ('cache_identity', 'AnalysisCacheIdentity')], _bases=(LoadedAnalysisCache,), namespace={'cached_result': property(lambda self: PersistedAnalysisResult(list(self.findings), Hit, cache_identity=self.cache_identity)), 'fast_answer': lambda self, authority: authority.serve(ExactCacheHit(list(self.findings), self.cache_identity))})
 
 
-@dataclass(frozen=True)
-class HeldNothingForRequest(LoadedAnalysisCache):
-    """The cache holds nothing for this request or for any earlier one of its family."""
-
-    cache_status: type[AnalysisCacheStatus]
-    cache_identity: AnalysisCacheIdentity
-
-    @property
-    def cached_result(self) -> CachedAnalysisResult:
-        return PersistedAnalysisResult(
-            [], self.cache_status, cache_identity=self.cache_identity
-        )
+HeldNothingForRequest = declare_record('HeldNothingForRequest', [('cache_status', 'type[AnalysisCacheStatus]'), ('cache_identity', 'AnalysisCacheIdentity')], _bases=(LoadedAnalysisCache,), namespace={'cached_result': property(lambda self: PersistedAnalysisResult([], self.cache_status, cache_identity=self.cache_identity))})
 
 
-@dataclass(frozen=True)
-class HeldPreviousFindings(HeldNothingForRequest):
-    """The cache misses this request but holds its family's latest findings."""
-
-    previous_cache_identity: AnalysisCacheIdentity
-    previous_findings: tuple[RefactorFinding, ...]
-
-    def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer:
-        return authority.previous_answer(self)
+HeldPreviousFindings = declare_record('HeldPreviousFindings', [('previous_cache_identity', 'AnalysisCacheIdentity'), ('previous_findings', 'tuple[RefactorFinding, ...]')], _bases=(HeldNothingForRequest,), namespace={'fast_answer': lambda self, authority: authority.previous_answer(self)})
 
 
 @dataclass(frozen=True)

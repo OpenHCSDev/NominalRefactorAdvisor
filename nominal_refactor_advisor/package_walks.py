@@ -141,16 +141,7 @@ class ModuleWalks(ParsedModuleFact):
         )
 
 
-@dataclass(frozen=True)
-class ModuleWalkCalls(ParsedModuleFact):
-    """Calls in one module handing a method an imported name; derived only when
-    some queried family actually declares a package walker."""
-
-    calls: tuple[PackageWalkCall, ...]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(calls=_walk_calls(parsed_module))
+ModuleWalkCalls = declare_record('ModuleWalkCalls', [('calls', 'tuple[PackageWalkCall, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(calls=_walk_calls(parsed_module)))})
 
 
 def _class_symbol(

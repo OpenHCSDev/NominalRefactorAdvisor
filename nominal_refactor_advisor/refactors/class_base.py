@@ -512,41 +512,7 @@ class _MroWinnerShift:
         )
 
 
-@dataclass(frozen=True)
-class _PrunedDescendantTarget:
-    symbol: str
-    file_path: str
-    qualname: str
-    node: ast.ClassDef
-    header: ClassHeaderSpanSourceAuthority
-    base_symbols: tuple[str, ...]
-    matching_bases: tuple[ast.expr, ...]
-
-    def dropped_base_items(self, hoisted_symbol: str) -> tuple[str, ...]:
-        return tuple(
-            item
-            for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True)
-            if base_symbol != hoisted_symbol
-        )
-
-    def specialized_hoisted_base_items(self, hoisted_symbol: str) -> tuple[str, ...]:
-        return tuple(
-            item
-            for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True)
-            if base_symbol == hoisted_symbol and "[" in item
-        )
-
-    def relocated_base_items(
-        self,
-        *,
-        hoisted_symbol: str,
-        carrying_symbols: frozenset[str],
-    ) -> tuple[str, ...]:
-        return _relocate_carrying_bases(
-            self.header.base_items,
-            hoisted_flags=tuple(sym == hoisted_symbol for sym in self.base_symbols),
-            carrying_flags=tuple(sym in carrying_symbols for sym in self.base_symbols),
-        )
+_PrunedDescendantTarget = declare_record('_PrunedDescendantTarget', [('symbol', 'str'), ('file_path', 'str'), ('qualname', 'str'), ('node', 'ast.ClassDef'), ('header', 'ClassHeaderSpanSourceAuthority'), ('base_symbols', 'tuple[str, ...]'), ('matching_bases', 'tuple[ast.expr, ...]')], namespace={'dropped_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol != hoisted_symbol)), 'specialized_hoisted_base_items': lambda self, hoisted_symbol: tuple((item for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True) if base_symbol == hoisted_symbol and '[' in item)), 'relocated_base_items': lambda self, *, hoisted_symbol, carrying_symbols: _relocate_carrying_bases(self.header.base_items, hoisted_flags=tuple((sym == hoisted_symbol for sym in self.base_symbols)), carrying_flags=tuple((sym in carrying_symbols for sym in self.base_symbols)))})
 
 
 class _SuperCallProbe(ShallowAstNodeProbe):

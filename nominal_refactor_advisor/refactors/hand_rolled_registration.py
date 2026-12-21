@@ -14,6 +14,7 @@ Covers three provably-exact mechanical shapes:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import importlib.util
@@ -219,15 +220,7 @@ def _validate_and_finalize_edits(
     return tuple(final)
 
 
-@dataclass(frozen=True)
-class HandRolledRegistrationProof(_FileMigrationProof):
-    """Source-reproved migration of a hand-rolled `__init_subclass__` registry."""
-
-    migrated_root: str
-    summary_text: str
-
-    def rationale(self) -> str:
-        return self.summary_text
+HandRolledRegistrationProof = declare_record('HandRolledRegistrationProof', [('migrated_root', 'str'), ('summary_text', 'str')], _bases=(_FileMigrationProof,), namespace={'rationale': lambda self: self.summary_text})
 
 
 class _HandRolledRegistryStrategy(ABC, metaclass=AutoRegisterMeta):

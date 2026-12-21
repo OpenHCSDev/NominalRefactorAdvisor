@@ -57,22 +57,7 @@ _FiberGroupKey: TypeAlias = tuple[ObservationKind, StructuralExecutionLevel, str
 _CoherenceCohortCacheKey = declare_record('_CoherenceCohortCacheKey', [('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('minimum_witnesses', 'int'), ('minimum_fibers', 'int')])
 
 
-@dataclass(frozen=True)
-class StructuralObservation(SemanticRecord):
-    """Normalized structural fact emitted by a collected shape."""
-
-    file_path: str
-    owner_symbol: str
-    nominal_witness: str
-    line: int
-    observation_kind: ObservationKind
-    execution_level: StructuralExecutionLevel
-    observed_name: str
-    fiber_key: str
-
-    @property
-    def structural_identity(self) -> tuple[str, int, str]:
-        return (self.file_path, self.line, self.owner_symbol)
+StructuralObservation = declare_record('StructuralObservation', [('file_path', 'str'), ('owner_symbol', 'str'), ('nominal_witness', 'str'), ('line', 'int'), ('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('observed_name', 'str'), ('fiber_key', 'str')], _bases=(SemanticRecord,), namespace={'structural_identity': property(lambda self: (self.file_path, self.line, self.owner_symbol))})
 
 
 class StructuralObservationCarrier(ABC, metaclass=AutoRegisterMeta):
@@ -100,34 +85,10 @@ class ObservationGroup(
     observations: tuple[StructuralObservation, ...]
 
 
-@dataclass(frozen=True)
-class ObservationFiber(ObservationGroup):
-    """All observations that share one observation kind, level, and fiber key."""
-
-    fiber_key: str
-
-    @property
-    def observed_name(self) -> str:
-        return self.observations[0].observed_name
-
-    @property
-    def nominal_witnesses(self) -> tuple[str, ...]:
-        return sorted_tuple({item.nominal_witness for item in self.observations})
+ObservationFiber = declare_record('ObservationFiber', [('fiber_key', 'str')], _bases=(ObservationGroup,), namespace={'observed_name': property(lambda self: self.observations[0].observed_name), 'nominal_witnesses': property(lambda self: sorted_tuple({item.nominal_witness for item in self.observations}))})
 
 
-@dataclass(frozen=True)
-class NominalWitnessGroup(ObservationGroup):
-    """All observations of one witness under one observation kind and level."""
-
-    nominal_witness: str
-
-    @property
-    def observed_names(self) -> tuple[str, ...]:
-        return sorted_tuple({item.observed_name for item in self.observations})
-
-    @property
-    def fiber_keys(self) -> tuple[str, ...]:
-        return sorted_tuple({item.fiber_key for item in self.observations})
+NominalWitnessGroup = declare_record('NominalWitnessGroup', [('nominal_witness', 'str')], _bases=(ObservationGroup,), namespace={'observed_names': property(lambda self: sorted_tuple({item.observed_name for item in self.observations})), 'fiber_keys': property(lambda self: sorted_tuple({item.fiber_key for item in self.observations}))})
 
 
 _WitnessGroupsByAxis: TypeAlias = dict[

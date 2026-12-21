@@ -11,7 +11,7 @@ existing owner the others fold into.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import hashlib
@@ -167,28 +167,13 @@ class _DeclaredStateClass(_RoleOwnerForm):
         buckets.declared.append(group)
 
 
-class _InheritedFields(_RoleOwnerForm):
-    form_name = "base-class fields"
-
-    @classmethod
-    def describe(cls, group: StateSlotGroup) -> str:
-        return f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"
+_InheritedFields = declare_member('_InheritedFields', (_RoleOwnerForm,), form_name='base-class fields', describe=classmethod(lambda cls, group: f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"))
 
 
-class _LooseInstanceFields(_StateOwnerForm):
-    form_name = "loose fields"
-
-    @classmethod
-    def describe(cls, group: StateSlotGroup) -> str:
-        return f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"
+_LooseInstanceFields = declare_member('_LooseInstanceFields', (_StateOwnerForm,), form_name='loose fields', describe=classmethod(lambda cls, group: f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"))
 
 
-class _ClosureState(_StateOwnerForm):
-    form_name = "closure"
-
-    @classmethod
-    def describe(cls, group: StateSlotGroup) -> str:
-        return f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"
+_ClosureState = declare_member('_ClosureState', (_StateOwnerForm,), form_name='closure', describe=classmethod(lambda cls, group: f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"))
 
 
 @dataclass(frozen=True)

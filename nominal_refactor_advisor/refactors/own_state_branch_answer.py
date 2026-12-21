@@ -160,20 +160,7 @@ class _RequiredFieldDefault(_FieldDefault):
         )
 
 
-@dataclass(frozen=True)
-class _ExprFieldDefault(_FieldDefault):
-    """Field declaring a default expression."""
-
-    expr: ast.expr
-
-    def bind_missing(
-        self, field_name: str, file_path: str, line: int
-    ) -> ast.expr | None:
-        del field_name, file_path, line
-        return self.expr
-
-    def render_default_suffix(self) -> str:
-        return f" = {ast.unparse(self.expr)}"
+_ExprFieldDefault = declare_record('_ExprFieldDefault', [('expr', 'ast.expr')], _bases=(_FieldDefault,), namespace={'bind_missing': lambda self, field_name, file_path, line: self.expr, 'render_default_suffix': lambda self: f' = {ast.unparse(self.expr)}'})
 
 
 @dataclass(frozen=True)
@@ -721,18 +708,7 @@ class _CtorRewrite(ABC):
         return None
 
 
-@dataclass(frozen=True)
-class _KeepBaseCtor(_CtorRewrite):
-    """Statically `False` construction: stays `Record(...)` / `cls(...)`."""
-
-    def replacement(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        subtype_name: str,
-        factory_name: str,
-    ) -> tuple[str, SourceTextSpanReplacement] | None:
-        del snapshot, subtype_name, factory_name
-        return None
+_KeepBaseCtor = declare_record('_KeepBaseCtor', _bases=(_CtorRewrite,), namespace={'replacement': lambda self, snapshot, subtype_name, factory_name: None})
 
 
 @dataclass(frozen=True)
@@ -772,38 +748,10 @@ class _CalleeCtorRewrite(_CtorRewrite):
         )
 
 
-@dataclass(frozen=True)
-class _RewriteToSubtypeCtor(_CalleeCtorRewrite):
-    """Statically `True` construction: rewrites callee to `<TrueSubtype>`."""
-
-    def replacement_callee(
-        self,
-        callee_source: str,
-        subtype_name: str,
-        factory_name: str,
-    ) -> str:
-        del callee_source, factory_name
-        return subtype_name
-
-    def needed_cross_module_subtype_file(self, record_file_path: str) -> str | None:
-        return None if self.file_path == record_file_path else self.file_path
+_RewriteToSubtypeCtor = declare_record('_RewriteToSubtypeCtor', _bases=(_CalleeCtorRewrite,), namespace={'replacement_callee': lambda self, callee_source, subtype_name, factory_name: subtype_name, 'needed_cross_module_subtype_file': lambda self, record_file_path: None if self.file_path == record_file_path else self.file_path})
 
 
-@dataclass(frozen=True)
-class _RewriteToFactoryCtor(_CalleeCtorRewrite):
-    """Dynamic construction: rewrites callee to `<callee>.<factory_name>`."""
-
-    def replacement_callee(
-        self,
-        callee_source: str,
-        subtype_name: str,
-        factory_name: str,
-    ) -> str:
-        del subtype_name
-        return f"{callee_source}.{factory_name}"
-
-    def needs_factory(self) -> bool:
-        return True
+_RewriteToFactoryCtor = declare_record('_RewriteToFactoryCtor', _bases=(_CalleeCtorRewrite,), namespace={'replacement_callee': lambda self, callee_source, subtype_name, factory_name: f'{callee_source}.{factory_name}', 'needs_factory': lambda self: True})
 
 
 def _call_type_arg_index(func: ast.AST) -> int | None:
@@ -1178,15 +1126,7 @@ class _AncestorMemberDecl(ABC):
         return record_methods
 
 
-@dataclass(frozen=True)
-class _NoAncestorMemberDecl(_AncestorMemberDecl):
-    """`Record` itself is the topmost declarer of `member_name`."""
-
-    def owner_symbol(self, record_symbol: str) -> str:
-        return record_symbol
-
-    def owner_target(self, record_target: ResolvedClassTarget) -> ResolvedClassTarget:
-        return record_target
+_NoAncestorMemberDecl = declare_record('_NoAncestorMemberDecl', _bases=(_AncestorMemberDecl,), namespace={'owner_symbol': lambda self, record_symbol: record_symbol, 'owner_target': lambda self, record_target: record_target})
 
 
 @dataclass(frozen=True)

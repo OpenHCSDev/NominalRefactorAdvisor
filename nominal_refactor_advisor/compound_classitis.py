@@ -53,27 +53,7 @@ def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]:
 CompoundNameDecomposition = declare_record('CompoundNameDecomposition', [('symbol', 'str'), ('simple_name', 'str'), ('tokens', 'tuple[str, ...]'), ('matched_provider_symbols', 'tuple[str, ...]'), ('latent_tokens', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class WrapperTowerCandidate:
-    """Verified single-inheritance compound-named wrapper tower collapsible to flat MI."""
-
-    base: CompactIndexedClass
-    layers: tuple[CompactIndexedClass, ...]
-    matched_providers: tuple[CompactIndexedClass, ...]
-    added_token_spans: tuple[tuple[str, ...], ...]
-    lexical_prior: float
-    structural_score: float
-    combined_score: float
-    estimated_loc_saved: int
-    flat_base_symbols: tuple[str, ...]
-
-    @property
-    def leaf(self) -> CompactIndexedClass:
-        return self.layers[-1]
-
-    @property
-    def intermediate_wrappers(self) -> tuple[CompactIndexedClass, ...]:
-        return self.layers[:-1]
+WrapperTowerCandidate = declare_record('WrapperTowerCandidate', [('base', 'CompactIndexedClass'), ('layers', 'tuple[CompactIndexedClass, ...]'), ('matched_providers', 'tuple[CompactIndexedClass, ...]'), ('added_token_spans', 'tuple[tuple[str, ...], ...]'), ('lexical_prior', 'float'), ('structural_score', 'float'), ('combined_score', 'float'), ('estimated_loc_saved', 'int'), ('flat_base_symbols', 'tuple[str, ...]')], namespace={'leaf': property(lambda self: self.layers[-1]), 'intermediate_wrappers': property(lambda self: self.layers[:-1])})
 
 
 class CompoundNameIndex:

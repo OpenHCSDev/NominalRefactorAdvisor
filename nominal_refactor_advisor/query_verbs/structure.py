@@ -1,6 +1,7 @@
 """Structure and symbol lookup verbs for `nra query` (`mro`, `symbol`, `field`, `family-keys`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import dataclasses
@@ -44,25 +45,7 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
-@dataclass(frozen=True)
-class DirectInheritedReceiverCall:
-    """An original indexed receiver call, not a specialized descendant invocation."""
-
-    queried_class: str
-    method: str
-    file: str
-    line: int
-    receiver: str
-    constructor_binding: str = dataclasses.field(init=False, default="unproved")
-
-    def payload(self) -> dict[str, object]:
-        return asdict(self)
-
-    def line_text(self) -> str:
-        return (
-            f"    {self.method} ({self.file}:{self.line}): {self.receiver}(...) "
-            f"queried class {self.queried_class}; constructor binding {self.constructor_binding}"
-        )
+DirectInheritedReceiverCall = declare_record('DirectInheritedReceiverCall', [('queried_class', 'str'), ('method', 'str'), ('file', 'str'), ('line', 'int'), ('receiver', 'str'), ('constructor_binding', 'str', dataclasses.field(init=False, default='unproved'))], namespace={'payload': lambda self: asdict(self), 'line_text': lambda self: f'    {self.method} ({self.file}:{self.line}): {self.receiver}(...) queried class {self.queried_class}; constructor binding {self.constructor_binding}'})
 
 
 @dataclass(frozen=True)

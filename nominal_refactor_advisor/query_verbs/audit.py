@@ -70,22 +70,7 @@ class HandWiredSite(QueryReportRow):
         return f"{self.location.rsplit(':', 1)[0]}:{self.consumer_class.rsplit('.', 1)[-1]}"
 
 
-@dataclass(frozen=True)
-class ClassGraph:
-    """What reach is computed from: each class's linearized lineage (itself first), and
-    the classes named in each class body and in each module, base lists excluded."""
-
-    lineage: Callable[[str], tuple[str, ...]]
-    named_in_class: Mapping[str, frozenset[str]]
-    named_in_module: Mapping[str, frozenset[str]]
-
-    def strict_ancestors(self, classes: Iterable[str]) -> frozenset[str]:
-        return frozenset(ancestor for name in classes for ancestor in self.lineage(name)[1:])
-
-    def named_by(self, classes: Iterable[str]) -> frozenset[str]:
-        return frozenset(
-            named for name in classes for named in self.named_in_class.get(name, frozenset())
-        )
+ClassGraph = declare_record('ClassGraph', [('lineage', 'Callable[[str], tuple[str, ...]]'), ('named_in_class', 'Mapping[str, frozenset[str]]'), ('named_in_module', 'Mapping[str, frozenset[str]]')], namespace={'strict_ancestors': lambda self, classes: frozenset((ancestor for name in classes for ancestor in self.lineage(name)[1:])), 'named_by': lambda self, classes: frozenset((named for name in classes for named in self.named_in_class.get(name, frozenset())))})
 
 
 ConsumerUnit = declare_record('ConsumerUnit', [('name', 'str'), ('classes', 'frozenset[str]'), ('modules', 'frozenset[str]'), ('hand_sites', 'tuple[HandWiredSite, ...]')])
@@ -159,69 +144,19 @@ class Adoption(ABC):
         return next(member for member in cls.strongest_first(hops) if member.admits(name, reach))
 
 
-@dataclass(frozen=True)
-class Declares(Adoption):
-    style = "declares"
-    meaning = "declared by the consumer itself: a class only this consumer owns"
-
-    mark = ConstantProperty[str]('declares')
-
-    def admits(self, name: str, reach: UnitReach) -> bool:
-        return name in reach.declared
+Declares = declare_record('Declares', _bases=(Adoption,), namespace={'style': 'declares', 'meaning': 'declared by the consumer itself: a class only this consumer owns', 'mark': ConstantProperty[str]('declares'), 'admits': lambda self, name, reach: name in reach.declared})
 
 
-@dataclass(frozen=True)
-class Inherits(Adoption):
-    inherited = True
-    style = "inherits"
-    meaning = "in the MRO of a class the consumer declares"
-
-    mark = ConstantProperty[str]('inherits')
-
-    def admits(self, name: str, reach: UnitReach) -> bool:
-        return name in reach.held_by_hop[0]
+Inherits = declare_record('Inherits', _bases=(Adoption,), namespace={'inherited': True, 'style': 'inherits', 'meaning': 'in the MRO of a class the consumer declares', 'mark': ConstantProperty[str]('inherits'), 'admits': lambda self, name, reach: name in reach.held_by_hop[0]})
 
 
-@dataclass(frozen=True)
-class InheritsThrough(Adoption):
-    hops: int
-    inherited = True
-    style = "through"
-    meaning = "in the MRO of a class reached in that many hops (a trainer or model the consumer names)"
-
-    @property
-    def mark(self) -> str:
-        return f"{self.hops} hop"
-
-    def admits(self, name: str, reach: UnitReach) -> bool:
-        return name in reach.held_by_hop[self.hops]
+InheritsThrough = declare_record('InheritsThrough', [('hops', 'int')], _bases=(Adoption,), namespace={'inherited': True, 'style': 'through', 'meaning': 'in the MRO of a class reached in that many hops (a trainer or model the consumer names)', 'mark': property(lambda self: f'{self.hops} hop'), 'admits': lambda self, name, reach: name in reach.held_by_hop[self.hops]})
 
 
-@dataclass(frozen=True)
-class ByHand(Adoption):
-    hand_wired = True
-    style = "by-hand"
-    meaning = (
-        "in no MRO the consumer reaches, while a class it declares restates the class's methods "
-        "(same names and parameters)"
-    )
-
-    mark = ConstantProperty[str]('by hand')
-
-    def admits(self, name: str, reach: UnitReach) -> bool:
-        return bool(reach.hand_sites_for(name))
+ByHand = declare_record('ByHand', _bases=(Adoption,), namespace={'hand_wired': True, 'style': 'by-hand', 'meaning': "in no MRO the consumer reaches, while a class it declares restates the class's methods (same names and parameters)", 'mark': ConstantProperty[str]('by hand'), 'admits': lambda self, name, reach: bool(reach.hand_sites_for(name))})
 
 
-@dataclass(frozen=True)
-class Absent(Adoption):
-    held = False
-    style = "absent"
-    meaning = "in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)"
-
-    mark = ConstantProperty[str]('–')
-
-    def admits(self, name: str, reach: UnitReach) -> bool:
-        return True
+Absent = declare_record('Absent', _bases=(Adoption,), namespace={'held': False, 'style': 'absent', 'meaning': 'in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)', 'mark': ConstantProperty[str]('–'), 'admits': lambda self, name, reach: True})
 
 
 @dataclass(frozen=True)

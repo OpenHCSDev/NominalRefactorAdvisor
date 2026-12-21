@@ -9,7 +9,7 @@ surface at the top of cut prescriptions across detectors and `nra query deps`.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections import deque
@@ -186,30 +186,13 @@ class CycleCutEdge(ImportEdgeRecord):
         }
 
 
-class _BitOrOpProbe(ShallowAstNodeProbe):
-    """Check whether a binary operator node is `|` (`ast.BitOr`)."""
-
-    def visit_BitOr(self, node: ast.BitOr) -> bool:
-        del node
-        return True
+_BitOrOpProbe = declare_member('_BitOrOpProbe', (ShallowAstNodeProbe,), visit_BitOr=lambda self, node: True)
 
 
-class _EllipsisConstantProbe(ShallowAstNodeProbe):
-    """Check whether an expression node is the literal `...` (`Ellipsis`)."""
-
-    def visit_Constant(self, node: ast.Constant) -> bool:
-        return node.value is Ellipsis
+_EllipsisConstantProbe = declare_member('_EllipsisConstantProbe', (ShallowAstNodeProbe,), visit_Constant=lambda self, node: node.value is Ellipsis)
 
 
-class _MarkerBodyStmtProbe(ShallowAstNodeProbe):
-    """Check whether a class body statement is `pass` or `...`."""
-
-    def visit_Pass(self, node: ast.Pass) -> bool:
-        del node
-        return True
-
-    def visit_Expr(self, node: ast.Expr) -> bool:
-        return bool(_ELLIPSIS_CONSTANT_PROBE.visit(node.value))
+_MarkerBodyStmtProbe = declare_member('_MarkerBodyStmtProbe', (ShallowAstNodeProbe,), visit_Pass=lambda self, node: True, visit_Expr=lambda self, node: bool(_ELLIPSIS_CONSTANT_PROBE.visit(node.value)))
 
 
 _BIT_OR_OP_PROBE = _BitOrOpProbe()

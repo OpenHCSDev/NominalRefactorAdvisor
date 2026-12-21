@@ -196,12 +196,7 @@ class _StatementList(ForeignAdapter):
         return ()
 
 
-class _ListField(_StatementList):
-    adapts = list
-
-    @property
-    def statements(self) -> tuple[ast.stmt, ...]:
-        return tuple(cast(ast.stmt, statement) for statement in Statement.within(cast(list[object], self.node)))
+_ListField = declare_member('_ListField', (_StatementList,), adapts=list, statements=property(lambda self: tuple((cast(ast.stmt, statement) for statement in Statement.within(cast(list[object], self.node))))))
 
 
 class _OtherField(_StatementList):
@@ -255,12 +250,7 @@ class _PositionalSlot(_Slot):
         return _PositionalSlot(self.index - 1)
 
 
-class _KeywordOnlySlot(_Slot):
-    def passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None:
-        return keywords.by_name.get(name)
-
-    def bound(self) -> _Slot:
-        return self
+_KeywordOnlySlot = declare_member('_KeywordOnlySlot', (_Slot,), passed=lambda self, call, keywords, name: keywords.by_name.get(name), bound=lambda self: self)
 
 
 class _OptionalAnnotation(ForeignAdapter):
@@ -291,11 +281,7 @@ class _SubscriptAnnotation(_OptionalAnnotation):
         return super().present(source)
 
 
-class _NoAnnotation(_OptionalAnnotation):
-    adapts = type(None)
-
-    def present(self, source: str) -> str:
-        return ""
+_NoAnnotation = declare_member('_NoAnnotation', (_OptionalAnnotation,), adapts=type(None), present=lambda self, source: '')
 
 
 class _OtherAnnotation(_OptionalAnnotation):

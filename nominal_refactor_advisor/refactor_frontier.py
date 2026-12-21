@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.report_text import HeadlineReport
 
@@ -285,25 +286,7 @@ class RefactorPlanSlice(SemanticRecord, HeadlineReport):
 
 
 
-@dataclass(frozen=True)
-class HorizontalUnificationCandidate(SemanticRecord, HeadlineReport):
-    """One ranked cross-module or DTO/state-shape horizontal unification opportunity."""
-
-    kind: str
-    title: str
-    estimated_removable_loc: int
-    member_count: int
-    command: str
-    detail: str
-
-    def is_executable_preview(self) -> bool:
-        return self.command.lstrip().startswith("nra codemod ")
-
-    def headline(self) -> str:
-        return (
-            f"[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC "
-            f"across {self.member_count} member(s) — {self.detail}"
-        )
+HorizontalUnificationCandidate = declare_record('HorizontalUnificationCandidate', [('kind', 'str'), ('title', 'str'), ('estimated_removable_loc', 'int'), ('member_count', 'int'), ('command', 'str'), ('detail', 'str')], _bases=(SemanticRecord, HeadlineReport), namespace={'is_executable_preview': lambda self: self.command.lstrip().startswith('nra codemod '), 'headline': lambda self: f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'})
 
 def _callers_digest_for_scopes(
     index: RepositoryQueryIndex,

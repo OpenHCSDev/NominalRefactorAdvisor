@@ -1,6 +1,7 @@
 """Proof-bearing dependency reports for module-move refactors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -72,46 +73,10 @@ class ModuleMoveImportDependency(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True)
-class ModuleMoveSourceLocalDependency(DataclassJsonReport):
-    """One source-owned declaration imported by a relocated declaration."""
-
-    name: str
-    destination_import_source: str
-
-    @classmethod
-    def from_source_declaration(
-        cls,
-        import_graph: SourceModuleImportGraph,
-        *,
-        source_path: str,
-        destination_path: str,
-        name: str,
-    ) -> ModuleMoveSourceLocalDependency:
-        return cls(
-            name=name,
-            destination_import_source=import_graph.required_import_source(
-                importing_file_path=destination_path,
-                imported_file_path=source_path,
-                imported_name=name,
-            ),
-        )
+ModuleMoveSourceLocalDependency = declare_record('ModuleMoveSourceLocalDependency', [('name', 'str'), ('destination_import_source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_source_declaration': classmethod(lambda cls, import_graph, *, source_path, destination_path, name: cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name)))})
 
 
-@dataclass(frozen=True)
-class ModuleMoveSourceLocalDependencyResolution:
-    """Declaration-owned result of resolving source-local move dependencies."""
-
-    import_dependencies: tuple[ModuleMoveSourceLocalDependency, ...] = ()
-    unresolved_names: tuple[str, ...] = ()
-    destination_conflict_names: tuple[str, ...] = ()
-
-    @classmethod
-    def blocked(
-        cls,
-        names: tuple[str, ...],
-    ) -> ModuleMoveSourceLocalDependencyResolution:
-        return cls(unresolved_names=names)
+ModuleMoveSourceLocalDependencyResolution = declare_record('ModuleMoveSourceLocalDependencyResolution', [('import_dependencies', 'tuple[ModuleMoveSourceLocalDependency, ...]', ()), ('unresolved_names', 'tuple[str, ...]', ()), ('destination_conflict_names', 'tuple[str, ...]', ())], namespace={'blocked': classmethod(lambda cls, names: cls(unresolved_names=names))})
 
 class ModuleMoveObstacleKind(StrEnum):
     """Typed module-move proof failures with declaration-owned presentation."""

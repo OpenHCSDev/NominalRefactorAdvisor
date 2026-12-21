@@ -9,6 +9,7 @@ constant dict lookup table switching on members of a closed `Enum` `E`, synthesi
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC
 import ast
@@ -2196,17 +2197,7 @@ def evaluate_enum_switch_finding(
     return synthesizer.executable_evaluation(recipe)
 
 
-@dataclass(frozen=True)
-class PushableEnumSwitchLead:
-    """Fast-discovered pushable external enum switch / dict facade in one consumer module."""
-
-    start_line: int
-    end_line: int
-    switch_mode: _SwitchMode
-
-    @property
-    def estimated_net_loc(self) -> int:
-        return self.switch_mode.estimated_net_loc(self.end_line - self.start_line + 1)
+PushableEnumSwitchLead = declare_record('PushableEnumSwitchLead', [('start_line', 'int'), ('end_line', 'int'), ('switch_mode', '_SwitchMode')], namespace={'estimated_net_loc': property(lambda self: self.switch_mode.estimated_net_loc(self.end_line - self.start_line + 1))})
 
 
 def discover_pushable_enum_switches_in_module(

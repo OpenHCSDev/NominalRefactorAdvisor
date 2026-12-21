@@ -241,25 +241,7 @@ class _ModuleMethodCallsFact(ParsedModuleFact):
         return cls(tuple(calls))
 
 
-@dataclass(frozen=True)
-class MethodCall:
-    """One ``receiver.method(...)`` call: where its receiver is, and which function makes it."""
-
-    span: ReceiverSpan
-    method: str
-    consumer: str
-
-    @classmethod
-    def in_module(cls, module: ParsedModule) -> Iterator[MethodCall]:
-        return iter(module.fact(_ModuleMethodCallsFact).calls)
-
-    @classmethod
-    def in_modules(cls, modules: Iterable[ParsedModule]) -> tuple[MethodCall, ...]:
-        return tuple(
-            chain.from_iterable(
-                module.fact(_ModuleMethodCallsFact).calls for module in modules
-            )
-        )
+MethodCall = declare_record('MethodCall', [('span', 'ReceiverSpan'), ('method', 'str'), ('consumer', 'str')], namespace={'in_module': classmethod(lambda cls, module: iter(module.fact(_ModuleMethodCallsFact).calls)), 'in_modules': classmethod(lambda cls, modules: tuple(chain.from_iterable((module.fact(_ModuleMethodCallsFact).calls for module in modules))))})
 
 
 def inheritance_amortization(
@@ -860,18 +842,7 @@ class IntrospectionSource(ABC):
         return NoTrace()
 
 
-@dataclass(frozen=True)
-class NoTrace(IntrospectionSource):
-    """No run was recorded, so the term is unmeasured, not zero."""
-
-    def amortization(self) -> IntrospectionAmortization:
-        return IntrospectionAmortization(
-            trace="not measured: record a run with `pytest -p nra_introspection_trace` "
-            "and pass --introspection-trace",
-            consumers=0,
-            classes=0,
-            generic=(),
-        )
+NoTrace = declare_record('NoTrace', _bases=(IntrospectionSource,), namespace={'amortization': lambda self: IntrospectionAmortization(trace='not measured: record a run with `pytest -p nra_introspection_trace` and pass --introspection-trace', consumers=0, classes=0, generic=())})
 
 
 @dataclass(frozen=True)

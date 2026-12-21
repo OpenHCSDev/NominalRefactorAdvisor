@@ -5,7 +5,7 @@ a repository class; a base whose source cannot be read answers nothing, so no re
 called stale."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import abc
 import ast
@@ -128,49 +128,10 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
     return frozenset(writes)
 
 
-@dataclass(frozen=True)
-class InstalledAncestry:
-    """An installed class's resolved ancestry: its qualified name and every
-    resolved ancestor's, with the member names they declare."""
-
-    qualified_names: frozenset[str]
-    member_names: frozenset[str]
-    proves_member_absence: ClassVar[bool] = True
-
-    def may_declare(self, member: str) -> bool:
-        """Whether this namespace has not proved `member` absent."""
-
-        return member in self.member_names
-
-    def self_attribute_contract(
-        self, dynamic_members: frozenset[str]
-    ) -> frozenset[str] | None:
-        """Known self attributes when the namespace proves no dynamic fallback."""
-
-        return None if self.member_names & dynamic_members else self.member_names
-
-    def dispatches(self, method_name: str) -> bool:
-        """Whether a framework root in this ancestry calls `method_name` by name."""
-
-        return any(
-            convention.dispatches(method_name)
-            and not convention.roots.isdisjoint(self.qualified_names)
-            for convention in NameDispatchConvention.conventions()
-        )
+InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'frozenset[str]'), ('member_names', 'frozenset[str]'), ('proves_member_absence', 'ClassVar[bool]', True)], namespace={'may_declare': lambda self, member: member in self.member_names, 'self_attribute_contract': lambda self, dynamic_members: None if self.member_names & dynamic_members else self.member_names, 'dispatches': lambda self, method_name: any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))})
 
 
-class PartialInstalledAncestry(InstalledAncestry):
-    """Stub or unread ancestry proves known members, not a complete namespace."""
-
-    proves_member_absence = False
-
-    def may_declare(self, member: str) -> bool:
-        return True
-
-    def self_attribute_contract(
-        self, dynamic_members: frozenset[str]
-    ) -> frozenset[str] | None:
-        return None
+PartialInstalledAncestry = declare_member('PartialInstalledAncestry', (InstalledAncestry,), proves_member_absence=False, may_declare=lambda self, member: True, self_attribute_contract=lambda self, dynamic_members: None)
 
 
 def installed_external_ancestry(

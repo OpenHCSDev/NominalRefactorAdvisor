@@ -8,6 +8,7 @@ Never replaces a mixin with a 1-caller pass-through facade.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import io
@@ -2032,55 +2033,7 @@ def _rewrite_name_spans_edits(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _MixinRefRewriteSpec:
-    """Shared mixin-to-owner rewrite facts for `_MixinNameRefCollector`."""
-
-    target_name: str
-    owner_name: str
-    owner_members: frozenset[str]
-    mixin_members: frozenset[str]
-    promoted_base: str
-    hoisted_mixin_members: frozenset[str] = frozenset()
-    owner_is_generic: bool = True
-    owner_fixed_type_args: tuple[str, ...] = ()
-    owner_type_params: tuple[str, ...] = ()
-    owner_defaulted_type_params: frozenset[str] = frozenset()
-    mixin_type_params: tuple[str, ...] = ()
-
-    def collector(
-        self,
-        *,
-        excluded_ids: frozenset[int],
-        can_use_promoted_base: bool,
-        in_owner_file: bool,
-        owner_lineno: int,
-        has_future_annotations: bool,
-        owner_end_lineno: int = 0,
-        owner_node_id: int = 0,
-        body_type_param_subs: Mapping[str, str] = MappingProxyType({}),
-    ) -> _MixinNameRefCollector:
-        return _MixinNameRefCollector(
-            self.target_name,
-            self.owner_name,
-            excluded_ids,
-            owner_members=self.owner_members,
-            mixin_members=self.mixin_members,
-            promoted_base=self.promoted_base,
-            can_use_promoted_base=can_use_promoted_base,
-            in_owner_file=in_owner_file,
-            owner_lineno=owner_lineno,
-            has_future_annotations=has_future_annotations,
-            owner_end_lineno=owner_end_lineno,
-            owner_node_id=owner_node_id,
-            hoisted_mixin_members=self.hoisted_mixin_members,
-            owner_is_generic=self.owner_is_generic,
-            owner_fixed_type_args=self.owner_fixed_type_args,
-            owner_type_params=self.owner_type_params,
-            owner_defaulted_type_params=self.owner_defaulted_type_params,
-            mixin_type_params=self.mixin_type_params,
-            body_type_param_subs=body_type_param_subs,
-        )
+_MixinRefRewriteSpec = declare_record('_MixinRefRewriteSpec', [('target_name', 'str'), ('owner_name', 'str'), ('owner_members', 'frozenset[str]'), ('mixin_members', 'frozenset[str]'), ('promoted_base', 'str'), ('hoisted_mixin_members', 'frozenset[str]', frozenset()), ('owner_is_generic', 'bool', True), ('owner_fixed_type_args', 'tuple[str, ...]', ()), ('owner_type_params', 'tuple[str, ...]', ()), ('owner_defaulted_type_params', 'frozenset[str]', frozenset()), ('mixin_type_params', 'tuple[str, ...]', ())], slots=True, namespace={'collector': lambda self, *, excluded_ids, can_use_promoted_base, in_owner_file, owner_lineno, has_future_annotations, owner_end_lineno=0, owner_node_id=0, body_type_param_subs=MappingProxyType({}): _MixinNameRefCollector(self.target_name, self.owner_name, excluded_ids, owner_members=self.owner_members, mixin_members=self.mixin_members, promoted_base=self.promoted_base, can_use_promoted_base=can_use_promoted_base, in_owner_file=in_owner_file, owner_lineno=owner_lineno, has_future_annotations=has_future_annotations, owner_end_lineno=owner_end_lineno, owner_node_id=owner_node_id, hoisted_mixin_members=self.hoisted_mixin_members, owner_is_generic=self.owner_is_generic, owner_fixed_type_args=self.owner_fixed_type_args, owner_type_params=self.owner_type_params, owner_defaulted_type_params=self.owner_defaulted_type_params, mixin_type_params=self.mixin_type_params, body_type_param_subs=body_type_param_subs)})
 
 
 def _collect_folded_mixin_self_ref_replacements(

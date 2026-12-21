@@ -113,18 +113,7 @@ class FrameProjection:
 ClassFrameProjection = declare_record('ClassFrameProjection', [('producer_local', 'str'), ('export_local', 'str'), ('registration_local', 'str')], _bases=(FrameProjection,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
-    registration_module: str
-    registration_name: str
-    registration_source: str
-    registration_sha256: str
-    producer_module: str
-    producer_source: str
-    producer_sha256: str
-
-    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return GeneratedBindingProbe(self).run()
+GeneratedBindingProbeRequest = declare_record('GeneratedBindingProbeRequest', [('registration_module', 'str'), ('registration_name', 'str'), ('registration_source', 'str'), ('registration_sha256', 'str'), ('producer_module', 'str'), ('producer_source', 'str'), ('producer_sha256', 'str')], _bases=(BindingProbeRequest, ClassFrameProjection), kw_only=True, namespace={'execute': lambda self: GeneratedBindingProbe(self).run()})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -136,20 +125,7 @@ class FactoryReturnProbeRequest(BindingProbeRequest):
 LoadedSourceFrameProjection = declare_record('LoadedSourceFrameProjection', [('source_local', 'str'), ('namespace_local', 'str'), ('return_attribute', 'str'), ('directory_attribute', 'str')], _bases=(FrameProjection,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class LoadedSourceProbeRequest(BindingProbeRequest, LoadedSourceFrameProjection):
-    """A declared function loaded from captured source into a lazy namespace."""
-
-    source_file: str
-    source_sha256: str
-    source_name: str
-    directory_module: str
-    directory_factory: str
-    directory_source: str
-    directory_sha256: str
-
-    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return LoadedSourceProbe(request=self).run()
+LoadedSourceProbeRequest = declare_record('LoadedSourceProbeRequest', [('source_file', 'str'), ('source_sha256', 'str'), ('source_name', 'str'), ('directory_module', 'str'), ('directory_factory', 'str'), ('directory_source', 'str'), ('directory_sha256', 'str')], _bases=(BindingProbeRequest, LoadedSourceFrameProjection), kw_only=True, namespace={'execute': lambda self: LoadedSourceProbe(request=self).run()})
 
 
 @dataclass(frozen=True, kw_only=True)

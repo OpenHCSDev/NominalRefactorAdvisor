@@ -1011,25 +1011,7 @@ RepeatedBuilderSourceProjectionTemplate = declare_record('RepeatedBuilderSourceP
 RepeatedBuilderInvariantFieldPlan = declare_record('RepeatedBuilderInvariantFieldPlan', [('constructor_argument', 'RepeatedBuilderConstructorArgument'), ('parameter', 'RepeatedBuilderAuthorityParameter | None', None), ('constant_value', 'ast.AST | None', None)])
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityRecipeParts(AuthorityClaimCarrier):
-    """Exact targets and source-derived operation for a builder extraction."""
-
-    operation: DeriveRepeatedBuilderAuthorityOperation
-    derivation: RepeatedBuilderSourceDerivation
-
-    def recipe_for(self, finding: RefactorFinding) -> RefactorRecipe:
-        return (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-extract-builder-authority",
-                reason=(
-                    "Move repeated constructor field mapping behind an owned "
-                    "builder authority."
-                ),
-            )
-            .with_authority_claim(self.authority_claim)
-            .with_operation(self.operation)
-        )
+RepeatedBuilderAuthorityRecipeParts = declare_record('RepeatedBuilderAuthorityRecipeParts', [('operation', 'DeriveRepeatedBuilderAuthorityOperation'), ('derivation', 'RepeatedBuilderSourceDerivation')], _bases=(AuthorityClaimCarrier,), namespace={'recipe_for': lambda self, finding: RefactorRecipe(recipe_id=f'{finding.stable_id}-extract-builder-authority', reason='Move repeated constructor field mapping behind an owned builder authority.').with_authority_claim(self.authority_claim).with_operation(self.operation)})
 
 
 class RepeatedBuilderCallFindingRecipeSynthesizer(
@@ -2487,56 +2469,10 @@ class DeclaringReceiptHookTarget(ABC):
         return ()
 
 
-@dataclass(frozen=True)
-class DeclaredReceiptHookTarget(DeclaringReceiptHookTarget):
-    """Renders an `@abstractmethod` or `raise NotImplementedError` hook on `declaring`."""
-
-    hook_declaration: HookDeclaration
-
-    def render(
-        self,
-        slot_plan: _SiblingReceiptSlotPlan,
-        template_method: FunctionNode,
-        template_lines: Sequence[str],
-        hook_name: str,
-        method_kind: MethodKind,
-        indent: str,
-    ) -> str:
-        del slot_plan
-        return self.hook_declaration.render(
-            template_method,
-            hook_name,
-            indent,
-            method_kind,
-            template_lines,
-            preserve_return_annotation=False,
-        )
-
-    def obsolete_declaring_decorators(
-        self, declaring_method: FunctionNode
-    ) -> tuple[ast.expr, ...]:
-        return self.hook_declaration.obsolete_declaring_decorators(declaring_method)
+DeclaredReceiptHookTarget = declare_record('DeclaredReceiptHookTarget', [('hook_declaration', 'HookDeclaration')], _bases=(DeclaringReceiptHookTarget,), namespace={'render': lambda self, slot_plan, template_method, template_lines, hook_name, method_kind, indent: self.hook_declaration.render(template_method, hook_name, indent, method_kind, template_lines, preserve_return_annotation=False), 'obsolete_declaring_decorators': lambda self, declaring_method: self.hook_declaration.obsolete_declaring_decorators(declaring_method)})
 
 
-@dataclass(frozen=True)
-class ConcreteReceiptHookTarget(DeclaringReceiptHookTarget):
-    """Preserves a concrete base method's own body as the default hook on `declaring`."""
-
-    declaring_sibling: _SiblingReceiptMethod
-
-    def render(
-        self,
-        slot_plan: _SiblingReceiptSlotPlan,
-        template_method: FunctionNode,
-        template_lines: Sequence[str],
-        hook_name: str,
-        method_kind: MethodKind,
-        indent: str,
-    ) -> str:
-        del template_method, template_lines
-        return slot_plan.render_hook_method(
-            self.declaring_sibling, hook_name, method_kind, indent
-        )
+ConcreteReceiptHookTarget = declare_record('ConcreteReceiptHookTarget', [('declaring_sibling', '_SiblingReceiptMethod')], _bases=(DeclaringReceiptHookTarget,), namespace={'render': lambda self, slot_plan, template_method, template_lines, hook_name, method_kind, indent: slot_plan.render_hook_method(self.declaring_sibling, hook_name, method_kind, indent)})
 
 
 class DeclaringReceiptPlacement(ABC):

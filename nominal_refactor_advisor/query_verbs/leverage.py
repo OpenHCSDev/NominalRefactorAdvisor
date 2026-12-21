@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import shlex
 
@@ -245,77 +245,22 @@ _DATACLASS_GENERATED_DUNDERS: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class SingleConsumerCollapseRow(ClassCollapseRow):
-    """Uninstantiated base/mixin/wrapper with one concrete owner (`-1` class when collapsed)."""
-
-    sole_child_fqn: str
-    class_loc: int
-    same_file: bool = True
-    external_ref_count: int = 0
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-mixin", self.file_path, self.local_qualname)
+SingleConsumerCollapseRow = declare_record('SingleConsumerCollapseRow', [('sole_child_fqn', 'str'), ('class_loc', 'int'), ('same_file', 'bool', True), ('external_ref_count', 'int', 0)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-mixin', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class SingleConsumerCollapseExclusion(QueryPayload):
-    """A single-owner lead withheld by existing indexed references or preflight."""
-
-    location: str
-    cls_fqn: str
-    known_child_fqns: tuple[str, ...]
-    external_ref_count: int
-    base_ref_count: int
-    reason: str
-
-    def line(self) -> str:
-        return (
-            f"    {self.location} {self.cls_fqn}: {self.reason} "
-            f"(external refs={self.external_ref_count}, base refs={self.base_ref_count}, "
-            f"resolved children={len(self.known_child_fqns)})"
-        )
+SingleConsumerCollapseExclusion = declare_record('SingleConsumerCollapseExclusion', [('location', 'str'), ('cls_fqn', 'str'), ('known_child_fqns', 'tuple[str, ...]'), ('external_ref_count', 'int'), ('base_ref_count', 'int'), ('reason', 'str')], _bases=(QueryPayload,), namespace={'line': lambda self: f'    {self.location} {self.cls_fqn}: {self.reason} (external refs={self.external_ref_count}, base refs={self.base_ref_count}, resolved children={len(self.known_child_fqns)})'})
 
 
 SingleConsumerCollapseMap = declare_record('SingleConsumerCollapseMap', [('candidates', 'tuple[SingleConsumerCollapseRow, ...]'), ('excluded', 'tuple[SingleConsumerCollapseExclusion, ...]')], _bases=(QueryPayload,))
 
 
-@dataclass(frozen=True)
-class PhantomAbcCollapseRow(ClassCollapseRow):
-    """Dead, single-implementer, or 0-subclass typing-only ABC/Protocol husk (`-1` class)."""
-
-    resolution_kind: str
-    owner_fqn: str
-    class_loc: int
-    same_file: bool = True
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-phantom-abc", self.file_path, self.local_qualname)
+PhantomAbcCollapseRow = declare_record('PhantomAbcCollapseRow', [('resolution_kind', 'str'), ('owner_fqn', 'str'), ('class_loc', 'int'), ('same_file', 'bool', True)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-phantom-abc', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class SingleCallerWrapperCollapseRow(ClassCollapseRow):
-    """Single-caller delegate/stage/helper wrapper collapsible into its sole owner or module functions (`-1` class)."""
-
-    caller_scope: str
-    collapse_mode: str
-    class_loc: int
-    confidence_bonus: int
-    same_file: bool = True
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-single-caller-wrapper", self.file_path, self.local_qualname)
+SingleCallerWrapperCollapseRow = declare_record('SingleCallerWrapperCollapseRow', [('caller_scope', 'str'), ('collapse_mode', 'str'), ('class_loc', 'int'), ('confidence_bonus', 'int'), ('same_file', 'bool', True)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-single-caller-wrapper', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class DeadPrivateMethodCollapseRow(ClassCollapseRow):
-    """Unreferenced private method collapsible via `delete-member` (`0` classes, `-N` LOC)."""
-
-    member_name: str
-    method_loc: int
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("delete-member", self.file_path, self.local_qualname, self.member_name)
+DeadPrivateMethodCollapseRow = declare_record('DeadPrivateMethodCollapseRow', [('member_name', 'str'), ('method_loc', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('delete-member', self.file_path, self.local_qualname, self.member_name)})
 
 
 class _RuntimeValueRefCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -448,70 +393,19 @@ def _module_runtime_value_names(
     return result
 
 
-@dataclass(frozen=True)
-class ShadowEnumStrategyCollapseRow(ClassCollapseRow):
-    """Stateless shadow-enum strategy hierarchy collapsible onto its mirrored Enum (`-(N+1)` classes)."""
-
-    enum_qualname: str
-    key_attribute: str
-    leaf_count: int
-    total_enum_members: int
-    deleted_class_specs: tuple[str, ...]
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-shadow-enum-strategy", self.file_path, self.local_qualname)
+ShadowEnumStrategyCollapseRow = declare_record('ShadowEnumStrategyCollapseRow', [('enum_qualname', 'str'), ('key_attribute', 'str'), ('leaf_count', 'int'), ('total_enum_members', 'int'), ('deleted_class_specs', 'tuple[str, ...]')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-shadow-enum-strategy', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class WrapperTowerCollapseRow(ClassCollapseRow):
-    """Linear compound-name wrapper tower collapsible to flat multiple inheritance (`-N` classes)."""
-
-    root_base_name: str
-    intermediate_names: tuple[str, ...]
-    flat_base_names: tuple[str, ...]
-    deleted_class_specs: tuple[str, ...]
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-wrapper-tower", self.file_path, self.local_qualname)
+WrapperTowerCollapseRow = declare_record('WrapperTowerCollapseRow', [('root_base_name', 'str'), ('intermediate_names', 'tuple[str, ...]'), ('flat_base_names', 'tuple[str, ...]'), ('deleted_class_specs', 'tuple[str, ...]')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-wrapper-tower', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class PureForwarderRow(ClassCollapseRow):
-    """Non-overriding alias method whose entire body forwards one call to a sibling method."""
-
-    method_name: str
-    target_method: str
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("inline-forwarder", self.file_path, self.local_qualname, self.method_name)
+PureForwarderRow = declare_record('PureForwarderRow', [('method_name', 'str'), ('target_method', 'str')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('inline-forwarder', self.file_path, self.local_qualname, self.method_name)})
 
 
-@dataclass(frozen=True)
-class HollowSubclassCollapseRow(ClassCollapseRow):
-    """Base class with >= 2 hollow leaf subclasses collapsible into parameterized `Base(...)` calls."""
-
-    target_specs: tuple[str, ...]
-    subclass_count: int
-
-    def chain_step(self) -> tuple[str, ...]:
-        return (
-            "collapse-hollow-subclasses",
-            self.file_path,
-            self.local_qualname,
-            "--targets",
-            *self.target_specs,
-        )
+HollowSubclassCollapseRow = declare_record('HollowSubclassCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-hollow-subclasses', self.file_path, self.local_qualname, '--targets', *self.target_specs)})
 
 
-@dataclass(frozen=True)
-class HollowEnumCollapseRow(ClassCollapseRow):
-    """Stateless hollow subclass hierarchy collapsible into a single `Enum` owner (P158)."""
-
-    target_specs: tuple[str, ...]
-    subclass_count: int
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-hollow-to-enum", self.file_path, self.local_qualname)
+HollowEnumCollapseRow = declare_record('HollowEnumCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-hollow-to-enum', self.file_path, self.local_qualname)})
 
 
 @dataclass(frozen=True)
@@ -537,69 +431,19 @@ class StatefulLeafEnumCollapseRow(ClassCollapseRow):
         return ("collapse-stateful-leaves-to-enum", self.file_path, self.local_qualname)
 
 
-@dataclass(frozen=True)
-class EnumSwitchPushRow(CollapseImpactRow):
-    """External enum switch (`if`/`elif`/`match`/dict facade) pushable onto its `Enum` owner (IMPL-2)."""
-
-    command: str
-    enum_fqn: str
-    enum_local_qualname: str
-    enum_file_path: str
-    consumer_file_path: str
-    switch_line: int
-    mode: str
-    enclosing_name: str
-
-    def chain_step(self) -> tuple[str, ...]:
-        return (
-            "push-enum-switch",
-            self.enum_file_path,
-            self.enum_local_qualname,
-            self.consumer_file_path,
-            str(self.switch_line),
-        )
+EnumSwitchPushRow = declare_record('EnumSwitchPushRow', [('command', 'str'), ('enum_fqn', 'str'), ('enum_local_qualname', 'str'), ('enum_file_path', 'str'), ('consumer_file_path', 'str'), ('switch_line', 'int'), ('mode', 'str'), ('enclosing_name', 'str')], _bases=(CollapseImpactRow,), namespace={'chain_step': lambda self: ('push-enum-switch', self.enum_file_path, self.enum_local_qualname, self.consumer_file_path, str(self.switch_line))})
 
 
-@dataclass(frozen=True)
-class NamespaceClassCollapseRow(ClassCollapseRow):
-    """Stateless namespace-bag class un-nested into module-level functions (`-1` class)."""
-
-    method_count: int
-    constant_count: int
-
-    def chain_step(self) -> tuple[str, ...]:
-        return ("collapse-namespace-class", self.file_path, self.local_qualname)
+NamespaceClassCollapseRow = declare_record('NamespaceClassCollapseRow', [('method_count', 'int'), ('constant_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-namespace-class', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class ParallelClassMergeRow(ClassCollapseRow):
-    """Canonical owner class absorbing >= 1 structurally duplicate twin classes."""
-
-    drop_specs: tuple[str, ...]
-    drop_short_names: tuple[str, ...]
-    jaccard: float
-
-    def chain_step(self) -> tuple[str, ...]:
-        return (
-            "merge-parallel-classes",
-            "--keep",
-            f"{self.file_path}:{self.local_qualname}",
-            "--drop",
-            *self.drop_specs,
-        )
+ParallelClassMergeRow = declare_record('ParallelClassMergeRow', [('drop_specs', 'tuple[str, ...]'), ('drop_short_names', 'tuple[str, ...]'), ('jaccard', 'float')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('merge-parallel-classes', '--keep', f'{self.file_path}:{self.local_qualname}', '--drop', *self.drop_specs)})
 
 
 ModuleCollapseRow = declare_record('ModuleCollapseRow', [('module_name', 'str')], _bases=(ExecutableCollapseRow,))
 
 
-@dataclass(frozen=True)
-class DeadModuleCollapseRow(ModuleCollapseRow):
-    """Unreached dead module or pure re-export stub removable in one step."""
-
-    verb: str
-
-    def chain_step(self) -> tuple[str, ...]:
-        return (self.verb, self.file_path)
+DeadModuleCollapseRow = declare_record('DeadModuleCollapseRow', [('verb', 'str')], _bases=(ModuleCollapseRow,), namespace={'chain_step': lambda self: (self.verb, self.file_path)})
 
 
 @dataclass(frozen=True)
@@ -4164,24 +4008,14 @@ class LargeModuleRow(QueryPayload):
         return SingleSccModule(*values)
 
 
-class ClassDenseModule(LargeModuleRow):
-    heading = "CLASS-DENSE MODULES: collapse nominal class families before slicing"
-
-    def next_command(self, root: Path) -> str:
-        return ParallelPathsQueryVerb.example_command(
-            root_override=str(root), in_subtrees=(self.file,),
-        )
+ClassDenseModule = declare_member('ClassDenseModule', (LargeModuleRow,), heading='CLASS-DENSE MODULES: collapse nominal class families before slicing', next_command=lambda self, root: ParallelPathsQueryVerb.example_command(root_override=str(root), in_subtrees=(self.file,)))
 
 
 class MultiSccModule(LargeModuleRow):
     heading = "MULTI-SCC MODULES: slice candidates"
 
 
-class SingleSccClassModule(LargeModuleRow):
-    heading = "SINGLE-SCC CLASS MODULES: inspect the class family"
-
-    def next_command(self, root: Path) -> str:
-        return MroQueryVerb.example_command(targets=(self.class_names[0],), root_override=str(root))
+SingleSccClassModule = declare_member('SingleSccClassModule', (LargeModuleRow,), heading='SINGLE-SCC CLASS MODULES: inspect the class family', next_command=lambda self, root: MroQueryVerb.example_command(targets=(self.class_names[0],), root_override=str(root)))
 
 
 class SingleSccModule(LargeModuleRow):

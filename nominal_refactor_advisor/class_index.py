@@ -7,7 +7,7 @@ reliably from the local AST.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -411,27 +411,10 @@ def _dataclass_decorator_failures(
     )
 
 
-@dataclass(frozen=True)
-class ModuleTopLevelFunctions(ParsedModuleFact):
-    """Top-level functions of a module, indexed once per parse for class creation checks."""
-
-    functions: Mapping[str, FunctionNode]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(_functions(parsed_module.module.body))
+ModuleTopLevelFunctions = declare_record('ModuleTopLevelFunctions', [('functions', 'Mapping[str, FunctionNode]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(_functions(parsed_module.module.body)))})
 
 
-@dataclass(frozen=True)
-class ModuleTopLevelCallees(ParsedModuleFact):
-    """What each top-level name of a module runs when called, read once per parse
-    for class creation checks."""
-
-    callees: Mapping[str, CreationCallee]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(module_callees(parsed_module.module.body))
+ModuleTopLevelCallees = declare_record('ModuleTopLevelCallees', [('callees', 'Mapping[str, CreationCallee]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(module_callees(parsed_module.module.body)))})
 
 
 class ClassRegistryFacts(NamedTuple):
@@ -1171,34 +1154,13 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class CompactAnnotatedProperty(
-    CompactAnnotatedReturnDeclaration,
-    CompactCallableMemberDeclaration,
-):
-    """`@property` or `@cached_property` with a return annotation: reading it has that type."""
-
-    def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.annotated_property(owner, self)
+CompactAnnotatedProperty = declare_record('CompactAnnotatedProperty', _bases=(CompactAnnotatedReturnDeclaration, CompactCallableMemberDeclaration), slots=True, namespace={'answer': lambda self, owner, answers: answers.annotated_property(owner, self)})
 
 
-@dataclass(frozen=True, slots=True)
-class CompactAnnotatedMethod(
-    CompactAnnotatedFunctionReturn,
-    CompactCallableMemberDeclaration,
-):
-    """A method with a return annotation: calling it has that type."""
-
-    def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.annotated_method(owner, self)
+CompactAnnotatedMethod = declare_record('CompactAnnotatedMethod', _bases=(CompactAnnotatedFunctionReturn, CompactCallableMemberDeclaration), slots=True, namespace={'answer': lambda self, owner, answers: answers.annotated_method(owner, self)})
 
 
-@dataclass(frozen=True, slots=True)
-class CompactUnannotatedCallable(CompactCallableMemberDeclaration):
-    """A method or property that declares no return type."""
-
-    def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.unannotated_callable(owner, self)
+CompactUnannotatedCallable = declare_record('CompactUnannotatedCallable', _bases=(CompactCallableMemberDeclaration,), slots=True, namespace={'answer': lambda self, owner, answers: answers.unannotated_callable(owner, self)})
 
 
 class ClassMemberAnswersABC(ABC, Generic[MemberAnswerT]):
@@ -1320,47 +1282,19 @@ class ClassMemberLookup(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class AssignedClassMember(ClassMemberLookup):
-    """The first class in the MRO binding the name assigns or annotates it in its body."""
-
-    owner: CompactIndexedClass
-    declaration: CompactClassMemberDeclaration
-
-    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.assigned(self.owner, self.declaration)
+AssignedClassMember = declare_record('AssignedClassMember', [('owner', 'CompactIndexedClass'), ('declaration', 'CompactClassMemberDeclaration')], _bases=(ClassMemberLookup,), namespace={'answer': lambda self, answers: answers.assigned(self.owner, self.declaration)})
 
 
-@dataclass(frozen=True)
-class CallableClassMember(ClassMemberLookup):
-    """The first class in the MRO binding the name defines it with `def`."""
-
-    owner: CompactIndexedClass
-    declaration: CompactCallableMemberDeclaration
-
-    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return self.declaration.answer(self.owner, answers)
+CallableClassMember = declare_record('CallableClassMember', [('owner', 'CompactIndexedClass'), ('declaration', 'CompactCallableMemberDeclaration')], _bases=(ClassMemberLookup,), namespace={'answer': lambda self, answers: self.declaration.answer(self.owner, answers)})
 
 
-class MissingClassMember(ClassMemberLookup):
-    """No class of the MRO binds the name in its body."""
-
-    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.missing()
+MissingClassMember = declare_member('MissingClassMember', (ClassMemberLookup,), answer=lambda self, answers: answers.missing())
 
 
-class AmbiguousClassMember(ClassMemberLookup):
-    """The first class binding the name binds it more than once."""
-
-    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.ambiguous()
+AmbiguousClassMember = declare_member('AmbiguousClassMember', (ClassMemberLookup,), answer=lambda self, answers: answers.ambiguous())
 
 
-class OpenClassMember(ClassMemberLookup):
-    """The class does not bind the name and its MRO is open, so no ancestor is known to."""
-
-    def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
-        return answers.open()
+OpenClassMember = declare_member('OpenClassMember', (ClassMemberLookup,), answer=lambda self, answers: answers.open())
 
 
 class CompactDataclassFieldRole(StrEnum):
@@ -1606,23 +1540,7 @@ class CompactDataclassFieldDeclaration(NamedTuple):
 CompactProductField = declare_record('CompactProductField', [('name', 'str'), ('role', 'CompactDataclassFieldRole'), ('binding', 'DataclassInitBinding'), ('declaring_class_symbol', 'str'), ('file_path', 'str'), ('line', 'int')])
 
 
-@dataclass(frozen=True, kw_only=True)
-class CompactProductAuthority(ProductDeclarationSite):
-    """One linearly composed dataclass schema with source-visible fields."""
-
-    effective_fields: tuple[CompactProductField, ...]
-
-    @property
-    def fields(self) -> tuple[CompactProductField, ...]:
-        return tuple(
-            field
-            for field in self.effective_fields
-            if field.role.contributes_stored_init_field
-        )
-
-    @property
-    def field_names(self) -> tuple[str, ...]:
-        return tuple(field.name for field in self.fields)
+CompactProductAuthority = declare_record('CompactProductAuthority', [('effective_fields', 'tuple[CompactProductField, ...]')], _bases=(ProductDeclarationSite,), kw_only=True, namespace={'fields': property(lambda self: tuple((field for field in self.effective_fields if field.role.contributes_stored_init_field))), 'field_names': property(lambda self: tuple((field.name for field in self.fields)))})
 
 
 CompactProductAuthorityResolution = declare_record('CompactProductAuthorityResolution', [('class_symbol', 'str')], _bases=(ABC,), namespace={'authority': ConstantProperty[CompactProductAuthority | None](None)})
@@ -1662,60 +1580,13 @@ class NominalReferences:
         return tuple(reference.qualified_name for reference in self.bound)
 
 
-@dataclass(frozen=True)
-class CompactClassBindingFacets:
-    """Class facts whose authority depends on one module binding snapshot."""
-
-    base_references: tuple[CompactNominalReference, ...]
-    base_references_are_complete: bool
-    class_decorators_are_promotion_safe: bool
-    dataclass_declaration: CompactDataclassFacet
-    enum_declaration: PythonEnumDeclarationFacet
-
-    @property
-    def product_base_bindings_are_exact(self) -> bool:
-        return not NominalReferences.of(
-            reference
-            for reference in self.base_references
-            if ClassSymbolResolutionAuthority.establishes_nominal_family(
-                ".".join(reference.source_parts)
-            )
-        ).unbound
+CompactClassBindingFacets = declare_record('CompactClassBindingFacets', [('base_references', 'tuple[CompactNominalReference, ...]'), ('base_references_are_complete', 'bool'), ('class_decorators_are_promotion_safe', 'bool'), ('dataclass_declaration', 'CompactDataclassFacet'), ('enum_declaration', 'PythonEnumDeclarationFacet')], namespace={'product_base_bindings_are_exact': property(lambda self: not NominalReferences.of((reference for reference in self.base_references if ClassSymbolResolutionAuthority.establishes_nominal_family('.'.join(reference.source_parts)))).unbound)})
 
 
 CompactStarResolvedFacets = declare_record('CompactStarResolvedFacets', [('root_names', 'frozenset[str]'), ('facets', 'CompactClassBindingFacets')])
 
 
-@dataclass(frozen=True, slots=True)
-class CompactClassHeader(ClassDeclaration):
-    """Class-index surface sufficient for inheritance reconstruction."""
-
-    base_references: tuple[CompactNominalReference, ...]
-    base_key_type_names: tuple[str | None, ...] = ()
-    """The key type each base reference's subscript names (`Family[Key]`), aligned
-    with `base_references`; the family index reads a registry family's key from it."""
-    direct_base_count: int = 0
-    base_references_are_complete: bool = False
-    product_base_bindings_are_exact: bool = False
-    is_final: bool = False
-    mro_bases_are_static: bool = False
-    mro_bases_are_named_or_subscripted: bool = False
-    subscripted_base_positions: tuple[int, ...] = ()
-    star_resolution: CompactStarResolvedFacets | None = field(default=None, kw_only=True)
-    """The facts past the module's star imports, when it has any; the index
-    settles them once the repository's exports are known."""
-
-    @property
-    def base_bindings(self) -> NominalReferences:
-        return NominalReferences.of(self.base_references)
-
-    @property
-    def base_resolution_is_complete(self) -> bool:
-        """Return whether every domain-bearing base resolves in the compact graph."""
-
-        return self.base_references_are_complete and len(
-            self.resolved_base_symbols
-        ) == declared_nominal_base_count(self)
+CompactClassHeader = declare_record('CompactClassHeader', [('base_references', 'tuple[CompactNominalReference, ...]'), ('base_key_type_names', 'tuple[str | None, ...]', ()), ('direct_base_count', 'int', 0), ('base_references_are_complete', 'bool', False), ('product_base_bindings_are_exact', 'bool', False), ('is_final', 'bool', False), ('mro_bases_are_static', 'bool', False), ('mro_bases_are_named_or_subscripted', 'bool', False), ('subscripted_base_positions', 'tuple[int, ...]', ()), ('star_resolution', 'CompactStarResolvedFacets | None', field(default=None, kw_only=True))], _bases=(ClassDeclaration,), slots=True, namespace={'base_bindings': property(lambda self: NominalReferences.of(self.base_references)), 'base_resolution_is_complete': property(lambda self: self.base_references_are_complete and len(self.resolved_base_symbols) == declared_nominal_base_count(self))})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2097,16 +1968,7 @@ class StarNameSettlement(ABC):
         unsettled.append(key)
 
 
-class UntouchedSettlement(StarNameSettlement):
-    """No star import seen so far exposes the name: an earlier one may still decide."""
-
-    def or_settled_by(
-        self,
-        origin: CompactModuleStarImportOrigin,
-        authority: CompactRepositoryPublicExposureIndex,
-        name: str,
-    ) -> StarNameSettlement:
-        return origin.settlement_in(authority, name, self)
+UntouchedSettlement = declare_member('UntouchedSettlement', (StarNameSettlement,), or_settled_by=lambda self, origin, authority, name: origin.settlement_in(authority, name, self))
 
 
 @dataclass(frozen=True)
@@ -2244,28 +2106,7 @@ class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
         return False
 
 
-@dataclass(frozen=True)
-class UnresolvedStarImportOrigin(CompactModuleStarImportOrigin):
-    """A star import whose module the repository cannot name: it decides nothing."""
-
-    def exposure_in(
-        self, authority: RepositoryPublicExposureAuthority, binding_name: str
-    ) -> CompactPublicNameExposure:
-        return CompactPublicNameExposure.UNRESOLVED
-
-    def settlement_in(
-        self,
-        authority: CompactRepositoryPublicExposureIndex,
-        name: str,
-        untouched: UntouchedSettlement,
-    ) -> StarNameSettlement:
-        return NameUncertain()
-
-    def within(self, module_names: Collection[str]) -> bool:
-        return False
-
-    def leaves_open(self, consumer: CompactModuleClassHeader, name: str) -> bool:
-        return consumer.public_export_contract.exposure_for(name).blocks_closed_boundary
+UnresolvedStarImportOrigin = declare_record('UnresolvedStarImportOrigin', _bases=(CompactModuleStarImportOrigin,), namespace={'exposure_in': lambda self, authority, binding_name: CompactPublicNameExposure.UNRESOLVED, 'settlement_in': lambda self, authority, name, untouched: NameUncertain(), 'within': lambda self, module_names: False, 'leaves_open': lambda self, consumer, name: consumer.public_export_contract.exposure_for(name).blocks_closed_boundary})
 
 
 class RepositoryPublicExposureAuthority(ABC):
@@ -5048,33 +4889,10 @@ class CompactFieldFact(ABC):
         return self.static_field_identity(identity)
 
 
-@dataclass(frozen=True, slots=True)
-class NoFieldFact(CompactFieldFact, SingletonValue):
-    """A value or a method: it declares no field."""
-
-    def field_identity(
-        self,
-        identity: IdentityT,
-        bare_identity: Callable[[ClassBodyDeclarationDigest], IdentityT | None],
-        field_declarations: FieldDeclarationIndex,
-    ) -> IdentityT | None:
-        return None
+NoFieldFact = declare_record('NoFieldFact', _bases=(CompactFieldFact, SingletonValue), slots=True, namespace={'field_identity': lambda self, identity, bare_identity, field_declarations: None})
 
 
-@dataclass(frozen=True, slots=True)
-class CompactBareFieldFact(CompactFieldFact, SingletonValue):
-    """`name: annotation` with no value: the declaration is its own field."""
-
-    def static_field_identity(self, identity: IdentityT) -> IdentityT | None:
-        return identity
-
-    def field_identity(
-        self,
-        identity: IdentityT,
-        bare_identity: Callable[[ClassBodyDeclarationDigest], IdentityT | None],
-        field_declarations: FieldDeclarationIndex,
-    ) -> IdentityT | None:
-        return identity
+CompactBareFieldFact = declare_record('CompactBareFieldFact', _bases=(CompactFieldFact, SingletonValue), slots=True, namespace={'static_field_identity': lambda self, identity: identity, 'field_identity': lambda self, identity, bare_identity, field_declarations: identity})
 
 
 @dataclass(frozen=True, slots=True)
@@ -5963,29 +5781,7 @@ class ModuleNominalBindingTimeline(ParsedModuleFact):
         return self.snapshots[bisect_left(self.prefix_max_lines, line)]
 
 
-@dataclass(frozen=True)
-class ClassLineBindingSnapshots(ParsedModuleFact):
-    """The module's bindings where each class statement runs, keyed by its line, and its
-    final bindings under None: one pass, read by the class header and by every check of
-    what a class body's decorators and annotations resolve to."""
-
-    snapshots: dict[int | None, ModuleNominalBindingSnapshot]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(
-            ModuleNominalBindingAuthority(parsed_module).snapshots_before(
-                (
-                    *(
-                        node.lineno
-                        for _qualname, node in iter_class_definitions(
-                            list(parsed_module.module.body)
-                        )
-                    ),
-                    None,
-                )
-            )
-        )
+ClassLineBindingSnapshots = declare_record('ClassLineBindingSnapshots', [('snapshots', 'dict[int | None, ModuleNominalBindingSnapshot]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(ModuleNominalBindingAuthority(parsed_module).snapshots_before((*(node.lineno for _qualname, node in iter_class_definitions(list(parsed_module.module.body))), None))))})
 
 
 @dataclass(frozen=True)
@@ -6102,16 +5898,7 @@ def module_star_import_origins(
     return parsed_module.fact(_ModuleStarImportOrigins).origins
 
 
-@dataclass(frozen=True)
-class CompactClassProjectionDemand(CollectedFamilyDemand):
-    """Target-correlated filters for expensive class-family facets."""
-
-    class_method_names: frozenset[str]
-    include_autoregister_references: bool = True
-    header_core_only: bool = False
-
-    def with_header_core_only(self) -> Self:
-        return replace(self, header_core_only=True)
+CompactClassProjectionDemand = declare_record('CompactClassProjectionDemand', [('class_method_names', 'frozenset[str]'), ('include_autoregister_references', 'bool', True), ('header_core_only', 'bool', False)], _bases=(CollectedFamilyDemand,), namespace={'with_header_core_only': lambda self: replace(self, header_core_only=True)})
 
 
 HEADER_CORE_DEMAND = CompactClassProjectionDemand(frozenset(), header_core_only=True)
@@ -7417,16 +7204,7 @@ class ModuleClassOverlapProjection(ParsedModuleFact):
         )
 
 
-@dataclass(frozen=True)
-class ModuleClassTypingProjection(ParsedModuleFact):
-    """Lightweight class projection holding only the header + return-typing
-    facets read by `DeclaredReceiverTyping` and `CompactClassFamilyIndex`."""
-
-    projection: CompactModuleClassProjection
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(CompactModuleClassProjectionFamily.collect_stub(parsed_module))
+ModuleClassTypingProjection = declare_record('ModuleClassTypingProjection', [('projection', 'CompactModuleClassProjection')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(CompactModuleClassProjectionFamily.collect_stub(parsed_module)))})
 
 
 _REGISTRY_PROJECTION_ATTRS = frozenset(("__registry__", "_registry", "registry"))
@@ -8201,36 +7979,17 @@ class FieldDeclarationSignature(NamedTuple):
         return not self.defaulted and not supplied.intersection(self.missing)
 
 
-class _FieldDeclarationFoldOutcome(ABC):
-    """What a run of statements does once the absent parameters are folded."""
-
-    def then(
-        self, fold: _FieldDeclarationFold, rest: Sequence[ast.stmt]
-    ) -> _FieldDeclarationFoldOutcome:
-        del fold, rest
-        return self
-
-    def returned(self) -> ast.expr | None:
-        return None
+_FieldDeclarationFoldOutcome = declare_member('_FieldDeclarationFoldOutcome', (ABC,), then=lambda self, fold, rest: self, returned=lambda self: None)
 
 
-@dataclass(frozen=True)
-class _FieldDeclarationReturned(_FieldDeclarationFoldOutcome):
-    value: ast.expr
-
-    def returned(self) -> ast.expr | None:
-        return self.value
+_FieldDeclarationReturned = declare_record('_FieldDeclarationReturned', [('value', 'ast.expr')], _bases=(_FieldDeclarationFoldOutcome,), namespace={'returned': lambda self: self.value})
 
 
 class _FieldDeclarationRaised(_FieldDeclarationFoldOutcome):
     pass
 
 
-class _FieldDeclarationFellThrough(_FieldDeclarationFoldOutcome):
-    def then(
-        self, fold: _FieldDeclarationFold, rest: Sequence[ast.stmt]
-    ) -> _FieldDeclarationFoldOutcome:
-        return fold.statements(rest)
+_FieldDeclarationFellThrough = declare_member('_FieldDeclarationFellThrough', (_FieldDeclarationFoldOutcome,), then=lambda self, fold, rest: fold.statements(rest))
 
 
 class _FieldDeclarationUnfolded(_FieldDeclarationFoldOutcome):
@@ -10848,41 +10607,7 @@ def _built_class_family_index(
     return CompactClassFamilyIndexBuilder(projections).build()
 
 
-@dataclass(frozen=True)
-class CompactClassReferenceResolver:
-    import_aliases_by_module_name: dict[str, dict[str, str]]
-    known_symbols: dict[str, CompactIndexedClass]
-    unique_symbols_by_name: dict[str, str]
-    unique_symbols_by_suffix: _UniqueKnownSymbolSuffixIndex
-
-    @classmethod
-    def from_index(cls, projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex) -> CompactClassReferenceResolver:
-        return cls(
-            import_aliases_by_module_name={
-                projection.module_name: dict(projection.import_aliases)
-                for projection in projections
-            },
-            known_symbols=class_index.classes_by_symbol,
-            unique_symbols_by_name=class_index.unique_symbols_by_name,
-            unique_symbols_by_suffix=class_index.unique_symbols_by_suffix,
-        )
-
-    def symbol_for(
-        self,
-        *,
-        module_name: str,
-        reference_parts: tuple[str, ...],
-        allow_unique_unqualified: bool = True,
-    ) -> str | None:
-        return CompactClassFamilyIndexBuilder._resolved_symbol(
-            reference_parts,
-            module_name,
-            self.import_aliases_by_module_name,
-            self.known_symbols,
-            self.unique_symbols_by_name,
-            allow_unique_unqualified,
-            self.unique_symbols_by_suffix,
-        )
+CompactClassReferenceResolver = declare_record('CompactClassReferenceResolver', [('import_aliases_by_module_name', 'dict[str, dict[str, str]]'), ('known_symbols', 'dict[str, CompactIndexedClass]'), ('unique_symbols_by_name', 'dict[str, str]'), ('unique_symbols_by_suffix', '_UniqueKnownSymbolSuffixIndex')], namespace={'from_index': classmethod(lambda cls, projections, class_index: cls(import_aliases_by_module_name={projection.module_name: dict(projection.import_aliases) for projection in projections}, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix)), 'symbol_for': lambda self, *, module_name, reference_parts, allow_unique_unqualified=True: CompactClassFamilyIndexBuilder._resolved_symbol(reference_parts, module_name, self.import_aliases_by_module_name, self.known_symbols, self.unique_symbols_by_name, allow_unique_unqualified, self.unique_symbols_by_suffix)})
 
 
 @dataclass(frozen=True)

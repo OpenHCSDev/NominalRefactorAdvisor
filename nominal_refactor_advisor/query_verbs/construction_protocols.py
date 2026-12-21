@@ -16,6 +16,7 @@ lists; calls passing a literal (`step=0`) rank first.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 from collections import defaultdict
@@ -34,18 +35,7 @@ _MIN_FOLLOWING_SITES = 2
 """Construction sites that must make the same follow-up call before it reads as a protocol."""
 
 
-@dataclass(frozen=True)
-class ConstructionSite:
-    """One `bound = Cls(...)` in `scope`."""
-
-    path: str
-    line: int
-    scope: str
-    bound: str
-
-    @property
-    def text(self) -> str:
-        return f"{self.path}:{self.line} {self.scope.rpartition('.')[2]} `{self.bound}`"
+ConstructionSite = declare_record('ConstructionSite', [('path', 'str'), ('line', 'int'), ('scope', 'str'), ('bound', 'str')], namespace={'text': property(lambda self: f"{self.path}:{self.line} {self.scope.rpartition('.')[2]} `{self.bound}`")})
 
 
 @dataclass(frozen=True)
@@ -84,47 +74,7 @@ class ConstructionProtocol(TextReportRow):
         ]
 
 
-@dataclass(frozen=True)
-class SkippedSetupCall(DiffGateFinding):
-    """A construction site this diff writes that skips its class's setup call."""
-
-    protocol: ConstructionProtocol
-    site: ConstructionSite
-
-    pattern_id = PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL
-    detector_id = "construction_site_skips_setup_call"
-    title = "Construction site skips the setup call its siblings make"
-    why = (
-        "Other construction sites of this class call one method on the new object before any "
-        "other use; that call is a step of constructing it, and a site that skips it builds an "
-        "object the others never see (Paper1 Thm 4.6; IMPL-12)."
-    )
-    capability_gap = "move the call into the constructor so no site can skip it"
-    capability_tags = (
-        CapabilityTag.FAIL_LOUD_CONTRACTS,
-        CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-    )
-    observation_tags = (ObservationTag.METHOD_ROLE,)
-
-    @property
-    def relation(self) -> str:
-        return (
-            f"`{self.protocol.short}(...)` is followed by `.{self.protocol.method}(...)` at "
-            f"{len(self.protocol.following)} other site(s)"
-        )
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.bound} = {self.protocol.short}(...)` in `{self.site.scope}` never calls "
-            f"`.{self.protocol.method}(...)`, which "
-            f"{', '.join(site.text for site in self.protocol.following)} call right after "
-            f"construction; {self.protocol.remedy}."
-        )
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (SourceLocation(self.site.path, self.site.line, self.site.bound),)
+SkippedSetupCall = declare_record('SkippedSetupCall', [('protocol', 'ConstructionProtocol'), ('site', 'ConstructionSite')], _bases=(DiffGateFinding,), namespace={'pattern_id': PatternId.CONSTRUCTION_SITE_SKIPS_SETUP_CALL, 'detector_id': 'construction_site_skips_setup_call', 'title': 'Construction site skips the setup call its siblings make', 'why': 'Other construction sites of this class call one method on the new object before any other use; that call is a step of constructing it, and a site that skips it builds an object the others never see (Paper1 Thm 4.6; IMPL-12).', 'capability_gap': 'move the call into the constructor so no site can skip it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'relation': property(lambda self: f'`{self.protocol.short}(...)` is followed by `.{self.protocol.method}(...)` at {len(self.protocol.following)} other site(s)'), 'summary': property(lambda self: f"`{self.site.bound} = {self.protocol.short}(...)` in `{self.site.scope}` never calls `.{self.protocol.method}(...)`, which {', '.join((site.text for site in self.protocol.following))} call right after construction; {self.protocol.remedy}."), 'evidence': property(lambda self: (SourceLocation(self.site.path, self.site.line, self.site.bound),))})
 
 
 def construction_protocols(index: RepositoryQueryIndex) -> list[ConstructionProtocol]:

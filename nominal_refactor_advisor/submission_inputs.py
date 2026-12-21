@@ -6,7 +6,7 @@ must not accidentally admit a hidden directory selected by another root.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import hashlib
 import os
@@ -252,17 +252,7 @@ def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
     return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
 
 
-@dataclass(frozen=True)
-class _DiscoveredDiffScope:
-    """Changed Python files split into head and base report boundaries."""
-
-    head_files: tuple[str, ...]
-    base_files: tuple[str, ...]
-    omitted_changed_files: tuple[str, ...] = field(default=(), kw_only=True)
-
-    @property
-    def changed_files(self) -> tuple[str, ...]:
-        return tuple(sorted({*self.head_files, *self.base_files}))
+_DiscoveredDiffScope = declare_record('_DiscoveredDiffScope', [('head_files', 'tuple[str, ...]'), ('base_files', 'tuple[str, ...]'), ('omitted_changed_files', 'tuple[str, ...]', field(default=(), kw_only=True))], namespace={'changed_files': property(lambda self: tuple(sorted({*self.head_files, *self.base_files})))})
 
 
 def _filter_rel_paths_for_request(
@@ -484,11 +474,7 @@ class DiffInputSelection(ABC):
     ) -> SubmittedDiffInputs: ...
 
 
-class LiveDiffInputs(DiffInputSelection):
-    def resolve(
-        self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
-    ) -> SubmittedDiffInputs:
-        return SubmittedDiffInputs.capture(invocation, base_ref, policy)
+LiveDiffInputs = declare_member('LiveDiffInputs', (DiffInputSelection,), resolve=lambda self, invocation, base_ref, policy: SubmittedDiffInputs.capture(invocation, base_ref, policy))
 
 
 @dataclass(frozen=True)

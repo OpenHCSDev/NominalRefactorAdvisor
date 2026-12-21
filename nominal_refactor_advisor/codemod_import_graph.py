@@ -157,17 +157,7 @@ def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceMod
     return edges
 
 
-@dataclass(frozen=True)
-class IntroducedImportCycle:
-    """One newly closed top-level runtime import cycle introduced by a codemod."""
-
-    importer: str
-    file_path: str
-    lineno: int
-    cycle: tuple[str, ...]
-
-    def summary(self) -> str:
-        return f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"
+IntroducedImportCycle = declare_record('IntroducedImportCycle', [('importer', 'str'), ('file_path', 'str'), ('lineno', 'int'), ('cycle', 'tuple[str, ...]')], namespace={'summary': lambda self: f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"})
 
 
 @dataclass(frozen=True)

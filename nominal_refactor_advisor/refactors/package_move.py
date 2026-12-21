@@ -16,6 +16,7 @@ first leaves the upper flat module and the new one importing each other.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -514,21 +515,7 @@ class TableDomain:
         )
 
 
-@dataclass(frozen=True)
-class FlatModuleDestination:
-    source_path: str
-    destination_path: str
-    cluster_paths: tuple[str, ...]
-    cluster_destination_paths: tuple[str, ...]
-    cluster_merge_source_paths: tuple[str, ...]
-
-    def metrics(self) -> PackageDestinationMetrics:
-        return PackageDestinationMetrics(
-            destination_path=self.destination_path,
-            cluster_paths=self.cluster_paths,
-            cluster_destination_paths=self.cluster_destination_paths,
-            cluster_merge_source_paths=self.cluster_merge_source_paths,
-        )
+FlatModuleDestination = declare_record('FlatModuleDestination', [('source_path', 'str'), ('destination_path', 'str'), ('cluster_paths', 'tuple[str, ...]'), ('cluster_destination_paths', 'tuple[str, ...]'), ('cluster_merge_source_paths', 'tuple[str, ...]')], namespace={'metrics': lambda self: PackageDestinationMetrics(destination_path=self.destination_path, cluster_paths=self.cluster_paths, cluster_destination_paths=self.cluster_destination_paths, cluster_merge_source_paths=self.cluster_merge_source_paths)})
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ procedure (IMPL-12, Paper1 Theorem 4.6).
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -58,49 +58,13 @@ SiblingBlockOccurrenceSpec = declare_record('SiblingBlockOccurrenceSpec', [('fil
 SiblingOverrideBlockSite = declare_record('SiblingOverrideBlockSite', [('ancestor_file_path', 'str'), ('ancestor_qualname', 'str'), ('ancestor_line', 'int'), ('method_name', 'str'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('occurrences', 'tuple[SiblingBlockOccurrenceSpec, ...]')])
 
 
-class MethodBindingKind:
-    """Nominal method binding style (instance, classmethod, staticmethod) for extracted helpers."""
-
-    decorator_name: ClassVar[str] = ""
-
-    def decorator_lines(self) -> tuple[str, ...]:
-        return ()
-
-    def receiver_from_params(self, params: tuple[str, ...]) -> str:
-        return params[0] if params else "self"
-
-    def signature_params(self, receiver_name: str, input_params: tuple[str, ...]) -> tuple[str, ...]:
-        return (receiver_name, *input_params)
-
-    def call_prefix(self, receiver_name: str, owner_name: str) -> str:
-        del owner_name
-        return receiver_name
+MethodBindingKind = declare_member('MethodBindingKind', decorator_name='', decorator_lines=lambda self: (), receiver_from_params=lambda self, params: params[0] if params else 'self', signature_params=lambda self, receiver_name, input_params: (receiver_name, *input_params), call_prefix=lambda self, receiver_name, owner_name: receiver_name)
 
 
-class _ClassMethodBinding(MethodBindingKind):
-    decorator_name = "classmethod"
-
-    def decorator_lines(self) -> tuple[str, ...]:
-        return ("@classmethod",)
+_ClassMethodBinding = declare_member('_ClassMethodBinding', (MethodBindingKind,), decorator_name='classmethod', decorator_lines=lambda self: ('@classmethod',))
 
 
-class _StaticMethodBinding(MethodBindingKind):
-    decorator_name = "staticmethod"
-
-    def decorator_lines(self) -> tuple[str, ...]:
-        return ("@staticmethod",)
-
-    def receiver_from_params(self, params: tuple[str, ...]) -> str:
-        del params
-        return ""
-
-    def signature_params(self, receiver_name: str, input_params: tuple[str, ...]) -> tuple[str, ...]:
-        del receiver_name
-        return input_params
-
-    def call_prefix(self, receiver_name: str, owner_name: str) -> str:
-        del receiver_name
-        return owner_name
+_StaticMethodBinding = declare_member('_StaticMethodBinding', (MethodBindingKind,), decorator_name='staticmethod', decorator_lines=lambda self: ('@staticmethod',), receiver_from_params=lambda self, params: '', signature_params=lambda self, receiver_name, input_params: input_params, call_prefix=lambda self, receiver_name, owner_name: owner_name)
 
 
 _DECORATOR_BINDINGS: dict[str, MethodBindingKind] = {

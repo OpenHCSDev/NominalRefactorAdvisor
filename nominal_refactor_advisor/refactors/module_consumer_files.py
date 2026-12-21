@@ -1,6 +1,7 @@
 """Current-source consumer candidates for one module or a relocation batch."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
@@ -26,12 +27,7 @@ class _LiteralMatches(ABC):
         return _MultipleLiterals(literals)
 
 
-@dataclass(frozen=True)
-class _SingleLiteral(_LiteralMatches):
-    literal: str
-
-    def matching(self, text: str) -> frozenset[str]:
-        return frozenset((self.literal,)) if self.literal in text else frozenset()
+_SingleLiteral = declare_record('_SingleLiteral', [('literal', 'str')], _bases=(_LiteralMatches,), namespace={'matching': lambda self, text: frozenset((self.literal,)) if self.literal in text else frozenset()})
 
 
 class _MultipleLiterals(_LiteralMatches):

@@ -10,6 +10,7 @@ All Python lexical-scope resolution queries the single shared authority
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -92,18 +93,7 @@ class CodemodLexicalScopeError(NeedsInput):
         )
 
 
-@dataclass(frozen=True)
-class LexicalScopeIssue:
-    """One static lexical-scope issue in a Python module."""
-
-    scope: str
-    kind: str
-    name: str
-    line: int
-
-    @property
-    def identity(self) -> tuple[str, str, str]:
-        return (self.scope, self.kind, self.name)
+LexicalScopeIssue = declare_record('LexicalScopeIssue', [('scope', 'str'), ('kind', 'str'), ('name', 'str'), ('line', 'int')], namespace={'identity': property(lambda self: (self.scope, self.kind, self.name))})
 
 
 class _RuntimeModuleBindingCollector(ScopeBindingCollector):

@@ -4,7 +4,7 @@ Each finding class owns its detection, its identity (for comparing against a bas
 as upstream), and its rendering. Findings shown in detail declare the ``Listed`` capability.
 """
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import collections
@@ -142,13 +142,7 @@ class LiteralTerm(TermKind):
         return False
 
 
-class RuleTerm(TermKind):
-    pattern = "IMPL-14"
-    clean_form = "a rule family; the failed rule names itself"
-
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        return True
+RuleTerm = declare_member('RuleTerm', (TermKind,), pattern='IMPL-14', clean_form='a rule family; the failed rule names itself', matches=classmethod(lambda cls, term: True))
 
 
 @dataclass(frozen=True)
@@ -331,12 +325,7 @@ class Origin(ABC):
 
 
 
-@dataclass(frozen=True)
-class Grown(Origin):
-    before: int
-
-    def tag(self) -> str:
-        return f"(base {self.before:>5}) "
+Grown = declare_record('Grown', [('before', 'int')], _bases=(Origin,), namespace={'tag': lambda self: f'(base {self.before:>5}) '})
 
 
 
@@ -408,44 +397,10 @@ class DecidedFinding(PerFunctionFinding):
             yield cls.found(facts, subject, cases)
 
 
-@dataclass(frozen=True)
-class StringDispatch(DecidedFinding):
-    title = "STRING DISPATCH: one subject compared against several literals"
-    values: tuple[str, ...]
-
-    @classmethod
-    def measure(cls) -> type[DispatchMeasure]:
-        return LiteralDispatch
-
-    @classmethod
-    def found(cls, facts: FunctionFacts, subject: ast.AST, cases: frozenset[str]) -> Self:
-        return cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))
-
-    def rank(self) -> int:
-        return len(self.values)
-
-    def line(self) -> str:
-        return f"{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}"
+StringDispatch = declare_record('StringDispatch', [('values', 'tuple[str, ...]')], _bases=(DecidedFinding,), namespace={'title': 'STRING DISPATCH: one subject compared against several literals', 'measure': classmethod(lambda cls: LiteralDispatch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))), 'rank': lambda self: len(self.values), 'line': lambda self: f'{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}'})
 
 
-@dataclass(frozen=True)
-class IsinstanceSwitch(DecidedFinding):
-    title = "TYPE SWITCHES: several type tests on one subject"
-    checks: int
-
-    @classmethod
-    def measure(cls) -> type[DispatchMeasure]:
-        return TypeSwitch
-
-    @classmethod
-    def found(cls, facts: FunctionFacts, subject: ast.AST, cases: frozenset[str]) -> Self:
-        return cls(facts.qualname, ast.unparse(subject)[:30], len(cases))
-
-    def rank(self) -> int:
-        return self.checks
-
-    def line(self) -> str:
-        return f"{self.checks:>3}  {self.function}  on {self.subject}"
+IsinstanceSwitch = declare_record('IsinstanceSwitch', [('checks', 'int')], _bases=(DecidedFinding,), namespace={'title': 'TYPE SWITCHES: several type tests on one subject', 'measure': classmethod(lambda cls: TypeSwitch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:30], len(cases))), 'rank': lambda self: self.checks, 'line': lambda self: f'{self.checks:>3}  {self.function}  on {self.subject}'})
 
 
 class ShapeModel(ABC):
@@ -464,38 +419,13 @@ class ShapeModel(ABC):
         return 0
 
 
-@dataclass(frozen=True)
-class ModeledBy(ShapeModel):
-    model: str
-    bypasses = True
-
-    def describe(self) -> str:
-        return f"MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere"
-
-    def bypass_count(self):
-        return 1
+ModeledBy = declare_record('ModeledBy', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': True, 'describe': lambda self: f'MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere', 'bypass_count': lambda self: 1})
 
 
-@dataclass(frozen=True)
-class HandMapped(ShapeModel):
-    """The function builds this class from the keys it reads: a second copy of the shape, not a bypass."""
-    model: str
-    bypasses = False
-    hand_mapped = True
-
-    def describe(self) -> str:
-        return f"HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)"
-
-    def hand_mapped_count(self):
-        return 1
+HandMapped = declare_record('HandMapped', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': False, 'hand_mapped': True, 'describe': lambda self: f'HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)', 'hand_mapped_count': lambda self: 1})
 
 
-@dataclass(frozen=True)
-class Unmodeled(ShapeModel):
-    bypasses = False
-
-    def describe(self) -> str:
-        return "unmodeled"
+Unmodeled = declare_record('Unmodeled', _bases=(ShapeModel,), namespace={'bypasses': False, 'describe': lambda self: 'unmodeled'})
 
 
 @dataclass(frozen=True)
@@ -653,24 +583,10 @@ class GodObject(PerNodeFinding, Listed):
         return Origin(tag="(new)        ") if before is None else Grown(before)
 
 
-@dataclass(frozen=True)
-class GodClass(GodObject):
-    title = f"GOD CLASSES (over {GodClassExcess.threshold} lines)"
-    node_types = ClassDefinition.members
-
-    @classmethod
-    def threshold(cls) -> int:
-        return GodClassExcess.threshold
+GodClass = declare_record('GodClass', _bases=(GodObject,), namespace={'title': f'GOD CLASSES (over {GodClassExcess.threshold} lines)', 'node_types': ClassDefinition.members, 'threshold': classmethod(lambda cls: GodClassExcess.threshold)})
 
 
-@dataclass(frozen=True)
-class GodFunction(GodObject):
-    title = f"GOD FUNCTIONS (over {LongFunction.lines} lines)"
-    node_types = (ast.FunctionDef, ast.AsyncFunctionDef)
-
-    @classmethod
-    def threshold(cls) -> int:
-        return LongFunction.lines
+GodFunction = declare_record('GodFunction', _bases=(GodObject,), namespace={'title': f'GOD FUNCTIONS (over {LongFunction.lines} lines)', 'node_types': (ast.FunctionDef, ast.AsyncFunctionDef), 'threshold': classmethod(lambda cls: LongFunction.lines)})
 
 
 @dataclass(frozen=True)

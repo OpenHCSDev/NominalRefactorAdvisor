@@ -1,6 +1,7 @@
 """Native C3 derivation from source-proved, inert class declarations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import builtins
 import itertools
@@ -269,17 +270,7 @@ class ResolvedClassMro(ClassMroResolution):
         return self.declaration_type
 
 
-@dataclass(frozen=True)
-class OpenClassMro(ClassMroResolution):
-    """A class whose MRO stays open; each subclass is why. ``class_symbol`` is the class
-    where it opened: the requested class or one of its ancestors."""
-
-    mro_type = ConstantProperty[None](None)
-
-    def known_prefix(
-        self, authority: ClassMroAuthority, symbol: str
-    ) -> tuple[CompactIndexedClass, ...]:
-        return authority.single_base_prefix(symbol)
+OpenClassMro = declare_record('OpenClassMro', _bases=(ClassMroResolution,), namespace={'mro_type': ConstantProperty[None](None), 'known_prefix': lambda self, authority, symbol: authority.single_base_prefix(symbol)})
 
 
 class MissingDeclaration(OpenClassMro):
@@ -294,13 +285,7 @@ class DynamicClassDeclaration(OpenClassMro):
     """Class creation runs code: dynamic bases, keywords, a decorator or a creation hook."""
 
 
-class HierarchyViolation(OpenClassMro):
-    """The hierarchy itself admits no MRO, so no walk reads declarations past it."""
-
-    def known_prefix(
-        self, authority: ClassMroAuthority, symbol: str
-    ) -> tuple[CompactIndexedClass, ...]:
-        return ()
+HierarchyViolation = declare_member('HierarchyViolation', (OpenClassMro,), known_prefix=lambda self, authority, symbol: ())
 
 
 class CyclicHierarchy(HierarchyViolation):
@@ -369,46 +354,10 @@ class MroBasePolicy(ABC):
         return self.is_opaque(entry) if native is None else native
 
 
-class RuntimeProofBases(MroBasePolicy):
-    """The MRO Python builds at runtime: no scanned class runs code at creation,
-    and every base is known. A namespace-read native stands in inert: its own
-    order is itself then `object`, so C3 places the stand-in where it places the
-    native, and its creation hook binds no member a lookup reads."""
-
-    def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
-        return (
-            (
-                declaration.mro_bases_are_static
-                or declaration.mro_bases_are_named_or_subscripted
-            )
-            and not declaration.class_keyword_names
-            and declaration.class_decorators_are_promotion_safe
-            and not declaration.has_class_creation_hook
-        )
+RuntimeProofBases = declare_member('RuntimeProofBases', (MroBasePolicy,), creation_is_static=lambda self, declaration: (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and (not declaration.class_keyword_names) and declaration.class_decorators_are_promotion_safe and (not declaration.has_class_creation_hook))
 
 
-@dataclass(frozen=True)
-class ProvedCreationBases(RuntimeProofBases):
-    """The runtime order, also for a class whose creation runs code a proof reads.
-
-    Python builds the order from the bases a metaclass's `__new__` hands to
-    `type.__new__`, so creation code that passes them on unchanged, defines no
-    `mro` and assigns no `__bases__` leaves the order C3 gives the declared
-    bases. `keeps_order` is that proof's answer (`class_index.ClassCreationOrderProof`).
-    """
-
-    keeps_order: Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]
-
-    def creation_may_keep_order(self, declaration: CompactIndexedClass) -> bool:
-        return (
-            declaration.mro_bases_are_static
-            or declaration.mro_bases_are_named_or_subscripted
-        ) and declaration.class_decorators_are_promotion_safe
-
-    def creation_keeps_order(
-        self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]
-    ) -> bool:
-        return self.keeps_order(declaration, ancestry)
+ProvedCreationBases = declare_record('ProvedCreationBases', [('keeps_order', 'Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]')], _bases=(RuntimeProofBases,), namespace={'creation_may_keep_order': lambda self, declaration: (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and declaration.class_decorators_are_promotion_safe, 'creation_keeps_order': lambda self, declaration, ancestry: self.keeps_order(declaration, ancestry)})
 
 
 @dataclass

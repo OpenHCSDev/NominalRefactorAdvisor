@@ -94,32 +94,7 @@ _KIND_DECORATORS = frozenset(("classmethod", "property", "cached_property"))
 OmittedStep = declare_record('OmittedStep', [('call', 'str'), ('omitting', 'CompactIndexedClass')])
 
 
-@dataclass(frozen=True)
-class SiblingOverrideStepCandidate:
-    """One inherited method, the classes overriding it differently, and the steps they share."""
-
-    declaring: CompactIndexedClass
-    """The nearest class every one of them inherits from that declares the method."""
-    name: str
-    overriding: tuple[tuple[CompactIndexedClass, int], ...]
-    """Each overriding class, with the line of its override."""
-    restated: tuple[str, ...]
-    """The calls through the receiver that every override makes, by member path."""
-    omitted: tuple[OmittedStep, ...]
-
-    @property
-    def unanswered(self) -> bool:
-        """Whether the overridden declaration is an abstract hook: the ancestor runs no
-        sequence of its own, so every step of it is written in the overriding classes."""
-
-        return self.name in self.declaring.abstract_method_names
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return tuple(
-            SourceLocation(indexed.file_path, line, f"{indexed.qualname}.{self.name}")
-            for indexed, line in self.overriding
-        )
+SiblingOverrideStepCandidate = declare_record('SiblingOverrideStepCandidate', [('declaring', 'CompactIndexedClass'), ('name', 'str'), ('overriding', 'tuple[tuple[CompactIndexedClass, int], ...]'), ('restated', 'tuple[str, ...]'), ('omitted', 'tuple[OmittedStep, ...]')], namespace={'unanswered': property(lambda self: self.name in self.declaring.abstract_method_names), 'evidence': property(lambda self: tuple((SourceLocation(indexed.file_path, line, f'{indexed.qualname}.{self.name}') for indexed, line in self.overriding)))})
 
 
 def _made_by_every_other(
@@ -772,12 +747,7 @@ class PlainMethodKind(CallableMethodKind):
     """Plain instance method with no descriptor decorator."""
 
 
-@dataclass(frozen=True)
-class ClassMethodKind(CallableMethodKind):
-    """`@classmethod` method whose hook is also a `@classmethod`."""
-
-    def hook_decorators(self, abstract_decorators: tuple[str, ...]) -> tuple[str, ...]:
-        return ("classmethod", *abstract_decorators)
+ClassMethodKind = declare_record('ClassMethodKind', _bases=(CallableMethodKind,), namespace={'hook_decorators': lambda self, abstract_decorators: ('classmethod', *abstract_decorators)})
 
 
 @dataclass(frozen=True)
@@ -1381,22 +1351,7 @@ class HookDeclaration(ABC):
         return f"{dec_prefix}{indented_header}\n{indent}    {self.body_line}\n"
 
 
-@dataclass(frozen=True)
-class AbstractHookDeclaration(HookDeclaration):
-    """All overriding siblings still have a non-empty middle body; keep `@abstractmethod`."""
-
-    body_line: ClassVar[str] = "..."
-    is_abstract: ClassVar[bool] = True
-    decorator_source: str
-
-    def abstract_decorators(self) -> tuple[str, ...]:
-        return (self.decorator_source,)
-
-    def obsolete_declaring_decorators(
-        self, declaring_method: FunctionNode
-    ) -> tuple[ast.expr, ...]:
-        del declaring_method
-        return ()
+AbstractHookDeclaration = declare_record('AbstractHookDeclaration', [('body_line', 'ClassVar[str]', '...'), ('is_abstract', 'ClassVar[bool]', True), ('decorator_source', 'str')], _bases=(HookDeclaration,), namespace={'abstract_decorators': lambda self: (self.decorator_source,), 'obsolete_declaring_decorators': lambda self, declaring_method: ()})
 
 
 NoOpHookDeclaration = declare_record('NoOpHookDeclaration', [('body_line', 'ClassVar[str]', 'pass')], _bases=(HookDeclaration,))
@@ -1803,14 +1758,7 @@ class DirectHookTemplate(SiblingBodyTemplate):
         return ()
 
 
-@dataclass(frozen=True)
-class _SingleImportCheckedStatementTemplate(SiblingBodyTemplate):
-    """Body template whose lifted receiver call checks imports on one statement."""
-
-    import_checked_stmt: ast.stmt
-
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]:
-        return (self.import_checked_stmt,)
+_SingleImportCheckedStatementTemplate = declare_record('_SingleImportCheckedStatementTemplate', [('import_checked_stmt', 'ast.stmt')], _bases=(SiblingBodyTemplate,), namespace={'import_checked_statements': lambda self: (self.import_checked_stmt,)})
 
 
 @dataclass(frozen=True)

@@ -236,40 +236,10 @@ class SearchMove(SemanticRecord, ABC):
         return self
 
 
-@dataclass(frozen=True)
-class UnscoredMove(SearchMove):
-    """The concept could not be played from this state, and why."""
-
-    reason: str
-
-    def dominates(self, other: ScoredMove) -> bool:
-        return False
-
-    def front_member(self, moves: tuple[SearchMove, ...]) -> tuple[ScoredMove, ...]:
-        return ()
-
-    def looked_past(
-        self,
-        search: RefactorSearch,
-        scan: CodemodWorkflowScan,
-        widened: frozenset[str],
-        depth: int,
-    ) -> SearchMove:
-        return self
-
-    def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
-        return (f"not played {self.concept}: {self.reason}",)
+UnscoredMove = declare_record('UnscoredMove', [('reason', 'str')], _bases=(SearchMove,), namespace={'dominates': lambda self, other: False, 'front_member': lambda self, moves: (), 'looked_past': lambda self, search, scan, widened, depth: self, 'off_front': lambda self, front: (f'not played {self.concept}: {self.reason}',)})
 
 
-@dataclass(frozen=True)
-class CappedMove(UnscoredMove):
-    """A concept skipped because its live target count exceeded `budget.max_targets`."""
-
-    target_count: int
-    max_targets: int
-
-    def capped_entry(self) -> tuple[CappedMove, ...]:
-        return (self,)
+CappedMove = declare_record('CappedMove', [('target_count', 'int'), ('max_targets', 'int')], _bases=(UnscoredMove,), namespace={'capped_entry': lambda self: (self,)})
 
 
 @dataclass(frozen=True)
@@ -432,12 +402,7 @@ class PlayableMove(ScoredMove):
         return (type(self), self.concept, self.stages, self.tokens, self.before, self.after, _DeltaEndState.encode(scan, self.end))
 
 
-@dataclass(frozen=True, kw_only=True)
-class AchievedOneStagePlayableMove(PlayableMove):
-    """A one-stage play that achieved cleanly with zero obstacles, reusable by identical sub-concepts."""
-
-    def reused_for_subconcept(self, concept_key: str) -> SearchMove:
-        return replace(self, concept=concept_key)
+AchievedOneStagePlayableMove = declare_record('AchievedOneStagePlayableMove', _bases=(PlayableMove,), kw_only=True, namespace={'reused_for_subconcept': lambda self, concept_key: replace(self, concept=concept_key)})
 
 
 @dataclass(frozen=True)
@@ -498,14 +463,7 @@ class SearchWorkerBudget(ABC):
         return _ACTIVE_SEARCH_WORKER_BUDGET.get()
 
 
-@dataclass(frozen=True)
-class FixedSearchWorkerBudget(SearchWorkerBudget):
-    """Constant inner-scan worker count when a concept plays alone."""
-
-    workers: int = 1
-
-    def available(self) -> int:
-        return max(1, self.workers)
+FixedSearchWorkerBudget = declare_record('FixedSearchWorkerBudget', [('workers', 'int', 1)], _bases=(SearchWorkerBudget,), namespace={'available': lambda self: max(1, self.workers)})
 
 
 _ACTIVE_SEARCH_WORKER_BUDGET: ContextVar[SearchWorkerBudget] = ContextVar(
@@ -537,17 +495,7 @@ class SharedSearchWorkerBudget(SearchWorkerBudget):
         return min(6, max(1, self.total_workers // max(1, int(self.active_plays.value))))
 
 
-@dataclass(frozen=True, kw_only=True)
-class BudgetedCodemodRefactorGoalRunner(CodemodRefactorGoalRunner):
-    """Goal runner that draws idle search workers whenever peer plays finish."""
-
-    worker_budget: SearchWorkerBudget = field(default_factory=FixedSearchWorkerBudget)
-
-    def effective_analysis_workers(self) -> int:
-        return self.worker_budget.available()
-
-    def _pooled_exact_reproof_workers(self, effective_workers: int) -> int:
-        return min(6, effective_workers)
+BudgetedCodemodRefactorGoalRunner = declare_record('BudgetedCodemodRefactorGoalRunner', [('worker_budget', 'SearchWorkerBudget', field(default_factory=FixedSearchWorkerBudget))], _bases=(CodemodRefactorGoalRunner,), kw_only=True, namespace={'effective_analysis_workers': lambda self: self.worker_budget.available(), '_pooled_exact_reproof_workers': lambda self, effective_workers: min(6, effective_workers)})
 
 
 @dataclass(frozen=True)

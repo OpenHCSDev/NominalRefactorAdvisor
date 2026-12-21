@@ -109,28 +109,13 @@ class AnalysisCacheResolutionPolicyABC(ABC):
         raise NotImplementedError
 
 
-class ReuseCompleteCacheResult(AnalysisCacheResolutionPolicyABC):
-    def resolve(
-        self,
-        authority: AnalysisCacheResolutionABC[AnalysisCacheResolutionT],
-    ) -> AnalysisCacheResolutionT:
-        return authority.cache_result
+ReuseCompleteCacheResult = declare_member('ReuseCompleteCacheResult', (AnalysisCacheResolutionPolicyABC,), resolve=lambda self, authority: authority.cache_result)
 
 
-class AnalyzeWithoutCachePersistence(AnalysisCacheResolutionPolicyABC):
-    def resolve(
-        self,
-        authority: AnalysisCacheResolutionABC[AnalysisCacheResolutionT],
-    ) -> AnalysisCacheResolutionT:
-        return authority.analyze_without_persistence()
+AnalyzeWithoutCachePersistence = declare_member('AnalyzeWithoutCachePersistence', (AnalysisCacheResolutionPolicyABC,), resolve=lambda self, authority: authority.analyze_without_persistence())
 
 
-class AnalyzeAndStoreMissingCacheResult(AnalysisCacheResolutionPolicyABC):
-    def resolve(
-        self,
-        authority: AnalysisCacheResolutionABC[AnalysisCacheResolutionT],
-    ) -> AnalysisCacheResolutionT:
-        return authority.analyze_and_store_miss()
+AnalyzeAndStoreMissingCacheResult = declare_member('AnalyzeAndStoreMissingCacheResult', (AnalysisCacheResolutionPolicyABC,), resolve=lambda self, authority: authority.analyze_and_store_miss())
 
 
 class AnalysisCacheStatus(Case):
@@ -253,18 +238,7 @@ class Hit(AnalysisCacheStatus):
 Partial = declare_member('Partial', (AnalysisCacheStatus,), value='partial', is_hit=False, is_partial=True, is_disabled=False, _resolution_policy=AnalyzeAndStoreMissingCacheResult(), has_reused_findings=True, can_reuse_findings=True)
 
 
-class Miss(AnalysisCacheStatus):
-    value = "miss"
-    is_hit = False
-    is_partial = False
-    is_disabled = False
-    _resolution_policy = AnalyzeAndStoreMissingCacheResult()
-    has_reused_findings = False
-    can_reuse_findings = True
-
-    @classmethod
-    def after_analysis(cls, reused_item_count: int) -> type[AnalysisCacheStatus]:
-        return cls.from_reused_item_count(reused_item_count)
+Miss = declare_member('Miss', (AnalysisCacheStatus,), value='miss', is_hit=False, is_partial=False, is_disabled=False, _resolution_policy=AnalyzeAndStoreMissingCacheResult(), has_reused_findings=False, can_reuse_findings=True, after_analysis=classmethod(lambda cls, reused_item_count: cls.from_reused_item_count(reused_item_count)))
 
 
 class AnalysisLatestPointerPolicy(StrEnum):
@@ -346,30 +320,7 @@ class AnalysisFindingSummaryLookup:
             self.status.require_summary_payload_present()
 
 
-@dataclass(frozen=True)
-class AnalysisExecutionPlanCacheIdentity(ReprCacheTokenMixin):
-    """Invalidation identity for one authoritative execution plan."""
-
-    analysis_cache_token: str
-    root: str
-    report_filter_roots: tuple[str, ...]
-    projection_schema_version: int = 6
-    schema: AnalysisCacheSchema = analysis_cache_schema
-
-    @classmethod
-    def from_analysis_identity(
-        cls,
-        identity: AnalysisCacheIdentity,
-        root: Path,
-        report_roots: tuple[Path, ...] = (),
-    ) -> AnalysisExecutionPlanCacheIdentity:
-        return cls(
-            analysis_cache_token=identity.cache_token,
-            root=str(root.resolve()),
-            report_filter_roots=tuple(
-                str(report_root.resolve()) for report_root in report_roots
-            ),
-        )
+AnalysisExecutionPlanCacheIdentity = declare_record('AnalysisExecutionPlanCacheIdentity', [('analysis_cache_token', 'str'), ('root', 'str'), ('report_filter_roots', 'tuple[str, ...]'), ('projection_schema_version', 'int', 6), ('schema', 'AnalysisCacheSchema', analysis_cache_schema)], _bases=(ReprCacheTokenMixin,), namespace={'from_analysis_identity': classmethod(lambda cls, identity, root, report_roots=(): cls(analysis_cache_token=identity.cache_token, root=str(root.resolve()), report_filter_roots=tuple((str(report_root.resolve()) for report_root in report_roots))))})
 
 
 @dataclass(frozen=True)
@@ -459,39 +410,7 @@ class AnalysisCacheRebuildLease:
                 pass
 
 
-@dataclass(frozen=True)
-class SourceFileSignature:
-    """Filesystem identity used to invalidate one cached analysis result."""
-
-    path: str
-    source_hash: str
-    declared_python: tuple[int, int] | None = None
-    """The lowest Python the file's project declares; detectors read it (whether
-    annotations are lazy), so it is part of what the file means."""
-
-    @classmethod
-    def from_path(cls, path: Path) -> SourceFileSignature:
-        return cls(
-            path=str(lexical_absolute_path(path)),
-            source_hash=hashlib.blake2s(
-                PythonModuleInputs.current().read_bytes(path),
-                digest_size=16,
-            ).hexdigest(),
-        )
-
-    @classmethod
-    def from_path_in_roots(
-        cls,
-        path: Path,
-        roots: tuple[Path | str, ...],
-    ) -> SourceFileSignature:
-        return cls(
-            path=checkout_relative_path(path, roots),
-            source_hash=hashlib.blake2s(
-                PythonModuleInputs.current().read_bytes(path),
-                digest_size=16,
-            ).hexdigest(),
-        )
+SourceFileSignature = declare_record('SourceFileSignature', [('path', 'str'), ('source_hash', 'str'), ('declared_python', 'tuple[int, int] | None', None)], namespace={'from_path': classmethod(lambda cls, path: cls(path=str(lexical_absolute_path(path)), source_hash=hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest())), 'from_path_in_roots': classmethod(lambda cls, path, roots: cls(path=checkout_relative_path(path, roots), source_hash=hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest()))})
 
 
 @dataclass(frozen=True)
@@ -1497,39 +1416,7 @@ def _rebase_findings(
     return tuple(finding.with_checkout_paths(rebase_path) for finding in findings)
 
 
-@dataclass(frozen=True)
-class AnalysisFindingCacheEntryPayload(FindingCachePayloadValidationMixin):
-    """Persisted exact detector-finding cache payload."""
-
-    identity: AnalysisCacheEntryIdentity
-    findings: tuple[RefactorFinding, ...]
-
-    @classmethod
-    def from_findings(
-        cls,
-        identity: AnalysisCacheEntryIdentity,
-        findings: list[RefactorFinding],
-    ) -> AnalysisFindingCacheEntryPayload:
-        return cls(
-            identity=identity,
-            findings=require_findings(
-                findings,
-                cache_surface=cls.__name__,
-            ),
-        )
-
-    def lookup(
-        self,
-        requested_identity: AnalysisCacheEntryIdentity,
-    ) -> AnalysisCacheLookup:
-        return analysis_cache_lookup(
-            Hit,
-            _rebase_findings(
-                self.findings,
-                self.identity.presentation_roots,
-                requested_identity.presentation_roots,
-            ),
-        )
+AnalysisFindingCacheEntryPayload = declare_record('AnalysisFindingCacheEntryPayload', [('identity', 'AnalysisCacheEntryIdentity'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(FindingCachePayloadValidationMixin,), namespace={'from_findings': classmethod(lambda cls, identity, findings: cls(identity=identity, findings=require_findings(findings, cache_surface=cls.__name__))), 'lookup': lambda self, requested_identity: analysis_cache_lookup(Hit, _rebase_findings(self.findings, self.identity.presentation_roots, requested_identity.presentation_roots))})
 
 
 AnalysisFindingCacheChunkStreamHeader = declare_record('AnalysisFindingCacheChunkStreamHeader', [('identity', 'AnalysisCacheEntryIdentity'), ('finding_count', 'int'), ('chunk_size', 'int')])
@@ -1580,42 +1467,7 @@ class PerModuleDetectorFindingCachePayload:
         return PerModuleDetectorBundleLookup(status, tuple(aligned_findings))
 
 
-@dataclass(frozen=True)
-class AnalysisPartialFindingCachePayload(FindingCachePayloadValidationMixin):
-    """Persisted evidence-local partial finding-cache payload."""
-
-    identity: AnalysisCacheIdentity
-    previous_identity: AnalysisCacheIdentity
-    findings: tuple[RefactorFinding, ...]
-
-    @classmethod
-    def from_findings(
-        cls,
-        identity: AnalysisCacheIdentity,
-        previous_identity: AnalysisCacheIdentity,
-        findings: list[RefactorFinding],
-    ) -> AnalysisPartialFindingCachePayload:
-        return cls(
-            identity=identity,
-            previous_identity=previous_identity,
-            findings=require_findings(
-                findings,
-                cache_surface=cls.__name__,
-            ),
-        )
-
-    def lookup(
-        self,
-        requested_identity: AnalysisCacheIdentity,
-    ) -> AnalysisCacheLookup:
-        return analysis_cache_lookup(
-            Partial,
-            _rebase_findings(
-                self.findings,
-                self.identity.presentation_roots,
-                requested_identity.presentation_roots,
-            ),
-        )
+AnalysisPartialFindingCachePayload = declare_record('AnalysisPartialFindingCachePayload', [('identity', 'AnalysisCacheIdentity'), ('previous_identity', 'AnalysisCacheIdentity'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(FindingCachePayloadValidationMixin,), namespace={'from_findings': classmethod(lambda cls, identity, previous_identity, findings: cls(identity=identity, previous_identity=previous_identity, findings=require_findings(findings, cache_surface=cls.__name__))), 'lookup': lambda self, requested_identity: analysis_cache_lookup(Partial, _rebase_findings(self.findings, self.identity.presentation_roots, requested_identity.presentation_roots))})
 
 
 @dataclass(frozen=True)

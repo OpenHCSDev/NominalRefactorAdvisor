@@ -162,17 +162,7 @@ class NumberedClassSite(NumberedDefinitionSite):
         return self.group in names.class_names and self.group not in bases
 
 
-@dataclass(frozen=True)
-class NumberedFunctionSite(NumberedDefinitionSite):
-    """`stem_2`: a function or method, the counter set off by an underscore (a name
-    like `read_format2` numbers its subject, not itself). The unnumbered stem must
-    be declared in the same module, where one author numbered both."""
-
-    def restater(self) -> tuple[str, str, str]:
-        return (self.file_path, "", self.group)
-
-    def numbers_existing(self, names: DefinitionNames) -> bool:
-        return self.group in names.function_names_by_module.get(self.module_name, frozenset())
+NumberedFunctionSite = declare_record('NumberedFunctionSite', _bases=(NumberedDefinitionSite,), namespace={'restater': lambda self: (self.file_path, '', self.group), 'numbers_existing': lambda self, names: self.group in names.function_names_by_module.get(self.module_name, frozenset())})
 
 
 ModuleDefinitionNames = declare_record('ModuleDefinitionNames', [('class_names', 'tuple[str, ...]'), ('function_names', 'tuple[str, ...]')])
@@ -253,23 +243,7 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
 FamilyMethodRead = declare_record('FamilyMethodRead', [('name', 'str'), ('consumer', 'str'), ('owner', 'str')])
 
 
-@dataclass(frozen=True)
-class FamilyMethodReads:
-    """Reads grouped once by owning class, so excluding a family needs no rescan."""
-
-    consumers_by_owner: dict[str, tuple[str, ...]]
-    count: int
-
-    def outside_count(self, owners: frozenset[str]) -> int:
-        return self.count - sum(len(self.consumers_by_owner.get(owner, ())) for owner in owners)
-
-    def outside_consumers(self, owners: frozenset[str]) -> tuple[str, ...]:
-        return tuple(
-            consumer
-            for owner, consumers in self.consumers_by_owner.items()
-            if owner not in owners
-            for consumer in consumers
-        )
+FamilyMethodReads = declare_record('FamilyMethodReads', [('consumers_by_owner', 'dict[str, tuple[str, ...]]'), ('count', 'int')], namespace={'outside_count': lambda self, owners: self.count - sum((len(self.consumers_by_owner.get(owner, ())) for owner in owners)), 'outside_consumers': lambda self, owners: tuple((consumer for owner, consumers in self.consumers_by_owner.items() if owner not in owners for consumer in consumers))})
 
 
 @dataclass(frozen=True)

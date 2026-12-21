@@ -687,24 +687,7 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 
 
-@dataclass(frozen=True)
-class _DeclaredOwnerClass:
-    owner_file_path: str
-    module_name: str
-    owner_qualname: str
-    source_authority: ClassSourceAuthority
-
-    @property
-    def fqn(self) -> str:
-        return (
-            f"{self.module_name}.{self.owner_qualname}"
-            if self.module_name
-            else self.owner_qualname
-        )
-
-    @property
-    def declaration_key(self) -> tuple[str, str]:
-        return (self.module_name, self.owner_qualname)
+_DeclaredOwnerClass = declare_record('_DeclaredOwnerClass', [('owner_file_path', 'str'), ('module_name', 'str'), ('owner_qualname', 'str'), ('source_authority', 'ClassSourceAuthority')], namespace={'fqn': property(lambda self: f'{self.module_name}.{self.owner_qualname}' if self.module_name else self.owner_qualname), 'declaration_key': property(lambda self: (self.module_name, self.owner_qualname))})
 
 
 def _collect_classes_in_stmt(stmt: ast.stmt, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:

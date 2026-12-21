@@ -1,5 +1,6 @@
 """Syntactic measures: each counts one written pattern in a file's syntax, never by running it."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import collections
@@ -42,17 +43,7 @@ from nominal_refactor_advisor.audit.repository import ChangedSource
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
-class MetadataKeys(ast.NodeVisitor):
-    """The Python AST owns dispatch for literal and opaque metadata keys."""
-
-    def generic_visit(self, node: ast.AST) -> int:
-        return 1
-
-    def visit_Dict(self, node: ast.Dict) -> int:
-        return sum(typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)
-
-    def visit_Constant(self, node: ast.Constant) -> int:
-        return int(isinstance(node.value, str))
+MetadataKeys = declare_member('MetadataKeys', (ast.NodeVisitor,), generic_visit=lambda self, node: 1, visit_Dict=lambda self, node: sum((typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)), visit_Constant=lambda self, node: int(isinstance(node.value, str)))
 
 
 class StringFieldMetadata(PerFileOccurrenceMeasure):

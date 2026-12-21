@@ -9,6 +9,7 @@ and prune any now-unused imports of the listed subclasses.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 
 import ast
@@ -192,32 +193,16 @@ class _OrderedRosterContainer(_LatentRosterContainer):
             )
 
 
-class _TupleRosterContainer(_OrderedRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return tuple
-
-    @classmethod
-    def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
-        return tuple_expr if is_already_tuple else f"tuple({tuple_expr})"
+_TupleRosterContainer = declare_member('_TupleRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: tuple), wrap=classmethod(lambda cls, tuple_expr, *, is_already_tuple: tuple_expr if is_already_tuple else f'tuple({tuple_expr})'))
 
 
-class _ListRosterContainer(_OrderedRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return list
+_ListRosterContainer = declare_member('_ListRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: list))
 
 
-class _SetRosterContainer(_LatentRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return set
+_SetRosterContainer = declare_member('_SetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: set))
 
 
-class _FrozensetRosterContainer(_LatentRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return frozenset
+_FrozensetRosterContainer = declare_member('_FrozensetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: frozenset))
 
 
 def _extract_container_elements(

@@ -2724,64 +2724,10 @@ class ChildBaseRebase(ABC):
         return frozenset()
 
 
-@dataclass(frozen=True)
-class ReplaceDirectBase(ChildBaseRebase):
-    """This sibling directly lists `parent`: replace `parent` with `base_name`."""
-
-    base_expr: ast.expr
-    parent_symbol: str
-    replaces_parent: bool = True
-
-    def new_base_items(
-        self,
-        header: ClassHeaderSpanSourceAuthority,
-        base_name: str,
-    ) -> tuple[str, ...]:
-        return tuple(
-            base_name if base is self.base_expr else header.item_source_in(header.source, base)
-            for base in header.node.bases
-        )
-
-    def replaced_base_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.base_expr,)
-
-    def new_base_symbols(
-        self,
-        current_bases: tuple[str, ...],
-        new_symbol: str,
-    ) -> tuple[str, ...]:
-        return tuple(
-            new_symbol if symbol == self.parent_symbol else symbol
-            for symbol in current_bases
-        )
-
-    def direct_base_spelling(self) -> str | None:
-        return ast.unparse(self.base_expr)
-
-    def changed_direct_bases(self) -> frozenset[str]:
-        return frozenset((self.parent_symbol,))
+ReplaceDirectBase = declare_record('ReplaceDirectBase', [('base_expr', 'ast.expr'), ('parent_symbol', 'str'), ('replaces_parent', 'bool', True)], _bases=(ChildBaseRebase,), namespace={'new_base_items': lambda self, header, base_name: tuple((base_name if base is self.base_expr else header.item_source_in(header.source, base) for base in header.node.bases)), 'replaced_base_nodes': lambda self: (self.base_expr,), 'new_base_symbols': lambda self, current_bases, new_symbol: tuple((new_symbol if symbol == self.parent_symbol else symbol for symbol in current_bases)), 'direct_base_spelling': lambda self: ast.unparse(self.base_expr), 'changed_direct_bases': lambda self: frozenset((self.parent_symbol,))})
 
 
-@dataclass(frozen=True)
-class PrependIntermediateBase(ChildBaseRebase):
-    """This sibling inherits `parent` indirectly: prepend `base_name`."""
-
-    def new_base_items(
-        self,
-        header: ClassHeaderSpanSourceAuthority,
-        base_name: str,
-    ) -> tuple[str, ...]:
-        return (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases))
-
-    def replaced_base_nodes(self) -> tuple[ast.AST, ...]:
-        return ()
-
-    def new_base_symbols(
-        self,
-        current_bases: tuple[str, ...],
-        new_symbol: str,
-    ) -> tuple[str, ...]:
-        return (new_symbol, *current_bases)
+PrependIntermediateBase = declare_record('PrependIntermediateBase', _bases=(ChildBaseRebase,), namespace={'new_base_items': lambda self, header, base_name: (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases)), 'replaced_base_nodes': lambda self: (), 'new_base_symbols': lambda self, current_bases, new_symbol: (new_symbol, *current_bases)})
 
 
 @dataclass(frozen=True)
@@ -3074,30 +3020,7 @@ class SameModuleBeforeFirstSibling(NewBasePlacement):
         return ()
 
 
-@dataclass(frozen=True)
-class SameModuleImportingParent(SameModuleBeforeFirstSibling):
-    """Declare the new base above the earliest sibling and import `parent` there."""
-
-    def extra_imports(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent: OverlapClass,
-        children: tuple[OverlapClass, ...],
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        del base_name, children
-        return (
-            ModuleImportMutation.from_source(
-                file_path=self.file_path,
-                import_source=snapshot.module_import_graph.required_import_source(
-                    importing_file_path=self.file_path,
-                    imported_file_path=parent.file_path,
-                    imported_name=parent.facts.simple_name,
-                ),
-                rationale=rationale,
-            ),
-        )
+SameModuleImportingParent = declare_record('SameModuleImportingParent', _bases=(SameModuleBeforeFirstSibling,), namespace={'extra_imports': lambda self, snapshot, base_name, parent, children, rationale: (ModuleImportMutation.from_source(file_path=self.file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=self.file_path, imported_file_path=parent.file_path, imported_name=parent.facts.simple_name), rationale=rationale),)})
 
 
 @dataclass(frozen=True)

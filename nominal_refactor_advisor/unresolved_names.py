@@ -14,6 +14,7 @@ the run raises, rather than passing the gate.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import json
 import subprocess
@@ -39,33 +40,13 @@ UNRESOLVED_NAME_RULES = ("F821", "F823")
 """ruff's undefined-name and local-read-before-assignment rules."""
 
 
-@dataclass(frozen=True)
-class RuffNameSite(CheckerSite):
-    """A ruff finding with the text of its line: a finding the base has on a line with the same
-    text is not this diff's, wherever the line moved."""
-
-    line_text: str
-
-    @property
-    def key(self) -> tuple[str, str, str]:
-        return (self.path, self.message, self.line_text)
+RuffNameSite = declare_record('RuffNameSite', [('line_text', 'str')], _bases=(CheckerSite,), namespace={'key': property(lambda self: (self.path, self.message, self.line_text))})
 
 
-class RuffTargetVersion:
-    """An unresolved Ruff target deliberately leaves its own default in force."""
-
-    @property
-    def arguments(self) -> tuple[str, ...]:
-        return ()
+RuffTargetVersion = declare_member('RuffTargetVersion', arguments=property(lambda self: ()))
 
 
-@dataclass(frozen=True)
-class ExplicitRuffTargetVersion(RuffTargetVersion):
-    version: str
-
-    @property
-    def arguments(self) -> tuple[str, ...]:
-        return ('--target-version', self.version)
+ExplicitRuffTargetVersion = declare_record('ExplicitRuffTargetVersion', [('version', 'str')], _bases=(RuffTargetVersion,), namespace={'arguments': property(lambda self: ('--target-version', self.version))})
 
 
 @dataclass(frozen=True)
@@ -142,38 +123,7 @@ def ruff_unresolved_names(
     ]
 
 
-@dataclass(frozen=True)
-class UnresolvedNameWritten(DiffGateFinding):
-    """A name this diff loads that no scope binds, or a local it reads before binding."""
-
-    diagnostic: RuffNameSite
-
-    pattern_id: ClassVar[PatternId] = PatternId.UNRESOLVED_NAME_WRITTEN
-    detector_id = "unresolved_name_written"
-    title = "Diff writes a name nothing binds"
-    why = (
-        "Python looks a free name up only when the line runs: the module imports and every test "
-        "that skips the line passes, and the first call raises NameError or UnboundLocalError "
-        "(Paper1 Cor 4.10; FAIL-LOUD)."
-    )
-    capability_gap = "import the name, or rename the local that shadows it"
-    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-
-    relation = ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy')
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"{self.diagnostic.message}: `{self.diagnostic.line_text}`. "
-            "It imports cleanly and fails when this line runs."
-        )
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (
-            SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),
-        )
+UnresolvedNameWritten = declare_record('UnresolvedNameWritten', [('diagnostic', 'RuffNameSite'), ('pattern_id', 'ClassVar[PatternId]', PatternId.UNRESOLVED_NAME_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'unresolved_name_written', 'title': 'Diff writes a name nothing binds', 'why': 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'import the name, or rename the local that shadows it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy'), 'summary': property(lambda self: f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'), 'evidence': property(lambda self: (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),))})
 
 
 def unresolved_names_written(

@@ -1,6 +1,7 @@
 """Shared lexical binding and import-origin declarations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import __future__
@@ -159,22 +160,10 @@ class FunctionParameterSource(FunctionArgumentSource, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class DefaultedParameterSource(FunctionParameterSource):
-    """A parameter declared with a default expression."""
-
-    default: ast.expr
-
-    def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT:
-        return question.defaulted(self)
+DefaultedParameterSource = declare_record('DefaultedParameterSource', [('default', 'ast.expr')], _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.defaulted(self)})
 
 
-@dataclass(frozen=True, slots=True)
-class UndefaultedParameterSource(FunctionParameterSource):
-    """A parameter declared without a default."""
-
-    def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT:
-        return question.undefaulted(self)
+UndefaultedParameterSource = declare_record('UndefaultedParameterSource', _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.undefaulted(self)})
 
 
 class DictionaryEvaluationVisitor[DictionaryResultT](ast.NodeVisitor):
@@ -321,47 +310,7 @@ class ImportAlias:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class RenamedImportAlias(ImportAlias):
-    """One import alias spelled with an `as` clause."""
-
-    asname: str
-
-    @property
-    def source(self) -> str:
-        return f"{self.name} as {self.asname}"
-
-    @property
-    def ast_alias(self) -> ast.alias:
-        return ast.alias(name=self.name, asname=self.asname)
-
-    @property
-    def canonical_key(self) -> tuple[int, str, str, str]:
-        return (*_member_order(self.name), self.asname)
-
-    @property
-    def declares_reexport(self) -> bool:
-        return self.asname == self.name
-
-    def legacy_marker_spellings(self) -> tuple[str, ...]:
-        return (self.asname,)
-
-    def renamed(self, new_name: str) -> ImportAlias:
-        """A foreign `as` binding survives; a re-export follows the new name."""
-
-        return RenamedImportAlias(
-            new_name, new_name if self.declares_reexport else self.asname
-        )
-
-    def bound_name_in(self, declaration: ImportDeclarationABC) -> str:
-        return self.asname
-
-    def module_reference_in(self, declaration: ModuleImportDeclaration) -> str:
-        return self.name
-
-    @property
-    def module_spellings(self) -> tuple[tuple[str, str], ...]:
-        return ((self.name, self.asname),)
+RenamedImportAlias = declare_record('RenamedImportAlias', [('asname', 'str')], _bases=(ImportAlias,), slots=True, namespace={'source': property(lambda self: f'{self.name} as {self.asname}'), 'ast_alias': property(lambda self: ast.alias(name=self.name, asname=self.asname)), 'canonical_key': property(lambda self: (*_member_order(self.name), self.asname)), 'declares_reexport': property(lambda self: self.asname == self.name), 'legacy_marker_spellings': lambda self: (self.asname,), 'renamed': lambda self, new_name: RenamedImportAlias(new_name, new_name if self.declares_reexport else self.asname), 'bound_name_in': lambda self, declaration: self.asname, 'module_reference_in': lambda self, declaration: self.name, 'module_spellings': property(lambda self: ((self.name, self.asname),))})
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,38 +474,7 @@ class ImportDeclarationABC(ABC):
         )
 
 
-class ModuleImportDeclaration(ImportDeclarationABC):
-    source_prefix = "import"
-    is_future_import = False
-
-    @property
-    def module_references(self) -> tuple[ImportFromModuleName, ...]:
-        return tuple(ImportFromModuleName(alias.name) for alias in self.aliases)
-
-    def resolve_origin(
-        self,
-        resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT],
-        origin: ImportedNameOrigin,
-        context: ImportContextT,
-    ) -> ImportResolutionT:
-        return resolver._module_import_resolution(origin, context)
-
-    def _unaliased_bound_name(self, alias: ImportAlias) -> str:
-        return alias.name.partition(".")[0]
-
-    def requested_module_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str:
-        return alias.name
-
-    def qualified_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str:
-        return alias.module_reference_in(self)
+ModuleImportDeclaration = declare_member('ModuleImportDeclaration', (ImportDeclarationABC,), source_prefix='import', is_future_import=False, module_references=property(lambda self: tuple((ImportFromModuleName(alias.name) for alias in self.aliases))), resolve_origin=lambda self, resolver, origin, context: resolver._module_import_resolution(origin, context), _unaliased_bound_name=lambda self, alias: alias.name.partition('.')[0], requested_module_name=lambda self, alias, module_identity: alias.name, qualified_name=lambda self, alias, module_identity: alias.module_reference_in(self))
 
 
 @dataclass(frozen=True, slots=True)

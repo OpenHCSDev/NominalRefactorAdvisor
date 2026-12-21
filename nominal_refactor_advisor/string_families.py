@@ -348,38 +348,7 @@ def _literals(test: ast.expr) -> tuple[ast.expr, tuple[str, ...], bool] | None:
     return None
 
 
-@dataclass(frozen=True)
-class StringKeySite(LinenoSymbolObservationMixin):
-    """One place a string selects a branch: what it tests and where each literal goes."""
-
-    file_path: str
-    lineno: int
-    symbol: str
-    key: str
-    subject: str
-    arms: tuple[tuple[str, str], ...]
-    """Each literal with its branch."""
-    default: str
-    """The branch of a literal the site names no arm for."""
-    boundary: bool
-    """The site decodes a foreign value: a raw mapping read, a decoder, or one class per arm."""
-
-    @property
-    def closed(self) -> bool:
-        return self.default == REFUSES
-
-    @property
-    def location(self) -> SourceLocation:
-        return SourceLocation(self.file_path, self.lineno, self.symbol)
-
-    @property
-    def literals(self) -> frozenset[str]:
-        return frozenset(literal for literal, _branch in self.arms)
-
-    def branch(self, literal: str) -> str:
-        """Where this site sends `literal`: its arm, or the default."""
-
-        return dict(self.arms).get(literal, self.default)
+StringKeySite = declare_record('StringKeySite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('key', 'str'), ('subject', 'str'), ('arms', 'tuple[tuple[str, str], ...]'), ('default', 'str'), ('boundary', 'bool')], _bases=(LinenoSymbolObservationMixin,), namespace={'closed': property(lambda self: self.default == REFUSES), 'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol)), 'literals': property(lambda self: frozenset((literal for literal, _branch in self.arms))), 'branch': lambda self, literal: dict(self.arms).get(literal, self.default)})
 
 
 StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])

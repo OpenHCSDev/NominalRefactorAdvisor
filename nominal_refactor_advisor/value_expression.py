@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import sys
 
@@ -304,16 +305,7 @@ class LexicalValueReference(CompactValueExpression):
         return self.parts in owner._accepted_reference_parts
 
 
-@dataclass(frozen=True, slots=True)
-class OpaqueValueExpression(NonLexicalValueShape, CompactValueExpression):
-    """A value whose identity is transformed or dynamically computed."""
-
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._unproved_value_resolution(context)
+OpaqueValueExpression = declare_record('OpaqueValueExpression', _bases=(NonLexicalValueShape, CompactValueExpression), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._unproved_value_resolution(context)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,50 +326,13 @@ class UnassignedValueExpression(OpaqueValueExpression):
         return None
 
 
-@dataclass(frozen=True, slots=True)
-class EmptyDictionaryExpression(OpaqueValueExpression):
-    """Original empty dictionary syntax, not its activation or resulting object."""
-
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._empty_dictionary_resolution(context)
+EmptyDictionaryExpression = declare_record('EmptyDictionaryExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._empty_dictionary_resolution(context)})
 
 
-@dataclass(frozen=True, slots=True)
-class LiteralKeyExpression(OpaqueValueExpression):
-    """Exact literal key semantics, not the identity of an analyzed runtime object.
-
-    Produced by the shared literal evaluator from an original expression node.
-    Ordinary value resolution deliberately retains the inherited unknown identity.
-    """
-
-    value: Hashable
-
-    def require_mapping_key(self) -> Hashable:
-        return self.value
-
-    @property
-    def constant_string(self) -> str | None:
-        return self.value if isinstance(self.value, str) else None
-
-    @property
-    def value_is_none_literal(self) -> bool:
-        return self.value is None
+LiteralKeyExpression = declare_record('LiteralKeyExpression', [('value', 'Hashable')], _bases=(OpaqueValueExpression,), slots=True, namespace={'require_mapping_key': lambda self: self.value, 'constant_string': property(lambda self: self.value if isinstance(self.value, str) else None), 'value_is_none_literal': property(lambda self: self.value is None)})
 
 
-@dataclass(frozen=True, slots=True)
-class FunctionExpression(OpaqueValueExpression):
-    """Function-creating syntax; neither invocation nor installation is implied."""
-
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._function_expression_resolution(context)
+FunctionExpression = declare_record('FunctionExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._function_expression_resolution(context)})
 
 
 def _project_value_expression(node: ast.AST) -> CompactValueExpression:

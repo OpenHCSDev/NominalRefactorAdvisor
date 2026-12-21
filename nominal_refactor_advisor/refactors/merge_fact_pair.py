@@ -1,6 +1,7 @@
 """Turn a strict getter and a lenient view of it into one fact with a known/unknown state."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterable, Iterator
@@ -33,14 +34,7 @@ class _OrOperator(ForeignFamily):
     members = (ast.Or,)
 
 
-@dataclass(frozen=True)
-class _Conversion:
-    """The call the lenient view wraps the strict value in; empty when it is the value."""
-
-    callee: str = ""
-
-    def applied(self, value: str) -> str:
-        return f"{self.callee}({value})" if self.callee else value
+_Conversion = declare_record('_Conversion', [('callee', 'str', '')], namespace={'applied': lambda self, value: f'{self.callee}({value})' if self.callee else value})
 
 
 @dataclass(frozen=True)

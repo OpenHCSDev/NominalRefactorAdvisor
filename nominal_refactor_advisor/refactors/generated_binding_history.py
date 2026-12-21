@@ -153,16 +153,7 @@ class GitGeneratedBindingFamily(GitBindingWitnessFamily):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class GitFactoryReturnBindingFamily(GitBindingWitnessFamily):
-    """Function exports whose objects are observed returns of the owned factory.
-
-    Returned functions must use nested code compiled from that immutable factory
-    and its real module globals; an arbitrary imported function is not a witness.
-    """
-
-    def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest:
-        return FactoryReturnProbeRequest(**asdict(inputs))
+GitFactoryReturnBindingFamily = declare_record('GitFactoryReturnBindingFamily', _bases=(GitBindingWitnessFamily,), kw_only=True, namespace={'request': lambda self, inputs, paths, producer: FactoryReturnProbeRequest(**asdict(inputs))})
 
 
 @dataclass(frozen=True)

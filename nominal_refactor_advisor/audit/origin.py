@@ -1,5 +1,6 @@
 """Where a module came from: the pull request that added it, decoded once from git's log."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import collections
 import re
@@ -52,37 +53,10 @@ class ModuleOrigin(ABC):
     def label(self) -> str: ...
 
 
-@dataclass(frozen=True)
-class MergedPullRequest(ModuleOrigin):
-    merged_at: int
-    number: int
-    branch: str
-    github_merge: ClassVar[re.Pattern] = re.compile(r"Merge pull request #(\d+) from [^/\s]+/(\S+)")
-    squash_merge: ClassVar[re.Pattern] = re.compile(r"\(#(\d+)\)\s*$")
-
-    def kind(self, refactor_branches: re.Pattern) -> type[ChangeKind]:
-        return RefactorChange if refactor_branches.search(self.branch) else FeatureChange
-
-    def label(self) -> str:
-        return f"#{self.number:<5} {self.branch[:48]}"
-
-    @property
-    def branch_kind(self) -> str:
-        return self.branch.partition("/")[0]
+MergedPullRequest = declare_record('MergedPullRequest', [('merged_at', 'int'), ('number', 'int'), ('branch', 'str'), ('github_merge', 'ClassVar[re.Pattern]', re.compile('Merge pull request #(\\d+) from [^/\\s]+/(\\S+)')), ('squash_merge', 'ClassVar[re.Pattern]', re.compile('\\(#(\\d+)\\)\\s*$'))], _bases=(ModuleOrigin,), namespace={'kind': lambda self, refactor_branches: RefactorChange if refactor_branches.search(self.branch) else FeatureChange, 'label': lambda self: f'#{self.number:<5} {self.branch[:48]}', 'branch_kind': property(lambda self: self.branch.partition('/')[0])})
 
 
-@dataclass(frozen=True)
-class DirectCommit(ModuleOrigin):
-    merged_at: int
-    subject: str
-
-    def kind(self, refactor_branches: re.Pattern) -> type[ChangeKind]:
-        return DirectChange
-
-    def label(self) -> str:
-        return f"direct  {self.subject[:48]}"
-
-    branch_kind = ConstantProperty[str]('direct')
+DirectCommit = declare_record('DirectCommit', [('merged_at', 'int'), ('subject', 'str')], _bases=(ModuleOrigin,), namespace={'kind': lambda self, refactor_branches: DirectChange, 'label': lambda self: f'direct  {self.subject[:48]}', 'branch_kind': ConstantProperty[str]('direct')})
 
 
 def origin_of(repo: Repository, rev: str, path: str) -> ModuleOrigin:
@@ -101,10 +75,7 @@ def decode_origin(merged_at: int, subject: str) -> ModuleOrigin:
     return DirectCommit(merged_at, subject)
 
 
-class Timing(Family, ABC, root=True, affix="Foundation"):
-    @staticmethod
-    def of(origin: ModuleOrigin, foundation: ModuleOrigin) -> type[Timing]:
-        return MergedBeforeFoundation if origin.merged_at < foundation.merged_at else MergedAfterFoundation
+Timing = declare_member('Timing', (Family, ABC), _kwds={'root': True, 'affix': 'Foundation'}, of=staticmethod(lambda origin, foundation: MergedBeforeFoundation if origin.merged_at < foundation.merged_at else MergedAfterFoundation))
 
 
 class MergedBeforeFoundation(Timing): ...

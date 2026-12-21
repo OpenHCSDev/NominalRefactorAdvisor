@@ -16,6 +16,7 @@ keyword named by ``value``. A repository that declares nothing gets a handback.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 
@@ -85,13 +86,7 @@ class ValueCarrier(ABC):
         is spelled ``source``."""
 
 
-class AssignedValue(ValueCarrier):
-    """The member assigns its value as a class attribute."""
-
-    def member(
-        self, attribute: str, class_name: str, value: str, source: str
-    ) -> tuple[list[str], list[str]]:
-        return [], [f"{attribute} = {source}"]
+AssignedValue = declare_member('AssignedValue', (ValueCarrier,), member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
 
 
 @dataclass(frozen=True)
@@ -148,32 +143,7 @@ def _module_matches_prefix(module_name: str, prefix: str) -> bool:
     return module_name == prefix or module_name.startswith(f"{prefix}.")
 
 
-@dataclass(frozen=True)
-class DerivedSpelling:
-    """A family whose members' spellings the repository's own function derives.
-
-    Declared once per family mechanism in the repository's table::
-
-        [tool.nominal-refactor-advisor]
-        derived-spellings = [{ family = "package.module:Family",
-                               rule = "package.module:words",
-                               affix = "affix", spelling = "declared_name" }]
-
-    A root below `family` is a class that inherits it directly or passes the
-    `affix` class keyword. A member below a root spells itself by its own
-    `spelling` keyword or class constant, else by `rule` applied to its class
-    name with the root's affix removed. NRA calls `rule`; it never restates it.
-    """
-
-    family: str
-    rule: Callable[[str], object]
-    affix: str
-    spelling: str
-
-    def of(self, name: str, affix: str) -> str:
-        """The spelling `rule` derives for a member class named `name`."""
-
-        return str(self.rule(name.removesuffix(affix)))
+DerivedSpelling = declare_record('DerivedSpelling', [('family', 'str'), ('rule', 'Callable[[str], object]'), ('affix', 'str'), ('spelling', 'str')], namespace={'of': lambda self, name, affix: str(self.rule(name.removesuffix(affix)))})
 
 
 @dataclass(frozen=True)

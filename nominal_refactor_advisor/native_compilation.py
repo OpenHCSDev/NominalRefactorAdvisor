@@ -176,58 +176,16 @@ class NativeFunctionExecution(ABC):
     violation = ConstantProperty[NativeExecutionUnavailable | None](None)
 
 
-@dataclass(frozen=True, slots=True)
-class ExactNativeFunctionExecution(NativeFunctionExecution):
-    """One emitted raw code object at the exact requested source span."""
-
-    native_flags: int
-    native_freevars: tuple[str, ...]
-
-    def require_closure_names(self) -> tuple[str, ...]:
-        return self.native_freevars
-
-    @property
-    def mode(self) -> NativeFunctionExecutionMode:
-        return NativeFunctionExecutionMode.from_flags(self.native_flags)
+ExactNativeFunctionExecution = declare_record('ExactNativeFunctionExecution', [('native_flags', 'int'), ('native_freevars', 'tuple[str, ...]')], _bases=(NativeFunctionExecution,), slots=True, namespace={'require_closure_names': lambda self: self.native_freevars, 'mode': property(lambda self: NativeFunctionExecutionMode.from_flags(self.native_flags))})
 
 
-@dataclass(frozen=True, slots=True)
-class CreatedNativeFunctionExecution(ExactNativeFunctionExecution):
-    """Raw code with its original observed native creation site.
-
-    A source body can execute multiple times. This receipt establishes its
-    compiler creation relation, not one runtime function, installed binding,
-    creator activation, or captured builtin namespace.
-    """
-
-    creation: NativeCaptureSite
-
-    def require_creation(self) -> NativeCaptureSite:
-        return self.creation
+CreatedNativeFunctionExecution = declare_record('CreatedNativeFunctionExecution', [('creation', 'NativeCaptureSite')], _bases=(ExactNativeFunctionExecution,), slots=True, namespace={'require_creation': lambda self: self.creation})
 
 
-@dataclass(frozen=True, slots=True)
-class InstalledNativeFunctionExecution(CreatedNativeFunctionExecution):
-    """Original raw function followed immediately by its declared native store."""
-
-    installation: NativeBindingTransfer
-
-    def require_installation(self) -> NativeBindingTransfer:
-        return self.installation
+InstalledNativeFunctionExecution = declare_record('InstalledNativeFunctionExecution', [('installation', 'NativeBindingTransfer')], _bases=(CreatedNativeFunctionExecution,), slots=True, namespace={'require_installation': lambda self: self.installation})
 
 
-@dataclass(frozen=True, slots=True)
-class AppliedNativeFunctionExecution(CreatedNativeFunctionExecution):
-    """An observed application chain stores a result distinct from raw creation."""
-
-    applications: tuple[NativeDefinitionApplication, ...]
-    applied_installation: NativeBindingTransfer
-
-    def require_applied_installation(self) -> NativeBindingTransfer:
-        return self.applied_installation
-
-    def require_applications(self) -> tuple[NativeDefinitionApplication, ...]:
-        return self.applications
+AppliedNativeFunctionExecution = declare_record('AppliedNativeFunctionExecution', [('applications', 'tuple[NativeDefinitionApplication, ...]'), ('applied_installation', 'NativeBindingTransfer')], _bases=(CreatedNativeFunctionExecution,), slots=True, namespace={'require_applied_installation': lambda self: self.applied_installation, 'require_applications': lambda self: self.applications})
 
 
 OpenNativeFunctionExecution = declare_record('OpenNativeFunctionExecution', [('reason', 'NativeExecutionUnavailable')], _bases=(NativeFunctionExecution,), slots=True, namespace={'mode': ConstantProperty[None](None), 'violation': AliasProperty[NativeExecutionUnavailable]('reason')})
@@ -297,29 +255,10 @@ class NativeFrameOrigin(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class ModuleNativeFrameOrigin(NativeFrameOrigin):
-    compilation: NativeCompilationIdentity
-
-    def resolve(
-        self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._module_frame_origin_resolution(self)
+ModuleNativeFrameOrigin = declare_record('ModuleNativeFrameOrigin', [('compilation', 'NativeCompilationIdentity')], _bases=(NativeFrameOrigin,), slots=True, namespace={'resolve': lambda self, resolver: resolver._module_frame_origin_resolution(self)})
 
 
-@dataclass(frozen=True, slots=True)
-class SourceNativeFrameOrigin(NativeFrameOrigin):
-    execution: ExactNativeFunctionExecution
-
-    def is_body_of(self, execution: NativeFunctionExecution) -> bool:
-        return self.execution is execution
-
-    compilation = AliasProperty[NativeCompilationIdentity]('execution.compilation')
-
-    def resolve(
-        self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._source_frame_origin_resolution(self)
+SourceNativeFrameOrigin = declare_record('SourceNativeFrameOrigin', [('execution', 'ExactNativeFunctionExecution')], _bases=(NativeFrameOrigin,), slots=True, namespace={'is_body_of': lambda self, execution: self.execution is execution, 'compilation': AliasProperty[NativeCompilationIdentity]('execution.compilation'), 'resolve': lambda self, resolver: resolver._source_frame_origin_resolution(self)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,21 +294,7 @@ class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
         return declarations[0]
 
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeFrameOrigin(NativeFrameOrigin):
-    """An actual container without a unique explicit source-body owner.
-
-    Generated wrappers remain here unless a separate activation proof exists.
-    Their code is not equated to a source parent by overlapping source ranges.
-    """
-
-    compilation: NativeCompilationIdentity
-    reason: NativeExecutionUnavailable
-
-    def resolve(
-        self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._open_frame_origin_resolution(self)
+OpenNativeFrameOrigin = declare_record('OpenNativeFrameOrigin', [('compilation', 'NativeCompilationIdentity'), ('reason', 'NativeExecutionUnavailable')], _bases=(NativeFrameOrigin,), slots=True, namespace={'resolve': lambda self, resolver: resolver._open_frame_origin_resolution(self)})
 
 
 class NativeBindingTransferResolverABC(ABC, Generic[NativeResolutionT]):
@@ -631,40 +556,10 @@ class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
         return False
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTypedValue(NativeProducedValue, NativeScalarValueABC):
-    declaration: NativeTypeDeclaration
-
-    native_type = AliasProperty[type]("declaration.declaration")
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._typed_native_value_resolution(self)
+NativeTypedValue = declare_record('NativeTypedValue', [('declaration', 'NativeTypeDeclaration')], _bases=(NativeProducedValue, NativeScalarValueABC), slots=True, namespace={'native_type': AliasProperty[type]('declaration.declaration'), 'resolve': lambda self, resolver: resolver._typed_native_value_resolution(self)})
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class NativeFunctionValue(DataclassGraphValue, NativeTypedValue):
-    """Original raw creation operands; this is not source activation or identity."""
-
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(FunctionType)
-
-    def require_function_value(self) -> NativeFunctionValue:
-        return self
-
-    def function_attribute_attachments(
-        self, flag: int,
-    ) -> tuple[NativeFunctionAttributeValue, ...]:
-        return ()
-
-    @property
-    def creation(self) -> NativeFunctionValue:
-        return self
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._function_native_value_resolution(self)
+NativeFunctionValue = declare_record('NativeFunctionValue', [('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(FunctionType))], _bases=(DataclassGraphValue, NativeTypedValue), slots=True, eq=False, namespace={'require_function_value': lambda self: self, 'function_attribute_attachments': lambda self, flag: (), 'creation': property(lambda self: self), 'resolve': lambda self, resolver: resolver._function_native_value_resolution(self)})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -872,19 +767,7 @@ class NativeListExtensionValue(NativeListValue):
         iterable.require_constant_contents(tuple(expected[boundary:]))
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTupleValue(NativeSequenceValue):
-    """Original BUILD_TUPLE and its ordered operands, not a constant pool value."""
-
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(tuple)
-
-    def require_tuple_elements(self) -> tuple[NativeProducedValue, ...]:
-        return self.inputs
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._tuple_native_value_resolution(self)
+NativeTupleValue = declare_record('NativeTupleValue', [('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(tuple))], _bases=(NativeSequenceValue,), slots=True, namespace={'require_tuple_elements': lambda self: self.inputs, 'resolve': lambda self, resolver: resolver._tuple_native_value_resolution(self)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -912,35 +795,10 @@ class NativeConstantValue(NativeTypedValue):
         return self.value
 
 
-@dataclass(frozen=True, slots=True)
-class NativeEmptyDictionaryValue(NativeTypedValue):
-    """Fresh exact empty-map production; source activation remains separate."""
-
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(dict)
-
-    inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._empty_dictionary_native_value_resolution(self)
+NativeEmptyDictionaryValue = declare_record('NativeEmptyDictionaryValue', [('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(dict)), ('inputs', 'ClassVar[tuple[NativeProducedValue, ...]]', ())], _bases=(NativeTypedValue,), slots=True, namespace={'resolve': lambda self, resolver: resolver._empty_dictionary_native_value_resolution(self)})
 
 
-@dataclass(frozen=True, slots=True)
-class NativeAnnotationNamespaceValue(NativeTypedValue):
-    """SETUP_ANNOTATIONS observes existing storage or creates an exact dictionary.
-
-    Freshness requires independent absence at this original frame's entry.
-    """
-
-    namespace_name: ClassVar[str] = "__annotations__"
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(dict)
-    inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._annotation_namespace_native_value_resolution(self)
+NativeAnnotationNamespaceValue = declare_record('NativeAnnotationNamespaceValue', [('namespace_name', 'ClassVar[str]', '__annotations__'), ('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(dict)), ('inputs', 'ClassVar[tuple[NativeProducedValue, ...]]', ())], _bases=(NativeTypedValue,), slots=True, namespace={'resolve': lambda self, resolver: resolver._annotation_namespace_native_value_resolution(self)})
 
 
 class NativeStackEffectABC(NativeProducedValue, ABC):
@@ -1030,20 +888,10 @@ class NativeReadValue(NativeProducedValue):
         cls.place_read(stack, stack.emit(value, instruction), instruction)
 
 
-class NativeClassClosureValue(NativeReadValue):
-    """A class-body closure read whose value requires its actual frame proof."""
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._class_closure_native_value_resolution(self)
+NativeClassClosureValue = declare_member('NativeClassClosureValue', (NativeReadValue,), resolve=lambda self, resolver: resolver._class_closure_native_value_resolution(self))
 
 
-class NativeNameValue(NativeReadValue):
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._name_native_value_resolution(self)
+NativeNameValue = declare_member('NativeNameValue', (NativeReadValue,), resolve=lambda self, resolver: resolver._name_native_value_resolution(self))
 
 
 class NativeImportValue(NativeReadValue):
@@ -2217,14 +2065,7 @@ class ExactNativeClassCapture(NativeClassCapture):
         return resolver._exact_class_capture_resolution(self)
 
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeClassCapture(NativeClassCapture):
-    reason: NativeExecutionUnavailable
-
-    def resolve(
-        self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._open_class_capture_resolution(self)
+OpenNativeClassCapture = declare_record('OpenNativeClassCapture', [('reason', 'NativeExecutionUnavailable')], _bases=(NativeClassCapture,), slots=True, namespace={'resolve': lambda self, resolver: resolver._open_class_capture_resolution(self)})
 
 
 @dataclass(eq=False, slots=True)
@@ -2423,15 +2264,7 @@ class NativeConstantStore(NativeValueStore):
         return value
 
 
-class NativeEntryReturn(NativeReturn):
-    """The original complete primitive walk reaches this return from frame entry.
-
-    Argument binding, invocation, lookup, effects and cleanup remain separate
-    obligations. No target code was executed to obtain this compiler receipt.
-    """
-
-    def require_from_entry(self) -> NativeReturn:
-        return self
+NativeEntryReturn = declare_member('NativeEntryReturn', (NativeReturn,), require_from_entry=lambda self: self)
 
 
 class NativeOperandObservation(ABC):
@@ -2937,26 +2770,7 @@ class FullScopeInventory(NativeInventoryPolicy):
         return prefix
 
 
-class DeclarationInventory(NativeInventoryPolicy):
-    """Observe declaration-bearing and class-body scopes without entry-window publication."""
-
-    @classmethod
-    def has_tracked_children(cls, code: CodeType) -> bool:
-        return _code_has_declaration_child(code)
-
-    @classmethod
-    def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool:
-        return has_children or requires_prefix
-
-    @classmethod
-    def start_scope(
-        cls,
-        parent: CodeType,
-        primitive_operations: dict[int, NativePrimitiveOperation],
-        observations: list[NativeScopeObservation],
-    ) -> NativeCodeObservation:
-        del observations
-        return NativeDeclarationObservation(parent, primitive_operations)
+DeclarationInventory = declare_member('DeclarationInventory', (NativeInventoryPolicy,), has_tracked_children=classmethod(lambda cls, code: _code_has_declaration_child(code)), includes_scope=classmethod(lambda cls, has_children, requires_prefix: has_children or requires_prefix), start_scope=classmethod(lambda cls, parent, primitive_operations, observations: NativeDeclarationObservation(parent, primitive_operations)))
 
 
 @dataclass(eq=False, slots=True)
@@ -3209,21 +3023,7 @@ class NativeCompilationOutcome(ABC):
         raise NotImplementedError
 
 
-class _RejectedNativeCompilation(NativeCompilationOutcome):
-
-    def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture:
-        return OpenNativeClassCapture(
-            self.compilation,
-            source_span,
-            NativeExecutionUnavailable.COMPILATION_REJECTED,
-        )
-
-    def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution:
-        return OpenNativeFunctionExecution(
-            self.compilation,
-            source_span,
-            NativeExecutionUnavailable.COMPILATION_REJECTED,
-        )
+_RejectedNativeCompilation = declare_member('_RejectedNativeCompilation', (NativeCompilationOutcome,), class_capture_for=lambda self, source_span: OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED), execution_for=lambda self, source_span: OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED))
 
 
 @dataclass(frozen=True)

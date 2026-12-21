@@ -7,7 +7,7 @@ compiler or parser modules.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import functools
 import hashlib
@@ -157,12 +157,7 @@ def unification_semantic_identity() -> str:
     return _package_source_content_digest(included_files=_UNIFICATION_INCLUDED_FILES)
 
 
-class AdmittedInLane:
-    """Default scheduling lane governing concurrency, channel isolation, and RAM reserve."""
-
-    @property
-    def admission_lane(self) -> AdmissionLane:
-        return HeavyAuditLane()
+AdmittedInLane = declare_member('AdmittedInLane', admission_lane=property(lambda self: HeavyAuditLane()))
 
 
 
@@ -255,13 +250,7 @@ class ExecutionOptions(AdmittedInLane, ABC):
     def invoke(self) -> int: ...
 
 
-class NativeExecutionOptions(ExecutionOptions):
-    """Normalized native requests forecast against their own retained workload."""
-
-    def memory_workload_identity(self) -> str:
-        return generate_python_source(Assignment("environment", (
-            RuntimeRef.running().manifest, SdkEnvironment.running(),
-        )))
+NativeExecutionOptions = declare_member('NativeExecutionOptions', (ExecutionOptions,), memory_workload_identity=lambda self: generate_python_source(Assignment('environment', (RuntimeRef.running().manifest, SdkEnvironment.running()))))
 
 
 @dataclass(frozen=True)

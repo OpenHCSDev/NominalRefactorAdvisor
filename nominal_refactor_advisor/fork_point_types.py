@@ -859,16 +859,7 @@ class PendingTypeComparison:
             self._terminate_fn()
 
 
-@dataclass(frozen=True)
-class ReadyTypeComparison(PendingTypeComparison):
-    head_errors: TypeErrors
-    base_errors: TypeErrors
-
-    def ready(self) -> bool:
-        return True
-
-    def wait(self) -> tuple[TypeErrors, TypeErrors]:
-        return self.head_errors, self.base_errors
+ReadyTypeComparison = declare_record('ReadyTypeComparison', [('head_errors', 'TypeErrors'), ('base_errors', 'TypeErrors')], _bases=(PendingTypeComparison,), namespace={'ready': lambda self: True, 'wait': lambda self: (self.head_errors, self.base_errors)})
 
 
 class PendingIncrementalComparison(PendingTypeComparison):

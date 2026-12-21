@@ -35,7 +35,7 @@ enum and never move.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import math
@@ -102,20 +102,7 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.source_location import SourceLocation
 
 
-@dataclass(frozen=True)
-class ClassReceiverBound:
-    """Sound upper bound on which scanned classes a private helper's receiver can hold."""
-
-    dataclass_only: bool = False
-    explicit_classes: frozenset[str] = frozenset()
-    families: frozenset[str] = frozenset()
-
-    def union(self, other: ClassReceiverBound) -> ClassReceiverBound:
-        return ClassReceiverBound(
-            dataclass_only=self.dataclass_only or other.dataclass_only,
-            explicit_classes=self.explicit_classes | other.explicit_classes,
-            families=self.families | other.families,
-        )
+ClassReceiverBound = declare_record('ClassReceiverBound', [('dataclass_only', 'bool', False), ('explicit_classes', 'frozenset[str]', frozenset()), ('families', 'frozenset[str]', frozenset())], namespace={'union': lambda self, other: ClassReceiverBound(dataclass_only=self.dataclass_only or other.dataclass_only, explicit_classes=self.explicit_classes | other.explicit_classes, families=self.families | other.families)})
 
 
 class ClassOverlapShape(StrEnum):
@@ -143,11 +130,7 @@ class SubclassAnswers(ABC):
         raise NotImplementedError
 
 
-class EveryAnswer(SubclassAnswers):
-    """The move changes the class's identity itself: every read may answer otherwise."""
-
-    def changes(self, tested_subclass: str | None) -> bool:
-        return True
+EveryAnswer = declare_member('EveryAnswer', (SubclassAnswers,), changes=lambda self, tested_subclass: True)
 
 
 @dataclass(frozen=True)
@@ -311,39 +294,10 @@ class ClassOverlapMove(Case):
         return ()
 
 
-class ExistingClassOverlapMoveABC(ClassOverlapMove):
-    """Overlap move whose restating classes are rewritten against an existing owner."""
-
-    reorders_fields = False
-
-    @classmethod
-    def receiving_classes(
-        cls, restating: Sequence[CompactIndexedClass]
-    ) -> tuple[CompactIndexedClass, ...]:
-        """Every restating class receives the owner's implementation or identity."""
-
-        return tuple(restating)
-
-    @classmethod
-    def _positional_construction_receipts(cls, classes, self):
-        return ()
+ExistingClassOverlapMoveABC = declare_member('ExistingClassOverlapMoveABC', (ClassOverlapMove,), reorders_fields=False, receiving_classes=classmethod(lambda cls, restating: tuple(restating)), _positional_construction_receipts=classmethod(lambda cls, classes, self: ()))
 
 
-class DeleteAndRedirect(ExistingClassOverlapMoveABC):
-    """Delete the restating class and point its uses at the owner: its identity is gone."""
-
-    value = "delete_and_redirect"
-    merges_twins = True
-
-    @classmethod
-    def guarded_classes(
-        cls,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[CompactIndexedClass, ...]:
-        del class_index
-        return (restating, owner)
+DeleteAndRedirect = declare_member('DeleteAndRedirect', (ExistingClassOverlapMoveABC,), value='delete_and_redirect', merges_twins=True, guarded_classes=classmethod(lambda cls, owner, restating, class_index: (restating, owner)))
 
 
 class ComposeExisting(ExistingClassOverlapMoveABC):
@@ -434,28 +388,7 @@ class ComposeExisting(ExistingClassOverlapMoveABC):
         return verdicts._compose_existing_field_order_receipts(owner, restating)
 
 
-class NewBaseClassOverlapMoveABC(ClassOverlapMove):
-    """Overlap move lifting shared declarations into a shared base or mixin with no identity change."""
-
-    reorders_fields = True
-
-    @classmethod
-    def obligation_classes(
-        cls, owner_symbol: str, restating_symbols: Sequence[str]
-    ) -> tuple[str, ...]:
-        """No class is kept as owner: the block moves out of all of them."""
-
-        return tuple(sorted((owner_symbol, *restating_symbols)))
-
-    @classmethod
-    def guarded_classes(
-        cls,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[CompactIndexedClass, ...]:
-        del owner, restating, class_index
-        return ()
+NewBaseClassOverlapMoveABC = declare_member('NewBaseClassOverlapMoveABC', (ClassOverlapMove,), reorders_fields=True, obligation_classes=classmethod(lambda cls, owner_symbol, restating_symbols: tuple(sorted((owner_symbol, *restating_symbols)))), guarded_classes=classmethod(lambda cls, owner, restating, class_index: ()))
 
 
 PromoteToSharedBase = declare_member('PromoteToSharedBase', (NewBaseClassOverlapMoveABC,), value='promote_to_shared_base')
@@ -503,21 +436,7 @@ FEW_SHARED_DECLARATIONS = 3
 """Below this many shared declarations the overlap is weak evidence of one concept."""
 
 
-@dataclass(frozen=True)
-class ReportingFloor:
-    """Which overlaps become verdicts: enough shared weight, and enough shared
-    declarations to read as a missing mixin. A scan reports above the declared
-    floor; a move asking about one pair judges it with none."""
-
-    weight: float = MINIMUM_SHARED_WEIGHT
-    declarations: int = FEW_SHARED_DECLARATIONS
-
-    def judged_repair(
-        self, reported: PairRepair, first: CompactIndexedClass, second: CompactIndexedClass
-    ) -> PairRepair:
-        """The repair the verdict judges: the one the overlap's shape reports."""
-
-        return reported
+ReportingFloor = declare_record('ReportingFloor', [('weight', 'float', MINIMUM_SHARED_WEIGHT), ('declarations', 'int', FEW_SHARED_DECLARATIONS)], namespace={'judged_repair': lambda self, reported, first, second: reported})
 
 
 class PairRepair(NamedTuple):
@@ -530,22 +449,7 @@ class PairRepair(NamedTuple):
     co_restating: CompactIndexedClass | None
 
 
-@dataclass(frozen=True, kw_only=True)
-class MoveRequest(ReportingFloor):
-    """A step asks about the pair as the move it makes, whatever repair the
-    overlap's shape reports. A duplicate class, or a block a third class already
-    declares, can still be extracted, and a pair whose merge is refused can still
-    fold its block into the base the two alone share; the step proves the move it
-    makes, so the verdict judges that and not the other repair."""
-
-    move: type[ClassOverlapMove] = ExtractMixin
-    weight: float = 0.0
-    declarations: int = 1
-
-    def judged_repair(
-        self, reported: PairRepair, first: CompactIndexedClass, second: CompactIndexedClass
-    ) -> PairRepair:
-        return PairRepair(self.move, first, second, None)
+MoveRequest = declare_record('MoveRequest', [('move', 'type[ClassOverlapMove]', ExtractMixin), ('weight', 'float', 0.0), ('declarations', 'int', 1)], _bases=(ReportingFloor,), kw_only=True, namespace={'judged_repair': lambda self, reported, first, second: PairRepair(self.move, first, second, None)})
 
 
 REPORTED = ReportingFloor()
@@ -558,23 +462,7 @@ EXTRACTION = MoveRequest(move=ExtractMixin)
 
 
 
-@dataclass(frozen=True)
-class ClassUse:
-    """One module's reference resolved to a scanned class, with the role it plays there."""
-
-    file_path: str
-    reference: CompactClassReference
-    role: ClassReferenceRole
-    tested_subclass: str | None
-    """For an `issubclass` test, the scanned class it asks about."""
-
-    consumer = AliasProperty[str]('reference.consumer')
-
-    @property
-    def location(self) -> SourceLocation:
-        return SourceLocation(
-            self.file_path, self.reference.line, self.consumer or "<module>"
-        )
+ClassUse = declare_record('ClassUse', [('file_path', 'str'), ('reference', 'CompactClassReference'), ('role', 'ClassReferenceRole'), ('tested_subclass', 'str | None')], namespace={'consumer': AliasProperty[str]('reference.consumer'), 'location': property(lambda self: SourceLocation(self.file_path, self.reference.line, self.consumer or '<module>'))})
 
 
 @ScanCache.cached

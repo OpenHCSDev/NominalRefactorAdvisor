@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -45,17 +46,7 @@ from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-@dataclass(frozen=True)
-class ClassDeclarationPromotionClass:
-    """Class-level safety checks for declaration promotion."""
-
-    node: ast.ClassDef
-
-    @property
-    def is_enum_class(self) -> bool:
-        return PYTHON_ENUM_BASE_AUTHORITY.matches_any(
-            _class_base_source_names(self.node)
-        )
+ClassDeclarationPromotionClass = declare_record('ClassDeclarationPromotionClass', [('node', 'ast.ClassDef')], namespace={'is_enum_class': property(lambda self: PYTHON_ENUM_BASE_AUTHORITY.matches_any(_class_base_source_names(self.node)))})
 
 
 @dataclass(frozen=True)

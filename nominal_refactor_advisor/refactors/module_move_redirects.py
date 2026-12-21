@@ -1,6 +1,7 @@
 """Module and symbol import redirect planning for module moves."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -884,27 +885,10 @@ class RelocationNameRedirect(ModuleNameRedirect):
         return source_module, reader
 
 
-@dataclass(frozen=True)
-class InertRelocationNameRedirect(RelocationNameRedirect):
-    """A partial relocation that moves no import-time side effects or registrations."""
-
-    def run_import_edits(
-        self,
-        import_graph: SourceModuleImportGraph,
-        run_only: _RunOnlyImports,
-        source_module_name: str,
-        source: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del import_graph, run_only, source_module_name, source
-        return ()
+InertRelocationNameRedirect = declare_record('InertRelocationNameRedirect', _bases=(RelocationNameRedirect,), namespace={'run_import_edits': lambda self, import_graph, run_only, source_module_name, source: ()})
 
 
-@dataclass(frozen=True)
-class WholeModuleNameRedirect(RelocationNameRedirect):
-    """The destination replaces the entire provider, including its initialization."""
-
-    def run_module_names(self, source_module: str, reader: str) -> tuple[str, ...]:
-        return (reader,)
+WholeModuleNameRedirect = declare_record('WholeModuleNameRedirect', _bases=(RelocationNameRedirect,), namespace={'run_module_names': lambda self, source_module, reader: (reader,)})
 
 
 @ScanCache.cached
@@ -1129,24 +1113,7 @@ class _StarExportedNames:
         return self.names
 
 
-@dataclass(frozen=True)
-class _EmbeddedImportFrom:
-    """`from <module> import a, b` written anywhere inside a string's source
-    text: the one spelling both the redirect (which rewrites it to each name's
-    owner) and a dissolve's mention rule (which leaves it to the redirect) read."""
-
-    module_name: str
-
-    def matches(self, text: str) -> Iterator[re.Match[str]]:
-        return re.finditer(
-            rf"from[ \t]+{re.escape(self.module_name)}[ \t]+import[ \t]+"
-            r"(\w+(?:[ \t]*,[ \t]*\w+)*)",
-            text,
-        )
-
-    @staticmethod
-    def names(match: re.Match[str]) -> list[str]:
-        return [name.strip() for name in match.group(1).split(",")]
+_EmbeddedImportFrom = declare_record('_EmbeddedImportFrom', [('module_name', 'str')], namespace={'matches': lambda self, text: re.finditer(f'from[ \\t]+{re.escape(self.module_name)}[ \\t]+import[ \\t]+(\\w+(?:[ \\t]*,[ \\t]*\\w+)*)', text), 'names': staticmethod(lambda match: [name.strip() for name in match.group(1).split(',')])})
 
 
 def single_import_from_text_of(text: str) -> ast.ImportFrom | None:
@@ -1202,37 +1169,10 @@ class _NamedModuleMemberAccess:
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class _NamedModuleMemberRead(_NamedModuleMemberAccess):
-    """`getattr`/`hasattr` reads the name where it is now declared."""
-
-    ACCESSORS: ClassVar[frozenset[str]] = frozenset(
-        accessor.__name__ for accessor in (getattr, hasattr)
-    )
-
-    def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str:
-        return redirect.destinations[self.member_name]
-
-    def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]:
-        return frozenset((redirect.destinations[self.member_name],))
+_NamedModuleMemberRead = declare_record('_NamedModuleMemberRead', [('ACCESSORS', 'ClassVar[frozenset[str]]', frozenset((accessor.__name__ for accessor in (getattr, hasattr))))], _bases=(_NamedModuleMemberAccess,), namespace={'target_path': lambda self, redirect, file_path: redirect.destinations[self.member_name], 'reached_paths': lambda self, redirect: frozenset((redirect.destinations[self.member_name],))})
 
 
-@dataclass(frozen=True)
-class _NamedModuleMemberPatch(_NamedModuleMemberAccess):
-    """`setattr`/`delattr` (or the `monkeypatch` fixture's) replace the name in the
-    module whose code reads it, which is not its declaring module when the name
-    is an import: the patch follows the reader."""
-
-    ACCESSORS: ClassVar[frozenset[str]] = frozenset(
-        f"{fixture}{accessor.__name__}"
-        for fixture, accessor in product(("", "monkeypatch."), (setattr, delattr))
-    )
-
-    def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str:
-        return redirect.patched_reader_path(self.member_name, file_path)
-
-    def reached_paths(self, redirect: ModuleNameRedirect) -> frozenset[str]:
-        return redirect.name_reader_paths(self.member_name)
+_NamedModuleMemberPatch = declare_record('_NamedModuleMemberPatch', [('ACCESSORS', 'ClassVar[frozenset[str]]', frozenset((f'{fixture}{accessor.__name__}' for fixture, accessor in product(('', 'monkeypatch.'), (setattr, delattr)))))], _bases=(_NamedModuleMemberAccess,), namespace={'target_path': lambda self, redirect, file_path: redirect.patched_reader_path(self.member_name, file_path), 'reached_paths': lambda self, redirect: redirect.name_reader_paths(self.member_name)})
 
 
 class _AliasOwners(ABC):
@@ -1311,50 +1251,10 @@ class _RedirectOwners(_AliasOwners):
         return cast(frozenset[str], modules)
 
 
-@dataclass(frozen=True)
-class _DestinationOwners(_AliasOwners):
-    """The destination's own alias of the source: its reads of the moved names
-    now read the destination itself. A by-name access stays an alias use."""
-
-    module_name: str
-    names: frozenset[str]
-
-    def attribute_owners(self, name: str) -> frozenset[str]:
-        return frozenset((self.module_name,)) if name in self.names else frozenset()
-
-    def access_owners(self, access: _NamedModuleMemberAccess) -> frozenset[str]:
-        del access
-        return frozenset()
+_DestinationOwners = declare_record('_DestinationOwners', [('module_name', 'str'), ('names', 'frozenset[str]')], _bases=(_AliasOwners,), namespace={'attribute_owners': lambda self, name: frozenset((self.module_name,)) if name in self.names else frozenset(), 'access_owners': lambda self, access: frozenset()})
 
 
-@dataclass(frozen=True)
-class _ModuleObjectBinding(ABC):
-    """One import binding the source module object to a name: the name its uses
-    read, the node whose scope it binds in, and its rewrite to the module's owner."""
-
-    alias: ast.alias
-
-    @property
-    def binding(self) -> str:
-        return self.alias.asname or self.alias.name
-
-    def follows(self, owner: str, owners: _AliasOwners) -> bool:
-        """Whether this binding names `owner`, the one module all its uses reach."""
-        del owner, owners
-        return True
-
-    def replacements(
-        self, geometry: SourceTextGeometry, owner: str
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        """The text rewritten where the binding stands, naming `owner`."""
-        del geometry, owner
-        return ()
-
-    def mutations(self, file_path: str, owner: str) -> tuple[NominalSourceEdit, ...]:
-        """The import edits that rebind it to `owner` when its text cannot be
-        rewritten alone."""
-        del file_path, owner
-        return ()
+_ModuleObjectBinding = declare_record('_ModuleObjectBinding', [('alias', 'ast.alias')], _bases=(ABC,), namespace={'binding': property(lambda self: self.alias.asname or self.alias.name), 'follows': lambda self, owner, owners: True, 'replacements': lambda self, geometry, owner: (), 'mutations': lambda self, file_path, owner: ()})
 
 
 @dataclass(frozen=True)
@@ -1406,37 +1306,7 @@ class _FromImportedModule(_ModuleObjectBinding):
         )
 
 
-@dataclass(frozen=True)
-class _FromImportedModuleAmong(_FromImportedModule):
-    """`from package import source, other`, at module level or under `TYPE_CHECKING`:
-    the source's name leaves the statement, the other names stay, and the module is
-    imported from its new package in the same scope. Several moved modules named
-    in one statement each leave it this way, in the same file's import edits."""
-
-    scope: ModuleImportScope
-
-    def replacements(
-        self, geometry: SourceTextGeometry, owner: str
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        del geometry, owner
-        return ()
-
-    def mutations(self, file_path: str, owner: str) -> tuple[NominalSourceEdit, ...]:
-        return (
-            ModuleImportMutation.remove_names(
-                file_path=file_path,
-                module_name=self.statement.module or "",
-                names=(self.alias.name,),
-                scope=self.scope,
-                rationale="The module it names moved.",
-            ),
-            ModuleImportMutation.from_source(
-                file_path=file_path,
-                import_source=_from_import(owner, self.binding) + "\n",
-                scope=self.scope,
-                rationale="The module moved here whole.",
-            ),
-        )
+_FromImportedModuleAmong = declare_record('_FromImportedModuleAmong', [('scope', 'ModuleImportScope')], _bases=(_FromImportedModule,), namespace={'replacements': lambda self, geometry, owner: (), 'mutations': lambda self, file_path, owner: (ModuleImportMutation.remove_names(file_path=file_path, module_name=self.statement.module or '', names=(self.alias.name,), scope=self.scope, rationale='The module it names moved.'), ModuleImportMutation.from_source(file_path=file_path, import_source=_from_import(owner, self.binding) + '\n', scope=self.scope, rationale='The module moved here whole.'))})
 
 
 def _from_import(owner: str, binding: str) -> str:

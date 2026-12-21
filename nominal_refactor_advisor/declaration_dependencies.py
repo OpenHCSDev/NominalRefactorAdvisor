@@ -763,14 +763,7 @@ class FunctionBindingABC(FunctionBindingsABC):
         return frozenset((self.binding_name,))
 
 
-@dataclass(frozen=True)
-class FunctionNamedBindingsABC(FunctionBindingsABC):
-    """One source-selected set sharing its names and lexical proof."""
-
-    binding_names: frozenset[str]
-
-    def selected_names(self) -> frozenset[str]:
-        return self.binding_names
+FunctionNamedBindingsABC = declare_record('FunctionNamedBindingsABC', [('binding_names', 'frozenset[str]')], _bases=(FunctionBindingsABC,), namespace={'selected_names': lambda self: self.binding_names})
 
 
 class ParameterBindingSelection(FunctionBindingsABC):
@@ -858,15 +851,7 @@ class FunctionLocalBindings(LocalBindingSelection, FunctionNamedBindingsABC):
     """Selected local bindings share one initializer and scope traversal."""
 
 
-@dataclass(frozen=True)
-class FunctionLocalBinding(FunctionBindingABC, LocalBindingSelection):
-    """One direct, single-name assignment with no other writes to its binding."""
-
-    selection_type = FunctionLocalBindings
-
-    @property
-    def assignment(self) -> ast.stmt:
-        return self.assignments_by_name[self.binding_name]
+FunctionLocalBinding = declare_record('FunctionLocalBinding', _bases=(FunctionBindingABC, LocalBindingSelection), namespace={'selection_type': FunctionLocalBindings, 'assignment': property(lambda self: self.assignments_by_name[self.binding_name])})
 
 
 @dataclass(frozen=True)

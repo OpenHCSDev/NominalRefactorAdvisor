@@ -25,6 +25,7 @@ from, read from the install's `direct_url.json` and `git ls-remote`.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import functools
@@ -152,19 +153,7 @@ class IdentifierSearch(Hint):
         return self
 
 
-@dataclass(frozen=True)
-class PagedRead(IdentifierSearch):
-    """`sed -n 'a,bp' x.py`: paging Python source by line numbers, the fallback agents reach for
-    once grep is refused. Refused with the file's structure from NRA in hand."""
-
-    def line(self) -> str:
-        return (
-            f"Refused: paging {self.target} with sed. NRA (static, cached, sub-second): "
-            f"`nra query symbol NAME --source` for one declaration's exact source; "
-            f"`nra query file-context {self.target}` for every class, its MRO and peers. "
-            "To see exact lines before an edit, use the Read tool with offset and limit.\n"
-            + _nra_answer(("query", "file-context", self.target), self.cwd)
-        )
+PagedRead = declare_record('PagedRead', _bases=(IdentifierSearch,), namespace={'line': lambda self: f"Refused: paging {self.target} with sed. NRA (static, cached, sub-second): `nra query symbol NAME --source` for one declaration's exact source; `nra query file-context {self.target}` for every class, its MRO and peers. To see exact lines before an edit, use the Read tool with offset and limit.\n" + _nra_answer(('query', 'file-context', self.target), self.cwd)})
 
 
 def _nra_answer(arguments: Sequence[str], cwd: Path) -> str:

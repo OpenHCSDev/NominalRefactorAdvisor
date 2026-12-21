@@ -71,30 +71,7 @@ class _MemberNamedCallSite:
         ]
 
 
-@dataclass(frozen=True)
-class CompanionFamilyJoinEntry:
-    """One member's resolved key and companion-family lookup outcome."""
-
-    source_fqn: str
-    source_short: str
-    resolved_key: str
-    target_fqn: str
-    target_location: str
-    expected_module: str
-
-    @property
-    def is_missing(self) -> bool:
-        return not self.target_fqn
-
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "source_fqn": self.source_fqn,
-            "key": self.resolved_key,
-            "matched": not self.is_missing,
-            "target_fqn": self.target_fqn or None,
-            "target_location": self.target_location or None,
-            "expected_module": self.expected_module or None,
-        }
+CompanionFamilyJoinEntry = declare_record('CompanionFamilyJoinEntry', [('source_fqn', 'str'), ('source_short', 'str'), ('resolved_key', 'str'), ('target_fqn', 'str'), ('target_location', 'str'), ('expected_module', 'str')], namespace={'is_missing': property(lambda self: not self.target_fqn), 'to_payload': lambda self: {'source_fqn': self.source_fqn, 'key': self.resolved_key, 'matched': not self.is_missing, 'target_fqn': self.target_fqn or None, 'target_location': self.target_location or None, 'expected_module': self.expected_module or None}})
 
 
 @dataclass(frozen=True)

@@ -38,41 +38,10 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-@dataclass(frozen=True)
-class ClassContractSite(RestatingSite):
-    """What one class body says about its contract.
-
-    `abstract` names the members the class leaves to its subclasses; `declared` the members
-    it defines; `read` the attribute names its body reads off any receiver, so a class that
-    calls `cls.from_wire(...)` without defining it still states that it expects one."""
-
-    abstract: tuple[str, ...]
-    declared: tuple[str, ...]
-    read: tuple[str, ...]
-
-    class_symbol = AliasProperty[str]('group')
-
-    @property
-    def name(self) -> str:
-        return self.group.rpartition(".")[2]
-
-    @property
-    def states(self) -> frozenset[str]:
-        return frozenset((*self.abstract, *self.declared, *self.read))
+ClassContractSite = declare_record('ClassContractSite', [('abstract', 'tuple[str, ...]'), ('declared', 'tuple[str, ...]'), ('read', 'tuple[str, ...]')], _bases=(RestatingSite,), namespace={'class_symbol': AliasProperty[str]('group'), 'name': property(lambda self: self.group.rpartition('.')[2]), 'states': property(lambda self: frozenset((*self.abstract, *self.declared, *self.read)))})
 
 
-@dataclass(frozen=True)
-class DispatchCopySite(RestatingSite):
-    """A module function whose type-test ladder hands one arm to an imported owner's method
-    of the same name: the owner already dispatches every arm the ladder restates."""
-
-    owner_module: str
-    owner: str
-    method: str
-    arms: int
-
-    def foreign_owner(self) -> str:
-        return f"{self.owner_module}.{self.owner}.{self.method}"
+DispatchCopySite = declare_record('DispatchCopySite', [('owner_module', 'str'), ('owner', 'str'), ('method', 'str'), ('arms', 'int')], _bases=(RestatingSite,), namespace={'foreign_owner': lambda self: f'{self.owner_module}.{self.owner}.{self.method}'})
 
 
 ClassContractModule = declare_record('ClassContractModule', [('sites', 'tuple[ClassContractSite, ...]'), ('imported_modules', 'tuple[str, ...]', ()), ('dispatch_copies', 'tuple[DispatchCopySite, ...]', ())], _bases=(RestatingSiteModule,))

@@ -40,18 +40,7 @@ _IGNORED_DIR_NAMES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class StringModuleReference:
-    """One remaining string-literal or config reference to a moved module."""
-
-    file_path: str
-    line: int
-    kind: str
-    old_module: str
-    snippet: str
-
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+StringModuleReference = declare_record('StringModuleReference', [('file_path', 'str'), ('line', 'int'), ('kind', 'str'), ('old_module', 'str'), ('snippet', 'str')], namespace={'to_dict': lambda self: asdict(self)})
 
 
 @dataclass(frozen=True)

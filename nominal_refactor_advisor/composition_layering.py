@@ -72,18 +72,7 @@ class CompactClassReference(ABC):
         return None
 
 
-@dataclass(frozen=True)
-class NameClassReference(CompactClassReference):
-    """A bare class name reference `Name`."""
-
-    bound: str
-
-    def owner(
-        self,
-        bindings: ModuleBindings,
-        module: str,
-    ) -> tuple[str, str | None] | None:
-        return bindings.owner(module, self.bound)
+NameClassReference = declare_record('NameClassReference', [('bound', 'str')], _bases=(CompactClassReference,), namespace={'owner': lambda self, bindings, module: bindings.owner(module, self.bound)})
 
 
 @dataclass(frozen=True)
@@ -480,23 +469,7 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
 ComposedService = declare_record('ComposedService', [('name', 'str'), ('module', 'str'), ('qualname', 'str'), ('takes', 'tuple[str, ...]'), ('position', 'int')])
 
 
-@dataclass(frozen=True)
-class LayerRead(LinenoSymbolObservationMixin):
-    """A function-local import, in code a service needs loaded, of a
-    declaration only a service built on that one needs loaded."""
-
-    file_path: str
-    lineno: int
-    reader: str
-    symbol: str
-    loaded: str
-    declaration: tuple[str, str | None]
-    lower: str
-    higher: str
-
-    @property
-    def location(self) -> str:
-        return f"{self.file_path}:{self.lineno}"
+LayerRead = declare_record('LayerRead', [('file_path', 'str'), ('lineno', 'int'), ('reader', 'str'), ('symbol', 'str'), ('loaded', 'str'), ('declaration', 'tuple[str, str | None]'), ('lower', 'str'), ('higher', 'str')], _bases=(LinenoSymbolObservationMixin,), namespace={'location': property(lambda self: f'{self.file_path}:{self.lineno}')})
 
 
 @dataclass(frozen=True)

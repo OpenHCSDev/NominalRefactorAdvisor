@@ -112,19 +112,7 @@ class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
         return tuple(edges)
 
 
-@dataclass(frozen=True)
-class FormalConcept:
-    """One formal concept: extent of objects and intent of shared attributes."""
-
-    extent: frozenset[str]
-    intent: frozenset[ConceptAttribute]
-
-    def refines(self, other: FormalConcept) -> bool:
-        return self.extent <= other.extent and self.intent >= other.intent
-
-    @property
-    def axis_names(self) -> frozenset[AxisName]:
-        return frozenset((axis_name for axis_name, _ in self.intent))
+FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
 
 
 @dataclass(frozen=True)

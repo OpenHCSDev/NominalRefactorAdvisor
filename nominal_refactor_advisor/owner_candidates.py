@@ -209,23 +209,7 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class BlockOwnerCandidate(OwnerCandidate):
-    """A place for a block of class-body declarations several classes restate."""
-
-    composers: tuple[str, ...]
-    """The classes that would compose this owner: the two, and every other class
-    that restates the whole block. A pick covers every verdict among them."""
-    block: tuple[str, ...]
-    """The block's declaration names."""
-
-    keeps_both_copies: ClassVar[bool] = True
-    """Whether both classes keep their own values of the block afterwards: true
-    for every owner the two compose, false for an owner that removes a copy."""
-
-    def with_kept_copy_refusal(self, refusal):
-        """Attach a kept-copy refusal receipt when this candidate keeps both copies."""
-        return replace(self, receipts=(*self.receipts, refusal))
+BlockOwnerCandidate = declare_record('BlockOwnerCandidate', [('composers', 'tuple[str, ...]'), ('block', 'tuple[str, ...]'), ('keeps_both_copies', 'ClassVar[bool]', True)], _bases=(OwnerCandidate,), kw_only=True, namespace={'with_kept_copy_refusal': lambda self, refusal: replace(self, receipts=(*self.receipts, refusal))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -245,61 +229,16 @@ class SymbolOwnerCandidateABC(OwnerCandidate):
 ScannedClassOwner = declare_record('ScannedClassOwner', [('symbol', 'str', '')], _bases=(SymbolOwnerCandidateABC, BlockOwnerCandidate), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SharedBaseOwner(ScannedClassOwner):
-    """A scanned base both classes already descend from."""
-
-    def describe(self) -> str:
-        return f"shared base `{self.symbol}`"
+SharedBaseOwner = declare_record('SharedBaseOwner', _bases=(ScannedClassOwner,), kw_only=True, namespace={'describe': lambda self: f'shared base `{self.symbol}`'})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExistingClassOwner(ScannedClassOwner):
-    """A scanned class outside both families that already declares part of the block."""
-
-    held: tuple[str, ...] = ()
-    """The block names it already declares identically."""
-
-    def describe(self) -> str:
-        return f"existing class `{self.symbol}`"
-
-    def _auto_pick_priority(self) -> int:
-        return 1 + int(set(self.block).issubset(self.held))
+ExistingClassOwner = declare_record('ExistingClassOwner', [('held', 'tuple[str, ...]', ())], _bases=(ScannedClassOwner,), kw_only=True, namespace={'describe': lambda self: f'existing class `{self.symbol}`', '_auto_pick_priority': lambda self: 1 + int(set(self.block).issubset(self.held))})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ComposeExistingOwner(BlockOwnerCandidate):
-    """Scanned classes, each composed by others, whose own declarations cover the block.
-
-    Both classes compose all of them and delete their copies; nothing is added
-    to the owners.
-    """
-
-    symbols: tuple[str, ...] = ()
-    """The owners in base order: the composers' leading fields come from the last."""
-
-    subject = AliasProperty[tuple[str, ...]]('symbols')
-
-    def describe(self) -> str:
-        return "existing classes " + " + ".join(f"`{symbol}`" for symbol in self.symbols)
-
-    def _auto_pick_priority(self) -> int:
-        return 1
+ComposeExistingOwner = declare_record('ComposeExistingOwner', [('symbols', 'tuple[str, ...]', ())], _bases=(BlockOwnerCandidate,), kw_only=True, namespace={'subject': AliasProperty[tuple[str, ...]]('symbols'), 'describe': lambda self: 'existing classes ' + ' + '.join((f'`{symbol}`' for symbol in self.symbols)), '_auto_pick_priority': lambda self: 1})
 
 
-@dataclass(frozen=True, kw_only=True)
-class CopySourceOwner(BlockOwnerCandidate):
-    """An owner for a class that copies the block off one value of another: the
-    copy goes, so only the source keeps the block."""
-
-    symbol: str = ""
-    """The class whose values the copying class copied."""
-    keeps_both_copies: ClassVar[bool] = False
-
-    subject = AliasProperty[tuple[str, ...]]('composers')
-
-    def with_kept_copy_refusal(self, refusal):
-        return self
+CopySourceOwner = declare_record('CopySourceOwner', [('symbol', 'str', ''), ('keeps_both_copies', 'ClassVar[bool]', False)], _bases=(BlockOwnerCandidate,), kw_only=True, namespace={'subject': AliasProperty[tuple[str, ...]]('composers'), 'with_kept_copy_refusal': lambda self, refusal: self})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -405,19 +344,7 @@ class NewMixinOwner(BlockOwnerCandidate):
         return f'a new class in `{module_name}`'
 
 
-@dataclass(frozen=True, kw_only=True)
-class NewModuleMixinOwner(NewMixinOwner):
-    """A mixin NRA would create in a new module of package `module_name`, named
-    for the mixin: no module every composer imports avoids an import cycle."""
-
-    uses_existing_module: ClassVar[bool] = False
-
-    def describe(self) -> str:
-        return f"new mixin in a new module of `{self.module_name}`"
-
-    @classmethod
-    def declaration_location_phrase(cls, module_name):
-        return f'a new class in a new module of `{module_name}`'
+NewModuleMixinOwner = declare_record('NewModuleMixinOwner', [('uses_existing_module', 'ClassVar[bool]', False)], _bases=(NewMixinOwner,), kw_only=True, namespace={'describe': lambda self: f'new mixin in a new module of `{self.module_name}`', 'declaration_location_phrase': classmethod(lambda cls, module_name: f'a new class in a new module of `{module_name}`')})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -608,39 +535,13 @@ class OwnerPickResolution(ABC):
         return ()
 
 
-@dataclass(frozen=True)
-class DeclinedPick(OwnerPickResolution):
-    """A pick with no owner: the picker declines the finding."""
-
-    because: str
-
-    def outcome(self, finding: str) -> OwnerPickOutcome:
-        return OwnerPickOutcome(finding, "declined", self.because)
+DeclinedPick = declare_record('DeclinedPick', [('because', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'declined', self.because)})
 
 
-@dataclass(frozen=True)
-class RejectedPick(OwnerPickResolution):
-    """A pick naming no candidate, one that needs more input, or one it cannot cite."""
-
-    reason: str
-
-    def outcome(self, finding: str) -> OwnerPickOutcome:
-        return OwnerPickOutcome(finding, "rejected", self.reason)
+RejectedPick = declare_record('RejectedPick', [('reason', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'rejected', self.reason)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class PickedOwner(OwnerPick, OwnerPickResolution):
-    """A valid pick, holding the candidate it chose."""
-
-    candidate: OwnerCandidate = json_report_field(included=False)
-
-    def outcome(self, finding: str) -> OwnerPickOutcome:
-        return OwnerPickOutcome(
-            finding, "picked", f"{self.owner} because {self.because}"
-        )
-
-    def picked(self) -> tuple[PickedOwner, ...]:
-        return (self,)
+PickedOwner = declare_record('PickedOwner', [('candidate', 'OwnerCandidate', json_report_field(included=False))], _bases=(OwnerPick, OwnerPickResolution), kw_only=True, namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'picked', f'{self.owner} because {self.because}'), 'picked': lambda self: (self,)})
 
 
 @dataclass(frozen=True)
@@ -962,33 +863,10 @@ class BaseRegimeCompatibility(ABC):
         raise NotImplementedError
 
 
-class CompatibleBaseRegime(BaseRegimeCompatibility):
-    """Both classes inhabit compatible Python base-class regimes."""
-
-    def with_owner_receipt(
-        self, receipts: tuple[Receipt, ...]
-    ) -> tuple[Receipt, ...]:
-        return receipts
+CompatibleBaseRegime = declare_member('CompatibleBaseRegime', (BaseRegimeCompatibility,), with_owner_receipt=lambda self, receipts: receipts)
 
 
-@dataclass(frozen=True)
-class IncompatibleBaseRegime(BaseRegimeCompatibility):
-    """Python forbids mixing these classes in one MRO (e.g. TypedDict/NamedTuple vs regular/dataclass)."""
-
-    detail: str
-    locations: tuple[SourceLocation, ...]
-
-    def with_owner_receipt(
-        self, receipts: tuple[Receipt, ...]
-    ) -> tuple[Receipt, ...]:
-        return (
-            *receipts,
-            Receipt(
-                OwnerReceiptKind.DIFFERENT_CONSTRUCTION,
-                f"Python forbids sharing a base class across base-class regimes ({self.detail})",
-                self.locations,
-            ),
-        )
+IncompatibleBaseRegime = declare_record('IncompatibleBaseRegime', [('detail', 'str'), ('locations', 'tuple[SourceLocation, ...]')], _bases=(BaseRegimeCompatibility,), namespace={'with_owner_receipt': lambda self, receipts: (*receipts, Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'Python forbids sharing a base class across base-class regimes ({self.detail})', self.locations))})
 
 
 COMPATIBLE_BASE_REGIME = CompatibleBaseRegime()

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import inspect
@@ -2391,30 +2391,7 @@ class CollectionDecoder(OptionalAstFieldDecoder):
         return f"{cls.collection_owner}.of({iterable_source})"
 
 
-class KeywordNameDecoder(CollectionDecoder):
-    """``ast.keyword.arg``: a named keyword or a ``**`` splat (#75, f580f61)."""
-
-    fields = {ast.keyword: "arg"}
-    owners = (
-        ast_projection.CallKeyword,
-        *ast_projection.CallKeyword.__subclasses__(),
-        ast_projection.CallKeywords,
-    )
-    element_type = ast.keyword
-    collection_owner = "CallKeywords"
-    present = "named"
-    absent = "splats"
-    present_field = "name"
-    present_attributes = frozenset(("arg", "value", "node"))
-    collection_variable = "keywords"
-
-    @classmethod
-    def collects(cls, collection, authority):
-        return collection.attr == "keywords"
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"CallKeyword.decoded({subject_source}).names"
+KeywordNameDecoder = declare_member('KeywordNameDecoder', (CollectionDecoder,), fields={ast.keyword: 'arg'}, owners=(ast_projection.CallKeyword, *ast_projection.CallKeyword.__subclasses__(), ast_projection.CallKeywords), element_type=ast.keyword, collection_owner='CallKeywords', present='named', absent='splats', present_field='name', present_attributes=frozenset(('arg', 'value', 'node')), collection_variable='keywords', collects=classmethod(lambda cls, collection, authority: collection.attr == 'keywords'), single=classmethod(lambda cls, subject_source: f'CallKeyword.decoded({subject_source}).names'))
 
 
 _TRY_NODE_NAMES = frozenset(("Try", "TryStar"))
@@ -2436,20 +2413,7 @@ class ExceptHandlerDecoder(OptionalAstFieldDecoder):
         return bool(owner_classes) and owner_classes <= _TRY_NODE_NAMES
 
 
-class CaptureNameDecoder(ExceptHandlerDecoder):
-    """The name an except handler or capture pattern binds itself."""
-
-    fields = {
-        ast.ExceptHandler: "name",
-        ast.MatchAs: "name",
-        ast.MatchStar: "name",
-        ast.MatchMapping: "rest",
-    }
-    owners = (ast_field_decoders.capture_names,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"capture_names({subject_source})"
+CaptureNameDecoder = declare_member('CaptureNameDecoder', (ExceptHandlerDecoder,), fields={ast.ExceptHandler: 'name', ast.MatchAs: 'name', ast.MatchStar: 'name', ast.MatchMapping: 'rest'}, owners=(ast_field_decoders.capture_names,), single=classmethod(lambda cls, subject_source: f'capture_names({subject_source})'))
 
 
 class DeclaredAnnotationDecoder(CollectionDecoder):
@@ -2507,47 +2471,13 @@ class DeclaredAnnotationDecoder(CollectionDecoder):
         return False
 
 
-class VariadicParameterDecoder(OptionalAstFieldDecoder):
-    """A signature's ``*args`` and ``**kwargs`` parameters, asked together."""
-
-    fields = {ast.arguments: "vararg"}
-    paired_fields: ClassVar[tuple[str, str]] = ("vararg", "kwarg")
-    owners = (ast_field_decoders.variadic_parameters,)
-    shapes = (PairedProbeSite, PairedIfPresentProbeSite, PairedAnyPresentProbeSite)
-
-    @classmethod
-    def field_names(cls) -> frozenset[str]:
-        return frozenset(cls.paired_fields)
-
-    @classmethod
-    def classes_with(cls, field: str) -> frozenset[str]:
-        return frozenset(("arguments",)) if field in cls.paired_fields else frozenset()
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"variadic_parameters({subject_source})"
+VariadicParameterDecoder = declare_member('VariadicParameterDecoder', (OptionalAstFieldDecoder,), fields={ast.arguments: 'vararg'}, paired_fields=('vararg', 'kwarg'), owners=(ast_field_decoders.variadic_parameters,), shapes=(PairedProbeSite, PairedIfPresentProbeSite, PairedAnyPresentProbeSite), field_names=classmethod(lambda cls: frozenset(cls.paired_fields)), classes_with=classmethod(lambda cls, field: frozenset(('arguments',)) if field in cls.paired_fields else frozenset()), single=classmethod(lambda cls, subject_source: f'variadic_parameters({subject_source})'))
 
 
-class VarargParameterDecoder(OptionalAstFieldDecoder):
-    """A signature's ``*args`` parameter asked on its own."""
-
-    fields = {ast.arguments: "vararg"}
-    owners = (ast_field_decoders.vararg_parameters,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"vararg_parameters({subject_source})"
+VarargParameterDecoder = declare_member('VarargParameterDecoder', (OptionalAstFieldDecoder,), fields={ast.arguments: 'vararg'}, owners=(ast_field_decoders.vararg_parameters,), single=classmethod(lambda cls, subject_source: f'vararg_parameters({subject_source})'))
 
 
-class KwargParameterDecoder(OptionalAstFieldDecoder):
-    """A signature's ``**kwargs`` parameter asked on its own."""
-
-    fields = {ast.arguments: "kwarg"}
-    owners = (ast_field_decoders.kwarg_parameters,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"kwarg_parameters({subject_source})"
+KwargParameterDecoder = declare_member('KwargParameterDecoder', (OptionalAstFieldDecoder,), fields={ast.arguments: 'kwarg'}, owners=(ast_field_decoders.kwarg_parameters,), single=classmethod(lambda cls, subject_source: f'kwarg_parameters({subject_source})'))
 
 
 class ImportAliasDecoder(OptionalAstFieldDecoder):
@@ -2572,41 +2502,13 @@ class ImportAliasDecoder(OptionalAstFieldDecoder):
         return f"alias_names({subject_source})"
 
 
-class OptionalValueDecoder(OptionalAstFieldDecoder):
-    """The optional expression value of a ``return``, annotated assignment, or ``yield``."""
-
-    fields = {
-        ast.Return: "value",
-        ast.AnnAssign: "value",
-        ast.Yield: "value",
-    }
-    owners = (ast_field_decoders.optional_values,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"optional_values({subject_source})"
+OptionalValueDecoder = declare_member('OptionalValueDecoder', (OptionalAstFieldDecoder,), fields={ast.Return: 'value', ast.AnnAssign: 'value', ast.Yield: 'value'}, owners=(ast_field_decoders.optional_values,), single=classmethod(lambda cls, subject_source: f'optional_values({subject_source})'))
 
 
-class ImportModuleDecoder(OptionalAstFieldDecoder):
-    """The optional module name spelled by ``ast.ImportFrom``."""
-
-    fields = {ast.ImportFrom: "module"}
-    owners = (ast_field_decoders.import_modules,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"import_modules({subject_source})"
+ImportModuleDecoder = declare_member('ImportModuleDecoder', (OptionalAstFieldDecoder,), fields={ast.ImportFrom: 'module'}, owners=(ast_field_decoders.import_modules,), single=classmethod(lambda cls, subject_source: f'import_modules({subject_source})'))
 
 
-class ExceptionTypeDecoder(ExceptHandlerDecoder):
-    """The optional exception type expression on an ``except`` handler."""
-
-    fields = {ast.ExceptHandler: "type"}
-    owners = (ast_field_decoders.exception_types,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"exception_types({subject_source})"
+ExceptionTypeDecoder = declare_member('ExceptionTypeDecoder', (ExceptHandlerDecoder,), fields={ast.ExceptHandler: 'type'}, owners=(ast_field_decoders.exception_types,), single=classmethod(lambda cls, subject_source: f'exception_types({subject_source})'))
 
 
 class MatchGuardDecoder(OptionalAstFieldDecoder):
@@ -2631,15 +2533,7 @@ class MatchGuardDecoder(OptionalAstFieldDecoder):
         return f"match_guards({subject_source})"
 
 
-class MatchPatternDecoder(OptionalAstFieldDecoder):
-    """The optional inner pattern wrapped by an ``ast.MatchAs``."""
-
-    fields = {ast.MatchAs: "pattern"}
-    owners = (ast_field_decoders.match_patterns,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"match_patterns({subject_source})"
+MatchPatternDecoder = declare_member('MatchPatternDecoder', (OptionalAstFieldDecoder,), fields={ast.MatchAs: 'pattern'}, owners=(ast_field_decoders.match_patterns,), single=classmethod(lambda cls, subject_source: f'match_patterns({subject_source})'))
 
 
 _LOCATED_AST_BASES: tuple[type[ast.AST], ...] = (
@@ -2654,26 +2548,10 @@ _LOCATED_AST_BASES: tuple[type[ast.AST], ...] = (
 )
 
 
-class EndLineDecoder(OptionalAstFieldDecoder):
-    """The optional closing line number ``end_lineno`` on a located AST node."""
-
-    fields = {base: "end_lineno" for base in _LOCATED_AST_BASES}
-    owners = (ast_field_decoders.end_line_numbers,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"end_line_numbers({subject_source})"
+EndLineDecoder = declare_member('EndLineDecoder', (OptionalAstFieldDecoder,), fields={base: 'end_lineno' for base in _LOCATED_AST_BASES}, owners=(ast_field_decoders.end_line_numbers,), single=classmethod(lambda cls, subject_source: f'end_line_numbers({subject_source})'))
 
 
-class EndColumnDecoder(OptionalAstFieldDecoder):
-    """The optional closing UTF-8 column offset ``end_col_offset`` on a located AST node."""
-
-    fields = {base: "end_col_offset" for base in _LOCATED_AST_BASES}
-    owners = (ast_field_decoders.end_column_offsets,)
-
-    @classmethod
-    def single(cls, subject_source: str) -> str:
-        return f"end_column_offsets({subject_source})"
+EndColumnDecoder = declare_member('EndColumnDecoder', (OptionalAstFieldDecoder,), fields={base: 'end_col_offset' for base in _LOCATED_AST_BASES}, owners=(ast_field_decoders.end_column_offsets,), single=classmethod(lambda cls, subject_source: f'end_column_offsets({subject_source})'))
 
 
 @dataclass(frozen=True)
@@ -4162,17 +4040,7 @@ class PendingDecoderMigration:
         return f"{Path(self.routes[0].file_path).name}:{self.routes[0].symbol}"
 
 
-@dataclass(frozen=True)
-class MigrationConsumer(ABC):
-    """One function probing a pending decoder's field."""
-
-    file_path: str
-    symbol: str
-    decoder: type[OptionalAstFieldDecoder]
-
-    @property
-    def key(self) -> tuple[str, str]:
-        return self.file_path, self.symbol
+MigrationConsumer = declare_record('MigrationConsumer', [('file_path', 'str'), ('symbol', 'str'), ('decoder', 'type[OptionalAstFieldDecoder]')], _bases=(ABC,), namespace={'key': property(lambda self: (self.file_path, self.symbol))})
 
 
 @dataclass(frozen=True)

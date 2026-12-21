@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import json
@@ -36,26 +37,7 @@ def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int,
     return candidate
 
 
-@dataclass(frozen=True, slots=True)
-class _SliceSccRecord:
-    """Typed strongly-connected-component summary for `nra query slice`."""
-
-    scc_id: int
-    symbols: tuple[str, ...]
-    lines: int
-    external_refs: int
-    deps: tuple[int, ...]
-    is_leaf: bool
-
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "id": self.scc_id,
-            "symbols": list(self.symbols),
-            "lines": self.lines,
-            "external_refs": self.external_refs,
-            "deps": list(self.deps),
-            "is_leaf": self.is_leaf,
-        }
+_SliceSccRecord = declare_record('_SliceSccRecord', [('scc_id', 'int'), ('symbols', 'tuple[str, ...]'), ('lines', 'int'), ('external_refs', 'int'), ('deps', 'tuple[int, ...]'), ('is_leaf', 'bool')], slots=True, namespace={'to_payload': lambda self: {'id': self.scc_id, 'symbols': list(self.symbols), 'lines': self.lines, 'external_refs': self.external_refs, 'deps': list(self.deps), 'is_leaf': self.is_leaf}})
 
 
 @dataclass(frozen=True)

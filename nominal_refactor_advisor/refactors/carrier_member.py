@@ -1,6 +1,7 @@
 """A text field that only carries a family member's declared name becomes the member (BOUND-8)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -80,17 +81,7 @@ class _TextAnnotationProbe(ShallowAstNodeProbe):
         return probe.optional
 
 
-@dataclass(frozen=True)
-class CarriedMember:
-    """`Member.declared_name`, one value the field carries: the member class
-    expression as written, and the member it resolves to."""
-
-    expression: ast.expr
-    symbol: str
-
-    @property
-    def source(self) -> str:
-        return ast.unparse(self.expression)
+CarriedMember = declare_record('CarriedMember', [('expression', 'ast.expr'), ('symbol', 'str')], namespace={'source': property(lambda self: ast.unparse(self.expression))})
 
 
 @dataclass(frozen=True)

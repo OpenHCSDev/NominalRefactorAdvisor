@@ -18,6 +18,7 @@ creation code reads its own bases refuses (`ClassCreationProof.dropping`,
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, ABCMeta, abstractmethod
@@ -501,16 +502,7 @@ def _direct_base_introspection_refusals(
     return refusals
 
 
-@dataclass(frozen=True)
-class CompositeGlobalParameter:
-    """An existing module-level TypeVar, never a copied constraint declaration."""
-
-    symbol: str
-    module: ParsedModule
-
-    @property
-    def name(self) -> str:
-        return self.symbol.rpartition(".")[2]
+CompositeGlobalParameter = declare_record('CompositeGlobalParameter', [('symbol', 'str'), ('module', 'ParsedModule')], namespace={'name': property(lambda self: self.symbol.rpartition('.')[2])})
 
 
 @dataclass(frozen=True)
@@ -931,11 +923,7 @@ class DeclareGenericCompositeOperation(DeclareCompositeOperation):
         return layout.import_edits(snapshot, anchor, self.composite_name)
 
 
-class GenericBaseBundle(BaseBundle):
-    """Each source supplies its own arguments to one parameter-preserving composite."""
-
-    def declaration_operation_type(self) -> type[DeclareCompositeOperation]:
-        return DeclareGenericCompositeOperation
+GenericBaseBundle = declare_member('GenericBaseBundle', (BaseBundle,), declaration_operation_type=lambda self: DeclareGenericCompositeOperation)
 
 
 @dataclass(frozen=True)
@@ -1432,40 +1420,10 @@ class _CompositePlacement(ABC):
         """Ordered codemod steps to declare, optionally relocate, and rebase."""
 
 
-@dataclass(frozen=True)
-class _InPlaceComposite(_CompositePlacement):
-    """Composite declared directly in `home_module` without moving."""
-
-    file_path: str
-
-    destination_path = AliasProperty[str]('file_path')
-
-    relocation = ConstantProperty[None](None)
-
-    def steps(
-        self,
-        declaration: DeclareCompositeOperation,
-        rebases: tuple[RebaseOntoCompositeOperation, ...],
-    ) -> tuple[RepositorySourceReprovedOperation, ...]:
-        return (declaration, *rebases)
+_InPlaceComposite = declare_record('_InPlaceComposite', [('file_path', 'str')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('file_path'), 'relocation': ConstantProperty[None](None), 'steps': lambda self, declaration, rebases: (declaration, *rebases)})
 
 
-@dataclass(frozen=True)
-class _RelocatedComposite(_CompositePlacement):
-    """Composite declared beside the anchor and moved into `home_module`."""
-
-    move: RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation
-
-    destination_path = AliasProperty[str]('move.destination_path')
-
-    relocation = AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move')
-
-    def steps(
-        self,
-        declaration: DeclareCompositeOperation,
-        rebases: tuple[RebaseOntoCompositeOperation, ...],
-    ) -> tuple[RepositorySourceReprovedOperation, ...]:
-        return (declaration, self.move, *rebases)
+_RelocatedComposite = declare_record('_RelocatedComposite', [('move', 'RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('move.destination_path'), 'relocation': AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move'), 'steps': lambda self, declaration, rebases: (declaration, self.move, *rebases)})
 
 
 @dataclass(frozen=True, kw_only=True)

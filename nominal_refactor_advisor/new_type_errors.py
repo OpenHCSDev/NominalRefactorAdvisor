@@ -14,6 +14,7 @@ mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
@@ -50,35 +51,7 @@ types as `Any`, and mypy then checks the class keywords against `object.__init_s
 it on every class."""
 
 
-@dataclass(frozen=True)
-class TypeErrorsWritten(DiffGateFinding):
-    """The type errors a diff introduces on one line."""
-
-    path: str
-    line: int
-    errors: tuple[CheckerSite, ...]
-
-    pattern_id: ClassVar[PatternId] = PatternId.NEW_TYPE_ERROR_WRITTEN
-    detector_id = "new_type_error_written"
-    title = "Diff introduces a type error"
-    why = (
-        "A call that omits a required field or passes the wrong type imports cleanly and passes "
-        "every test that never builds it; the first run that does crashes or mislabels "
-        "(Paper1 Cor 4.10; FAIL-LOUD)."
-    )
-    capability_gap = "pass what the declaration requires, or change the declaration"
-    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-
-    relation = ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message')
-
-    @property
-    def summary(self) -> str:
-        return "; ".join(error.message for error in self.errors)
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (SourceLocation(self.path, self.line, self.errors[0].message),)
+TypeErrorsWritten = declare_record('TypeErrorsWritten', [('path', 'str'), ('line', 'int'), ('errors', 'tuple[CheckerSite, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.NEW_TYPE_ERROR_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'new_type_error_written', 'title': 'Diff introduces a type error', 'why': 'A call that omits a required field or passes the wrong type imports cleanly and passes every test that never builds it; the first run that does crashes or mislabels (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'pass what the declaration requires, or change the declaration', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message'), 'summary': property(lambda self: '; '.join((error.message for error in self.errors))), 'evidence': property(lambda self: (SourceLocation(self.path, self.line, self.errors[0].message),))})
 
 
 @dataclass(frozen=True)

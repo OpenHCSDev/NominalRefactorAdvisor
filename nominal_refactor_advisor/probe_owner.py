@@ -11,7 +11,7 @@ says which step failed.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -124,23 +124,10 @@ class EnclosingClassScope(ABC):
         raise NotImplementedError
 
 
-class NoEnclosingClassScope(EnclosingClassScope):
-    """Probe site outside any scanned class (module-level or top-level function)."""
-
-    def owns(self, symbol: str) -> bool:
-        del symbol
-        return False
+NoEnclosingClassScope = declare_member('NoEnclosingClassScope', (EnclosingClassScope,), owns=lambda self, symbol: False)
 
 
-@dataclass(frozen=True)
-class ScannedEnclosingClassScope(EnclosingClassScope):
-    """Probe site inside `enclosing_symbol`, owning itself and every subclass."""
-
-    classes: ScannedClasses
-    enclosing_symbol: str
-
-    def owns(self, symbol: str) -> bool:
-        return self.classes.is_ancestor_or_self(self.enclosing_symbol, symbol)
+ScannedEnclosingClassScope = declare_record('ScannedEnclosingClassScope', [('classes', 'ScannedClasses'), ('enclosing_symbol', 'str')], _bases=(EnclosingClassScope,), namespace={'owns': lambda self, symbol: self.classes.is_ancestor_or_self(self.enclosing_symbol, symbol)})
 
 
 _NO_ENCLOSING_CLASS_SCOPE = NoEnclosingClassScope()
@@ -222,66 +209,13 @@ class ResolvedProbeOwner(ProbeOwner):
         return not scope.owns(self.qualified_name)
 
 
-@dataclass(frozen=True)
-class TypeCheckerProbeOwner(ProbeOwner):
-    """The type checker infers the receiver as the one scanned class of this name."""
-
-    qualified_name: str
-    inferred: str
-
-    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
-        return (
-            f"{context.classes.describe_field(self.qualified_name, field_name)} "
-            f"(the type checker infers `{self.inferred}`)"
-        )
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return (self.qualified_name,)
-
-    def is_foreign_scanned_owner(
-        self,
-        classes: ScannedClasses,
-        scope: EnclosingClassScope,
-        *,
-        external_decoded: Callable[[str], bool] = lambda _: False,
-    ) -> bool:
-        del classes, external_decoded
-        return not scope.owns(self.qualified_name)
+TypeCheckerProbeOwner = declare_record('TypeCheckerProbeOwner', [('qualified_name', 'str'), ('inferred', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: f'{context.classes.describe_field(self.qualified_name, field_name)} (the type checker infers `{self.inferred}`)', 'class_symbols': lambda self: (self.qualified_name,), 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: not scope.owns(self.qualified_name)})
 
 
-@dataclass(frozen=True)
-class ExternalProbeOwner(ProbeOwner):
-    """The type checker proves the receiver is an instance of external unscanned class(es)."""
-
-    qualified_names: tuple[str, ...]
-    inferred: str
-
-    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
-        del field_name, context
-        return (
-            f"owner external: the type checker infers `{self.inferred}`, "
-            "which is not a scanned class"
-        )
-
-    def is_foreign_scanned_owner(
-        self,
-        classes: ScannedClasses,
-        scope: EnclosingClassScope,
-        *,
-        external_decoded: Callable[[str], bool] = lambda _: False,
-    ) -> bool:
-        del classes, scope
-        return any(external_decoded(name) for name in self.qualified_names)
+ExternalProbeOwner = declare_record('ExternalProbeOwner', [('qualified_names', 'tuple[str, ...]'), ('inferred', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: f'owner external: the type checker infers `{self.inferred}`, which is not a scanned class', 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: any((external_decoded(name) for name in self.qualified_names))})
 
 
-@dataclass(frozen=True)
-class UnresolvedProbeOwner(ProbeOwner):
-    """No class is known for the receiver; the reason says which step failed."""
-
-    reason: str
-
-    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
-        return f"owner unresolved: {self.reason}"
+UnresolvedProbeOwner = declare_record('UnresolvedProbeOwner', [('reason', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: f'owner unresolved: {self.reason}'})
 
 
 class ReceiverType(ABC):
@@ -490,21 +424,7 @@ class DeclaredFamilyProbeOwner(ProbeOwner):
         return not all(scope.owns(symbol) for symbol in scanned)
 
 
-@dataclass(frozen=True)
-class UndeclaredProbeOwner(ProbeOwner):
-    """No declaration types the receiver: its owner is whatever the type checker infers."""
-
-    reason: str
-    span: ReceiverSpan
-
-    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
-        return context.typed[self.span].describe(field_name, context)
-
-    def resolved_in(self, context: ProbeOwnerContext) -> ProbeOwner:
-        return context.typed.get(self.span, self)
-
-    def type_checker_spans(self) -> tuple[ReceiverSpan, ...]:
-        return (self.span,)
+UndeclaredProbeOwner = declare_record('UndeclaredProbeOwner', [('reason', 'str'), ('span', 'ReceiverSpan')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: context.typed[self.span].describe(field_name, context), 'resolved_in': lambda self, context: context.typed.get(self.span, self), 'type_checker_spans': lambda self: (self.span,)})
 
 
 @dataclass(frozen=True)
@@ -547,33 +467,7 @@ class DeclaredPathProbeOwner(ProbeOwner):
         )
 
 
-@dataclass(frozen=True)
-class ProbeOwnerResolver(ParsedModuleFact):
-    """Records each probe receiver as the path its module declares it by."""
-
-    file_path: str
-    builder: ReceiverPathBuilder
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> ProbeOwnerResolver:
-        return cls(
-            parsed_module.file_path,
-            ReceiverPathBuilder(
-                parsed_module.module_name,
-                parsed_module.module,
-                module_import_aliases(parsed_module),
-                parsed_module.syntax_index.parent_index,
-            ),
-        )
-
-    @classmethod
-    def of(cls, parsed_module: ParsedModule) -> ProbeOwnerResolver:
-        return parsed_module.fact(cls)
-
-    def owner(self, receiver: ast.expr) -> DeclaredPathProbeOwner:
-        return DeclaredPathProbeOwner(
-            self.builder.path_of(receiver), ReceiverSpan.of(self.file_path, receiver)
-        )
+ProbeOwnerResolver = declare_record('ProbeOwnerResolver', [('file_path', 'str'), ('builder', 'ReceiverPathBuilder')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(parsed_module.file_path, ReceiverPathBuilder(parsed_module.module_name, parsed_module.module, module_import_aliases(parsed_module), parsed_module.syntax_index.parent_index))), 'of': classmethod(lambda cls, parsed_module: parsed_module.fact(cls)), 'owner': lambda self, receiver: DeclaredPathProbeOwner(self.builder.path_of(receiver), ReceiverSpan.of(self.file_path, receiver))})
 
 
 _EMPTY_EXPOSURE_INDEX = CompactRepositoryPublicExposureIndex(())

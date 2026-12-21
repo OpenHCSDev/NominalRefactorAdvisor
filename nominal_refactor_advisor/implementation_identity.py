@@ -1,7 +1,7 @@
 """Declaration-derived implementation dependencies for persistent cache keys."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import atexit
@@ -388,22 +388,7 @@ class AnswerDeclaration:
     """A declaration whose members compute the answers a cache holds (a detector)."""
 
 
-class AnswerFreeDeclaration:
-    """A declaration whose own members compute no cached answer.
-
-    A recipe synthesizer a detector inherits is one: findings are cached before
-    any recipe is built from them, so editing synthesis must not re-key them.
-    """
-
-    @staticmethod
-    def contributes_to(owner: type) -> bool:
-        """Whether an MRO owner's own members belong to its users' identity:
-        not when it is answer-free, unless it also declares answers (a detector
-        base that inherits a synthesizer keeps its detection code)."""
-
-        return not issubclass(owner, AnswerFreeDeclaration) or issubclass(
-            owner, AnswerDeclaration
-        )
+AnswerFreeDeclaration = declare_member('AnswerFreeDeclaration', contributes_to=staticmethod(lambda owner: not issubclass(owner, AnswerFreeDeclaration) or issubclass(owner, AnswerDeclaration)))
 
 
 _DependencyNode = declare_record('_DependencyNode', [('value', 'object'), ('module_names', 'tuple[str, ...]'), ('dependencies', 'tuple[object, ...]')], slots=True)

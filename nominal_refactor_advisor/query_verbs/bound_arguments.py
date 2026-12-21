@@ -15,6 +15,7 @@ Three signals, each read from the query index:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 from collections import defaultdict
@@ -33,16 +34,7 @@ _DEFAULT_MIN_CALL_SITES = 3
 """Distinct call sites that must thread the leading parameter before binding earns its wrapper."""
 
 
-@dataclass(frozen=True)
-class DerivedPair:
-    """One family method answering from another on the same argument."""
-
-    answering: str
-    answered_from: str
-
-    @property
-    def text(self) -> str:
-        return f"{self.answering} answers from {self.answered_from}"
+DerivedPair = declare_record('DerivedPair', [('answering', 'str'), ('answered_from', 'str')], namespace={'text': property(lambda self: f'{self.answering} answers from {self.answered_from}')})
 
 
 @dataclass(frozen=True)

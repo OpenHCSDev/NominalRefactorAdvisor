@@ -250,51 +250,13 @@ class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
         return True
 
 
-class _GetattrOpen(_OpenEdgeKind):
-    label = "getattr"
-    meaning = (
-        "a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a "
-        "literal name counts only when it names a method that reaches the target. A fetched "
-        "member bound to a name and called later is a callable-value site"
-    )
-
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        return site[1] in {"getattr", "builtins.getattr"} and any(
-            probe.syntax.called_on_the_spot(src_path, call)
-            for call in probe.syntax.calls(src_path, site[2], "getattr")
-        )
-
-    @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
-        return any(
-            _string_argument(call, 1) in {"", *view.reacher_leaves}
-            for call in probe.syntax.calls(src_path, site[2], "getattr")
-        )
+_GetattrOpen = declare_member('_GetattrOpen', (_OpenEdgeKind,), label='getattr', meaning='a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a literal name counts only when it names a method that reaches the target. A fetched member bound to a name and called later is a callable-value site', matches=classmethod(lambda cls, src_path, site, probe: site[1] in {'getattr', 'builtins.getattr'} and any((probe.syntax.called_on_the_spot(src_path, call) for call in probe.syntax.calls(src_path, site[2], 'getattr')))), applies=classmethod(lambda cls, src_path, site, view, probe: any((_string_argument(call, 1) in {'', *view.reacher_leaves} for call in probe.syntax.calls(src_path, site[2], 'getattr')))))
 
 
-class _ComputedImportOpen(_OpenEdgeKind):
-    label = "computed-import"
-    meaning = "a module named by a value computed at run time (a literal name is a static import)"
-
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        return site[0] in {"import_module", "__import__"} and any(
-            not _string_argument(call, 0)
-            for call in probe.syntax.calls(src_path, site[2], site[0])
-        )
+_ComputedImportOpen = declare_member('_ComputedImportOpen', (_OpenEdgeKind,), label='computed-import', meaning='a module named by a value computed at run time (a literal name is a static import)', matches=classmethod(lambda cls, src_path, site, probe: site[0] in {'import_module', '__import__'} and any((not _string_argument(call, 0) for call in probe.syntax.calls(src_path, site[2], site[0])))))
 
 
-class _SubprocessOpen(_OpenEdgeKind):
-    label = "subprocess"
-    meaning = "starts another process; that process's own entry point is reported on its own"
-
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        del src_path, probe
-        return bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))
+_SubprocessOpen = declare_member('_SubprocessOpen', (_OpenEdgeKind,), label='subprocess', meaning="starts another process; that process's own entry point is reported on its own", matches=classmethod(lambda cls, src_path, site, probe: bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))))
 
 
 class _CallableValueOpen(_OpenEdgeKind):

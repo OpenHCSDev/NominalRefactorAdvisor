@@ -321,22 +321,7 @@ def _cached_family_schema_identity(
     )
 
 
-@dataclass(frozen=True)
-class CollectedFamilyProjectionIdentity:
-    """One family schema and its optional focused-demand projection."""
-
-    family_schema: CollectedFamilySchemaIdentity
-    demand_signature: str
-
-    @classmethod
-    def from_identity(
-        cls,
-        identity: CollectedFamilyCacheIdentity,
-    ) -> CollectedFamilyProjectionIdentity:
-        return cls(
-            family_schema=identity.family_schema,
-            demand_signature=identity.projection_signature,
-        )
+CollectedFamilyProjectionIdentity = declare_record('CollectedFamilyProjectionIdentity', [('family_schema', 'CollectedFamilySchemaIdentity'), ('demand_signature', 'str')], namespace={'from_identity': classmethod(lambda cls, identity: cls(family_schema=identity.family_schema, demand_signature=identity.projection_signature))})
 
 
 @dataclass(frozen=True, repr=False, slots=True)
@@ -401,28 +386,7 @@ class CollectedFamilyDemandCacheIdentity(CollectedFamilyCacheIdentity):
 
 
 collected_family_cache_schema = CollectedFamilyCacheSchema()
-class CollectedFamilyDemand:
-    """Base type for report-derived projection demands on a `CollectedFamily`."""
-
-    uses_base_cache_entries: ClassVar[bool] = False
-
-    def includes_context_module(self, module_name: str) -> bool:
-        """Whether one context module can contribute facts under this demand."""
-        del module_name
-        return True
-
-    def load_context_signature(
-        self,
-        source: object,
-        family: type[CollectedFamily[object]],
-        empty_signature: str,
-        demand_signature: str,
-    ) -> str | None:
-        del empty_signature
-        return source.load_content_signature(family, demand_signature)  # type: ignore[attr-defined]
-
-    def with_header_core_only(self) -> Self:
-        return self
+CollectedFamilyDemand = declare_member('CollectedFamilyDemand', uses_base_cache_entries=False, includes_context_module=lambda self, module_name: True, load_context_signature=lambda self, source, family, empty_signature, demand_signature: source.load_content_signature(family, demand_signature), with_header_core_only=lambda self: self)
 
 
 @dataclass(frozen=True)
@@ -1703,18 +1667,7 @@ class ModuleAnnotationEvaluationMode(Case):
         return
 
 
-class Eager(ModuleAnnotationEvaluationMode):
-    value = "eager"
-    native_features = ()
-    stores_variable_annotations_at_definition = True
-    annotations_execute_at_declaration = True
-
-    @classmethod
-    def require_complete_eager_annotations(
-        cls,
-        prover: Any,
-    ) -> None:
-        return prover.require_resolved_eager_annotation_references()
+Eager = declare_member('Eager', (ModuleAnnotationEvaluationMode,), value='eager', native_features=(), stores_variable_annotations_at_definition=True, annotations_execute_at_declaration=True, require_complete_eager_annotations=classmethod(lambda cls, prover: prover.require_resolved_eager_annotation_references()))
 
 
 class Lazy(ModuleAnnotationEvaluationMode):
@@ -1965,30 +1918,10 @@ class ScopedAstObservation:
         return ScopedAstObservationRole.GUARDED_DELEGATE.value
 
 
-@dataclass(frozen=True)
-class _NonClassScopedAstObservation(ScopedAstObservation):
-    """Observation outside any class scope."""
-
-    def emit_module_function(
-        self,
-        spec: Any,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> _ScopedEmissionT | None:
-        return spec.build_scoped_function(parsed_module, function, self)
+_NonClassScopedAstObservation = declare_record('_NonClassScopedAstObservation', _bases=(ScopedAstObservation,), namespace={'emit_module_function': lambda self, spec, parsed_module, function: spec.build_scoped_function(parsed_module, function, self)})
 
 
-@dataclass(frozen=True)
-class ModuleScopedAstObservation(_NonClassScopedAstObservation):
-    """Observation at module top level (outside any class or function)."""
-
-    def emit_module_assign(
-        self,
-        spec: Any,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-    ) -> _ScopedEmissionT | None:
-        return spec.build_scoped_assign(parsed_module, node, self)
+ModuleScopedAstObservation = declare_record('ModuleScopedAstObservation', _bases=(_NonClassScopedAstObservation,), namespace={'emit_module_assign': lambda self, spec, parsed_module, node: spec.build_scoped_assign(parsed_module, node, self)})
 
 
 @dataclass(frozen=True)
@@ -1996,17 +1929,7 @@ class FunctionScopedAstObservation(_NonClassScopedAstObservation):
     """Observation inside a module-level function (outside any class)."""
 
 
-@dataclass(frozen=True)
-class ClassScopedAstObservation(ScopedAstObservation):
-    """Observation inside a class scope."""
-
-    def emit_class_function(
-        self,
-        spec: Any,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> _ScopedEmissionT | None:
-        return spec.build_scoped_function(parsed_module, function, self)
+ClassScopedAstObservation = declare_record('ClassScopedAstObservation', _bases=(ScopedAstObservation,), namespace={'emit_class_function': lambda self, spec, parsed_module, function: spec.build_scoped_function(parsed_module, function, self)})
 
 
 ClassAstObservation = declare_record('ClassAstObservation', [('node', 'ast.ClassDef'), ('is_dataclass_family', 'bool')])
@@ -2321,21 +2244,7 @@ class AutoRegisteredModuleShapeSpec(
         )
 
 
-class FocusedSiteModuleFamilyMixin:
-    """Local-only site-module family: active only when target modules have sites."""
-
-    focused_report_local_only: ClassVar[bool] = True
-
-    @classmethod
-    def resolved_cache_payload_max_bytes(cls, default: int) -> int:
-        """Return this family's per-entry cache byte ceiling, or `default` when unspecified."""
-
-        return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
-
-    @classmethod
-    def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
-        del cls
-        return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
+FocusedSiteModuleFamilyMixin = declare_member('FocusedSiteModuleFamilyMixin', focused_report_local_only=True, resolved_cache_payload_max_bytes=classmethod(lambda cls, default: default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes), has_focused_report_targets=classmethod(lambda cls, items: any((bool(item.sites) for item in items))))
 
 
 def _site_items_have_sites(items: tuple[object, ...], config: object) -> bool:
@@ -3128,15 +3037,7 @@ class StableCacheDigest:
         return CollectedFamilyCachePayload(identity=identity, items=items, ast_free=True)
 
 
-@dataclass(frozen=True)
-class PreSerializedCacheDigest(StableCacheDigest):
-    """A cache digest whose deterministic, syntax-free pickle bytes are already built."""
-
-    pickled_items: bytes
-    portable: bool
-
-    def cache_payload(self, identity, items):
-        return _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items, portable=self.portable)
+PreSerializedCacheDigest = declare_record('PreSerializedCacheDigest', [('pickled_items', 'bytes'), ('portable', 'bool')], _bases=(StableCacheDigest,), namespace={'cache_payload': lambda self, identity, items: _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items, portable=self.portable)})
 
 
 _EMPTY_TUPLE: tuple[object, ...] = ()
@@ -6247,20 +6148,10 @@ class _LiteralDispatchScope(ABC):
         return _FunctionLiteralDispatchScope(name)
 
 
-class _ModuleLiteralDispatchScope(_LiteralDispatchScope):
-    execution_level = StructuralExecutionLevel.MODULE_BODY
-
-    def symbol_name(self, suffix: str) -> str:
-        return f"<module>{suffix}"
+_ModuleLiteralDispatchScope = declare_member('_ModuleLiteralDispatchScope', (_LiteralDispatchScope,), execution_level=StructuralExecutionLevel.MODULE_BODY, symbol_name=lambda self, suffix: f'<module>{suffix}')
 
 
-@dataclass(frozen=True)
-class _FunctionLiteralDispatchScope(_LiteralDispatchScope):
-    execution_level = StructuralExecutionLevel.FUNCTION_BODY
-    scope_owner: str
-
-    def symbol_name(self, suffix: str) -> str:
-        return f"{self.scope_owner}{suffix}"
+_FunctionLiteralDispatchScope = declare_record('_FunctionLiteralDispatchScope', [('scope_owner', 'str')], _bases=(_LiteralDispatchScope,), namespace={'execution_level': StructuralExecutionLevel.FUNCTION_BODY, 'symbol_name': lambda self, suffix: f'{self.scope_owner}{suffix}'})
 
 
 _MODULE_LITERAL_DISPATCH_SCOPE = _ModuleLiteralDispatchScope()
@@ -6417,16 +6308,7 @@ def _init_field_observations(
     return observations
 
 
-class LiteralDispatchCaseMatcher:
-    def match(
-        self, test: ast.AST, literal_type: type[LiteralDispatchScalar]
-    ) -> tuple[str, str, str] | None:
-        return (
-            Maybe.of(test)
-            .bind(_LiteralDispatchCompareStep())
-            .bind(_LiteralDispatchCaseStep(literal_type))
-            .unwrap_or_none()
-        )
+LiteralDispatchCaseMatcher = declare_member('LiteralDispatchCaseMatcher', match=lambda self, test, literal_type: Maybe.of(test).bind(_LiteralDispatchCompareStep()).bind(_LiteralDispatchCaseStep(literal_type)).unwrap_or_none())
 
 
 LITERAL_DISPATCH_CASE_MATCHER = LiteralDispatchCaseMatcher()

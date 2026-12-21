@@ -9,6 +9,7 @@ the reference, and the codemods that emit annotations all ask here.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -91,23 +92,7 @@ class ReferenceRewrite(StrEnum):
         return ReferenceRewrite.ANY_INTERPRETER if identities.member_spelling_reference(detail, file_path) is not None else ReferenceRewrite.NONE
 
 
-@dataclass(frozen=True)
-class QuotedTypeName:
-    """One string in a type position, and the names it refers to.
-
-    `names` pairs each referred name with the module-level name it starts from
-    (`"a.B"` refers to `B` from `a`); `annotation` says whether the position is
-    an annotation, which a lazy interpreter or the future import never evaluates
-    eagerly.
-    """
-
-    node: ast.Constant
-    names: tuple[tuple[str, str], ...]
-    annotation: bool
-
-    @property
-    def expression(self) -> ast.expr:
-        return ast.parse(self.node.value, mode="eval").body
+QuotedTypeName = declare_record('QuotedTypeName', [('node', 'ast.Constant'), ('names', 'tuple[tuple[str, str], ...]'), ('annotation', 'bool')], namespace={'expression': property(lambda self: ast.parse(self.node.value, mode='eval').body)})
 
 
 class ModuleReferenceScope:

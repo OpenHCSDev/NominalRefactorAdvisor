@@ -1,6 +1,7 @@
 """Source coordinates and evidence symbols, independent of analysis execution."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 from dataclasses import dataclass
@@ -35,33 +36,10 @@ class SourceLineReference:
         return cls(frame.f_code.co_filename, frame.f_lineno)
 
 
-@dataclass(frozen=True, slots=True)
-class EvidenceSymbol(SemanticRecord):
-    """Structured view of a detector evidence symbol."""
-
-    value: str
-
-    @property
-    def subject(self) -> str:
-        return self.value.split(":", 1)[0]
+EvidenceSymbol = declare_record('EvidenceSymbol', [('value', 'str')], _bases=(SemanticRecord,), slots=True, namespace={'subject': property(lambda self: self.value.split(':', 1)[0])})
 
 
-@dataclass(frozen=True, slots=True)
-class SourceLocation(SourceLineReference, SemanticRecord):
-    """One evidence site in source code."""
-
-    symbol: str
-
-    @property
-    def subject_symbol(self) -> str:
-        return EvidenceSymbol(self.symbol).subject
-
-    @property
-    def subject_key(self) -> str:
-        """The file and symbol this evidence sits in, without its line; the file
-        as it sits in its checkout, so every worktree names one finding alike."""
-
-        return f"{checkout_identity_text(self.file_path)}::{self.symbol}"
+SourceLocation = declare_record('SourceLocation', [('symbol', 'str')], _bases=(SourceLineReference, SemanticRecord), slots=True, namespace={'subject_symbol': property(lambda self: EvidenceSymbol(self.symbol).subject), 'subject_key': property(lambda self: f'{checkout_identity_text(self.file_path)}::{self.symbol}')})
 
 
 @sheddable_lru_cache(maxsize=16_384)

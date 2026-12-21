@@ -1,6 +1,7 @@
 """Pre-flight override + typed-caller signature matrix for `nra impact <Class.method>`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 from dataclasses import asdict, dataclass
@@ -35,20 +36,7 @@ class _ImpactMethodRow:
 
 
 
-@dataclass(frozen=True)
-class _ImpactCallerRow:
-    file: str
-    line: int
-    scope: str
-    receiver_type: str
-    receiver_short: str
-    expr: str
-
-    def format_line(self) -> str:
-        return (
-            f"  {self.file}:{self.line}  in {self.scope}  "
-            f"[{self.receiver_short}]  :: {self.expr}"
-        )
+_ImpactCallerRow = declare_record('_ImpactCallerRow', [('file', 'str'), ('line', 'int'), ('scope', 'str'), ('receiver_type', 'str'), ('receiver_short', 'str'), ('expr', 'str')], namespace={'format_line': lambda self: f'  {self.file}:{self.line}  in {self.scope}  [{self.receiver_short}]  :: {self.expr}'})
 
 
 

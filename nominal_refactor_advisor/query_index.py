@@ -1,7 +1,7 @@
 """Stat-validated incremental repository index, C3 MRO, and cross-module receiver resolution."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation
 
@@ -97,32 +97,13 @@ class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
         """The (value type, element type) the step leaves."""
 
 
-class _IndexHop(_ContainerHop):
-    token = "[]"
-
-    @staticmethod
-    def through(elem: str) -> tuple[str, str]:
-        return mapping_value_type(elem), ""
+_IndexHop = declare_member('_IndexHop', (_ContainerHop,), token='[]', through=staticmethod(lambda elem: (mapping_value_type(elem), '')))
 
 
-class _IterateHop(_ContainerHop):
-    """Iterating a mapping yields its keys, which carry no recorded type."""
-
-    token = "*"
-
-    @staticmethod
-    def through(elem: str) -> tuple[str, str]:
-        return iterated_type(elem), ""
+_IterateHop = declare_member('_IterateHop', (_ContainerHop,), token='*', through=staticmethod(lambda elem: (iterated_type(elem), '')))
 
 
-class _ValuesViewHop(_ContainerHop):
-    """`.values()` / `.items()`: a sequence of the mapping's values."""
-
-    token = "values"
-
-    @staticmethod
-    def through(elem: str) -> tuple[str, str]:
-        return "", mapping_value_type(elem)
+_ValuesViewHop = declare_member('_ValuesViewHop', (_ContainerHop,), token='values', through=staticmethod(lambda elem: ('', mapping_value_type(elem))))
 
 
 def _class_level_untyped(member: ClassMemberTuple) -> bool:
@@ -602,27 +583,7 @@ def _dataclass_field_init_spec(default_summary: str) -> tuple[bool, bool, bool |
     return (True, True, None)
 
 
-@dataclass(frozen=True)
-class DataclassInitSignature:
-    """Effective generated `__init__` parameter contract for an indexed dataclass."""
-
-    owner_fqn: str
-    accepted_keywords: frozenset[str]
-    required_params: tuple[tuple[str, bool, int | None], ...]
-
-    def unsatisfied_required(
-        self,
-        required: Sequence[tuple[str, bool, int | None]],
-        keywords: frozenset[str],
-        positional_count: int,
-    ) -> tuple[str, ...]:
-        """Required parameter names not satisfied by `keywords` or `positional_count`."""
-        return tuple(
-            param_name
-            for param_name, _is_kw_only, pos_index in required
-            if param_name not in keywords
-            and not (pos_index is not None and pos_index < positional_count)
-        )
+DataclassInitSignature = declare_record('DataclassInitSignature', [('owner_fqn', 'str'), ('accepted_keywords', 'frozenset[str]'), ('required_params', 'tuple[tuple[str, bool, int | None], ...]')], namespace={'unsatisfied_required': lambda self, required, keywords, positional_count: tuple((param_name for param_name, _is_kw_only, pos_index in required if param_name not in keywords and (not (pos_index is not None and pos_index < positional_count))))})
 
 
 QueryIndexIdentity = declare_record('QueryIndexIdentity', [('modules_digest', 'str'), ('readers_digest', 'str')], _bases=(_QueryIndexScope,))

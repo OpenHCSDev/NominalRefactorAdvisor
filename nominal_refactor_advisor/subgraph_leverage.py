@@ -7,6 +7,7 @@ CompactClassFamilyIndex, and SymbolDependencyGraph:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.report_text import HeadlineReport
 
@@ -82,23 +83,7 @@ def _graph_maps(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class CoRelocationCluster(DataclassJsonReport, HeadlineReport):
-    """Closed sibling cluster left behind in source_package after moving modules to target_package."""
-
-    source_package: str
-    target_package: str
-    moved_count: int
-    sibling_paths: tuple[str, ...]
-    total_cluster_size: int
-
-    def headline(self) -> str:
-        return (
-            f"Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving "
-            f"{len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend "
-            f"on `{self.target_package}/` with 0 remaining external/lower callers — "
-            f"relocate the whole {self.total_cluster_size}-module cluster."
-        )
+CoRelocationCluster = declare_record('CoRelocationCluster', [('source_package', 'str'), ('target_package', 'str'), ('moved_count', 'int'), ('sibling_paths', 'tuple[str, ...]'), ('total_cluster_size', 'int')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f'Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving {len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend on `{self.target_package}/` with 0 remaining external/lower callers — relocate the whole {self.total_cluster_size}-module cluster.'})
 
 
 def compute_co_relocation_clusters(

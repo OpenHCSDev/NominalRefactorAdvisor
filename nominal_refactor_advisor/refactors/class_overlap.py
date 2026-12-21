@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -796,16 +796,7 @@ class SharedOption(DataclassOptionRole):
         return value
 
 
-class OwnLayoutOption(DataclassOptionRole):
-    """`kw_only`, `slots`, `weakref_slot`: each class's own fields and layout.
-    Field order has its own proof and the layout is compared as a whole; a new
-    mixin lays out nothing and gets its keyword-only-ness from that proof."""
-
-    def base_serves(self, base_value: str, composer_value: str) -> bool:
-        return True
-
-    def mixin_value(self, name: str, values: frozenset[str]) -> str:
-        return DATACLASS_OPTION_DEFAULTS[name]
+OwnLayoutOption = declare_member('OwnLayoutOption', (DataclassOptionRole,), base_serves=lambda self, base_value, composer_value: True, mixin_value=lambda self, name, values: DATACLASS_OPTION_DEFAULTS[name])
 
 
 DATACLASS_OPTION_DEFAULTS: dict[str, str] = {
@@ -1152,32 +1143,7 @@ class KeptDocumentation:
         )
 
 
-@dataclass(frozen=True)
-class ClassReferenceSite:
-    """One read of a class in the repository and the syntax around it."""
-
-    source: ReadSource
-    node: ast.expr
-    parent: ast.AST | None
-    role: ClassReferenceRole
-    is_annotation: bool
-    is_base: bool
-    symbol: str
-    """The class the read resolves to."""
-    tested_subclass: str | None
-    """For an `issubclass` test, the scanned class it asks about."""
-
-    file_path = AliasProperty[str]('source.file_path')
-
-    @property
-    def location(self) -> str:
-        return f"{self.file_path}:{self.source.line_of(self.node)}"
-
-    @property
-    def enclosing_statement(self) -> ast.stmt:
-        """The statement in the same parsed source that contains this read."""
-
-        return self.source.parsed_module.syntax_index.enclosing_statement(self.node)
+ClassReferenceSite = declare_record('ClassReferenceSite', [('source', 'ReadSource'), ('node', 'ast.expr'), ('parent', 'ast.AST | None'), ('role', 'ClassReferenceRole'), ('is_annotation', 'bool'), ('is_base', 'bool'), ('symbol', 'str'), ('tested_subclass', 'str | None')], namespace={'file_path': AliasProperty[str]('source.file_path'), 'location': property(lambda self: f'{self.file_path}:{self.source.line_of(self.node)}'), 'enclosing_statement': property(lambda self: self.source.parsed_module.syntax_index.enclosing_statement(self.node))})
 
 
 @dataclass(frozen=True)
@@ -3893,22 +3859,10 @@ class OwnerImport(ABC):
         """The import edits to emit for this owner binding."""
 
 
-@dataclass(frozen=True)
-class OwnerAlreadyBound(OwnerImport):
-    """The owner's name already resolves to the owner in the composer's file."""
-
-    def edits(self) -> tuple[ModuleImportMutation, ...]:
-        return ()
+OwnerAlreadyBound = declare_record('OwnerAlreadyBound', _bases=(OwnerImport,), namespace={'edits': lambda self: ()})
 
 
-@dataclass(frozen=True)
-class OwnerImportNeeded(OwnerImport):
-    """The composer's file needs this import mutation to bind the owner's name."""
-
-    mutation: ModuleImportMutation
-
-    def edits(self) -> tuple[ModuleImportMutation, ...]:
-        return (self.mutation,)
+OwnerImportNeeded = declare_record('OwnerImportNeeded', [('mutation', 'ModuleImportMutation')], _bases=(OwnerImport,), namespace={'edits': lambda self: (self.mutation,)})
 
 
 def owner_import(

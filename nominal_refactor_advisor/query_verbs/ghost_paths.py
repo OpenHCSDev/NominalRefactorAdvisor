@@ -99,60 +99,16 @@ class _GhostPathRow(ABC):
     def _telemetry_json(self) -> dict[str, object]: ...
 
 
-@dataclass(frozen=True, slots=True)
-class _NeverHitGhostRow(_GhostPathRow):
-    """Entry point or fallback with zero recorded telemetry hits."""
-
-    status_label: ClassVar[str] = "NEVER_HIT"
-    sort_rank: ClassVar[int] = 1
-
-    def age_text(self) -> str:
-        return "0 hits"
-
-    def _telemetry_json(self) -> dict[str, object]:
-        return {
-            "hit_count": 0,
-            "last_hit_ts": 0.0,
-            "days_since_hit": None,
-        }
+_NeverHitGhostRow = declare_record('_NeverHitGhostRow', [('status_label', 'ClassVar[str]', 'NEVER_HIT'), ('sort_rank', 'ClassVar[int]', 1)], _bases=(_GhostPathRow,), slots=True, namespace={'age_text': lambda self: '0 hits', '_telemetry_json': lambda self: {'hit_count': 0, 'last_hit_ts': 0.0, 'days_since_hit': None}})
 
 
-@dataclass(frozen=True, slots=True)
-class _ObservedGhostRow(_GhostPathRow):
-    """Entry point or fallback with at least one recorded telemetry hit."""
-
-    hit: GhostHitRecord
-    days_since_hit: float
-
-    def sort_key(self) -> tuple[int, float, str]:
-        return (self.sort_rank, -self.days_since_hit, self.path_id)
-
-    def age_text(self) -> str:
-        return (
-            f"{self.days_since_hit:.1f}d ago "
-            f"({_format_utc(self.hit.last_hit_ts)}, hits={self.hit.hit_count})"
-        )
-
-    def _telemetry_json(self) -> dict[str, object]:
-        return {
-            "hit_count": self.hit.hit_count,
-            "last_hit_ts": self.hit.last_hit_ts,
-            "days_since_hit": round(self.days_since_hit, 3),
-        }
+_ObservedGhostRow = declare_record('_ObservedGhostRow', [('hit', 'GhostHitRecord'), ('days_since_hit', 'float')], _bases=(_GhostPathRow,), slots=True, namespace={'sort_key': lambda self: (self.sort_rank, -self.days_since_hit, self.path_id), 'age_text': lambda self: f'{self.days_since_hit:.1f}d ago ({_format_utc(self.hit.last_hit_ts)}, hits={self.hit.hit_count})', '_telemetry_json': lambda self: {'hit_count': self.hit.hit_count, 'last_hit_ts': self.hit.last_hit_ts, 'days_since_hit': round(self.days_since_hit, 3)}})
 
 
 _StaleGhostRow = declare_record('_StaleGhostRow', [('status_label', 'ClassVar[str]', 'STALE'), ('sort_rank', 'ClassVar[int]', 0)], _bases=(_ObservedGhostRow,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class _ActiveGhostRow(_ObservedGhostRow):
-    """Observed path hit within the `--unused-days` window."""
-
-    status_label: ClassVar[str] = "ACTIVE"
-    sort_rank: ClassVar[int] = 2
-
-    def included(self, *, include_hit: bool) -> bool:
-        return include_hit
+_ActiveGhostRow = declare_record('_ActiveGhostRow', [('status_label', 'ClassVar[str]', 'ACTIVE'), ('sort_rank', 'ClassVar[int]', 2)], _bases=(_ObservedGhostRow,), slots=True, namespace={'included': lambda self, *, include_hit: include_hit})
 
 
 def _observed_row(

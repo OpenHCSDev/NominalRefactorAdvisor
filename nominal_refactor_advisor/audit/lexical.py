@@ -1,6 +1,7 @@
 """The one lexical owner: each node's enclosing scope, the names each scope binds and the nodes
 that declare them, and what a spelling is bound to, all read from one walk of the AST."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -147,31 +148,10 @@ class NominalProof(ABC):
         """The keys an index of proved identities files this under: none when unproved."""
 
 
-class UnprovedIdentity(NominalProof):
-    """A reference the binding facts could not resolve: equal to nothing, itself included."""
-
-    def same(self, other: NominalProof) -> bool:
-        return False
-
-    def matches(self, key: str) -> bool:
-        return False
-
-    def keys(self) -> tuple[str, ...]:
-        return ()
+UnprovedIdentity = declare_member('UnprovedIdentity', (NominalProof,), same=lambda self, other: False, matches=lambda self, key: False, keys=lambda self: ())
 
 
-@dataclass(frozen=True)
-class ProvedIdentity(NominalProof):
-    key: str
-
-    def same(self, other: NominalProof) -> bool:
-        return other.matches(self.key)
-
-    def matches(self, key: str) -> bool:
-        return key == self.key
-
-    def keys(self) -> tuple[str, ...]:
-        return (self.key,)
+ProvedIdentity = declare_record('ProvedIdentity', [('key', 'str')], _bases=(NominalProof,), namespace={'same': lambda self, other: other.matches(self.key), 'matches': lambda self, key: key == self.key, 'keys': lambda self: (self.key,)})
 
 
 @dataclass(frozen=True, eq=False)

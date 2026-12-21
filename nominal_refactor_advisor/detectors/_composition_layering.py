@@ -1,6 +1,7 @@
 """Declarations a composition root's layering places above the code reading them."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -43,17 +44,7 @@ from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
-@dataclass(frozen=True)
-class LayeringViolationCandidate(ModuleNameSite):
-    """One misplaced declaration, where it is declared, each read of it from
-    below, and the lowest layer holding every reader."""
-
-    reads: tuple[LayerRead, ...]
-    home: str | None
-
-    def home_layer_sentence(self):
-        """Describe the home layer for this layering candidate."""
-        return f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'
+LayeringViolationCandidate = declare_record('LayeringViolationCandidate', [('reads', 'tuple[LayerRead, ...]'), ('home', 'str | None')], _bases=(ModuleNameSite,), namespace={'home_layer_sentence': lambda self: f'; its home is the `{self.home}` layer.' if self.home is not None else '; no layer below every reader loads every one of them.'})
 
 
 @ScanCache.cached

@@ -1,7 +1,7 @@
 """Repository joins for product-flow facts and their nominal authorities."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -449,60 +449,13 @@ class ResolvedCompactFunctionTarget(CompactCallTargetResolution):
         )
 
 
-@dataclass(frozen=True)
-class OpenCompactFunctionTarget(CompactCallTargetResolution):
-    """A target whose possible nominal identity is not uniquely closed."""
-
-    candidate_symbols: tuple[str, ...]
-    violation: CompactFunctionTargetResolutionViolation
-
-    possible_symbols = AliasProperty[tuple[str, ...]]('candidate_symbols')
-
-    def through_alias(
-        self, alias: CompactExactValueAlias, context: CompactFlowContext
-    ) -> CompactCallTargetResolution:
-        return replace(
-            self,
-            candidate_symbols=tuple(
-                dict.fromkeys(
-                    (
-                        f"{context.owner_symbol}.{alias.target.root_name}",
-                        *self.possible_symbols,
-                    )
-                )
-            ),
-        )
+OpenCompactFunctionTarget = declare_record('OpenCompactFunctionTarget', [('candidate_symbols', 'tuple[str, ...]'), ('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(CompactCallTargetResolution,), namespace={'possible_symbols': AliasProperty[tuple[str, ...]]('candidate_symbols'), 'through_alias': lambda self, alias, context: replace(self, candidate_symbols=tuple(dict.fromkeys((f'{context.owner_symbol}.{alias.target.root_name}', *self.possible_symbols))))})
 
 
-class UnboundedCompactFunctionTarget(OpenCompactFunctionTarget):
-    """Receiver provenance cannot exclude any participant; observed names remain diagnostic."""
-
-    def candidate_symbols_within(self, symbols: frozenset[str]) -> frozenset[str]:
-        return symbols
+UnboundedCompactFunctionTarget = declare_member('UnboundedCompactFunctionTarget', (OpenCompactFunctionTarget,), candidate_symbols_within=lambda self, symbols: symbols)
 
 
-@dataclass(frozen=True)
-class NamedAttributeCompactFunctionTarget(OpenCompactFunctionTarget):
-    """Attribute `attribute_name` of a receiver whose class is not proved.
-
-    Reading attribute `m` of an object yields what is bound as `m` on it, so
-    the access reaches only functions declared under that name. A function
-    bound under another name is reached only after it escapes as a value, which
-    the escape obligation already holds open; a computed fetch (`getattr` with
-    a computed name, `vars`, `__dict__`) is the dynamic fetch obligation's, and
-    a scan with a class or module `__getattr__` keeps every such access
-    unbounded (`ProductFlowRepository.attribute_target`).
-    """
-
-    attribute_name: str = ""
-
-    def candidate_symbols_within(self, symbols: frozenset[str]) -> frozenset[str]:
-        return frozenset(
-            symbol
-            for symbol in symbols
-            if symbol.rpartition(".")[2] == self.attribute_name
-            or symbol in self.candidate_symbols
-        )
+NamedAttributeCompactFunctionTarget = declare_record('NamedAttributeCompactFunctionTarget', [('attribute_name', 'str', '')], _bases=(OpenCompactFunctionTarget,), namespace={'candidate_symbols_within': lambda self, symbols: frozenset((symbol for symbol in symbols if symbol.rpartition('.')[2] == self.attribute_name or symbol in self.candidate_symbols))})
 
 
 @dataclass(frozen=True)
@@ -551,47 +504,10 @@ class _CompactClassMemberResolution(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class _ResolvedClassMember(_CompactClassMemberResolution):
-    declaring_class: CompactIndexedClass
-    declaration: CompactClassMemberDeclaration
-
-    def annotation_classes_in(
-        self, repository: ProductFlowRepository
-    ) -> frozenset[str] | None:
-        return repository._member_annotation_classes(
-            self.declaring_class, self.declaration
-        )
-
-    def method_target_in(
-        self,
-        repository: ProductFlowRepository,
-        target: CurrentClassMemberMethodReference,
-        candidate_symbols: tuple[str, ...],
-    ) -> CompactCallTargetResolution:
-        return repository._member_method_target(
-            target, candidate_symbols, self.declaring_class, self.declaration
-        )
+_ResolvedClassMember = declare_record('_ResolvedClassMember', [('declaring_class', 'CompactIndexedClass'), ('declaration', 'CompactClassMemberDeclaration')], _bases=(_CompactClassMemberResolution,), namespace={'annotation_classes_in': lambda self, repository: repository._member_annotation_classes(self.declaring_class, self.declaration), 'method_target_in': lambda self, repository, target, candidate_symbols: repository._member_method_target(target, candidate_symbols, self.declaring_class, self.declaration)})
 
 
-@dataclass(frozen=True)
-class _ClassMemberViolation(_CompactClassMemberResolution):
-    violation: CompactFunctionTargetResolutionViolation
-
-    def annotation_classes_in(
-        self, repository: ProductFlowRepository
-    ) -> frozenset[str] | None:
-        return None
-
-    def method_target_in(
-        self,
-        repository: ProductFlowRepository,
-        target: CurrentClassMemberMethodReference,
-        candidate_symbols: tuple[str, ...],
-    ) -> CompactCallTargetResolution:
-        return repository.attribute_target(
-            target.method_name, candidate_symbols, self.violation
-        )
+_ClassMemberViolation = declare_record('_ClassMemberViolation', [('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(_CompactClassMemberResolution,), namespace={'annotation_classes_in': lambda self, repository: None, 'method_target_in': lambda self, repository, target, candidate_symbols: repository.attribute_target(target.method_name, candidate_symbols, self.violation)})
 
 
 class _ProductMemberAnswers(ClassMemberAnswersABC[_CompactClassMemberResolution]):
@@ -714,58 +630,10 @@ CompactOpenFunctionCall = declare_record('CompactOpenFunctionCall', [('context',
 CompactCallableEscape = declare_record('CompactCallableEscape', [('context', 'CompactFlowContext'), ('use', 'CompactCallableReferenceUse'), ('target_resolution', 'CompactCallTargetResolution')])
 
 
-@dataclass(frozen=True)
-class CompactDynamicFetch:
-    """One expression that can return a callable without a direct declaration read.
-
-    `getattr(x, name)` with a computed name, `vars(x)`, `x.__dict__`,
-    `inspect.getmembers(x)` and `operator.attrgetter`/`methodcaller` fetch any
-    attribute of their receiver; `getattr(x, "m")` fetches attribute `m`.
-    `attribute_name` is that name, or None for any name; `receiver_classes`
-    bounds declaring namespace symbols, or is None when the receiver is not
-    proved. Scope namespace reads can also expose function-local
-    declarations. Reachability includes class values as well as functions.
-    """
-
-    context: CompactFlowContext
-    line: int
-    attribute_name: str | None
-    receiver_classes: frozenset[str] | None
-
-    def reaches(
-        self,
-        symbols: frozenset[str],
-        attribute_owners: Mapping[str, str],
-    ) -> frozenset[str]:
-        return frozenset(
-            symbol
-            for symbol in symbols
-            if symbol in attribute_owners
-            and (
-                self.attribute_name is None
-                or symbol.rpartition(".")[2] == self.attribute_name
-            )
-            and (
-                self.receiver_classes is None
-                or attribute_owners[symbol] in self.receiver_classes
-            )
-        )
-
-    @property
-    def display_id(self) -> str:
-        return f"{self.context.file_path}:{self.line}"
+CompactDynamicFetch = declare_record('CompactDynamicFetch', [('context', 'CompactFlowContext'), ('line', 'int'), ('attribute_name', 'str | None'), ('receiver_classes', 'frozenset[str] | None')], namespace={'reaches': lambda self, symbols, attribute_owners: frozenset((symbol for symbol in symbols if symbol in attribute_owners and (self.attribute_name is None or symbol.rpartition('.')[2] == self.attribute_name) and (self.receiver_classes is None or attribute_owners[symbol] in self.receiver_classes))), 'display_id': property(lambda self: f'{self.context.file_path}:{self.line}')})
 
 
-@dataclass(frozen=True)
-class CompactFunctionCallIdentity:
-    """Repository-unique identity for one function-local call site."""
-
-    caller_symbol: str
-    position: CompactFlowPosition
-
-    @classmethod
-    def from_resolution(cls, resolution: CompactFunctionCallResolution) -> Self:
-        return cls(resolution.context.owner_symbol, resolution.call.position)
+CompactFunctionCallIdentity = declare_record('CompactFunctionCallIdentity', [('caller_symbol', 'str'), ('position', 'CompactFlowPosition')], namespace={'from_resolution': classmethod(lambda cls, resolution: cls(resolution.context.owner_symbol, resolution.call.position))})
 
 
 class CallableSignatureAuthority(ABC):
@@ -778,11 +646,7 @@ class CallableSignatureAuthority(ABC):
         raise NotImplementedError
 
 
-class PlainCallableSignatureAuthority(CallableSignatureAuthority):
-    def parameter_names(
-        self, declaration: CompactFunctionDeclaration
-    ) -> frozenset[str]:
-        return declaration.call_signature.plain_required_names
+PlainCallableSignatureAuthority = declare_member('PlainCallableSignatureAuthority', (CallableSignatureAuthority,), parameter_names=lambda self, declaration: declaration.call_signature.plain_required_names)
 
 
 PLAIN_CALLABLE_SIGNATURE_AUTHORITY = PlainCallableSignatureAuthority()

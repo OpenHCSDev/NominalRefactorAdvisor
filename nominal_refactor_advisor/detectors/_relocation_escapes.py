@@ -8,6 +8,7 @@ factorings; each finding carries the prescription.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import os
 from abc import ABC, abstractmethod
@@ -272,18 +273,7 @@ class NumberedSiblingDetector(
         )
 
 
-@dataclass(frozen=True)
-class NamedElsewhere:
-    """For each name, the modules that import it by name or read it as an attribute,
-    plus repo-wide attribute read counts."""
-
-    modules_by_name: dict[str, frozenset[str]]
-    attr_reads_by_name: dict[str, int]
-
-    def admits(self, site: SingleSiteFamilySite) -> bool:
-        """Whether this site is confined / low-use enough to report as a single-site family."""
-
-        return site.admitted_by(self.modules_by_name, self.attr_reads_by_name)
+NamedElsewhere = declare_record('NamedElsewhere', [('modules_by_name', 'dict[str, frozenset[str]]'), ('attr_reads_by_name', 'dict[str, int]')], namespace={'admits': lambda self, site: site.admitted_by(self.modules_by_name, self.attr_reads_by_name)})
 
 
 class _CallableFamilyOwner(DefinedOrAbsent[str]):

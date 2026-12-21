@@ -43,33 +43,7 @@ _NESTED_METHOD_SCOPES = (
 )
 
 
-@dataclass(frozen=True)
-class ClassBehaviorProofContext:
-    """Class-local proof inputs derived once for all behavior comparisons."""
-
-    owner: IndexedClass
-    class_bound_names: frozenset[str]
-    source_lines: tuple[str, ...]
-    scope: ClassBodyModuleScope
-
-    binding_snapshot = AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration')
-
-    @classmethod
-    def from_declaration(
-        cls,
-        parsed_module: ParsedModule,
-        owner: IndexedClass,
-    ) -> ClassBehaviorProofContext:
-        return cls(
-            owner=owner,
-            class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-                owner.node.body
-            ),
-            source_lines=tuple(parsed_module.source.splitlines(keepends=True)),
-            scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[
-                owner.line
-            ],
-        )
+ClassBehaviorProofContext = declare_record('ClassBehaviorProofContext', [('owner', 'IndexedClass'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('scope', 'ClassBodyModuleScope')], namespace={'binding_snapshot': AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration'), 'from_declaration': classmethod(lambda cls, parsed_module, owner: cls(owner=owner, class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.node.body), source_lines=tuple(parsed_module.source.splitlines(keepends=True)), scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[owner.line]))})
 
 
 @dataclass(frozen=True)

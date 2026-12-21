@@ -178,6 +178,33 @@ def _expr_tuple(node: ast.expr) -> list[ast.expr]:
             return [node]
 
 
+def _lambda_to_method_def(
+    name: str,
+    val: ast.expr,
+    template: ast.stmt,
+) -> ast.FunctionDef | None:
+    dec_name: str | None = None
+    lam: ast.Lambda | None = None
+    match val:
+        case ast.Lambda() as fn:
+            lam = fn
+        case ast.Call(func=ast.Name(id=("property" | "classmethod" | "staticmethod") as d), args=[ast.Lambda() as fn], keywords=[]):
+            dec_name, lam = d, fn
+        case _:
+            return None
+    decs = [ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else []
+    return ast.copy_location(
+        ast.FunctionDef(
+            name=name,
+            args=lam.args,
+            body=[ast.copy_location(ast.Return(value=lam.body), template)],
+            decorator_list=decs,
+            returns=None,
+        ),
+        template,
+    )
+
+
 def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
     stmts: list[ast.stmt] = []
     match node:
@@ -185,15 +212,19 @@ def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
             for key, val in zip(keys, values):
                 match key:
                     case ast.Constant(value=str() as name) if name.isidentifier():
-                        stmts.append(
-                            ast.copy_location(
-                                ast.Assign(
-                                    targets=[ast.Name(id=name, ctx=ast.Store())],
-                                    value=val,
-                                ),
-                                template,
+                        mdef = _lambda_to_method_def(name, val, template)
+                        if mdef is not None:
+                            stmts.append(mdef)
+                        else:
+                            stmts.append(
+                                ast.copy_location(
+                                    ast.Assign(
+                                        targets=[ast.Name(id=name, ctx=ast.Store())],
+                                        value=val,
+                                    ),
+                                    template,
+                                )
                             )
-                        )
     return stmts
 
 
@@ -350,15 +381,19 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         skip_kw = frozenset({"_bases", "bases", "fields", "_fields", "namespace", "module", "_module", "_kwds", "frozen", "slots", "kw_only", "eq", "order"})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
-                body.append(
-                    ast.copy_location(
-                        ast.Assign(
-                            targets=[ast.Name(id=kw.arg, ctx=ast.Store())],
-                            value=kw.value,
-                        ),
-                        statement,
+                mdef = _lambda_to_method_def(kw.arg, kw.value, statement)
+                if mdef is not None:
+                    body.append(mdef)
+                else:
+                    body.append(
+                        ast.copy_location(
+                            ast.Assign(
+                                targets=[ast.Name(id=kw.arg, ctx=ast.Store())],
+                                value=kw.value,
+                            ),
+                            statement,
+                        )
                     )
-                )
         if "record" in callee or "dataclass" in callee:
             decorators = [ast.copy_location(ast.Name(id="dataclass", ctx=ast.Load()), statement)]
     else:

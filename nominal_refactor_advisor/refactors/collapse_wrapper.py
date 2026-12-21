@@ -206,38 +206,10 @@ class WrapperCollapseMode(ABC):
         """Human-readable summary label for `nra query leverage`."""
 
 
-@dataclass(frozen=True)
-class OwnerDelegateCollapseMode(WrapperCollapseMode):
-    """Mode 1: `self.<attr_name> = Wrapper(...)` inside one owning class."""
-
-    mode_name: ClassVar[str] = "owner_delegate"
-    attr_name: str
-
-    def confidence_bonus(self, *, same_file: bool) -> int:
-        return (10 if same_file else 4) + 4
-
-    def external_attr_needle(self) -> str:
-        return self.attr_name
-
-    def summary_label(self, caller_scope: str) -> str:
-        return f"owner delegate `self.{self.attr_name}` in `{caller_scope}`"
+OwnerDelegateCollapseMode = declare_record('OwnerDelegateCollapseMode', [('mode_name', 'ClassVar[str]', 'owner_delegate'), ('attr_name', 'str')], _bases=(WrapperCollapseMode,), namespace={'confidence_bonus': lambda self, *, same_file: (10 if same_file else 4) + 4, 'external_attr_needle': lambda self: self.attr_name, 'summary_label': lambda self, caller_scope: f'owner delegate `self.{self.attr_name}` in `{caller_scope}`'})
 
 
-@dataclass(frozen=True)
-class EphemeralHelperCollapseMode(WrapperCollapseMode):
-    """Mode 2: ephemeral `w = Wrapper(...)` / `Wrapper(...).m(...)` inside one function."""
-
-    mode_name: ClassVar[str] = "ephemeral_helper"
-    binding_label: str
-
-    def confidence_bonus(self, *, same_file: bool) -> int:
-        return 10 if same_file else 4
-
-    def external_attr_needle(self) -> str:
-        return ""
-
-    def summary_label(self, caller_scope: str) -> str:
-        return f"ephemeral helper `{self.binding_label}` in `{caller_scope}`"
+EphemeralHelperCollapseMode = declare_record('EphemeralHelperCollapseMode', [('mode_name', 'ClassVar[str]', 'ephemeral_helper'), ('binding_label', 'str')], _bases=(WrapperCollapseMode,), namespace={'confidence_bonus': lambda self, *, same_file: 10 if same_file else 4, 'external_attr_needle': lambda self: '', 'summary_label': lambda self, caller_scope: f'ephemeral helper `{self.binding_label}` in `{caller_scope}`'})
 
 
 class _WrapperAstProbe(_CollapseAstProbe):
@@ -343,25 +315,7 @@ def _node_end_col(node: PositionedAstNode) -> int:
     return ends[0] if ends else node.col_offset
 
 
-@dataclass(frozen=True)
-class _SpanReplacement:
-    """One UTF-8 byte-offset source span replacement (1-based lines, 0-based byte columns)."""
-
-    start_line: int
-    start_col: int
-    end_line: int
-    end_col: int
-    text: str
-
-    @classmethod
-    def for_node(cls, node: PositionedAstNode, text: str) -> _SpanReplacement:
-        return cls(
-            start_line=node.lineno,
-            start_col=node.col_offset,
-            end_line=_node_end_line(node),
-            end_col=_node_end_col(node),
-            text=text,
-        )
+_SpanReplacement = declare_record('_SpanReplacement', [('start_line', 'int'), ('start_col', 'int'), ('end_line', 'int'), ('end_col', 'int'), ('text', 'str')], namespace={'for_node': classmethod(lambda cls, node, text: cls(start_line=node.lineno, start_col=node.col_offset, end_line=_node_end_line(node), end_col=_node_end_col(node), text=text))})
 
 
 def _byte_col_to_char_col(line: str, byte_col: int) -> int:
@@ -1534,18 +1488,7 @@ def _collect_owner_self_attr_uses(
     return rewrites_by_file
 
 
-@dataclass(frozen=True)
-class _WrapperMemberCatalog:
-    """Categorized members declared directly on a wrapper class."""
-
-    methods: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]
-    property_names: frozenset[str]
-    static_names: frozenset[str]
-    classmethod_names: frozenset[str]
-    classvar_names: frozenset[str]
-
-    def is_callable_method(self, member_name: str) -> bool:
-        return member_name in self.methods and member_name not in self.property_names
+_WrapperMemberCatalog = declare_record('_WrapperMemberCatalog', [('methods', 'Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]'), ('property_names', 'frozenset[str]'), ('static_names', 'frozenset[str]'), ('classmethod_names', 'frozenset[str]'), ('classvar_names', 'frozenset[str]')], namespace={'is_callable_method': lambda self, member_name: member_name in self.methods and member_name not in self.property_names})
 
 
 def _wrapper_member_catalog(cls_node: ast.ClassDef) -> _WrapperMemberCatalog:
@@ -1945,21 +1888,7 @@ class _EphemeralUse(ABC):
         """Build the call-site span replacement for a non-property method use."""
 
 
-@dataclass(frozen=True)
-class _EphemeralCallUse(_EphemeralUse):
-    """Call use `recv.method(...)` or `Wrapper(...).method(...)`."""
-
-    attr_node: ast.Attribute
-    call_node: ast.Call
-    member_name: str
-
-    def _replace_callable_method(
-        self,
-        fn_name: str,
-        lead: Sequence[str],
-        caller_lines: Sequence[str],
-    ) -> _SpanReplacement:
-        return _build_call_prefix_replacement(fn_name, lead, self.attr_node, self.call_node, caller_lines)
+_EphemeralCallUse = declare_record('_EphemeralCallUse', [('attr_node', 'ast.Attribute'), ('call_node', 'ast.Call'), ('member_name', 'str')], _bases=(_EphemeralUse,), namespace={'_replace_callable_method': lambda self, fn_name, lead, caller_lines: _build_call_prefix_replacement(fn_name, lead, self.attr_node, self.call_node, caller_lines)})
 
 
 @dataclass(frozen=True)

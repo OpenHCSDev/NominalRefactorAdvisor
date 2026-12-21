@@ -1,6 +1,7 @@
 """C3 MRO, overrides, and subclass tree verb (`nra query mro`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -29,15 +30,7 @@ from nominal_refactor_advisor.semantic_match import as_ast
 from collections.abc import Iterable
 
 
-@dataclass(frozen=True)
-class ExternalAncestorMember(TextReportRow):
-    """An installed-source declaration, without a native lookup-winner claim."""
-
-    symbol: str
-    signature: str
-
-    def lines(self) -> list[str]:
-        return [f"    {self.symbol} ({self.location})", f"      {self.signature}"]
+ExternalAncestorMember = declare_record('ExternalAncestorMember', [('symbol', 'str'), ('signature', 'str')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.symbol} ({self.location})', f'      {self.signature}']})
 
 
 _FIELD_MEMBER_KINDS = frozenset({"field", "attr", "slot", "property", "classvar"})

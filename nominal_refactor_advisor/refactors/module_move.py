@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -3602,16 +3602,7 @@ class _NoBinding(_NameBinding):
     adapts = object
 
 
-class _ForBinding(_NameBinding):
-    """`for name in (...)`."""
-
-    adapts = ast.For
-
-    def binds(self, name: str) -> bool:
-        return ExpressionReference.decoded(self.node.target).identifier == name
-
-    def literals(self, name: str) -> tuple[ast.Constant, ...] | None:
-        return LiteralSequence.decoded(self.node.iter).literals
+_ForBinding = declare_member('_ForBinding', (_NameBinding,), adapts=ast.For, binds=lambda self, name: ExpressionReference.decoded(self.node.target).identifier == name, literals=lambda self, name: LiteralSequence.decoded(self.node.iter).literals)
 
 
 class _ComprehensionBinding(_NameBinding):
@@ -3649,30 +3640,10 @@ class _DictComprehensionBinding(_ComprehensionBinding):
     adapts = ast.DictComp
 
 
-class _LambdaBinding(_NameBinding):
-    """A lambda parameter: bound to whatever a caller passes, never traced."""
-
-    adapts = ast.Lambda
-
-    def binds(self, name: str) -> bool:
-        return name in {argument.arg for argument in self.node.args.args}
+_LambdaBinding = declare_member('_LambdaBinding', (_NameBinding,), adapts=ast.Lambda, binds=lambda self, name: name in {argument.arg for argument in self.node.args.args})
 
 
-class _FunctionBinding(_LambdaBinding):
-    """A function parameter: traced through a `pytest.mark.parametrize` decorator."""
-
-    adapts = ast.FunctionDef
-
-    def literals(self, name: str) -> tuple[ast.Constant, ...] | None:
-        return next(
-            (
-                literals
-                for decorator in self.node.decorator_list
-                for literals in (_parametrized(decorator, name),)
-                if literals is not None
-            ),
-            None,
-        )
+_FunctionBinding = declare_member('_FunctionBinding', (_LambdaBinding,), adapts=ast.FunctionDef, literals=lambda self, name: next((literals for decorator in self.node.decorator_list for literals in (_parametrized(decorator, name),) if literals is not None), None))
 
 
 class _AsyncFunctionBinding(_FunctionBinding):
@@ -3717,22 +3688,10 @@ class _ScalarRow(_ParametrizeRow):
     adapts = object
 
 
-class _ParamRow(_ParametrizeRow):
-    """`pytest.param(a, b, id=...)`."""
-
-    adapts = ast.Call
-
-    def cells(self, width: int) -> tuple[ast.expr, ...]:
-        return tuple(self.node.args)
+_ParamRow = declare_member('_ParamRow', (_ParametrizeRow,), adapts=ast.Call, cells=lambda self, width: tuple(self.node.args))
 
 
-class _TupleRow(_ParametrizeRow):
-    """`(a, b)` for two argnames; a single argname takes the tuple itself."""
-
-    adapts = ast.Tuple
-
-    def cells(self, width: int) -> tuple[ast.expr, ...]:
-        return tuple(self.node.elts) if width > 1 else (self.node,)
+_TupleRow = declare_member('_TupleRow', (_ParametrizeRow,), adapts=ast.Tuple, cells=lambda self, width: tuple(self.node.elts) if width > 1 else (self.node,))
 
 
 class _ListRow(_TupleRow):

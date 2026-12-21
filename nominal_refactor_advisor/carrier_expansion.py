@@ -1,6 +1,7 @@
 """Compact facts for calls that expand one nominal carrier into parameters."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict, deque
 from collections.abc import Mapping
@@ -27,49 +28,13 @@ from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-@dataclass(frozen=True, kw_only=True)
-class ResolvedFieldBindingCall:
-    """A resolved call and the field bindings it passes to its callee."""
-
-    resolved_call: CompactResolvedFunctionCall
-    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
-
-    @property
-    def carrier_source_participant_symbols(self) -> tuple[str, ...]:
-        return ()
+ResolvedFieldBindingCall = declare_record('ResolvedFieldBindingCall', [('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], kw_only=True, namespace={'carrier_source_participant_symbols': property(lambda self: ())})
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCarrierExpansion(ResolvedFieldBindingCall, CarrierCollapseCallEdge):
-    """One call that expands fields from a declaration-typed carrier value."""
-
-    carrier_class_symbol: str
-    carrier_reference: LexicalValueReference
-
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
-        del carrier_parameter_names
-        return self.carrier_reference
+DeclaredCarrierExpansion = declare_record('DeclaredCarrierExpansion', [('carrier_class_symbol', 'str'), ('carrier_reference', 'LexicalValueReference')], _bases=(ResolvedFieldBindingCall, CarrierCollapseCallEdge), kw_only=True, namespace={'carrier_value_reference': lambda self, carrier_parameter_names: self.carrier_reference})
 
 
-@dataclass(frozen=True)
-class ForwardedCarrierExpansion(CarrierCollapseCallEdge):
-    """One downstream call forwarding every field through flat parameters."""
-
-    resolved_call: CompactResolvedFunctionCall
-    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
-
-    @property
-    def carrier_source_participant_symbols(self) -> tuple[str, ...]:
-        return (self.caller_symbol,)
-
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
-        return LexicalValueReference(carrier_parameter_names[self.caller_symbol])
+ForwardedCarrierExpansion = declare_record('ForwardedCarrierExpansion', [('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], _bases=(CarrierCollapseCallEdge,), namespace={'carrier_source_participant_symbols': property(lambda self: (self.caller_symbol,)), 'carrier_value_reference': lambda self, carrier_parameter_names: LexicalValueReference(carrier_parameter_names[self.caller_symbol])})
 
 
 @dataclass(frozen=True)

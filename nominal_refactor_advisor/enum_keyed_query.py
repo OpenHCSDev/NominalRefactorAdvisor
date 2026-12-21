@@ -35,70 +35,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 EnumKeyedQueryConsumer = declare_record('EnumKeyedQueryConsumer', [('line', 'int'), ('column', 'int'), ('owner_symbol', 'str')])
 
 
-@dataclass(frozen=True)
-class EnumKeyedDerivedMapFacadeComponent:
-    """Derived map whose key-facing query behavior is externally displaced."""
-
-    file_path: str
-    enum_symbol: str
-    enum_line: int
-    map_owner_symbol: str
-    map_owner_line: int
-    map_method_name: str
-    map_method_line: int
-    reverse_method_name: str
-    reverse_method_line: int
-    property_name: str
-    key_variable_name: str
-    value_variable_name: str
-    value_annotation_source: str
-    star_import_exclusion_names: tuple[str, ...]
-    consumers: tuple[EnumKeyedQueryConsumer, ...]
-
-    @property
-    def evidence_locations(self) -> tuple[SourceLocation, ...]:
-        return (
-            SourceLocation(
-                self.file_path,
-                self.reverse_method_line,
-                self.reverse_method_symbol,
-            ),
-            self.authority_evidence,
-            SourceLocation(
-                self.file_path,
-                self.map_owner_line,
-                self.map_owner_symbol,
-            ),
-            SourceLocation(
-                self.file_path,
-                self.map_method_line,
-                self.map_method_symbol,
-            ),
-            *(
-                SourceLocation(self.file_path, consumer.line, consumer.owner_symbol)
-                for consumer in self.consumers
-            ),
-        )
-
-    @property
-    def authority_evidence(self) -> SourceLocation:
-        return SourceLocation(self.file_path, self.enum_line, self.enum_symbol)
-
-    @property
-    def projection_evidence(self) -> SourceLocation:
-        return SourceLocation(
-            self.file_path,
-            self.map_method_line,
-            self.map_method_symbol,
-        )
-
-    @property
-    def map_method_symbol(self) -> str:
-        return f"{self.map_owner_symbol}.{self.map_method_name}"
-
-    @property
-    def reverse_method_symbol(self) -> str:
-        return f"{self.map_owner_symbol}.{self.reverse_method_name}"
+EnumKeyedDerivedMapFacadeComponent = declare_record('EnumKeyedDerivedMapFacadeComponent', [('file_path', 'str'), ('enum_symbol', 'str'), ('enum_line', 'int'), ('map_owner_symbol', 'str'), ('map_owner_line', 'int'), ('map_method_name', 'str'), ('map_method_line', 'int'), ('reverse_method_name', 'str'), ('reverse_method_line', 'int'), ('property_name', 'str'), ('key_variable_name', 'str'), ('value_variable_name', 'str'), ('value_annotation_source', 'str'), ('star_import_exclusion_names', 'tuple[str, ...]'), ('consumers', 'tuple[EnumKeyedQueryConsumer, ...]')], namespace={'evidence_locations': property(lambda self: (SourceLocation(self.file_path, self.reverse_method_line, self.reverse_method_symbol), self.authority_evidence, SourceLocation(self.file_path, self.map_owner_line, self.map_owner_symbol), SourceLocation(self.file_path, self.map_method_line, self.map_method_symbol), *(SourceLocation(self.file_path, consumer.line, consumer.owner_symbol) for consumer in self.consumers))), 'authority_evidence': property(lambda self: SourceLocation(self.file_path, self.enum_line, self.enum_symbol)), 'projection_evidence': property(lambda self: SourceLocation(self.file_path, self.map_method_line, self.map_method_symbol)), 'map_method_symbol': property(lambda self: f'{self.map_owner_symbol}.{self.map_method_name}'), 'reverse_method_symbol': property(lambda self: f'{self.map_owner_symbol}.{self.reverse_method_name}')})
 
 
 _EnumKeyedMapMethod = declare_record('_EnumKeyedMapMethod', [('owner', 'IndexedClass'), ('method', 'ast.FunctionDef'), ('enum_class', 'IndexedClass'), ('value_annotation', 'ast.expr'), ('binding_witnesses', 'tuple[ModuleNominalBindingWitness, ...]')])

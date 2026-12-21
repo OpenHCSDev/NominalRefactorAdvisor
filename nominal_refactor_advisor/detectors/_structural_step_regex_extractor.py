@@ -41,18 +41,7 @@ _AccumulatorFoldStatements = declare_record('_AccumulatorFoldStatements', [('ass
 _AccumulatorFoldContext = declare_record('_AccumulatorFoldContext', [('statements', '_AccumulatorFoldStatements'), ('accumulator_name', 'str'), ('accumulator_type_name', 'str'), ('step_call', 'ast.Call')])
 
 
-@dataclass(frozen=True)
-class _AccumulatorFoldMethod:
-    method_name: str
-    line: int
-    source_parameter_name: str
-    accumulator_type_name: str
-    step_method_name: str
-    result_method_name: str
-
-    @property
-    def shape_key(self) -> tuple[str, str]:
-        return (self.accumulator_type_name, self.result_method_name)
+_AccumulatorFoldMethod = declare_record('_AccumulatorFoldMethod', [('method_name', 'str'), ('line', 'int'), ('source_parameter_name', 'str'), ('accumulator_type_name', 'str'), ('step_method_name', 'str'), ('result_method_name', 'str')], namespace={'shape_key': property(lambda self: (self.accumulator_type_name, self.result_method_name))})
 
 
 _ParsedFamilyMethod = TypeVar("_ParsedFamilyMethod")

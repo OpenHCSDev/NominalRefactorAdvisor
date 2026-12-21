@@ -1,6 +1,7 @@
 """Nominal authorities for Python annotation syntax semantics."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -229,22 +230,7 @@ def _ast_annotation_allows_callable(node: ast.AST) -> bool:
             return False
 
 
-@dataclass(frozen=True)
-class ModuleNameReferenceScope:
-    """Class scopes governing whether a name resolves from a module."""
-
-    owner_classes: tuple[ast.ClassDef, ...]
-
-    def resolves_module_name(
-        self,
-        name: str,
-        self_binding_owner: ast.ClassDef | None,
-    ) -> bool:
-        return all(
-            owner is self_binding_owner
-            or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body)
-            for owner in self.owner_classes
-        )
+ModuleNameReferenceScope = declare_record('ModuleNameReferenceScope', [('owner_classes', 'tuple[ast.ClassDef, ...]')], namespace={'resolves_module_name': lambda self, name, self_binding_owner: all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))})
 
 
 @dataclass(frozen=True)

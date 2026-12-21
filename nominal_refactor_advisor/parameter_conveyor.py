@@ -47,79 +47,13 @@ class ParameterConveyorCallEdge(CarrierCollapseCallEdge, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ParameterConveyorProductProjection:
-    """One authority product expressed as allowed lexical origins per field."""
-
-    references_by_field: tuple[tuple[str, frozenset[LexicalValueReference]], ...]
-
-    @classmethod
-    def from_field_mapping(
-        cls,
-        field_mapping: tuple[tuple[str, str], ...],
-    ) -> ParameterConveyorProductProjection:
-        return cls(
-            tuple(
-                (field_name, frozenset((LexicalValueReference(parameter_name),)))
-                for field_name, parameter_name in field_mapping
-            )
-        )
-
-    def is_covered_by(self, origins: frozenset[LexicalValueReference]) -> bool:
-        return all(
-            references & origins for _field_name, references in self.references_by_field
-        )
+ParameterConveyorProductProjection = declare_record('ParameterConveyorProductProjection', [('references_by_field', 'tuple[tuple[str, frozenset[LexicalValueReference]], ...]')], namespace={'from_field_mapping': classmethod(lambda cls, field_mapping: cls(tuple(((field_name, frozenset((LexicalValueReference(parameter_name),))) for field_name, parameter_name in field_mapping)))), 'is_covered_by': lambda self, origins: all((references & origins for _field_name, references in self.references_by_field))})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ConstructedProductCallEdge(ResolvedFieldBindingCall, ParameterConveyorCallEdge):
-    construction: CompactResolvedProductConstruction
-    carrier_binding_is_local: bool
-    carrier_binding_dominates_call: bool
-    intervening_mutation_roots: tuple[str, ...]
-
-    authority = AliasProperty[CompactProductAuthority]('construction.authority')
-
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
-        del carrier_parameter_names
-        return self.construction.construction.result_binding
-
-    @property
-    def carrier_binding_is_unobserved(self) -> bool:
-        return (
-            self.construction.construction.result_binding.root_name
-            not in self.construction.context.flow.loaded_value_root_names
-        )
-
-    @property
-    def source_values_are_stable_local_loads(self) -> bool:
-        return all(
-            reference is not None and not reference.attribute_path
-            for argument in self.construction.construction.field_arguments
-            for reference in (argument.value.lexical_reference,)
-        )
+ConstructedProductCallEdge = declare_record('ConstructedProductCallEdge', [('construction', 'CompactResolvedProductConstruction'), ('carrier_binding_is_local', 'bool'), ('carrier_binding_dominates_call', 'bool'), ('intervening_mutation_roots', 'tuple[str, ...]')], _bases=(ResolvedFieldBindingCall, ParameterConveyorCallEdge), kw_only=True, namespace={'authority': AliasProperty[CompactProductAuthority]('construction.authority'), 'carrier_value_reference': lambda self, carrier_parameter_names: self.construction.construction.result_binding, 'carrier_binding_is_unobserved': property(lambda self: self.construction.construction.result_binding.root_name not in self.construction.context.flow.loaded_value_root_names), 'source_values_are_stable_local_loads': property(lambda self: all((reference is not None and (not reference.attribute_path) for argument in self.construction.construction.field_arguments for reference in (argument.value.lexical_reference,))))})
 
 
-@dataclass(frozen=True)
-class ForwardedProductCallEdge(ParameterConveyorCallEdge):
-    product_authority: CompactProductAuthority
-    resolved_call: CompactResolvedFunctionCall
-    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
-
-    authority = AliasProperty[CompactProductAuthority]('product_authority')
-
-    @property
-    def carrier_source_participant_symbols(self) -> tuple[str, ...]:
-        return (self.caller_symbol,)
-
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
-        return LexicalValueReference(carrier_parameter_names[self.caller_symbol])
+ForwardedProductCallEdge = declare_record('ForwardedProductCallEdge', [('product_authority', 'CompactProductAuthority'), ('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], _bases=(ParameterConveyorCallEdge,), namespace={'authority': AliasProperty[CompactProductAuthority]('product_authority'), 'carrier_source_participant_symbols': property(lambda self: (self.caller_symbol,)), 'carrier_value_reference': lambda self, carrier_parameter_names: LexicalValueReference(carrier_parameter_names[self.caller_symbol])})
 
 
 ParameterConveyorAuthorityPredicate: TypeAlias = Callable[

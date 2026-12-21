@@ -10,6 +10,7 @@ and `edit_file` covering the complete inspect -> edit -> verify/refactor loop:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import contextlib
 import gc
@@ -788,30 +789,10 @@ class _InitializeMethodHandler(_McpMethodHandler):
         }
 
 
-class _InitializedNotificationHandler(_McpMethodHandler):
-    method_name = "notifications/initialized"
-
-    @classmethod
-    def handle(
-        cls,
-        params: Mapping[str, object],
-        server: NraMcpServer,
-    ) -> None:
-        del params, server
-        return None
+_InitializedNotificationHandler = declare_member('_InitializedNotificationHandler', (_McpMethodHandler,), method_name='notifications/initialized', handle=classmethod(lambda cls, params, server: None))
 
 
-class _PingMethodHandler(_McpMethodHandler):
-    method_name = "ping"
-
-    @classmethod
-    def handle(
-        cls,
-        params: Mapping[str, object],
-        server: NraMcpServer,
-    ) -> dict[str, object]:
-        del params, server
-        return {}
+_PingMethodHandler = declare_member('_PingMethodHandler', (_McpMethodHandler,), method_name='ping', handle=classmethod(lambda cls, params, server: {}))
 
 
 class _ToolsListMethodHandler(_McpMethodHandler):

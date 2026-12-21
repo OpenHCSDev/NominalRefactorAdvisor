@@ -1,6 +1,7 @@
 """Shared registry-key derivation for semantic inheritance families."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -271,12 +272,4 @@ class AutoRegisterClassAuthority:
         return None
 
 
-@dataclass(frozen=True)
-class KeyedMetaclassFamily(AutoRegisterClassAuthority):
-    """A class that names a metaclass and a registry key. Which metaclass is
-    not read from its name: `require_native_metaclass` proves the operand."""
-
-    key_attribute: str
-
-    def keyed_family(self) -> KeyedMetaclassFamily:
-        return self
+KeyedMetaclassFamily = declare_record('KeyedMetaclassFamily', [('key_attribute', 'str')], _bases=(AutoRegisterClassAuthority,), namespace={'keyed_family': lambda self: self})

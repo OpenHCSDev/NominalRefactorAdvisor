@@ -673,12 +673,7 @@ class FamilyWalkRoot(ABC):
         return False
 
 
-@dataclass(frozen=True, slots=True)
-class NoWalkRoot(FamilyWalkRoot, SingletonValue):
-    """A class that declares no walk: its members register when imported."""
-
-    def leaving_reason(self, source: str, destination: str) -> str | None:
-        return None
+NoWalkRoot = declare_record('NoWalkRoot', _bases=(FamilyWalkRoot, SingletonValue), slots=True, namespace={'leaving_reason': lambda self, source, destination: None})
 
 
 @dataclass(frozen=True, slots=True)
@@ -722,15 +717,7 @@ class PackageWalkRoot(FamilyWalkRoot):
         return self.walks_file_path(file_path)
 
 
-@dataclass(frozen=True)
-class UnresolvedWalkRoot(FamilyWalkRoot):
-    """A walk whose package is not a static value: no move can show it still
-    reaches the member, so every member move refuses with the expression named."""
-
-    expression: str
-
-    def leaving_reason(self, source: str, destination: str) -> str | None:
-        return f"it walks the package `{self.expression}`, which is not a static value"
+UnresolvedWalkRoot = declare_record('UnresolvedWalkRoot', [('expression', 'str')], _bases=(FamilyWalkRoot,), namespace={'leaving_reason': lambda self, source, destination: f'it walks the package `{self.expression}`, which is not a static value'})
 
 
 def static_module_name(node: ast.AST | None, parsed_module: ParsedModule) -> str | None:

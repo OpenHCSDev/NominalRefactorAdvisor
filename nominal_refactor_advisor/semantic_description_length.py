@@ -269,62 +269,7 @@ class CompressionCertificate(SemanticDescription):
         )
 
 
-@dataclass(frozen=True)
-class ClassFamilyCompressionProfile(SemanticDescription):
-    """MDL profile for pushing repeated class-family behavior into an ABC."""
-
-    class_count: int
-    shared_method_count: int
-    shared_statement_count: int
-    hook_count: int = 0
-    classvar_count: int = 0
-    provenance_object_count: int = 1
-
-    @classmethod
-    def from_repeated_method_family(
-        cls,
-        *,
-        class_count: int,
-        shared_statement_count: int,
-        hook_count: int = 0,
-        classvar_count: int = 0,
-    ) -> ClassFamilyCompressionProfile:
-        return cls(
-            class_count=class_count,
-            shared_method_count=1,
-            shared_statement_count=shared_statement_count,
-            hook_count=hook_count,
-            classvar_count=classvar_count,
-        )
-
-    @property
-    def manual_object_count(self) -> int:
-        return self.class_count * self.shared_method_count * self.shared_statement_count
-
-    @property
-    def residual_object_count(self) -> int:
-        return self.class_count * (self.hook_count + self.classvar_count)
-
-    @property
-    def semantic_axes(self) -> tuple[str, ...]:
-        return tuple((f"hook:{index}" for index in range(self.hook_count))) + tuple(
-            (f"classvar:{index}" for index in range(self.classvar_count))
-        )
-
-    @property
-    def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(
-            manual_object_count=self.manual_object_count,
-            replacement_shape=ObjectFamilyShape(
-                shared_objects=("abc_base", "template_method"),
-                per_axis_objects=("leaf_declaration",),
-            ),
-            semantic_axes=self.semantic_axes,
-            residual_object_count=self.residual_object_count,
-            provenance_object_count=self.provenance_object_count,
-        )
-
-    description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
+ClassFamilyCompressionProfile = declare_record('ClassFamilyCompressionProfile', [('class_count', 'int'), ('shared_method_count', 'int'), ('shared_statement_count', 'int'), ('hook_count', 'int', 0), ('classvar_count', 'int', 0), ('provenance_object_count', 'int', 1)], _bases=(SemanticDescription,), namespace={'from_repeated_method_family': classmethod(lambda cls, *, class_count, shared_statement_count, hook_count=0, classvar_count=0: cls(class_count=class_count, shared_method_count=1, shared_statement_count=shared_statement_count, hook_count=hook_count, classvar_count=classvar_count)), 'manual_object_count': property(lambda self: self.class_count * self.shared_method_count * self.shared_statement_count), 'residual_object_count': property(lambda self: self.class_count * (self.hook_count + self.classvar_count)), 'semantic_axes': property(lambda self: tuple((f'hook:{index}' for index in range(self.hook_count))) + tuple((f'classvar:{index}' for index in range(self.classvar_count)))), 'compression_certificate': property(lambda self: CompressionCertificate.from_object_family(manual_object_count=self.manual_object_count, replacement_shape=ObjectFamilyShape(shared_objects=('abc_base', 'template_method'), per_axis_objects=('leaf_declaration',)), semantic_axes=self.semantic_axes, residual_object_count=self.residual_object_count, provenance_object_count=self.provenance_object_count)), 'description_cost': AliasProperty[SemanticCostVector]('compression_certificate.description_cost')})
 
 
 @dataclass(frozen=True)
@@ -354,17 +299,7 @@ class MethodCompressionProfile(SemanticDescription):
     description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
 
 
-@dataclass(frozen=True)
-class ExactMethodRoleCompressionProfile(MethodCompressionProfile):
-    """MDL proof for introducing one mixin across unrelated exact method roles."""
-
-    shared_objects: ClassVar[tuple[str, ...]] = (
-        "nominal_mixin",
-        "layout_neutral_base",
-    )
-
-    def _wiring_object_count(self) -> int:
-        return self.class_count
+ExactMethodRoleCompressionProfile = declare_record('ExactMethodRoleCompressionProfile', [('shared_objects', 'ClassVar[tuple[str, ...]]', ('nominal_mixin', 'layout_neutral_base'))], _bases=(MethodCompressionProfile,), namespace={'_wiring_object_count': lambda self: self.class_count})
 
 
 ExistingAuthorityMethodPromotionCompressionProfile = declare_record('ExistingAuthorityMethodPromotionCompressionProfile', [('shared_objects', 'ClassVar[tuple[str, ...]]', ('existing_authority_method_ownership',))], _bases=(MethodCompressionProfile,))

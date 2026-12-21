@@ -7,6 +7,7 @@ module reads those records for the declarations a query names in the primary rep
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterable, Sequence
@@ -119,16 +120,7 @@ class ForeignTarget:
         return bool(sep) and member == self.member and self.names_family_member(owner)
 
 
-@dataclass(frozen=True)
-class SiblingUse(CallSiteRow):
-    """One use of a primary-repo declaration inside a sibling repository."""
-
-    repo: str
-    target: str
-    kind: str
-
-    def line_text(self) -> str:
-        return f"    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}"
+SiblingUse = declare_record('SiblingUse', [('repo', 'str'), ('target', 'str'), ('kind', 'str')], _bases=(CallSiteRow,), namespace={'line_text': lambda self: f'    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}'})
 
 
 def sibling_uses_repo(sibling: RepositoryQueryIndex) -> str:

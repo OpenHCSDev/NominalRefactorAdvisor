@@ -6,7 +6,7 @@ sites into findings. A family differs from another only in what it matches.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -383,16 +383,7 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     yield from cls.pattern_literals(alternative)
 
 
-@dataclass(frozen=True)
-class ErasedRecordSite(RestatingSite):
-    """The one construction of an erased record: `group` names the record,
-    `detail` the keys its construction reads, `record_line` its declaration."""
-
-    record_line: int
-
-    @property
-    def record_location(self) -> SourceLocation:
-        return SourceLocation(self.file_path, self.record_line, self.group)
+ErasedRecordSite = declare_record('ErasedRecordSite', [('record_line', 'int')], _bases=(RestatingSite,), namespace={'record_location': property(lambda self: SourceLocation(self.file_path, self.record_line, self.group))})
 
 
 class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -762,16 +753,7 @@ class StdlibExceptionProbe(AttributeProbeExemption):
                 return False
 
 
-class DunderProtocolProbe(AttributeProbeExemption):
-    """A `__name__` the data model or a published protocol defines (`__rich__`,
-    `__rich_measure__`): any object may answer it, so it is a protocol of every
-    object, not an attribute list of one of the scan's types."""
-
-    reason = "dunder protocol"
-
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        return is_dunder(probe.name)
+DunderProtocolProbe = declare_member('DunderProtocolProbe', (AttributeProbeExemption,), reason='dunder protocol', exempts=classmethod(lambda cls, probe: is_dunder(probe.name)))
 
 
 class ModuleObjectProbe(AttributeProbeExemption):
@@ -939,21 +921,7 @@ def is_dunder(name: str) -> bool:
     return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
-@dataclass(frozen=True)
-class NamedAttributeSite(RestatingSite):
-    """A call reaching an attribute by a literal name, with its receiver's declared path.
-
-    `exemption` is the reason no declaration of the scan's can hold the probe,
-    or None when one can.
-    """
-
-    owner: DeclaredPathProbeOwner
-    looks_up: bool
-    exemption: str | None
-
-    @property
-    def probed_name(self) -> str:
-        return self.detail[1]
+NamedAttributeSite = declare_record('NamedAttributeSite', [('owner', 'DeclaredPathProbeOwner'), ('looks_up', 'bool'), ('exemption', 'str | None')], _bases=(RestatingSite,), namespace={'probed_name': property(lambda self: self.detail[1])})
 
 
 @dataclass(frozen=True)
@@ -1959,16 +1927,7 @@ class ModuleReferenceFacts:
 
 
 
-class _PathAttrVisitor(ast.NodeVisitor):
-    def matches(self, node: ast.AST) -> bool:
-        return bool(self.visit(node))
-
-    def generic_visit(self, node: ast.AST) -> bool:
-        del node
-        return False
-
-    def visit_Attribute(self, node: ast.Attribute) -> bool:
-        return node.attr == "path"
+_PathAttrVisitor = declare_member('_PathAttrVisitor', (ast.NodeVisitor,), matches=lambda self, node: bool(self.visit(node)), generic_visit=lambda self, node: False, visit_Attribute=lambda self, node: node.attr == 'path')
 
 
 _PATH_ATTR_VISITOR = _PathAttrVisitor()
@@ -1988,21 +1947,10 @@ class PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
         raise NotImplementedError
 
 
-class _JoinpathMethod(PathJoinMethod):
-    attr = "joinpath"
-
-    @classmethod
-    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
-        del node
-        return arg_count >= 1
+_JoinpathMethod = declare_member('_JoinpathMethod', (PathJoinMethod,), attr='joinpath', matches=classmethod(lambda cls, node, arg_count: arg_count >= 1))
 
 
-class _OsPathJoinMethod(PathJoinMethod):
-    attr = "join"
-
-    @classmethod
-    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
-        return arg_count >= 2 and _PATH_ATTR_VISITOR.matches(node.value)
+_OsPathJoinMethod = declare_member('_OsPathJoinMethod', (PathJoinMethod,), attr='join', matches=classmethod(lambda cls, node, arg_count: arg_count >= 2 and _PATH_ATTR_VISITOR.matches(node.value)))
 
 
 class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):

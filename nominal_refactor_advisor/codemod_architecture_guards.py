@@ -96,56 +96,13 @@ class ArchitectureGuardConstraint(
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
-    """Shared declared source names for call and attribute constraints."""
-
-    names: tuple[str, ...]
-
-    def may_match_source(self, source: str) -> bool:
-        return any(name.rsplit(".", 1)[-1] in source for name in self.names)
+ForbiddenNameArchitectureGuardConstraint = declare_record('ForbiddenNameArchitectureGuardConstraint', [('names', 'tuple[str, ...]')], _bases=(ArchitectureGuardConstraint,), namespace={'may_match_source': lambda self, source: any((name.rsplit('.', 1)[-1] in source for name in self.names))})
 
 
-@dataclass(frozen=True)
-class ForbiddenCallArchitectureGuardConstraint(
-    ForbiddenNameArchitectureGuardConstraint,
-):
-    """Forbid calls whose canonical source expression is declared here."""
-
-    constraint_key_value: ClassVar[str] = "forbidden_calls"
-
-    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
-        return tuple(
-            self.match(
-                node,
-                call_name,
-                f"Forbidden call {call_name!r}",
-            )
-            for node in ast.walk(module)
-            if isinstance(node, ast.Call)
-            for call_name in (ExpressionReference.decoded(node.func).qualified_name,)
-            if call_name in self.names
-        )
+ForbiddenCallArchitectureGuardConstraint = declare_record('ForbiddenCallArchitectureGuardConstraint', [('constraint_key_value', 'ClassVar[str]', 'forbidden_calls')], _bases=(ForbiddenNameArchitectureGuardConstraint,), namespace={'matches': lambda self, module: tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))})
 
 
-@dataclass(frozen=True)
-class ForbiddenAttributeArchitectureGuardConstraint(
-    ForbiddenNameArchitectureGuardConstraint,
-):
-    """Forbid attribute access whose terminal name is declared here."""
-
-    constraint_key_value: ClassVar[str] = "forbidden_attributes"
-
-    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
-        return tuple(
-            self.match(
-                node,
-                node.attr,
-                f"Forbidden attribute {node.attr!r}",
-            )
-            for node in ast.walk(module)
-            if isinstance(node, ast.Attribute) and node.attr in self.names
-        )
+ForbiddenAttributeArchitectureGuardConstraint = declare_record('ForbiddenAttributeArchitectureGuardConstraint', [('constraint_key_value', 'ClassVar[str]', 'forbidden_attributes')], _bases=(ForbiddenNameArchitectureGuardConstraint,), namespace={'matches': lambda self, module: tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))})
 
 
 @dataclass(frozen=True)
@@ -353,17 +310,7 @@ class ArchitectureGuardTargetScope(
         )
 
 
-@dataclass(frozen=True)
-class ResolvedArchitectureGuardTargetScope:
-    """One unambiguous indexed source target selected by a guard scope."""
-
-    file_path: str
-    target_qualname: str | None
-
-    def includes_target(self, file_path: str, target_qualname: str | None) -> bool:
-        return self.file_path == file_path and (
-            self.target_qualname is None or self.target_qualname == target_qualname
-        )
+ResolvedArchitectureGuardTargetScope = declare_record('ResolvedArchitectureGuardTargetScope', [('file_path', 'str'), ('target_qualname', 'str | None')], namespace={'includes_target': lambda self, file_path, target_qualname: self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)})
 
 
 @dataclass(frozen=True)
@@ -397,25 +344,7 @@ class ArchitectureGuardRule(
         )
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardRuleResolution:
-    """One guard rule with every source scope resolved exactly once."""
-
-    rule: ArchitectureGuardRule
-    scopes: tuple[ResolvedArchitectureGuardTargetScope, ...]
-
-    def applies_to_file(self, file_path: str) -> bool:
-        return not self.scopes or any(
-            scope.file_path == file_path for scope in self.scopes
-        )
-
-    def includes_target(self, file_path: str, target_qualname: str | None) -> bool:
-        return not self.scopes or any(
-            scope.includes_target(file_path, target_qualname) for scope in self.scopes
-        )
-
-    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
-        return self.rule.matches(module)
+ArchitectureGuardRuleResolution = declare_record('ArchitectureGuardRuleResolution', [('rule', 'ArchitectureGuardRule'), ('scopes', 'tuple[ResolvedArchitectureGuardTargetScope, ...]')], namespace={'applies_to_file': lambda self, file_path: not self.scopes or any((scope.file_path == file_path for scope in self.scopes)), 'includes_target': lambda self, file_path, target_qualname: not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes)), 'matches': lambda self, module: self.rule.matches(module)})
 
 
 @dataclass(frozen=True)

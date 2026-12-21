@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -36,26 +37,7 @@ class FindingRecipeActionIdentity(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True)
-class FindingRecipeActionKey(FindingRecipeActionIdentity):
-    """A detector claim projected onto one stable source action identity."""
-
-    detector_id: str
-
-    @classmethod
-    def from_finding_file_subjects(
-        cls,
-        finding: RefactorFinding,
-        file_subjects: Iterable[tuple[str, str]],
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        return tuple(
-            cls(
-                detector_id=finding.detector_id,
-                file_path=file_path,
-                subject_name=subject_name,
-            )
-            for file_path, subject_name in file_subjects
-        )
+FindingRecipeActionKey = declare_record('FindingRecipeActionKey', [('detector_id', 'str')], _bases=(FindingRecipeActionIdentity,), namespace={'from_finding_file_subjects': classmethod(lambda cls, finding, file_subjects: tuple((cls(detector_id=finding.detector_id, file_path=file_path, subject_name=subject_name) for file_path, subject_name in file_subjects)))})
 
 
 @dataclass(frozen=True)

@@ -6,31 +6,16 @@ about which command answers which question.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
-class AgentTask:
-    """One question an agent has, and the command that answers it."""
-
-    question: str
-    command: str
-
-    def line(self, width: int) -> str:
-        return f"  {self.question:<{width}}  {self.command}"
+AgentTask = declare_record('AgentTask', [('question', 'str'), ('command', 'str')], namespace={'line': lambda self, width: f'  {self.question:<{width}}  {self.command}'})
 
 
-@dataclass(frozen=True)
-class AgentTaskSection:
-    """A heading and the tasks under it."""
-
-    heading: str
-    tasks: tuple[AgentTask, ...]
-
-    def render(self, width: int) -> str:
-        return "\n".join((self.heading, *(task.line(width) for task in self.tasks)))
+AgentTaskSection = declare_record('AgentTaskSection', [('heading', 'str'), ('tasks', 'tuple[AgentTask, ...]')], namespace={'render': lambda self, width: '\n'.join((self.heading, *(task.line(width) for task in self.tasks)))})
 
 
 FILE_CONTEXT = AgentTask("Before editing a file", "nra query file-context path/to/file.py")

@@ -69,22 +69,7 @@ class CompactModulePublicExportContract(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class CompactImplicitPublicExportContract(
-    CompactModulePublicExportContract, SingletonValue
-):
-    """Python's implicit convention: leading-underscore bindings are private."""
-
-    def exposure_for(self, name: str) -> CompactPublicNameExposure:
-        return (
-            CompactPublicNameExposure.PRIVATE
-            if name.startswith("_")
-            else CompactPublicNameExposure.PUBLIC
-        )
-
-    def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]:
-        del moved_names
-        return ()
+CompactImplicitPublicExportContract = declare_record('CompactImplicitPublicExportContract', _bases=(CompactModulePublicExportContract, SingletonValue), slots=True, namespace={'exposure_for': lambda self, name: CompactPublicNameExposure.PRIVATE if name.startswith('_') else CompactPublicNameExposure.PUBLIC, 'blocked_relocations': lambda self, moved_names: ()})
 
 
 @dataclass(frozen=True)
@@ -122,16 +107,7 @@ class CompactExplicitPublicExportContract(CompactModulePublicExportContract):
         return tuple(name for name in moved_names if name in self.exported_names)
 
 
-@dataclass(frozen=True)
-class CompactUnresolvedPublicExportContract(CompactModulePublicExportContract):
-    """A dynamic or otherwise incomplete ``__all__`` declaration."""
-
-    def exposure_for(self, name: str) -> CompactPublicNameExposure:
-        del name
-        return CompactPublicNameExposure.UNRESOLVED
-
-    def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]:
-        return moved_names
+CompactUnresolvedPublicExportContract = declare_record('CompactUnresolvedPublicExportContract', _bases=(CompactModulePublicExportContract,), namespace={'exposure_for': lambda self, name: CompactPublicNameExposure.UNRESOLVED, 'blocked_relocations': lambda self, moved_names: moved_names})
 
 
 def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> list[ast.Name]:

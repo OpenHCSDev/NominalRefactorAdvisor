@@ -119,17 +119,7 @@ class PreservedAnnotationSignatures(CallableSignatureAuthority):
         )
 
 
-@dataclass(frozen=True)
-class ComposedCallBindings(DataclassJsonReport):
-    changed_symbols: tuple[str, ...]
-    obligation: str
-
-    @property
-    def sentence(self) -> str:
-        return (
-            f"Changed call interfaces {', '.join(self.changed_symbols)} need "
-            f"native binding proof: {self.obligation}"
-        )
+ComposedCallBindings = declare_record('ComposedCallBindings', [('changed_symbols', 'tuple[str, ...]'), ('obligation', 'str')], _bases=(DataclassJsonReport,), namespace={'sentence': property(lambda self: f"Changed call interfaces {', '.join(self.changed_symbols)} need native binding proof: {self.obligation}")})
 
 
 _PURE_BUILTIN_CALLS: frozenset[str] = frozenset(

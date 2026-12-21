@@ -26,6 +26,7 @@ with the digest of the source that judged them.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -267,57 +268,13 @@ class OwnerPackagesDeclaration:
         return OwnerPackagesDeclaration()
 
 
-@dataclass(frozen=True)
-class DeclaredOwnerPackages(OwnerPackagesDeclaration):
-    """Owner packages a pyproject declares, recorded with the file's sha256 so a
-    changed declaration is a different premise."""
-
-    pyproject: str = ""
-    digest: str = ""
-
-    @property
-    def premise(self) -> str:
-        return (
-            f"owner-packages {list(self.packages)} declared in "
-            f"{self.pyproject} (sha256 {self.digest[:12]})"
-        )
+DeclaredOwnerPackages = declare_record('DeclaredOwnerPackages', [('pyproject', 'str', ''), ('digest', 'str', '')], _bases=(OwnerPackagesDeclaration,), namespace={'premise': property(lambda self: f'owner-packages {list(self.packages)} declared in {self.pyproject} (sha256 {self.digest[:12]})')})
 
 
-@dataclass(frozen=True)
-class InstalledRegistrationOwner:
-    """One installed class that registers its family's classes, with its receipt."""
-
-    distribution: str
-    version: str
-    record_digest: str
-    symbol: str
-    file_path: str
-    line: int
-    role: RegistrationRole
-
-    @property
-    def receipt(self) -> str:
-        return (
-            f"`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 "
-            f"{self.record_digest[:12]}) {self.role.receipt_text}, read from "
-            f"{self.file_path}:{self.line}"
-        )
+InstalledRegistrationOwner = declare_record('InstalledRegistrationOwner', [('distribution', 'str'), ('version', 'str'), ('record_digest', 'str'), ('symbol', 'str'), ('file_path', 'str'), ('line', 'int'), ('role', 'RegistrationRole')], namespace={'receipt': property(lambda self: f'`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 {self.record_digest[:12]}) {self.role.receipt_text}, read from {self.file_path}:{self.line}')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class InstalledOwner(OwnerCandidate):
-    """An installed class that already registers its family, as the owner a
-    hand-rolled registration would inherit or compose instead (#71). It is
-    ranked with the same receipts and softmax as every other owner candidate."""
-
-    installed: InstalledRegistrationOwner
-
-    @property
-    def subject(self) -> tuple[str, ...]:
-        return (self.installed.symbol,)
-
-    def describe(self) -> str:
-        return f"inherit or compose installed {self.installed.receipt}"
+InstalledOwner = declare_record('InstalledOwner', [('installed', 'InstalledRegistrationOwner')], _bases=(OwnerCandidate,), kw_only=True, namespace={'subject': property(lambda self: (self.installed.symbol,)), 'describe': lambda self: f'inherit or compose installed {self.installed.receipt}'})
 
 
 @dataclass(frozen=True)

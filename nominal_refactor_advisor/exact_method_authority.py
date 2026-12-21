@@ -1,6 +1,7 @@
 """Declaration-derived proof components for exact method promotion."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict, deque
 from collections.abc import Sequence
@@ -320,17 +321,7 @@ class ExactMethodRoleComponent(ExactMethodOrbitComponent):
         )
 
 
-@dataclass(frozen=True)
-class ExactMirroredLeafRoleComponent:
-    """One role whose domain leaves carry the same movable implementations."""
-
-    role_name: str
-    classes: tuple[CompactIndexedClass, ...]
-    method_orbits: tuple[CompactExactMethodOrbit, ...]
-
-    @property
-    def authority_name(self) -> str:
-        return CLASS_NAME_ALGEBRA.pascal_identifier(self.role_name)
+ExactMirroredLeafRoleComponent = declare_record('ExactMirroredLeafRoleComponent', [('role_name', 'str'), ('classes', 'tuple[CompactIndexedClass, ...]'), ('method_orbits', 'tuple[CompactExactMethodOrbit, ...]')], namespace={'authority_name': property(lambda self: CLASS_NAME_ALGEBRA.pascal_identifier(self.role_name))})
 
 
 @dataclass(frozen=True)

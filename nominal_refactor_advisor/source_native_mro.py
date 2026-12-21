@@ -1,6 +1,7 @@
 """Project source hierarchies across authenticated native class boundaries."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import (
@@ -27,18 +28,7 @@ from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
-@dataclass(frozen=True)
-class NativeClassBaseSubstitution:
-    """One source-owned base occurrence replaced by a native declaration."""
-
-    owner: IndexedClass
-    base: ast.expr
-    replacement: NativeClassMroDeclaration
-
-    def replaces(self, owner: IndexedClass, base: ast.expr) -> bool:
-        return owner.symbol == self.owner.symbol and SourceByteSpan.require_node(
-            base
-        ) == SourceByteSpan.require_node(self.base)
+NativeClassBaseSubstitution = declare_record('NativeClassBaseSubstitution', [('owner', 'IndexedClass'), ('base', 'ast.expr'), ('replacement', 'NativeClassMroDeclaration')], namespace={'replaces': lambda self, owner, base: owner.symbol == self.owner.symbol and SourceByteSpan.require_node(base) == SourceByteSpan.require_node(self.base)})
 
 
 @dataclass(frozen=True)

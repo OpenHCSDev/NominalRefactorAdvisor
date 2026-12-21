@@ -464,17 +464,7 @@ def detect_uncompressed_hierarchy_split(
 
 
 
-@dataclass(frozen=True)
-class RepoProdLocDelta(DataclassJsonReport):
-    """Production Python line delta for one repository root."""
-
-    repo_name: str
-    added_lines: int
-    deleted_lines: int
-
-    @property
-    def net_loc(self) -> int:
-        return self.added_lines - self.deleted_lines
+RepoProdLocDelta = declare_record('RepoProdLocDelta', [('repo_name', 'str'), ('added_lines', 'int'), ('deleted_lines', 'int')], _bases=(DataclassJsonReport,), namespace={'net_loc': property(lambda self: self.added_lines - self.deleted_lines)})
 
 
 @dataclass(frozen=True)
@@ -810,25 +800,7 @@ def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
     return finding.pattern_id.is_micro_split or finding.metrics.is_micro_split_candidate()
 
 
-@dataclass(frozen=True)
-class RepoCompressionDefaults:
-    """Repo-level or resolved --diff-base gate policy from [tool.nominal-refactor-advisor]."""
-
-    require_compression: bool = False
-    min_net_reduction: int = 0
-    min_gone: int = 0
-    drain_plan: bool = False
-    fail_on_new: bool = False
-    fail_on_partial_sweep: bool = False
-    allow_partial_sweep: bool = False
-
-    @property
-    def optional_min_net_reduction(self) -> int | None:
-        return self.min_net_reduction if self.min_net_reduction > 0 else None
-
-    @property
-    def optional_min_gone(self) -> int | None:
-        return self.min_gone if self.min_gone > 0 else None
+RepoCompressionDefaults = declare_record('RepoCompressionDefaults', [('require_compression', 'bool', False), ('min_net_reduction', 'int', 0), ('min_gone', 'int', 0), ('drain_plan', 'bool', False), ('fail_on_new', 'bool', False), ('fail_on_partial_sweep', 'bool', False), ('allow_partial_sweep', 'bool', False)], namespace={'optional_min_net_reduction': property(lambda self: self.min_net_reduction if self.min_net_reduction > 0 else None), 'optional_min_gone': property(lambda self: self.min_gone if self.min_gone > 0 else None)})
 
 
 def _parse_nonneg_int_setting(raw: object) -> int:

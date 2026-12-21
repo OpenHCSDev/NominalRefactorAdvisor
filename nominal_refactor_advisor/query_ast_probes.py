@@ -1,6 +1,7 @@
 """Leaf AST probes and constant/expression decoders for `nra query`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -62,13 +63,7 @@ class _FallbackConstantAdapter(_ConstantValueAdapter):
     adapts = object
 
 
-@dataclass(frozen=True)
-class _IntConstantAdapter(_ConstantValueAdapter):
-    adapts = int
-    value: int
-
-    def is_revision_literal(self) -> bool:
-        return True
+_IntConstantAdapter = declare_record('_IntConstantAdapter', [('value', 'int')], _bases=(_ConstantValueAdapter,), namespace={'adapts': int, 'is_revision_literal': lambda self: True})
 
 
 @dataclass(frozen=True)

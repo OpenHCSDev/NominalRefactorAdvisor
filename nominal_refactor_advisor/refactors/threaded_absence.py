@@ -335,43 +335,7 @@ def _name_used_in(name: str, nodes: Sequence[ast.AST]) -> bool:
     return False
 
 
-@dataclass(frozen=True)
-class ThreadedAbsenceBranchSite:
-    """One `param is [not] None` branch backed by a normalized `DispatchSite`."""
-
-    param_name: str
-    probe_node: ast.Compare
-    dispatch: DispatchSite
-
-    @property
-    def absent_body(self) -> tuple[ast.stmt, ...]:
-        return self.dispatch.arms[0].body
-
-    @property
-    def held_body(self) -> tuple[ast.stmt, ...]:
-        return self.dispatch.default_body
-
-    is_whole_function = AliasProperty[bool]("dispatch.is_whole_function")
-    reassigned_targets = AliasProperty[frozenset[str]]("dispatch.reassigned_targets")
-    checks_local_store_escapes = AliasProperty[bool](
-        "dispatch.checks_local_store_escapes"
-    )
-    propagates_function_return_type = AliasProperty[bool](
-        "dispatch.propagates_function_return_type"
-    )
-    is_void_method = AliasProperty[bool]("dispatch.is_void_method")
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.dispatch.replaced_ast_nodes()
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return self.dispatch.replaced_offsets(geometry)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return self.dispatch.render_call_replacement(call_expr, line_indent)
-
-    def as_dispatch_adapter(self) -> DispatchSite:
-        return self.dispatch
+ThreadedAbsenceBranchSite = declare_record('ThreadedAbsenceBranchSite', [('param_name', 'str'), ('probe_node', 'ast.Compare'), ('dispatch', 'DispatchSite')], namespace={'absent_body': property(lambda self: self.dispatch.arms[0].body), 'held_body': property(lambda self: self.dispatch.default_body), 'is_whole_function': AliasProperty[bool]('dispatch.is_whole_function'), 'reassigned_targets': AliasProperty[frozenset[str]]('dispatch.reassigned_targets'), 'checks_local_store_escapes': AliasProperty[bool]('dispatch.checks_local_store_escapes'), 'propagates_function_return_type': AliasProperty[bool]('dispatch.propagates_function_return_type'), 'is_void_method': AliasProperty[bool]('dispatch.is_void_method'), 'replaced_ast_nodes': lambda self: self.dispatch.replaced_ast_nodes(), 'replaced_offsets': lambda self, geometry: self.dispatch.replaced_offsets(geometry), 'render_call_replacement': lambda self, call_expr, line_indent='': self.dispatch.render_call_replacement(call_expr, line_indent), 'as_dispatch_adapter': lambda self: self.dispatch})
 
 
 def _make_threaded_test_parser(
@@ -635,16 +599,7 @@ class _CallArgWrapping(ABC):
     is_always_held = ConstantProperty[bool](False)
 
 
-@dataclass(frozen=True)
-class _AbsentArgWrap(_CallArgWrapping):
-    """Literal `None` becomes `Absent<Family>()`."""
-
-    def render(self, source: str, family_name: str) -> str:
-        del source
-        return f"Absent{family_name}()"
-
-    def needed_symbols(self, family_name: str) -> tuple[str, ...]:
-        return (f"Absent{family_name}",)
+_AbsentArgWrap = declare_record('_AbsentArgWrap', _bases=(_CallArgWrapping,), namespace={'render': lambda self, source, family_name: f'Absent{family_name}()', 'needed_symbols': lambda self, family_name: (f'Absent{family_name}',)})
 
 
 @dataclass(frozen=True)
@@ -999,17 +954,7 @@ class _PassiveOverrideParamEdit(_ParamSignatureRewriteMixin):
 _ProvedBranch = declare_record('_ProvedBranch', [('probe_line', 'int'), ('site', 'ThreadedAbsenceBranchSite'), ('absent_body', 'tuple[ast.stmt, ...]'), ('held_body', 'tuple[ast.stmt, ...]')], _bases=(PushedBranchCallCaptureMixin,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class _FamilyMethodSpec(_ProvedBranch, _ParamSignatureRewriteMixin, EnclosedFunctionMixin):
-    """One branching method (primary or concrete override) pushed onto the Held/Absent family."""
-
-    param_name: str
-    method_name: str
-    method_docstring: str | None
-
-    @property
-    def absent_is_noop(self) -> bool:
-        return _is_noop_body(self.absent_body)
+_FamilyMethodSpec = declare_record('_FamilyMethodSpec', [('param_name', 'str'), ('method_name', 'str'), ('method_docstring', 'str | None')], _bases=(_ProvedBranch, _ParamSignatureRewriteMixin, EnclosedFunctionMixin), kw_only=True, namespace={'absent_is_noop': property(lambda self: _is_noop_body(self.absent_body))})
 
 
 _ResolvedFamilyHierarchyMixin = declare_record('_ResolvedFamilyHierarchyMixin', [('family_anchor_line', 'int'), ('reaching_symbols', 'frozenset[str]'), ('owner_qualnames_by_file', 'Mapping[str, frozenset[str]]')], kw_only=True)
@@ -1429,31 +1374,7 @@ def _locate_passive_override_param(
     )
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ForwardedCalleeTarget(EnclosedFunctionMixin):
-    """Private same-module callee that owns the absence branch for a forwarding origin."""
-
-    is_method: bool
-    name: str
-    param_name: str
-    call_pos: int | None
-    param_ann: ast.expr
-    default_expr: ast.expr | None
-    branches: tuple[_ProvedBranch, ...]
-    origin_arg_locs: frozenset[tuple[str, int, int]]
-
-    def default_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.default_expr,) if self.default_expr is not None else ()
-
-    def has_default(self) -> bool:
-        return self.default_expr is not None
-
-    def override_placement(self) -> _OverrideParamPlacement:
-        return (
-            _KeywordOnlyPlacement()
-            if self.call_pos is None
-            else _PositionalPlacement(self.call_pos)
-        )
+_ForwardedCalleeTarget = declare_record('_ForwardedCalleeTarget', [('is_method', 'bool'), ('name', 'str'), ('param_name', 'str'), ('call_pos', 'int | None'), ('param_ann', 'ast.expr'), ('default_expr', 'ast.expr | None'), ('branches', 'tuple[_ProvedBranch, ...]'), ('origin_arg_locs', 'frozenset[tuple[str, int, int]]')], _bases=(EnclosedFunctionMixin,), kw_only=True, namespace={'default_exprs': lambda self: (self.default_expr,) if self.default_expr is not None else (), 'has_default': lambda self: self.default_expr is not None, 'override_placement': lambda self: _KeywordOnlyPlacement() if self.call_pos is None else _PositionalPlacement(self.call_pos)})
 
 
 def _function_body_param_refs_and_parents(

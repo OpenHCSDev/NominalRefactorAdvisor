@@ -6,6 +6,7 @@ lossless source projections incrementally without adding family-local parsers.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Mapping
@@ -48,31 +49,7 @@ def _python_query(source: str) -> Query:
     return query
 
 
-@dataclass(frozen=True)
-class CommonSyntaxCaptures:
-    """Typed captures from the shared compact-projection tree-sitter query."""
-
-    classes: tuple[Node, ...] = ()
-    functions: tuple[Node, ...] = ()
-    ifs: tuple[Node, ...] = ()
-    elifs: tuple[Node, ...] = ()
-    calls: tuple[Node, ...] = ()
-    dictionaries: tuple[Node, ...] = ()
-    assignments: tuple[Node, ...] = ()
-
-    @classmethod
-    def from_mapping(
-        cls, raw: Mapping[str, tuple[Node, ...]]
-    ) -> CommonSyntaxCaptures:
-        return cls(
-            classes=raw.get("classes", ()),
-            functions=raw.get("functions", ()),
-            ifs=raw.get("ifs", ()),
-            elifs=raw.get("elifs", ()),
-            calls=raw.get("calls", ()),
-            dictionaries=raw.get("dictionaries", ()),
-            assignments=raw.get("assignments", ()),
-        )
+CommonSyntaxCaptures = declare_record('CommonSyntaxCaptures', [('classes', 'tuple[Node, ...]', ()), ('functions', 'tuple[Node, ...]', ()), ('ifs', 'tuple[Node, ...]', ()), ('elifs', 'tuple[Node, ...]', ()), ('calls', 'tuple[Node, ...]', ()), ('dictionaries', 'tuple[Node, ...]', ()), ('assignments', 'tuple[Node, ...]', ())], namespace={'from_mapping': classmethod(lambda cls, raw: cls(classes=raw.get('classes', ()), functions=raw.get('functions', ()), ifs=raw.get('ifs', ()), elifs=raw.get('elifs', ()), calls=raw.get('calls', ()), dictionaries=raw.get('dictionaries', ()), assignments=raw.get('assignments', ())))})
 
 
 @dataclass(frozen=True)

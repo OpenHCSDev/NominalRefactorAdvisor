@@ -3572,15 +3572,7 @@ def _filter_surviving_cross_file_gone_findings(
     return tuple(retained), surviving_unchanged
 
 
-@dataclass(frozen=True)
-class _LocatedGateFinding(DiffGateFinding):
-    """A gate finding at one source location."""
-
-    location: SourceLocation
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (self.location,)
+_LocatedGateFinding = declare_record('_LocatedGateFinding', [('location', 'SourceLocation')], _bases=(DiffGateFinding,), namespace={'evidence': property(lambda self: (self.location,))})
 
 
 @dataclass(frozen=True)
@@ -3650,43 +3642,7 @@ def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
 ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('text', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.ZERO_CALLER_CAPABILITY_METHOD, 'detector_id': 'zero_caller_capability_method', 'title': 'Diff introduces a zero-caller suitcase capability method', 'why': 'Adding a public method on a capability/policy/mixin class with zero external callers leaves an unused suitcase alongside existing free functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10).', 'capability_gap': 'wire at least one live consumer to the capability method and delete any parallel copy', 'relation_context': 'new public non-override capability method added in changed file with 0 external callers', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': AliasProperty[str]('text')})
 
 
-@dataclass(frozen=True)
-class DuplicateDomainTypeFactory(_LocatedGateFinding):
-    domain_location: SourceLocation
-    producer: str
-    return_name: str
-    domain_symbol: str
-    factory_list: str
-
-    pattern_id = PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY
-    detector_id = "duplicate_domain_type_factory"
-    title = "Diff introduces a consumer factory duplicating an owned domain type's factories"
-    why = (
-        "Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) "
-        "inside a new consumer factory when that type already owns parametric "
-        "`@classmethod` factories duplicates construction authority and hardcodes "
-        "parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7)."
-    )
-    capability_gap = "call or hoist onto the domain type's own `@classmethod` factory family"
-    relation_context = (
-        "new consumer function/method returning an owned domain type via direct construction "
-        "or `.parse` despite existing `@classmethod` factories"
-    )
-    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY)
-    observation_tags = (ObservationTag.METHOD_ROLE,)
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (self.location, self.domain_location)
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.producer}` introduces a new producer returning `{self.return_name}` via "
-            f"direct construction/`.parse`, while `{self.domain_symbol}` already owns structured "
-            f"`@classmethod` factories ({self.factory_list}); reuse or hoist onto "
-            f"`{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7)."
-        )
+DuplicateDomainTypeFactory = declare_record('DuplicateDomainTypeFactory', [('domain_location', 'SourceLocation'), ('producer', 'str'), ('return_name', 'str'), ('domain_symbol', 'str'), ('factory_list', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY, 'detector_id': 'duplicate_domain_type_factory', 'title': "Diff introduces a consumer factory duplicating an owned domain type's factories", 'why': 'Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) inside a new consumer factory when that type already owns parametric `@classmethod` factories duplicates construction authority and hardcodes parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7).', 'capability_gap': "call or hoist onto the domain type's own `@classmethod` factory family", 'relation_context': 'new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'evidence': property(lambda self: (self.location, self.domain_location)), 'summary': property(lambda self: f'`{self.producer}` introduces a new producer returning `{self.return_name}` via direct construction/`.parse`, while `{self.domain_symbol}` already owns structured `@classmethod` factories ({self.factory_list}); reuse or hoist onto `{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7).')})
 
 
 def _newly_introduced_top_level_cycle_findings(

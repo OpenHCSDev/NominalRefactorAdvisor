@@ -105,20 +105,10 @@ class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
     def matches(cls, callee_dotted: str, call_expr: str) -> bool: ...
 
 
-class _OpenWriteDiskRule(_DiskContextualRule):
-    leaf_name = "open"
-
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del callee_dotted
-        return any(marker in call_expr for marker in _DISK_WRITE_MODE_MARKERS)
+_OpenWriteDiskRule = declare_member('_OpenWriteDiskRule', (_DiskContextualRule,), leaf_name='open', matches=classmethod(lambda cls, callee_dotted, call_expr: any((marker in call_expr for marker in _DISK_WRITE_MODE_MARKERS))))
 
 
-class _DottedMemberDiskRule(_DiskContextualRule):
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del call_expr
-        return "." in callee_dotted
+_DottedMemberDiskRule = declare_member('_DottedMemberDiskRule', (_DiskContextualRule,), matches=classmethod(lambda cls, callee_dotted, call_expr: '.' in callee_dotted))
 
 
 class _DumpDiskRule(_DottedMemberDiskRule):

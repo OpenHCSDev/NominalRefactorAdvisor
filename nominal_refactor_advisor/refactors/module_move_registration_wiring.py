@@ -1,7 +1,7 @@
 """Runtime registration wiring and side-effect checks for module moves."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from ..module_node_index import ModuleNodeIndex
 
@@ -221,24 +221,13 @@ class _SelfOwnedRegistryAttrRule(Family, ABC, root=True):
         return frozenset(member.family_name for member in cls.members())
 
 
-class _RegistryAttrRule(_SelfOwnedRegistryAttrRule, name="__registry__"):
-    @classmethod
-    def allows_value(cls, node: ast.expr) -> bool:
-        return _empty_dict_or_none_probe(node)
+_RegistryAttrRule = declare_member('_RegistryAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__registry__'}, allows_value=classmethod(lambda cls, node: _empty_dict_or_none_probe(node)))
 
 
-class _SecondaryRegistriesAttrRule(
-    _SelfOwnedRegistryAttrRule, name="__secondary_registries__"
-):
-    @classmethod
-    def allows_value(cls, node: ast.expr) -> bool:
-        return _empty_sequence_or_none_probe(node)
+_SecondaryRegistriesAttrRule = declare_member('_SecondaryRegistriesAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__secondary_registries__'}, allows_value=classmethod(lambda cls, node: _empty_sequence_or_none_probe(node)))
 
 
-class _RegistryConfigAttrRule(_SelfOwnedRegistryAttrRule, name="__registry_config__"):
-    @classmethod
-    def allows_value(cls, node: ast.expr) -> bool:
-        return _self_owned_registry_config_probe(node)
+_RegistryConfigAttrRule = declare_member('_RegistryConfigAttrRule', (_SelfOwnedRegistryAttrRule,), _kwds={'name': '__registry_config__'}, allows_value=classmethod(lambda cls, node: _self_owned_registry_config_probe(node)))
 
 
 class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
@@ -1425,34 +1414,7 @@ class _RegisteredFamily:
 _STRING_IMPORT_CALL_NAMES = frozenset(("import_module", "__import__"))
 
 
-@dataclass(frozen=True, eq=False)
-class _StringImport:
-    """One `import_module(<expr>)` call and the module names its first argument can spell:
-    a literal, a module constant or class attribute bound once to one
-    (`bound_constant_string`), or, read off an instance, every class attribute or
-    field default of that name in the snapshot. Empty when none resolves."""
-
-    file_path: str
-    call: ast.Call
-    module_names: frozenset[str]
-
-    @classmethod
-    def resolved(
-        cls, context: CodemodSelectorContext, file_path: str, call: ast.Call
-    ) -> _StringImport:
-        return cls(
-            file_path=file_path,
-            call=call,
-            module_names=frozenset(
-                name
-                for argument in call.args[:1]
-                for name in _string_module_names(context, file_path, argument)
-            ),
-        )
-
-    @property
-    def site(self) -> str:
-        return f"{self.file_path}:{self.call.lineno} `{ast.unparse(self.call)}`"
+_StringImport = declare_record('_StringImport', [('file_path', 'str'), ('call', 'ast.Call'), ('module_names', 'frozenset[str]')], eq=False, namespace={'resolved': classmethod(lambda cls, context, file_path, call: cls(file_path=file_path, call=call, module_names=frozenset((name for argument in call.args[:1] for name in _string_module_names(context, file_path, argument))))), 'site': property(lambda self: f'{self.file_path}:{self.call.lineno} `{ast.unparse(self.call)}`')})
 
 
 def _string_module_names(
@@ -2063,22 +2025,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         )
 
 
-class _WiresDestinationImport(DestinationRegistrationWiring):
-    """Capability: the wiring itself adds a runtime import that loads the destination,
-    so the source need not import it for the moved registrations to run."""
-
-    @classmethod
-    def satisfies_source_runtime_import(
-        cls,
-        *,
-        context: CodemodSelectorContext,
-        source_table: ModuleSymbolTable,
-        destination_table: ModuleSymbolTable,
-        dest_module_name: str,
-        destination_is_new: bool,
-    ) -> bool:
-        del context, source_table, destination_table, dest_module_name, destination_is_new
-        return True
+_WiresDestinationImport = declare_member('_WiresDestinationImport', (DestinationRegistrationWiring,), satisfies_source_runtime_import=classmethod(lambda cls, *, context, source_table, destination_table, dest_module_name, destination_is_new: True))
 
 
 class _WiresSourceImport(_WiresDestinationImport):
@@ -2289,26 +2236,7 @@ SourceImportRegistrationWiring = declare_member('SourceImportRegistrationWiring'
 PackageInitAndSourceImportWiring = declare_member('PackageInitAndSourceImportWiring', (_WiresPackageInit, _WiresSourceImport, DestinationRegistrationWiring), value='package_init_and_source_import')
 
 
-class ExtractedBaseRegistrationWiring(
-    _WiresSourceImport,
-    DestinationRegistrationWiring,
-):
-    """Extract a registering base class below concrete subclasses that stay in source
-    and are loaded by source's own callers or package."""
-
-    value = "extracted_base"
-
-    @classmethod
-    def wires_left_behind_source_subclasses(
-        cls,
-        *,
-        source_table: ModuleSymbolTable,
-        destination_table: ModuleSymbolTable,
-        source_module_name: str,
-        dest_module_name: str,
-    ) -> bool:
-        del source_table, destination_table, source_module_name, dest_module_name
-        return True
+ExtractedBaseRegistrationWiring = declare_member('ExtractedBaseRegistrationWiring', (_WiresSourceImport, DestinationRegistrationWiring), value='extracted_base', wires_left_behind_source_subclasses=classmethod(lambda cls, *, source_table, destination_table, source_module_name, dest_module_name: True))
 
 
 class RegistrationAnchorImportWiring(_WiresDestinationImport):

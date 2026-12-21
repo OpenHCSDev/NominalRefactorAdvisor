@@ -1,7 +1,7 @@
 """What each method of a class reads, writes and requires of its receiver."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -525,26 +525,7 @@ class CompactClassMethod:
         )
 
 
-class _CompactClassMethodSemanticSkeletonNormalizer(ast.NodeTransformer):
-    def visit_arg(self, node: ast.arg) -> ast.arg:
-        del node
-        return ast.arg(arg="ARG", annotation=None, type_comment=None)
-
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        return ast.copy_location(ast.Name(id="VAR", ctx=node.ctx), node)
-
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        return ast.copy_location(
-            ast.Attribute(
-                value=self.visit(node.value),
-                attr="ATTR",
-                ctx=node.ctx,
-            ),
-            node,
-        )
-
-    def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        return ast.copy_location(ast.Constant(value="CONST"), node)
+_CompactClassMethodSemanticSkeletonNormalizer = declare_member('_CompactClassMethodSemanticSkeletonNormalizer', (ast.NodeTransformer,), visit_arg=lambda self, node: ast.arg(arg='ARG', annotation=None, type_comment=None), visit_Name=lambda self, node: ast.copy_location(ast.Name(id='VAR', ctx=node.ctx), node), visit_Attribute=lambda self, node: ast.copy_location(ast.Attribute(value=self.visit(node.value), attr='ATTR', ctx=node.ctx), node), visit_Constant=lambda self, node: ast.copy_location(ast.Constant(value='CONST'), node))
 
 
 def _compact_class_method_statement_skeleton(statement: ast.stmt) -> str:

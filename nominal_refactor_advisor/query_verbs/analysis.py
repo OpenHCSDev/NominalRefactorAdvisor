@@ -1,7 +1,7 @@
 """Inter-procedural sink tracing, generic parallel-path clustering, and first-contact leverage verbs."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import hashlib
@@ -243,14 +243,7 @@ _SameOwnerRelation = declare_member('_SameOwnerRelation', (_ConvergenceRelation,
 _SiblingSubpackagesRelation = declare_member('_SiblingSubpackagesRelation', (_ConvergenceRelation,), relation_name='sibling_subpackages', label='SIBLING SUBPACKAGES', rank=2)
 
 
-class _DisjointRelation(_ConvergenceRelation):
-    relation_name = "disjoint"
-    label = "DISJOINT"
-    rank = 3
-
-    @classmethod
-    def included_under(cls, *, convergent_only: bool) -> bool:
-        return not convergent_only
+_DisjointRelation = declare_member('_DisjointRelation', (_ConvergenceRelation,), relation_name='disjoint', label='DISJOINT', rank=3, included_under=classmethod(lambda cls, *, convergent_only: not convergent_only))
 
 
 @dataclass(frozen=True)
@@ -261,25 +254,7 @@ class _ClusterRow(QueryReportRow, ABC):
     def member_keys(self) -> frozenset[str]: ...
 
 
-@dataclass(frozen=True)
-class _ParallelMethodCluster(_ClusterRow):
-    """Track A: Unrooted parallel method contract repeated across disjoint MRO families."""
-
-    method: str
-    params: tuple[str, ...]
-    member_count: int
-    module_count: int
-    members: tuple[tuple[str, str], ...]
-    shared_consumers: tuple[str, ...]
-    avg_body_similarity: float
-    codemod_hint: str
-
-    def member_keys(self) -> frozenset[str]:
-        return frozenset(f"{cls_fqn}.{self.method}" for cls_fqn, _loc in self.members)
-
-    @property
-    def estimated_removable_loc(self) -> int:
-        return max(4, round(self.avg_body_similarity * 12)) * max(self.member_count - 1, 1)
+_ParallelMethodCluster = declare_record('_ParallelMethodCluster', [('method', 'str'), ('params', 'tuple[str, ...]'), ('member_count', 'int'), ('module_count', 'int'), ('members', 'tuple[tuple[str, str], ...]'), ('shared_consumers', 'tuple[str, ...]'), ('avg_body_similarity', 'float'), ('codemod_hint', 'str')], _bases=(_ClusterRow,), namespace={'member_keys': lambda self: frozenset((f'{cls_fqn}.{self.method}' for cls_fqn, _loc in self.members)), 'estimated_removable_loc': property(lambda self: max(4, round(self.avg_body_similarity * 12)) * max(self.member_count - 1, 1))})
 
 
 @dataclass(frozen=True)
@@ -393,26 +368,7 @@ class _MotifClusterRow(_ClusterRow):
         return f"downstream differs ({detail}): check whether these are distinct identities (Thm 4.8)"
 
 
-@dataclass(frozen=True)
-class _MotifEdge:
-    """One Phase-1 similarity edge between two callable-scope motif profiles."""
-
-    score: float
-    shared_count: int
-    idx_a: int
-    idx_b: int
-    crosses_modules: bool
-    sole_loop_kernel: str = ""
-
-    def seed_order(self) -> tuple[bool, float, int, int, int]:
-        """Sole-in-loop-kernel edges seed first: they are categorical evidence, not a score."""
-        return (
-            not self.sole_loop_kernel,
-            -self.score,
-            -self.shared_count,
-            self.idx_a,
-            self.idx_b,
-        )
+_MotifEdge = declare_record('_MotifEdge', [('score', 'float'), ('shared_count', 'int'), ('idx_a', 'int'), ('idx_b', 'int'), ('crosses_modules', 'bool'), ('sole_loop_kernel', 'str', '')], namespace={'seed_order': lambda self: (not self.sole_loop_kernel, -self.score, -self.shared_count, self.idx_a, self.idx_b)})
 
 
 class _MotifEdgeScope(ABC, metaclass=AutoRegisterMeta):
@@ -427,20 +383,10 @@ class _MotifEdgeScope(ABC, metaclass=AutoRegisterMeta):
     def admits(cls, edge: _MotifEdge) -> bool: ...
 
 
-class _AnyModuleEdgeScope(_MotifEdgeScope):
-    scope_name = "any_module"
-
-    @classmethod
-    def admits(cls, edge: _MotifEdge) -> bool:
-        return True
+_AnyModuleEdgeScope = declare_member('_AnyModuleEdgeScope', (_MotifEdgeScope,), scope_name='any_module', admits=classmethod(lambda cls, edge: True))
 
 
-class _CrossModuleEdgeScope(_MotifEdgeScope):
-    scope_name = "cross_module"
-
-    @classmethod
-    def admits(cls, edge: _MotifEdge) -> bool:
-        return edge.crosses_modules
+_CrossModuleEdgeScope = declare_member('_CrossModuleEdgeScope', (_MotifEdgeScope,), scope_name='cross_module', admits=classmethod(lambda cls, edge: edge.crosses_modules))
 
 
 _MIN_SHARED_LOOP_OPS = 3

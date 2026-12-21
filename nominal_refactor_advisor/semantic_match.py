@@ -174,14 +174,7 @@ class NamedValueBinding:
         return AssignedNamedValueBinding(self.name, self.value, self.line)
 
 
-@dataclass(frozen=True)
-class AssignedNamedValueBinding(NamedValueBinding):
-    """Named binding guaranteed to carry an assigned expression value."""
-
-    value: ast.expr
-
-    def as_assigned(self) -> AssignedNamedValueBinding:
-        return self
+AssignedNamedValueBinding = declare_record('AssignedNamedValueBinding', [('value', 'ast.expr')], _bases=(NamedValueBinding,), namespace={'as_assigned': lambda self: self})
 
 
 AstTemplateNameBinding = declare_record('AstTemplateNameBinding', [('name', 'str'), ('value', 'ast.expr')])

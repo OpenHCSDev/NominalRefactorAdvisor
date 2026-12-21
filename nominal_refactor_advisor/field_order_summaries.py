@@ -14,6 +14,7 @@ joins them across the scan.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import ABC, abstractmethod
@@ -130,33 +131,10 @@ class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
     ) -> bool: ...
 
 
-class GetTableMethodRule(_TableMethodRule):
-    """`__dataclass_fields__.get(...)` looks up a field by name, independent of order."""
-
-    @classmethod
-    def allows_call(
-        cls,
-        node: ast.Call,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> bool:
-        del node, parents
-        return True
+GetTableMethodRule = declare_member('GetTableMethodRule', (_TableMethodRule,), allows_call=classmethod(lambda cls, node, parents: True))
 
 
-class ValuesTableMethodRule(_TableMethodRule):
-    """`__dataclass_fields__.values()` is order-independent when consumed as a set or name map."""
-
-    @classmethod
-    def allows_call(
-        cls,
-        node: ast.Call,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> bool:
-        return (
-            not node.args
-            and not node.keywords
-            and _is_order_independent_fields_call(node, parents)
-        )
+ValuesTableMethodRule = declare_member('ValuesTableMethodRule', (_TableMethodRule,), allows_call=classmethod(lambda cls, node, parents: not node.args and (not node.keywords) and _is_order_independent_fields_call(node, parents)))
 
 
 class KeysTableMethodRule(_TableMethodRule):

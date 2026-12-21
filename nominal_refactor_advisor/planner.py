@@ -47,21 +47,7 @@ from nominal_refactor_advisor.taxonomy import (
 from nominal_refactor_advisor.json_reports import SemanticRecord
 
 
-@dataclass(frozen=True)
-class _FindingCluster:
-    subsystem: str
-    findings: tuple[RefactorFinding, ...]
-    evidence: tuple[SourceLocation, ...]
-
-    @classmethod
-    def from_findings(
-        cls, findings: tuple[RefactorFinding, ...], root: Path
-    ) -> _FindingCluster:
-        return cls(
-            subsystem=SubsystemNameProjection(findings, root).name(),
-            findings=findings,
-            evidence=_FINDING_PROJECTION.combined_evidence(findings),
-        )
+_FindingCluster = declare_record('_FindingCluster', [('subsystem', 'str'), ('findings', 'tuple[RefactorFinding, ...]'), ('evidence', 'tuple[SourceLocation, ...]')], namespace={'from_findings': classmethod(lambda cls, findings, root: cls(subsystem=SubsystemNameProjection(findings, root).name(), findings=findings, evidence=_FINDING_PROJECTION.combined_evidence(findings)))})
 
 
 RefactorExecutionEdge = declare_record('RefactorExecutionEdge', [('left_finding_id', 'str'), ('right_finding_id', 'str'), ('weight', 'int'), ('reasons', 'tuple[str, ...]')], _bases=(SemanticRecord,))
@@ -389,38 +375,10 @@ def _cluster_findings(
     )
 
 
-@dataclass(frozen=True)
-class _FindingRelation:
-    weight: int
-    reasons: tuple[str, ...]
-    authority: _FindingRelationAuthority
-
-    @property
-    def is_execution_edge(self) -> bool:
-        return self.weight >= 3 and self.authority.is_proven
+_FindingRelation = declare_record('_FindingRelation', [('weight', 'int'), ('reasons', 'tuple[str, ...]'), ('authority', '_FindingRelationAuthority')], namespace={'is_execution_edge': property(lambda self: self.weight >= 3 and self.authority.is_proven)})
 
 
-@dataclass(frozen=True)
-class _FindingRelationAuthority:
-    """Concrete shared source identity required by an execution edge."""
-
-    shared_paths: frozenset[Path]
-    shared_symbol_roots: frozenset[str]
-
-    @property
-    def is_proven(self) -> bool:
-        return bool(self.shared_paths or self.shared_symbol_roots)
-
-    @classmethod
-    def between(
-        cls,
-        left: _FindingRelationFacts,
-        right: _FindingRelationFacts,
-    ) -> _FindingRelationAuthority:
-        return cls(
-            shared_paths=left.paths & right.paths,
-            shared_symbol_roots=left.symbol_roots & right.symbol_roots,
-        )
+_FindingRelationAuthority = declare_record('_FindingRelationAuthority', [('shared_paths', 'frozenset[Path]'), ('shared_symbol_roots', 'frozenset[str]')], namespace={'is_proven': property(lambda self: bool(self.shared_paths or self.shared_symbol_roots)), 'between': classmethod(lambda cls, left, right: cls(shared_paths=left.paths & right.paths, shared_symbol_roots=left.symbol_roots & right.symbol_roots))})
 
 
 class _FindingRelationAuthorityAxis(Enum):
@@ -715,24 +673,7 @@ class _ExecutionClassInput(RefactorExecutionClassSurface):
     file_paths: frozenset[Path]
 
 
-@dataclass(frozen=True)
-class ExecutionPartitionAxis(SemanticRecord):
-    """Semantic axis that prevents weak graph bridges from over-batching work."""
-
-    pattern: PatternId
-    evidence_file: Path
-
-    @property
-    def sort_key(self) -> tuple[int, str, str]:
-        return (
-            self.pattern.value,
-            self.pattern.display_name,
-            self.evidence_file.as_posix(),
-        )
-
-    @property
-    def subsystem_label(self) -> str:
-        return f"{self.evidence_file.as_posix()}::pattern_{self.pattern.value}"
+ExecutionPartitionAxis = declare_record('ExecutionPartitionAxis', [('pattern', 'PatternId'), ('evidence_file', 'Path')], _bases=(SemanticRecord,), namespace={'sort_key': property(lambda self: (self.pattern.value, self.pattern.display_name, self.evidence_file.as_posix())), 'subsystem_label': property(lambda self: f'{self.evidence_file.as_posix()}::pattern_{self.pattern.value}')})
 
 
 @dataclass(frozen=True)

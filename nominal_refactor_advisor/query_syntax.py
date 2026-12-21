@@ -94,14 +94,7 @@ class QuerySourceSnapshot(ABC):
         return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
 
 
-@dataclass(frozen=True)
-class _SourceSyntaxStamp:
-    mtime_ns: int
-    byte_size: int
-    source_digest: str
-
-    def matches(self, mtime_ns: int, byte_size: int) -> bool:
-        return self.mtime_ns == mtime_ns and self.byte_size == byte_size
+_SourceSyntaxStamp = declare_record('_SourceSyntaxStamp', [('mtime_ns', 'int'), ('byte_size', 'int'), ('source_digest', 'str')], namespace={'matches': lambda self, mtime_ns, byte_size: self.mtime_ns == mtime_ns and self.byte_size == byte_size})
 
 
 _RootSyntaxStamps = declare_record('_RootSyntaxStamps', [('sources', 'dict[str, _SourceSyntaxStamp]')], frozen=False)

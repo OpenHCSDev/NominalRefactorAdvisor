@@ -67,19 +67,7 @@ from nominal_refactor_advisor.taxonomy import (
 )
 
 
-@dataclass(frozen=True, order=True)
-class NominalDeclarationIdentity(SemanticRecord):
-    """Structured identity derived from one nominal Python declaration."""
-
-    module_name: str
-    qualname: str
-
-    @classmethod
-    def from_declaration(cls, declaration_type: type[object]) -> Self:
-        return cls(
-            module_name=declaration_type.__module__,
-            qualname=declaration_type.__qualname__,
-        )
+NominalDeclarationIdentity = declare_record('NominalDeclarationIdentity', [('module_name', 'str'), ('qualname', 'str')], _bases=(SemanticRecord,), order=True, namespace={'from_declaration': classmethod(lambda cls, declaration_type: cls(module_name=declaration_type.__module__, qualname=declaration_type.__qualname__))})
 
 
 class RequiredRelationIdentity(NominalDeclarationIdentity):
@@ -727,26 +715,10 @@ class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
         )
 
 
-@dataclass(frozen=True)
-class ForeignTypeSwitchMetrics(AggregateSiteCountMetrics):
-    """Repo-wide aggregate of type tests targeting one foreign module."""
-
-    foreign_owner: str
-    module_count: int
-
-    def aggregate_identity_key(self) -> str:
-        return f"foreign_owner={self.foreign_owner}"
+ForeignTypeSwitchMetrics = declare_record('ForeignTypeSwitchMetrics', [('foreign_owner', 'str'), ('module_count', 'int')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'foreign_owner={self.foreign_owner}'})
 
 
-@dataclass(frozen=True)
-class RepeatedModuleExpressionMetrics(AggregateSiteCountMetrics):
-    """Repo-wide aggregate of one repeated pure module-attribute expression."""
-
-    expression_key: str
-    module_count: int
-
-    def aggregate_identity_key(self) -> str:
-        return f"expression={self.expression_key}"
+RepeatedModuleExpressionMetrics = declare_record('RepeatedModuleExpressionMetrics', [('expression_key', 'str'), ('module_count', 'int')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'expression={self.expression_key}'})
 
 
 SemanticMirrorMetricRelation = declare_record('SemanticMirrorMetricRelation', [('fact_names', 'tuple[str, ...]'), ('projection_name', 'str'), ('authority_name', 'str'), ('identity_field_names', 'tuple[str, ...]'), ('class_key_pairs', 'tuple[str, ...]')])
@@ -767,36 +739,7 @@ class EmptyFindingMetrics(FindingMetrics):
     pass
 
 
-@dataclass(frozen=True)
-class DeclarationReferenceMetrics(FindingMetrics):
-    """How a restated-identity finding stands toward the scan-wide reference rewrites.
-
-    Each rewrite kind is carried by one finding (`CarriedReferenceRewrites`);
-    another finding whose sites it rewrites is covered by it
-    (`CoveredReferenceRewrites`). This base is a finding neither carries nor is
-    covered by any rewrite.
-    """
-
-    @property
-    def carried_rewrites(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        """The rewrite kinds this finding carries, each with the files it rewrites."""
-
-        return ()
-
-    def uncarried_evaluation(
-        self,
-        *,
-        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
-        cover: Callable[[str], _EvaluationT],
-    ) -> _EvaluationT:
-        """The evaluation of this finding when it carries no rewrite: no site of it is rewritable."""
-
-        del cover
-        return reject(
-            "every site of this finding needs a change before it can take the "
-            "reference where it stands",
-            (NeededInput.SOURCE_CHANGE,),
-        )
+DeclarationReferenceMetrics = declare_record('DeclarationReferenceMetrics', _bases=(FindingMetrics,), namespace={'carried_rewrites': property(lambda self: ()), 'uncarried_evaluation': lambda self, *, reject, cover: reject('every site of this finding needs a change before it can take the reference where it stands', (NeededInput.SOURCE_CHANGE,))})
 
 
 @dataclass(frozen=True)
@@ -830,26 +773,7 @@ class StoppedReferenceRewrites(DeclarationReferenceMetrics):
 CarriedReferenceRewrites = declare_record('CarriedReferenceRewrites', [('rewrites', 'tuple[tuple[str, tuple[str, ...]], ...]')], _bases=(DeclarationReferenceMetrics,), namespace={'carried_rewrites': AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')})
 
 
-@dataclass(frozen=True)
-class CoveredReferenceRewrites(DeclarationReferenceMetrics):
-    """A finding whose sites rewrites carried by other findings remove."""
-
-    carriers: tuple[tuple[str, str], ...]
-
-    def uncarried_evaluation(
-        self,
-        *,
-        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
-        cover: Callable[[str], _EvaluationT],
-    ) -> _EvaluationT:
-        """Covered by the rewrites other findings carry, each named with where its carrier stands."""
-
-        del reject
-        return cover(
-            ", ".join(
-                f"the {kind} rewrite carried at {where}" for kind, where in self.carriers
-            )
-        )
+CoveredReferenceRewrites = declare_record('CoveredReferenceRewrites', [('carriers', 'tuple[tuple[str, str], ...]')], _bases=(DeclarationReferenceMetrics,), namespace={'uncarried_evaluation': lambda self, *, reject, cover: cover(', '.join((f'the {kind} rewrite carried at {where}' for kind, where in self.carriers)))})
 
 
 PackageDestinationMetrics = declare_record('PackageDestinationMetrics', [('destination_path', 'str', field(metadata={CheckoutPathField: OneCheckoutPath()})), ('cluster_paths', 'tuple[str, ...]', field(metadata={CheckoutPathField: CheckoutPaths()})), ('cluster_destination_paths', 'tuple[str, ...]', field(metadata={CheckoutPathField: CheckoutPaths()})), ('cluster_merge_source_paths', 'tuple[str, ...]', field(default=(), metadata={CheckoutPathField: CheckoutPaths()}))], _bases=(FindingMetrics,))
@@ -989,30 +913,7 @@ class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics)
 HierarchyCandidateMetrics = declare_record('HierarchyCandidateMetrics', [('duplicate_group_count', 'int'), ('class_count', 'int')], _bases=(BehaviorFindingMetrics,), namespace={'shared_algorithm_sites': AliasProperty[int]('duplicate_group_count')})
 
 
-@dataclass(frozen=True)
-class WitnessCarrierMetrics(BehaviorFindingMetrics):
-    """Metrics for repeated witness-carrier families."""
-
-    class_count: int
-    shared_role_count: int
-    class_names: tuple[str, ...]
-    shared_role_names: tuple[str, ...]
-
-    @property
-    def impact_delta(self) -> ImpactDelta:
-        return ImpactDelta.from_repeated_mapping_family(
-            self.class_count, self.shared_role_count
-        )
-
-    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "shared_role_names"
-    )
-    plan_class_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "class_names"
-    )
-
-    def semantic_fact_names(self) -> tuple[str, ...]:
-        return self.shared_role_names
+WitnessCarrierMetrics = declare_record('WitnessCarrierMetrics', [('class_count', 'int'), ('shared_role_count', 'int'), ('class_names', 'tuple[str, ...]'), ('shared_role_names', 'tuple[str, ...]'), ('plan_field_names', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('shared_role_names')), ('plan_class_names', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('class_names'))], _bases=(BehaviorFindingMetrics,), namespace={'impact_delta': property(lambda self: ImpactDelta.from_repeated_mapping_family(self.class_count, self.shared_role_count)), 'semantic_fact_names': lambda self: self.shared_role_names})
 
 
 @dataclass(frozen=True)
@@ -1140,26 +1041,7 @@ class ProductAxisPick(SemanticRecord):
 BasePickExtensions = declare_record('BasePickExtensions', [('hoisted_name', 'str | None', None), ('hoisted_judgement', 'str | None', None), ('consumer_methods', 'tuple[ConsumerMethodPick, ...]', ()), ('product_axes', 'tuple[ProductAxisPick, ...]', ())], kw_only=True)
 
 
-@dataclass(frozen=True)
-class DeclaredBasePick(BasePickExtensions, SemanticRecord):
-    """A picker's new base for the classes one finding names: its class name and
-    the one sentence its docstring says they share. Naming a new identity is the
-    picker's decision; where it goes and what moves onto it is proved."""
-
-    name: str
-    judgement: str
-
-    def dispatch_method_selection(
-        self, probe_existing: Callable[[], tuple[str, ...]]
-    ) -> tuple[str, str | None]:
-        """Explicit picker names win directly without probing existing methods."""
-        del probe_existing
-        return self.name, self.judgement
-
-    def explicit_product_axes(self) -> tuple[ProductAxisPick, ...]:
-        """Return explicit domain product-axis picks supplied by a picker."""
-
-        return self.product_axes
+DeclaredBasePick = declare_record('DeclaredBasePick', [('name', 'str'), ('judgement', 'str')], _bases=(BasePickExtensions, SemanticRecord), namespace={'dispatch_method_selection': lambda self, probe_existing: (self.name, self.judgement), 'explicit_product_axes': lambda self: self.product_axes})
 
 
 @dataclass(frozen=True)
@@ -1835,31 +1717,7 @@ class ResolutionAxisMetrics(FindingMetrics):
 ProbeCountMetrics = declare_record('ProbeCountMetrics', [('count_field_name', 'ClassVar[str]', 'probe_site_count'), ('probe_site_count', 'int')], _bases=(CountedDispatchMetrics,), namespace={'count_value': AliasProperty[int]('probe_site_count')})
 
 
-@dataclass(frozen=True)
-class DispatchCountMetrics(CountedDispatchMetrics):
-    count_field_name: ClassVar[str] = "dispatch_site_count"
-    dispatch_site_count: int
-    dispatch_axis: str | None = None
-    literal_cases: tuple[str, ...] = ()
-
-    count_value: ClassVar[AliasProperty[int]] = AliasProperty("dispatch_site_count")
-
-    @classmethod
-    def from_literal_family(
-        cls, dispatch_axis: str | None, literal_cases: tuple[str, ...]
-    ) -> DispatchCountMetrics:
-        return cls(
-            dispatch_site_count=len(literal_cases),
-            dispatch_axis=dispatch_axis,
-            literal_cases=literal_cases,
-        )
-
-    plan_dispatch_axis: ClassVar[AliasProperty[str | None]] = AliasProperty(
-        "dispatch_axis"
-    )
-    plan_literal_cases: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "literal_cases"
-    )
+DispatchCountMetrics = declare_record('DispatchCountMetrics', [('count_field_name', 'ClassVar[str]', 'dispatch_site_count'), ('dispatch_site_count', 'int'), ('dispatch_axis', 'str | None', None), ('literal_cases', 'tuple[str, ...]', ()), ('count_value', 'ClassVar[AliasProperty[int]]', AliasProperty('dispatch_site_count')), ('plan_dispatch_axis', 'ClassVar[AliasProperty[str | None]]', AliasProperty('dispatch_axis')), ('plan_literal_cases', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('literal_cases'))], _bases=(CountedDispatchMetrics,), namespace={'from_literal_family': classmethod(lambda cls, dispatch_axis, literal_cases: cls(dispatch_site_count=len(literal_cases), dispatch_axis=dispatch_axis, literal_cases=literal_cases))})
 
 
 
@@ -2227,25 +2085,7 @@ class RefactorFinding(FindingSemantics):
             ),
         )
 
-@dataclass(frozen=True)
-class FindingSpec(FindingSemantics):
-    """Reusable finding template shared by detector implementations."""
-
-    def build(
-        self,
-        detector_id: str,
-        summary: str,
-        evidence: tuple[SourceLocation, ...],
-        /,
-        context: FindingBuildContext | None = None,
-        **overrides: Unpack[FindingBuildContextKwargs],
-    ) -> RefactorFinding:
-        return FindingBuildContext.merge(context, **overrides).finding(
-            self,
-            detector_id,
-            summary,
-            evidence,
-        )
+FindingSpec = declare_record('FindingSpec', _bases=(FindingSemantics,), namespace={'build': lambda self, detector_id, summary, evidence, /, context=None, **overrides: FindingBuildContext.merge(context, **overrides).finding(self, detector_id, summary, evidence)})
 
 
 HighConfidenceFindingSpec = declare_record('HighConfidenceFindingSpec', [('confidence', 'ConfidenceLevel', HIGH_CONFIDENCE)], _bases=(FindingSpec,))

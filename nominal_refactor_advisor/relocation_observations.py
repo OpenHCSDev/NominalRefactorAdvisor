@@ -10,7 +10,7 @@ stays.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from abc import ABC, abstractmethod
 import ast
@@ -327,19 +327,7 @@ ConstantAnswer = declare_record('ConstantAnswer', [('member', 'str'), ('value', 
 FoldDeclaration = declare_record('FoldDeclaration', [('member', 'str'), ('called_parameter', 'str'), ('lineno', 'int')])
 
 
-@dataclass
-class ChurchFamilySummary:
-    """Accumulated override actions for one `(family, method_name)` Church-dispatch group."""
-
-    behaviors: set[tuple[str, str]] = field(default_factory=set)
-    callback_invocations: int = 0
-    parametric_returns: set[str] = field(default_factory=set)
-
-    def is_church_encoded(self) -> bool:
-        return (
-            (self.callback_invocations > 0 and len(self.behaviors) >= 2)
-            or len(self.parametric_returns) >= 2
-        )
+ChurchFamilySummary = declare_record('ChurchFamilySummary', [('behaviors', 'set[tuple[str, str]]', field(default_factory=set)), ('callback_invocations', 'int', 0), ('parametric_returns', 'set[str]', field(default_factory=set))], frozen=False, namespace={'is_church_encoded': lambda self: self.callback_invocations > 0 and len(self.behaviors) >= 2 or len(self.parametric_returns) >= 2})
 
 
 class ChurchDispatchRole(ABC, metaclass=AutoRegisterMeta):
@@ -386,12 +374,7 @@ class CallParamChurchRole(ChurchDispatchRole):
         summary.callback_invocations += 1
 
 
-class ReturnParamChurchRole(ChurchDispatchRole):
-    """Shared rendering for roles whose override returns one caller parameter."""
-
-    @classmethod
-    def describe(cls, class_name: str, parameter: str) -> str:
-        return f"{class_name} returns `{parameter}`"
+ReturnParamChurchRole = declare_member('ReturnParamChurchRole', (ChurchDispatchRole,), describe=classmethod(lambda cls, class_name, parameter: f'{class_name} returns `{parameter}`'))
 
 
 class ParametricReturnChurchRole(ReturnParamChurchRole):

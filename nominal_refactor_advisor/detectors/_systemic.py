@@ -960,24 +960,7 @@ _SINGLE_TEMPLATE_CALL_METRICS = OrchestrationMetrics(
 )
 
 
-@dataclass(frozen=True)
-class ProjectionPropertyFamilyCandidate(ClassLineWitnessCandidate):
-    property_names: tuple[str, ...]
-    line_numbers: tuple[int, ...]
-    base_names: tuple[str, ...]
-
-    @property
-    def evidence_locations(self) -> tuple[SourceLocation, ...]:
-        return tuple(
-            (
-                SourceLocation(
-                    self.file_path, line, f"{self.class_name}.{property_name}"
-                )
-                for line, property_name in zip(
-                    self.line_numbers, self.property_names, strict=True
-                )
-            )
-        )
+ProjectionPropertyFamilyCandidate = declare_record('ProjectionPropertyFamilyCandidate', [('property_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('base_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: tuple((SourceLocation(self.file_path, line, f'{self.class_name}.{property_name}') for line, property_name in zip(self.line_numbers, self.property_names, strict=True))))})
 
 
 @dataclass(frozen=True)
@@ -1607,30 +1590,7 @@ class ResidualClosedAxisBranchingDetector(
         )
 
 
-@dataclass(frozen=True)
-class ExternalEnumCaseRecoverySite:
-    """One external function recovering cases from an enum declaration."""
-
-    function: CompactClosedAxisBranchFunction
-    branch_site_count: int = 0
-    case_names: tuple[str, ...] = ()
-
-    def with_branches(
-        self, branch_site_count: int, case_names: Iterable[str]
-    ) -> ExternalEnumCaseRecoverySite:
-        return replace(
-            self,
-            branch_site_count=self.branch_site_count + branch_site_count,
-            case_names=sorted_tuple({*self.case_names, *case_names}),
-        )
-
-    @property
-    def evidence(self) -> SourceLocation:
-        return SourceLocation(
-            self.function.file_path,
-            self.function.line,
-            self.function.qualname,
-        )
+ExternalEnumCaseRecoverySite = declare_record('ExternalEnumCaseRecoverySite', [('function', 'CompactClosedAxisBranchFunction'), ('branch_site_count', 'int', 0), ('case_names', 'tuple[str, ...]', ())], namespace={'with_branches': lambda self, branch_site_count, case_names: replace(self, branch_site_count=self.branch_site_count + branch_site_count, case_names=sorted_tuple({*self.case_names, *case_names})), 'evidence': property(lambda self: SourceLocation(self.function.file_path, self.function.line, self.function.qualname))})
 
 
 @dataclass(frozen=True)

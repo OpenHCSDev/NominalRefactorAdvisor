@@ -97,26 +97,7 @@ _DEFAULT_GIT_COMMITS = 15
 EntryPointCandidate = declare_record('EntryPointCandidate', [('entry_id', 'str'), ('group_id', 'str'), ('label', 'str'), ('scopes', 'tuple[str, ...]'), ('location', 'str'), ('rel_path', 'str'), ('kind', 'str')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class _FileGitTouchProfile:
-    """Recent git touch classification for one file: real feature work vs mechanical sweeps."""
-
-    rel_path: str
-    total_commits: int
-    feature_commits: int
-    mechanical_commits: int
-    last_feature_ts: int
-    last_commit_ts: int
-    first_commit_ts: int
-    last_feature_subject: str
-
-    @property
-    def only_mechanical_recently(self) -> bool:
-        return self.total_commits > 0 and self.feature_commits == 0
-
-    @property
-    def activity_ts(self) -> int:
-        return self.last_feature_ts or self.first_commit_ts or self.last_commit_ts
+_FileGitTouchProfile = declare_record('_FileGitTouchProfile', [('rel_path', 'str'), ('total_commits', 'int'), ('feature_commits', 'int'), ('mechanical_commits', 'int'), ('last_feature_ts', 'int'), ('last_commit_ts', 'int'), ('first_commit_ts', 'int'), ('last_feature_subject', 'str')], slots=True, namespace={'only_mechanical_recently': property(lambda self: self.total_commits > 0 and self.feature_commits == 0), 'activity_ts': property(lambda self: self.last_feature_ts or self.first_commit_ts or self.last_commit_ts)})
 
 
 _SupersededPair = declare_record('_SupersededPair', [('group_id', 'str'), ('older', 'EntryPointCandidate'), ('newer', 'EntryPointCandidate'), ('older_git', '_FileGitTouchProfile'), ('newer_git', '_FileGitTouchProfile'), ('overlap_containment', 'float'), ('jaccard', 'float'), ('shared_callees', 'tuple[str, ...]'), ('older_size', 'int'), ('newer_size', 'int'), ('superseded_signal', 'bool'), ('cross_repo', 'bool', False)], slots=True)

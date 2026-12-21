@@ -802,18 +802,7 @@ class AuthorityClaimStatus(Case):
         return None
 
 
-class _DiscoveryRequiredClaimStatus(AuthorityClaimStatus):
-    is_actionable = False
-    requires_discovery = True
-
-    @classmethod
-    def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim):
-        return AuthorityDiscoveryRequired(
-            claimed_symbol=claim.claimed_symbol,
-            searched_symbols=searched_symbols,
-            candidate_count=authority_count,
-            reason=ambiguity_reason,
-        )
+_DiscoveryRequiredClaimStatus = declare_member('_DiscoveryRequiredClaimStatus', (AuthorityClaimStatus,), is_actionable=False, requires_discovery=True, discovery_for_claim=classmethod(lambda cls, searched_symbols, authority_count, ambiguity_reason, claim: AuthorityDiscoveryRequired(claimed_symbol=claim.claimed_symbol, searched_symbols=searched_symbols, candidate_count=authority_count, reason=ambiguity_reason)))
 
 
 Resolved = declare_member('Resolved', (AuthorityClaimStatus,), value='resolved', is_actionable=True, _minimum_authorities=1, _maximum_authorities=1, requires_discovery=False)
@@ -1287,53 +1276,7 @@ class SemanticDescentGraphCacheIdentity:
         ).hexdigest()
 
 
-@dataclass(frozen=True)
-class SemanticDescentGraphCacheFamilyIdentity:
-    """Source-set family identity for latest semantic-descent graph reuse."""
-
-    schema: SemanticDescentGraphCacheSchema
-    implementation: SemanticDescentImplementationSignature
-    python_version: PythonVersion
-    modules: tuple[SemanticDescentModuleFamilySignature, ...]
-    presentation_roots: tuple[str, ...] = field(
-        default=(),
-        compare=False,
-        repr=False,
-    )
-
-    @classmethod
-    def from_identity(
-        cls,
-        identity: SemanticDescentGraphCacheIdentity,
-    ) -> SemanticDescentGraphCacheFamilyIdentity:
-        return cls(
-            schema=identity.schema,
-            implementation=identity.implementation,
-            python_version=identity.python_version,
-            modules=tuple(module.family_signature for module in identity.modules),
-            presentation_roots=identity.presentation_roots,
-        )
-
-    @classmethod
-    def from_path_identities(
-        cls,
-        identities: tuple[PythonModulePathIdentity, ...],
-        *,
-        roots: tuple[Path | str, ...] | None = None,
-    ) -> SemanticDescentGraphCacheFamilyIdentity:
-        return cls.from_identity(
-            SemanticDescentGraphCacheIdentity.from_path_identities(
-                identities,
-                roots=roots,
-            )
-        )
-
-    @property
-    def cache_token(self) -> str:
-        return hashlib.blake2s(
-            repr(self).encode("utf-8"),
-            digest_size=self.schema.digest_size,
-        ).hexdigest()
+SemanticDescentGraphCacheFamilyIdentity = declare_record('SemanticDescentGraphCacheFamilyIdentity', [('schema', 'SemanticDescentGraphCacheSchema'), ('implementation', 'SemanticDescentImplementationSignature'), ('python_version', 'PythonVersion'), ('modules', 'tuple[SemanticDescentModuleFamilySignature, ...]'), ('presentation_roots', 'tuple[str, ...]', field(default=(), compare=False, repr=False))], namespace={'from_identity': classmethod(lambda cls, identity: cls(schema=identity.schema, implementation=identity.implementation, python_version=identity.python_version, modules=tuple((module.family_signature for module in identity.modules)), presentation_roots=identity.presentation_roots)), 'from_path_identities': classmethod(lambda cls, identities, *, roots=None: cls.from_identity(SemanticDescentGraphCacheIdentity.from_path_identities(identities, roots=roots))), 'cache_token': property(lambda self: hashlib.blake2s(repr(self).encode('utf-8'), digest_size=self.schema.digest_size).hexdigest())})
 
 
 SemanticAuthorityReference = declare_record('SemanticAuthorityReference', [('authority_id', 'str')], _bases=(DataclassJsonReport,), slots=True)
@@ -1347,87 +1290,7 @@ SemanticProjectionReference = declare_record('SemanticProjectionReference', [('p
 
 
 
-@dataclass(frozen=True, slots=True)
-class SemanticFact(SemanticFactReference):
-    """One semantic member owned by a nominal authority."""
-
-    kind: SemanticFactKind
-    name: str
-    aliases: tuple[str, ...]
-    location: SourceLocation
-
-    @property
-    def normalized_aliases(self) -> tuple[str, ...]:
-        return sorted_tuple(
-            {
-                variant
-                for alias in self.aliases
-                for variant in normalized_name_variants(alias)
-            }
-        )
-
-    @classmethod
-    def class_member(
-        cls,
-        authority_symbol: str,
-        indexed_class: ClassDeclaration,
-        aliases: Iterable[str],
-    ) -> SemanticFact:
-        return cls(
-            fact_id=f"{authority_symbol}:{indexed_class.symbol}",
-            authority_id=authority_symbol,
-            kind=SemanticFactKind.CLASS_MEMBER,
-            name=indexed_class.simple_name,
-            aliases=sorted_tuple((indexed_class.simple_name, *aliases)),
-            location=SourceLocation(
-                indexed_class.file_path,
-                indexed_class.line,
-                indexed_class.qualname,
-            ),
-        )
-
-    @classmethod
-    def dataclass_field(
-        cls,
-        indexed_class: ClassDeclaration,
-        name: str,
-        line: int,
-    ) -> SemanticFact:
-        return cls(
-            fact_id=f"{indexed_class.symbol}:{name}",
-            authority_id=indexed_class.symbol,
-            kind=SemanticFactKind.DATACLASS_FIELD,
-            name=name,
-            aliases=(name,),
-            location=SourceLocation(
-                indexed_class.file_path,
-                line,
-                f"{indexed_class.qualname}.{name}",
-            ),
-        )
-
-    @classmethod
-    def enum_member(
-        cls,
-        indexed_class: ClassDeclaration,
-        name: str,
-        line: int,
-        string_value: str | None,
-    ) -> SemanticFact:
-        return cls(
-            fact_id=f"{indexed_class.symbol}:{name}",
-            authority_id=indexed_class.symbol,
-            kind=SemanticFactKind.ENUM_MEMBER,
-            name=name,
-            aliases=(
-                (name,) if string_value is None else sorted_tuple((name, string_value))
-            ),
-            location=SourceLocation(
-                indexed_class.file_path,
-                line,
-                f"{indexed_class.qualname}.{name}",
-            ),
-        )
+SemanticFact = declare_record('SemanticFact', [('kind', 'SemanticFactKind'), ('name', 'str'), ('aliases', 'tuple[str, ...]'), ('location', 'SourceLocation')], _bases=(SemanticFactReference,), slots=True, namespace={'normalized_aliases': property(lambda self: sorted_tuple({variant for alias in self.aliases for variant in normalized_name_variants(alias)})), 'class_member': classmethod(lambda cls, authority_symbol, indexed_class, aliases: cls(fact_id=f'{authority_symbol}:{indexed_class.symbol}', authority_id=authority_symbol, kind=SemanticFactKind.CLASS_MEMBER, name=indexed_class.simple_name, aliases=sorted_tuple((indexed_class.simple_name, *aliases)), location=SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname))), 'dataclass_field': classmethod(lambda cls, indexed_class, name, line: cls(fact_id=f'{indexed_class.symbol}:{name}', authority_id=indexed_class.symbol, kind=SemanticFactKind.DATACLASS_FIELD, name=name, aliases=(name,), location=SourceLocation(indexed_class.file_path, line, f'{indexed_class.qualname}.{name}'))), 'enum_member': classmethod(lambda cls, indexed_class, name, line, string_value: cls(fact_id=f'{indexed_class.symbol}:{name}', authority_id=indexed_class.symbol, kind=SemanticFactKind.ENUM_MEMBER, name=name, aliases=(name,) if string_value is None else sorted_tuple((name, string_value)), location=SourceLocation(indexed_class.file_path, line, f'{indexed_class.qualname}.{name}')))})
 
 
 SemanticAuthority = declare_record('SemanticAuthority', [('kind', 'SemanticAuthorityKind'), ('name', 'str'), ('location', 'SourceLocation'), ('fact_ids', 'tuple[str, ...]'), ('claim_provenance', 'AuthorityClaimProvenance', AuthorityClaimProvenance.SOURCE_DECLARATION)], _bases=(SemanticAuthorityReference,))
@@ -1528,51 +1391,7 @@ class AuthorityClaim(CodemodPayloadRecord):
 AuthorityClaimCarrier = declare_record('AuthorityClaimCarrier', [('authority_claim', 'AuthorityClaim')], _bases=(SemanticRecord,), kw_only=True)
 
 
-@dataclass(frozen=True)
-class AuthorityProofEdge(SemanticRecord):
-    """Concrete graph/source edge proving an authority claim."""
-
-    edge_kind: AuthorityProofEdgeKind
-    authority_id: str
-    authority_kind: SemanticAuthorityKind | None
-    file_path: str
-    line: int
-    symbol: str
-    detail: str = ""
-
-    @classmethod
-    def from_authority(
-        cls,
-        authority: SemanticAuthority,
-        edge_kind: AuthorityProofEdgeKind,
-        *,
-        detail: str = "",
-    ) -> AuthorityProofEdge:
-        return cls.from_location(
-            authority,
-            authority.location,
-            edge_kind,
-            detail=detail,
-        )
-
-    @classmethod
-    def from_location(
-        cls,
-        authority: SemanticAuthority,
-        location: SourceLocation,
-        edge_kind: AuthorityProofEdgeKind,
-        *,
-        detail: str,
-    ) -> AuthorityProofEdge:
-        return cls(
-            edge_kind=edge_kind,
-            authority_id=authority.authority_id,
-            authority_kind=authority.kind,
-            file_path=location.file_path,
-            line=location.line,
-            symbol=location.symbol,
-            detail=detail,
-        )
+AuthorityProofEdge = declare_record('AuthorityProofEdge', [('edge_kind', 'AuthorityProofEdgeKind'), ('authority_id', 'str'), ('authority_kind', 'SemanticAuthorityKind | None'), ('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('detail', 'str', '')], _bases=(SemanticRecord,), namespace={'from_authority': classmethod(lambda cls, authority, edge_kind, *, detail='': cls.from_location(authority, authority.location, edge_kind, detail=detail)), 'from_location': classmethod(lambda cls, authority, location, edge_kind, *, detail: cls(edge_kind=edge_kind, authority_id=authority.authority_id, authority_kind=authority.kind, file_path=location.file_path, line=location.line, symbol=location.symbol, detail=detail))})
 
 
 AuthorityDiscoveryRequired = declare_record('AuthorityDiscoveryRequired', [('claimed_symbol', 'str'), ('searched_symbols', 'tuple[str, ...]'), ('candidate_count', 'int'), ('reason', 'str')], _bases=(SemanticRecord,))
@@ -1743,16 +1562,7 @@ class AuthorityClaimResolver:
 PresentationToken = declare_record('PresentationToken', [('value', 'str'), ('kind', 'PresentationTokenKind'), ('role', 'PresentationTokenRole'), ('written', 'str'), ('qualifier', 'str | None', None)], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class PresentationAuthorityConstruction:
-    """Nominal construction observed in the owner that contains a projection."""
-
-    type_name: str
-    field_tokens: tuple[str, ...]
-    call_target_parts: tuple[str, ...] = ()
-
-    def queries_authority(self, authority: SemanticAuthority) -> bool:
-        return authority.name in self.call_target_parts[:-1]
+PresentationAuthorityConstruction = declare_record('PresentationAuthorityConstruction', [('type_name', 'str'), ('field_tokens', 'tuple[str, ...]'), ('call_target_parts', 'tuple[str, ...]', ())], slots=True, namespace={'queries_authority': lambda self, authority: authority.name in self.call_target_parts[:-1]})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2422,44 +2232,7 @@ class MirrorEdge(SemanticAuthorityProjectionRelation):
         return ()
 
 
-@dataclass(frozen=True)
-class SemanticDerivationEdge(SemanticAuthorityProjectionRelation):
-    """Positive source-backed derivation from a projection to its authority."""
-
-    proof_edges: tuple[AuthorityProofEdge, ...]
-
-    def certificate(
-        self,
-        graph_space: SemanticDescentGraphSpace,
-    ) -> SemanticDerivationCertificate:
-        del graph_space
-        return SemanticDerivationCertificate(self)
-
-    def missing_descent_relations(self) -> tuple[MirrorEdge, ...]:
-        return ()
-
-    def rebase_proof_paths(
-        self,
-        source_roots: tuple[str, ...],
-        target_roots: tuple[str, ...],
-    ) -> SemanticDerivationEdge:
-        return replace(
-            self,
-            proof_edges=tuple(
-                replace(
-                    proof,
-                    file_path=rebase_checkout_path(
-                        proof.file_path,
-                        source_roots,
-                        target_roots,
-                    ),
-                )
-                for proof in self.proof_edges
-            ),
-        )
-
-    def proof_file_paths(self) -> tuple[str, ...]:
-        return tuple(proof.file_path for proof in self.proof_edges)
+SemanticDerivationEdge = declare_record('SemanticDerivationEdge', [('proof_edges', 'tuple[AuthorityProofEdge, ...]')], _bases=(SemanticAuthorityProjectionRelation,), namespace={'certificate': lambda self, graph_space: SemanticDerivationCertificate(self), 'missing_descent_relations': lambda self: (), 'rebase_proof_paths': lambda self, source_roots, target_roots: replace(self, proof_edges=tuple((replace(proof, file_path=rebase_checkout_path(proof.file_path, source_roots, target_roots)) for proof in self.proof_edges))), 'proof_file_paths': lambda self: tuple((proof.file_path for proof in self.proof_edges))})
 
 
 @dataclass(frozen=True)
@@ -2859,29 +2632,7 @@ class SemanticDescentCertificate(DataclassJsonReport):
     report_status = json_report_alias("status", field_name="status")
 
 
-@dataclass(frozen=True)
-class DescentCertificate(SemanticDescentCertificate):
-    """Certificate for a mirror relation that lacks semantic descent."""
-
-    status = DescentStatus.MIRRORED_WITHOUT_DESCENT
-    edge: MirrorEdge
-    missing_derivation_path: str
-
-    @classmethod
-    def mirrored_without_descent(
-        cls,
-        edge: MirrorEdge,
-        path_description: str,
-    ) -> DescentCertificate:
-        return cls(edge, path_description)
-
-    @classmethod
-    def from_mirror_candidate(
-        cls,
-        edge: MirrorEdge,
-        candidate: SemanticMirrorEdgeCandidate,
-    ) -> DescentCertificate:
-        return cls.mirrored_without_descent(edge, candidate.missing_derivation_path)
+DescentCertificate = declare_record('DescentCertificate', [('edge', 'MirrorEdge'), ('missing_derivation_path', 'str')], _bases=(SemanticDescentCertificate,), namespace={'status': DescentStatus.MIRRORED_WITHOUT_DESCENT, 'mirrored_without_descent': classmethod(lambda cls, edge, path_description: cls(edge, path_description)), 'from_mirror_candidate': classmethod(lambda cls, edge, candidate: cls.mirrored_without_descent(edge, candidate.missing_derivation_path))})
 
 
 SemanticDerivationCertificate = declare_record('SemanticDerivationCertificate', [('edge', 'SemanticDerivationEdge')], _bases=(SemanticDescentCertificate,), namespace={'status': DescentStatus.DESCENDS_TO_AUTHORITY, 'proof_edges': AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')})
@@ -3023,20 +2774,7 @@ class ResolvedDescentCertificateSelection:
         return tuple(resolutions_by_claim.values())
 
 
-@dataclass(frozen=True)
-class RepositoryBackedDescentCertificateSelection(ResolvedDescentCertificateSelection):
-    """Certificate selection resolving authority claims against proved repository declarations."""
-
-    repository_graph: SemanticDescentGraph
-
-    def authority_claim_resolver(self) -> AuthorityClaimResolver:
-        return AuthorityClaimResolver(self.repository_graph)
-
-    def authority_claim_for_certificate(
-        self,
-        certificate: ResolvedDescentCertificate,
-    ) -> AuthorityClaim:
-        return AuthorityClaim(claimed_symbol=certificate.authority.name)
+RepositoryBackedDescentCertificateSelection = declare_record('RepositoryBackedDescentCertificateSelection', [('repository_graph', 'SemanticDescentGraph')], _bases=(ResolvedDescentCertificateSelection,), namespace={'authority_claim_resolver': lambda self: AuthorityClaimResolver(self.repository_graph), 'authority_claim_for_certificate': lambda self, certificate: AuthorityClaim(claimed_symbol=certificate.authority.name)})
 
 
 @dataclass(frozen=True)
@@ -4827,18 +4565,7 @@ class CompactSemanticAuthorityModuleProjectionFamily(
         )
 
 
-@dataclass(frozen=True)
-class CompactSemanticDescentResolution:
-    """Resolved compact graph space and its declaration-to-view relations."""
-
-    graph_space: SemanticDescentGraphSpace
-    relation_resolution: SemanticAuthorityProjectionResolution
-
-    def graph(self) -> SemanticDescentGraph:
-        return SemanticDescentGraph.from_resolution(
-            self.graph_space,
-            self.relation_resolution,
-        )
+CompactSemanticDescentResolution = declare_record('CompactSemanticDescentResolution', [('graph_space', 'SemanticDescentGraphSpace'), ('relation_resolution', 'SemanticAuthorityProjectionResolution')], namespace={'graph': lambda self: SemanticDescentGraph.from_resolution(self.graph_space, self.relation_resolution)})
 
 
 _CompactSemanticDescentBaseline = declare_record('_CompactSemanticDescentBaseline', [('class_by_path', 'Mapping[str, CompactModuleClassProjection]'), ('sem_by_path', 'Mapping[str, CompactSemanticModuleProjection]'), ('class_index', 'CompactClassFamilyIndex'), ('supplements_by_symbol', 'Mapping[str, SemanticClassSupplement]'), ('inventory', 'SemanticAuthorityInventory'), ('authority_by_id', 'Mapping[str, SemanticAuthority]'), ('facts_by_authority_id', 'Mapping[str, tuple[SemanticFact, ...]]'), ('authority_catalog', 'SemanticAuthorityCatalog'), ('fact_authority_index', 'SemanticFactAuthorityIndex'), ('fact_token_index', 'SemanticFactTokenIndex'), ('fact_specificity_index', 'SemanticFactSpecificityIndex'), ('fact_name_authority_ids', 'Mapping[tuple[SemanticFactKind, str], frozenset[str]]'), ('resolved_projections_by_path', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('resolved_projections', 'tuple[PresentationProjection, ...]'), ('modules_with_refs', 'frozenset[str]'), ('resolved_syms_by_path', 'Mapping[str, frozenset[str]]'), ('importers_by_target_module', 'Mapping[str, frozenset[str]]'), ('star_import_paths', 'frozenset[str]'), ('reused_fact_names', 'frozenset[tuple[SemanticFactKind, str]]'), ('all_relations', 'tuple[SemanticAuthorityProjectionRelation, ...]'), ('resolution', 'CompactSemanticDescentResolution'), ('proj_by_id', 'Mapping[str, PresentationProjection]'), ('projs_by_token', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('projs_by_class_symbol', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('projs_by_owner_construction_name', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('projs_by_lineage_class_symbol', 'Mapping[str, tuple[PresentationProjection, ...]]')])
@@ -7007,23 +6734,7 @@ _PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Callable[[_ProjectionVisitor, 
 }
 
 
-@dataclass(frozen=True)
-class SemanticMirrorPolicyCatalog:
-    """Nominal policy lookup for semantic mirror authority kinds."""
-
-    authority_catalog: SemanticAuthorityCatalog
-
-    def policy_for_authority(
-        self,
-        authority: SemanticAuthority,
-    ) -> SemanticAuthorityKind:
-        return authority.kind
-
-    def policy_for_authority_id(
-        self,
-        authority_id: str,
-    ) -> SemanticAuthorityKind:
-        return self.policy_for_authority(self.authority_catalog.authority(authority_id))
+SemanticMirrorPolicyCatalog = declare_record('SemanticMirrorPolicyCatalog', [('authority_catalog', 'SemanticAuthorityCatalog')], namespace={'policy_for_authority': lambda self, authority: authority.kind, 'policy_for_authority_id': lambda self, authority_id: self.policy_for_authority(self.authority_catalog.authority(authority_id))})
 
 
 @dataclass(frozen=True)

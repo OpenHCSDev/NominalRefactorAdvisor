@@ -4,6 +4,7 @@ Constructor agreement does not establish serialized layout or nominal identity.
 Project value observations once, then join their declared classes to each plan.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -76,12 +77,7 @@ class RecordContractObservation(ABC):
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: ...
 
 
-@dataclass(frozen=True)
-class RecordCallable:
-    path: ReceiverPath
-
-    def qualified_native(self, typing: DeclaredReceiverTyping) -> str:
-        return ""
+RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
 
 
 @dataclass(frozen=True)

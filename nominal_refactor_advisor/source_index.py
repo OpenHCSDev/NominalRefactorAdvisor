@@ -938,21 +938,7 @@ def ast_target_digests_authority_module_target_digest(module: ParsedModule, file
     )
 
 
-@dataclass(frozen=True)
-class ModuleAstTargetArtifacts(ParsedModuleFact):
-    """One module's target rows and their parsed nodes. A fact of the parse,
-    so a plan's states, which hand unchanged parses from stage to stage, walk
-    each unchanged module's syntax tree once."""
-
-    artifacts: AstTargetBuildArtifacts
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> ModuleAstTargetArtifacts:
-        return cls(
-            ast_target_digests_authority_artifacts(
-                parsed_module, SourceFileDigest.from_module(parsed_module)
-            )
-        )
+ModuleAstTargetArtifacts = declare_record('ModuleAstTargetArtifacts', [('artifacts', 'AstTargetBuildArtifacts')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(ast_target_digests_authority_artifacts(parsed_module, SourceFileDigest.from_module(parsed_module))))})
 
 
 class AstTargetDigestFamily(CollectedFamily[AstTargetDigest]):

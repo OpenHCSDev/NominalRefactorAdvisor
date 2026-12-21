@@ -1,7 +1,7 @@
 """Canonical import syntax for codemod source mutations."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from .ast_projection import ShallowAstNodeProbe
@@ -234,17 +234,7 @@ class AfterPreviousImport(ImportInsertionSlot):
         return point.leading_import_statements[self.index - 1] if self.index else None
 
 
-class StartOfNextFamily(ImportInsertionSlot):
-    """Directly before the next import, whose family the additions belong to and now
-    begin, so the boundary before that family stays where it is."""
-
-    def line_number(self, point: ImportBlockInsertionPointABC) -> int:
-        return point.leading_import_statements[self.index].lineno
-
-    def previous_statement(
-        self, point: ImportBlockInsertionPointABC
-    ) -> ImportStatement | None:
-        return None
+StartOfNextFamily = declare_member('StartOfNextFamily', (ImportInsertionSlot,), line_number=lambda self, point: point.leading_import_statements[self.index].lineno, previous_statement=lambda self, point: None)
 
 
 @dataclass(frozen=True)
@@ -1963,24 +1953,13 @@ class ImportLayout(ABC):
         return OneLineImportLayout()
 
 
-class OneLineImportLayout(ImportLayout):
-    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
-        del line, alias_sources
-        return True
+OneLineImportLayout = declare_member('OneLineImportLayout', (ImportLayout,), fits_one_line=lambda self, line, alias_sources: True)
 
 
-@dataclass(frozen=True)
-class FittedImportLayout(ImportLayout):
-    line_length: int
-
-    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
-        return len(alias_sources) == 1 or len(line) - 1 <= self.line_length
+FittedImportLayout = declare_record('FittedImportLayout', [('line_length', 'int')], _bases=(ImportLayout,), namespace={'fits_one_line': lambda self, line, alias_sources: len(alias_sources) == 1 or len(line) - 1 <= self.line_length})
 
 
-class ColumnImportLayout(ImportLayout):
-    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
-        del line
-        return len(alias_sources) == 1
+ColumnImportLayout = declare_member('ColumnImportLayout', (ImportLayout,), fits_one_line=lambda self, line, alias_sources: len(alias_sources) == 1)
 
 
 @dataclass(frozen=True)

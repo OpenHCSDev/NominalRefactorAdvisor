@@ -1787,15 +1787,7 @@ class SourceNativeCaptureABC(NativeTypeCapture, OpaqueCapturedObjectOperations):
         self.entry.native_value(self.value)
 
 
-@dataclass(frozen=True, eq=False)
-class SourceNativeTypeCapture(SourceNativeCaptureABC):
-    """An intrinsic native production type, independent of frame lookup."""
-
-    value: NativeTypedValue
-    native_type = AliasProperty[type]("value.native_type")
-
-    def _native_scalar_value(self) -> object:
-        return self.value.require_native_scalar()
+SourceNativeTypeCapture = declare_record('SourceNativeTypeCapture', [('value', 'NativeTypedValue')], _bases=(SourceNativeCaptureABC,), eq=False, namespace={'native_type': AliasProperty[type]('value.native_type'), '_native_scalar_value': lambda self: self.value.require_native_scalar()})
 
 
 @dataclass(frozen=True, eq=False)

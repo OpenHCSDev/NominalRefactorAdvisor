@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import argparse
 from abc import abstractmethod
@@ -355,12 +356,7 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
         return argv
 
 
-class PlanEmittingQueryMixin:
-    """Shared mixin for query verbs that support `--emit-plan` JSON stdout."""
-
-    @classmethod
-    def suppresses_read_footer(cls, args: argparse.Namespace) -> bool:
-        return bool(args.emit_plan)
+PlanEmittingQueryMixin = declare_member('PlanEmittingQueryMixin', suppresses_read_footer=classmethod(lambda cls, args: bool(args.emit_plan)))
 
 
 @dataclass(frozen=True, slots=True)

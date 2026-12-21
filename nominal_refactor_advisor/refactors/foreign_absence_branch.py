@@ -348,18 +348,7 @@ class _StatementAbsenceBranchSite(StatementSpanSiteMixin, AbsenceBranchSite):
     """Shared base for absence sites replacing a contiguous tuple of statements."""
 
 
-@dataclass(frozen=True)
-class _SingleExprAbsenceBranchSite(
-    InlineCallReplacementMixin,
-    NodeOffsetsMixin,
-    AbsenceBranchSite,
-):
-    """Shared base for absence sites replacing one expression node inline."""
-
-    node: ast.expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
+_SingleExprAbsenceBranchSite = declare_record('_SingleExprAbsenceBranchSite', [('node', 'ast.expr')], _bases=(InlineCallReplacementMixin, NodeOffsetsMixin, AbsenceBranchSite), namespace={'replaced_ast_nodes': lambda self: (self.node,)})
 
 
 @dataclass(frozen=True)
@@ -367,26 +356,7 @@ class ReturningAbsenceBranchSite(ReturningCallSiteMixin, _StatementAbsenceBranch
     """Returning `if` / `if-else` / early-return tail replaced by `return subject.method(...)`."""
 
 
-@dataclass(frozen=True)
-class VoidAbsenceBranchSite(VoidStatementSiteMixin, _StatementAbsenceBranchSite):
-    """Void or raising `if` / void early-return tail / loop-continue tail replaced by `subject.method(...)`."""
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        method_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> AbsenceBranchSite | None:
-        return AssigningAbsenceBranchSite(
-            subject=self.subject,
-            probe_nodes=self.probe_nodes,
-            method_body=method_body,
-            is_whole_function=False,
-            replaced_nodes=self.replaced_nodes,
-            target_names=target_names,
-            _reassigned_targets=reassigned_targets,
-        )
+VoidAbsenceBranchSite = declare_record('VoidAbsenceBranchSite', _bases=(VoidStatementSiteMixin, _StatementAbsenceBranchSite), namespace={'with_assigning_targets': lambda self, target_names, method_body, *, reassigned_targets=frozenset(): AssigningAbsenceBranchSite(subject=self.subject, probe_nodes=self.probe_nodes, method_body=method_body, is_whole_function=False, replaced_nodes=self.replaced_nodes, target_names=target_names, _reassigned_targets=reassigned_targets)})
 
 
 @dataclass(frozen=True)
@@ -397,12 +367,7 @@ class AssigningAbsenceBranchSite(AssigningCallSiteMixin, _StatementAbsenceBranch
 PrefixGuardedAndAssigningAbsenceBranchSite = declare_record('PrefixGuardedAndAssigningAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedAndAssigningRenderMixin, AssigningAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class ContinuingAbsenceBranchSite(VoidStatementSiteMixin, _StatementAbsenceBranchSite):
-    """Nested-block loop-`continue` tail replaced by `subject.method(...)\\ncontinue`."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"{call_expr}\n{line_indent}continue"
+ContinuingAbsenceBranchSite = declare_record('ContinuingAbsenceBranchSite', _bases=(VoidStatementSiteMixin, _StatementAbsenceBranchSite), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'{call_expr}\n{line_indent}continue'})
 
 
 @dataclass(frozen=True)
@@ -446,45 +411,13 @@ PrefixGuardedOrAbsenceBranchSite = declare_record('PrefixGuardedOrAbsenceBranchS
 OrElseGuardedAbsenceBranchSite = declare_record('OrElseGuardedAbsenceBranchSite', _bases=(OrElseGuardedRenderMixin, PrefixGuardedOrAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndAbsenceBranchSite(
-    _SingleGuardExprMixin,
-    PrefixGuardedAndStatementSiteMixin,
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    VoidSiteMixin,
-    _StatementAbsenceBranchSite,
-):
-    """Void `if PREFIX and subject.attr is [not] None: body` replaced by
-    `if PREFIX:\\n    subject.method(...)`."""
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        method_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> AbsenceBranchSite | None:
-        return PrefixGuardedAndAssigningAbsenceBranchSite(
-            subject=self.subject,
-            probe_nodes=self.probe_nodes,
-            method_body=method_body,
-            is_whole_function=False,
-            replaced_nodes=self.replaced_nodes,
-            target_names=target_names,
-            _reassigned_targets=reassigned_targets,
-            guard_expr=self.guard_expr,
-        )
+PrefixGuardedAndAbsenceBranchSite = declare_record('PrefixGuardedAndAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedAndStatementSiteMixin, LocalEscapeCheckedNonPropagatingSiteMixin, VoidSiteMixin, _StatementAbsenceBranchSite), namespace={'with_assigning_targets': lambda self, target_names, method_body, *, reassigned_targets=frozenset(): PrefixGuardedAndAssigningAbsenceBranchSite(subject=self.subject, probe_nodes=self.probe_nodes, method_body=method_body, is_whole_function=False, replaced_nodes=self.replaced_nodes, target_names=target_names, _reassigned_targets=reassigned_targets, guard_expr=self.guard_expr)})
 
 
 PrefixGuardedAndReturningAbsenceBranchSite = declare_record('PrefixGuardedAndReturningAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedAndReturningSiteMixin, _StatementAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class CompositeTernaryAbsenceBranchSite(_SingleExprAbsenceBranchSite):
-    """Composite expression containing multiple non-boolean `IfExp`s on one subject replaced by `subject.method(...)`."""
-
-    def subject_allowed(self) -> bool:
-        return _is_pure_subject(self.subject) or _is_pure_subscript(self.subject)
+CompositeTernaryAbsenceBranchSite = declare_record('CompositeTernaryAbsenceBranchSite', _bases=(_SingleExprAbsenceBranchSite,), namespace={'subject_allowed': lambda self: _is_pure_subject(self.subject) or _is_pure_subscript(self.subject)})
 
 
 TernaryAbsenceBranchSite = declare_record('TernaryAbsenceBranchSite', [('node', 'ast.IfExp')], _bases=(_SingleExprAbsenceBranchSite,))
@@ -502,29 +435,10 @@ PrefixGuardedAndTernaryAbsenceBranchSite = declare_record('PrefixGuardedAndTerna
 ReturnAbsenceBranchSite = declare_record('ReturnAbsenceBranchSite', _bases=(LocalEscapeCheckedNonPropagatingSiteMixin, _StatementAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class NonNoneReturnAbsenceBranchSite(ReturnAbsenceBranchSite):
-    """Absence branch returning a proved non-`None` value (or falling through as `None`),
-    replaced by `if (_found := subject.method(...)) is not None:\\n    return _found`."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if (_found := {call_expr}) is not None:\n{line_indent}    return _found"
+NonNoneReturnAbsenceBranchSite = declare_record('NonNoneReturnAbsenceBranchSite', _bases=(ReturnAbsenceBranchSite,), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if (_found := {call_expr}) is not None:\n{line_indent}    return _found'})
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndNonNoneReturnAbsenceBranchSite(
-    _SingleGuardExprMixin, NonNoneReturnAbsenceBranchSite
-):
-    """`if PREFIX and subject.attr is [not] None: return <non-None>` replaced by
-    `if PREFIX and (_found := subject.method(...)) is not None:\\n    return _found`."""
-
-    guard_expr: ast.expr = ast.Constant(value=True)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)} and (_found := {call_expr}) is not None:\n"
-            f"{line_indent}    return _found"
-        )
+PrefixGuardedAndNonNoneReturnAbsenceBranchSite = declare_record('PrefixGuardedAndNonNoneReturnAbsenceBranchSite', [('guard_expr', 'ast.expr', ast.Constant(value=True))], _bases=(_SingleGuardExprMixin, NonNoneReturnAbsenceBranchSite), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {ast.unparse(self.guard_expr)} and (_found := {call_expr}) is not None:\n{line_indent}    return _found'})
 
 
 _UNPUSHABLE_EXPR_NODES = (
@@ -538,59 +452,16 @@ _UNPUSHABLE_EXPR_NODES = (
 _BoolReturningAbsenceSiteMixin = declare_member('_BoolReturningAbsenceSiteMixin', returns_bool=ConstantProperty[bool](True))
 
 
-@dataclass(frozen=True)
-class VoidReturnAbsenceBranchSite(
-    _BoolReturningAbsenceSiteMixin, ReturnAbsenceBranchSite
-):
-    """Nested-block bare-`return` early-exit tail replaced by `if subject.method(...):\\n    return`."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {call_expr}:\n{line_indent}    return"
+VoidReturnAbsenceBranchSite = declare_record('VoidReturnAbsenceBranchSite', _bases=(_BoolReturningAbsenceSiteMixin, ReturnAbsenceBranchSite), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {call_expr}:\n{line_indent}    return'})
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndLoopContinueAbsenceBranchSite(
-    _BoolReturningAbsenceSiteMixin,
-    _SingleGuardExprMixin,
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    _StatementAbsenceBranchSite,
-):
-    """Loop `if PREFIX and subject.attr is [not] None: ... continue` replaced by
-    `if PREFIX and subject.method(...):\\n    continue`."""
-
-    guard_expr: ast.expr
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {ast.unparse(self.guard_expr)} and {call_expr}:\n{line_indent}    continue"
+PrefixGuardedAndLoopContinueAbsenceBranchSite = declare_record('PrefixGuardedAndLoopContinueAbsenceBranchSite', [('guard_expr', 'ast.expr')], _bases=(_BoolReturningAbsenceSiteMixin, _SingleGuardExprMixin, LocalEscapeCheckedNonPropagatingSiteMixin, _StatementAbsenceBranchSite), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {ast.unparse(self.guard_expr)} and {call_expr}:\n{line_indent}    continue'})
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(
-    _PrefixGuardedTernaryAbsenceBranchSite
-):
-    """`A if PREFIX and subject.attr is [not] None else B` (proved non-`None` `A`) replaced by
-    `(_found if PREFIX and (_found := subject.method(...)) is not None else B)`."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return (
-            f"(_found if {ast.unparse(self.guard_expr)} and (_found := {call_expr}) is not None "
-            f"else {ast.unparse(self.short_circuit_expr)})"
-        )
+PrefixGuardedAndNonNoneTernaryAbsenceBranchSite = declare_record('PrefixGuardedAndNonNoneTernaryAbsenceBranchSite', _bases=(_PrefixGuardedTernaryAbsenceBranchSite,), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'(_found if {ast.unparse(self.guard_expr)} and (_found := {call_expr}) is not None else {ast.unparse(self.short_circuit_expr)})'})
 
 
-@dataclass(frozen=True)
-class _ComprehensionAbsenceBranchSite(CompOffsetsMixin, AbsenceBranchSite):
-    """Shared base for comprehension-based absence sites."""
-
-    comp: ast.GeneratorExp | ast.ListComp | ast.SetComp
-    remaining_last_ifs: tuple[ast.expr, ...]
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.comp,)
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return self.remaining_last_ifs
+_ComprehensionAbsenceBranchSite = declare_record('_ComprehensionAbsenceBranchSite', [('comp', 'ast.GeneratorExp | ast.ListComp | ast.SetComp'), ('remaining_last_ifs', 'tuple[ast.expr, ...]')], _bases=(CompOffsetsMixin, AbsenceBranchSite), namespace={'replaced_ast_nodes': lambda self: (self.comp,), 'guard_exprs': lambda self: self.remaining_last_ifs})
 
 
 GeneratorComprehensionAbsenceBranchSite = declare_record('GeneratorComprehensionAbsenceBranchSite', [('comp', 'ast.GeneratorExp')], _bases=(GeneratorComprehensionRenderMixin, _ComprehensionAbsenceBranchSite))
@@ -604,14 +475,7 @@ class SumComprehensionAbsenceBranchSite(GeneratorComprehensionAbsenceBranchSite)
 AnyAllComprehensionAbsenceBranchSite = declare_record('AnyAllComprehensionAbsenceBranchSite', _bases=(_BoolReturningAbsenceSiteMixin, GeneratorComprehensionAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class _ComprehensionFilterAbsenceBranchSite(_ComprehensionAbsenceBranchSite):
-    """Shared base for comprehension-filter absence sites with trailing `if` clauses."""
-
-    trailing_ifs: tuple[ast.expr, ...] = ()
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (*self.remaining_last_ifs, *self.trailing_ifs)
+_ComprehensionFilterAbsenceBranchSite = declare_record('_ComprehensionFilterAbsenceBranchSite', [('trailing_ifs', 'tuple[ast.expr, ...]', ())], _bases=(_ComprehensionAbsenceBranchSite,), namespace={'guard_exprs': lambda self: (*self.remaining_last_ifs, *self.trailing_ifs)})
 
 
 @dataclass(frozen=True)
@@ -1062,18 +926,7 @@ def _non_none_callee_names(
 BoolOpAbsenceBranchSite = declare_record('BoolOpAbsenceBranchSite', [('node', 'ast.BoolOp'), ('is_bool_expr', 'bool', False)], _bases=(_SingleExprAbsenceBranchSite,), namespace={'returns_bool': AliasProperty[bool]('is_bool_expr')})
 
 
-@dataclass(frozen=True)
-class PrefixGuardedBoolOpAbsenceBranchSite(
-    _SingleGuardExprMixin, BoolOpAbsenceBranchSite
-):
-    """`PREFIX and/or subject.attr is [not] None and/or <domain>` replaced by `PREFIX and/or subject.method(...)`."""
-
-    guard_expr: ast.expr = ast.Constant(value=True)
-    op_keyword: str = "and"
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"{ast.unparse(self.guard_expr)} {self.op_keyword} {call_expr}"
+PrefixGuardedBoolOpAbsenceBranchSite = declare_record('PrefixGuardedBoolOpAbsenceBranchSite', [('guard_expr', 'ast.expr', ast.Constant(value=True)), ('op_keyword', 'str', 'and')], _bases=(_SingleGuardExprMixin, BoolOpAbsenceBranchSite), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'{ast.unparse(self.guard_expr)} {self.op_keyword} {call_expr}'})
 
 
 def _extract_absence_if_site(
@@ -2423,35 +2276,7 @@ class OwnerAbsenceMethodTarget(ProofMethodTargetABC["ForeignAbsenceBranchProof"]
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ExistingOwnerAbsenceMethod(OwnerAbsenceMethodTarget):
-    """Reuse an already-declared owner method whose body matches identically."""
-
-    def owner_edits(
-        self,
-        proof: ForeignAbsenceBranchProof,
-        snapshot: CodemodSourceSnapshot,
-        owner_geometry: SourceTextGeometry,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del proof, snapshot, owner_geometry, rationale
-        return ()
-
-    def import_edits(
-        self,
-        proof: ForeignAbsenceBranchProof,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del proof, snapshot, rationale
-        return ()
-
-    def rationale(self, proof: ForeignAbsenceBranchProof) -> str:
-        return (
-            f"Reuse existing `{proof.owner.qualname}.{self.method_name}` for foreign "
-            f"absence branch on `{ast.unparse(proof.site.subject)}` in "
-            f"`{proof.function.name}`."
-        )
+ExistingOwnerAbsenceMethod = declare_record('ExistingOwnerAbsenceMethod', _bases=(OwnerAbsenceMethodTarget,), namespace={'owner_edits': lambda self, proof, snapshot, owner_geometry, rationale: (), 'import_edits': lambda self, proof, snapshot, rationale: (), 'rationale': lambda self, proof: f'Reuse existing `{proof.owner.qualname}.{self.method_name}` for foreign absence branch on `{ast.unparse(proof.site.subject)}` in `{proof.function.name}`.'})
 
 
 @dataclass(frozen=True)

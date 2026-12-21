@@ -49,17 +49,7 @@ _FRAMEWORK_ROOT_SUBPACKAGE_SPAN = 4
 CrossingGapCertificate = declare_record('CrossingGapCertificate', [('crossing_pair_count', 'int'), ('single_parent_gap', 'int'), ('gap_is_exact', 'bool')], kw_only=True)
 
 
-@dataclass(frozen=True)
-class ProductCapabilityBundle(DataclassJsonReport):
-    """One cohesive capability bundle: declarations sharing the exact same declaring classes."""
-
-    classes: tuple[str, ...]
-    members: tuple[str, ...]
-    has_method: bool
-
-    @property
-    def restated_pairs(self) -> int:
-        return len(self.classes) * len(self.members)
+ProductCapabilityBundle = declare_record('ProductCapabilityBundle', [('classes', 'tuple[str, ...]'), ('members', 'tuple[str, ...]'), ('has_method', 'bool')], _bases=(DataclassJsonReport,), namespace={'restated_pairs': property(lambda self: len(self.classes) * len(self.members))})
 
 
 @dataclass(frozen=True)

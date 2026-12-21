@@ -1653,16 +1653,7 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
             raise ValueError("A prefix cannot omit its activation's earlier interval")
 
 
-@dataclass(frozen=True, eq=False)
-class CapturedFlowPrefix(SingleFlowPrefix):
-    """A source interval retaining the kernel of its original activation."""
-
-    kernel: CapturedReferenceKernel = field(kw_only=True)
-
-    def _capture_kernel(
-        self, observer: CapturedReferenceKernel
-    ) -> CapturedReferenceKernel:
-        return self.kernel
+CapturedFlowPrefix = declare_record('CapturedFlowPrefix', [('kernel', 'CapturedReferenceKernel', field(kw_only=True))], _bases=(SingleFlowPrefix,), eq=False, namespace={'_capture_kernel': lambda self, observer: self.kernel})
 
 
 @dataclass(frozen=True, eq=False)
@@ -1853,19 +1844,7 @@ class DefinitionApplicationPrefix(AdmittedExecutionPrefixABC):
         return (self.application.application_prefix, self.child)
 
 
-@dataclass(frozen=True)
-class ContextualMutation:
-    """An existing write observed in an admitted activation interval."""
-
-    source: SingleFlowPrefix
-    mutation: CompactMutation
-
-    def same_installation(self, other: ContextualMutation) -> bool:
-        return (
-            self.source.context is other.source.context
-            and self.source.frame is other.source.frame
-            and self.mutation is other.mutation
-        )
+ContextualMutation = declare_record('ContextualMutation', [('source', 'SingleFlowPrefix'), ('mutation', 'CompactMutation')], namespace={'same_installation': lambda self, other: self.source.context is other.source.context and self.source.frame is other.source.frame and (self.mutation is other.mutation)})
 
 
 class CapturedReferenceEffectsABC(ABC):

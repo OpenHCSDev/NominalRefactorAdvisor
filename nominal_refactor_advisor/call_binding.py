@@ -129,64 +129,16 @@ class CompactFunctionParameter(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class DefaultedFunctionParameter(CompactFunctionParameter, ABC):
-    """A parameter a call may omit: its declared default supplies it."""
-
-    @property
-    def undefaulted_names(self) -> frozenset[str]:
-        return frozenset()
+DefaultedFunctionParameter = declare_record('DefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset())})
 
 
-@dataclass(frozen=True, slots=True)
-class UndefaultedFunctionParameter(CompactFunctionParameter, ABC):
-    """A parameter without a default: a call supplies it unless it is variadic."""
-
-    @property
-    def undefaulted_names(self) -> frozenset[str]:
-        return frozenset({self.name})
+UndefaultedFunctionParameter = declare_record('UndefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset({self.name}))})
 
 
-@dataclass(frozen=True, slots=True)
-class AnnotatedParameter(CompactFunctionParameter, ABC):
-    """A parameter that declares an annotation, kept as its unparsed source."""
-
-    annotation_expression: str
-
-    def defaulted(self) -> DefaultedFunctionParameter:
-        return DefaultedAnnotatedParameter(
-            self.name, self.kind, self.annotation_expression
-        )
-
-    def undefaulted(self) -> UndefaultedFunctionParameter:
-        return UndefaultedAnnotatedParameter(
-            self.name, self.kind, self.annotation_expression
-        )
-
-    @property
-    def plain_undefaulted_names(self) -> frozenset[str]:
-        return frozenset()
-
-    @property
-    def annotations_by_name(self) -> dict[str, str]:
-        return {self.name: self.annotation_expression}
+AnnotatedParameter = declare_record('AnnotatedParameter', [('annotation_expression', 'str')], _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'defaulted': lambda self: DefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression), 'undefaulted': lambda self: UndefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression), 'plain_undefaulted_names': property(lambda self: frozenset()), 'annotations_by_name': property(lambda self: {self.name: self.annotation_expression})})
 
 
-@dataclass(frozen=True, slots=True)
-class UnannotatedParameter(CompactFunctionParameter, ABC):
-    """A parameter that declares no annotation."""
-
-    def defaulted(self) -> DefaultedFunctionParameter:
-        return DefaultedUnannotatedParameter(self.name, self.kind)
-
-    def undefaulted(self) -> UndefaultedFunctionParameter:
-        return UndefaultedUnannotatedParameter(self.name, self.kind)
-
-    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
-
-    @property
-    def annotations_by_name(self) -> dict[str, str]:
-        return {}
+UnannotatedParameter = declare_record('UnannotatedParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'defaulted': lambda self: DefaultedUnannotatedParameter(self.name, self.kind), 'undefaulted': lambda self: UndefaultedUnannotatedParameter(self.name, self.kind), 'plain_undefaulted_names': AliasProperty[frozenset[str]]('undefaulted_names'), 'annotations_by_name': property(lambda self: {})})
 
 
 @dataclass(frozen=True)

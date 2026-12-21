@@ -198,44 +198,16 @@ class MemberOwner(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ClassOwner(MemberOwner):
-    """A declared family, adapter or projection reached through its class name."""
-
-    aliases: frozenset[str]
-
-    def called_by(self, call: CalledMethod) -> bool:
-        return (
-            call.method_name in self.method_names
-            and call.receiver_qualified_name in self.aliases
-        )
+ClassOwner = declare_record('ClassOwner', [('aliases', 'frozenset[str]')], _bases=(MemberOwner,), namespace={'called_by': lambda self, call: call.method_name in self.method_names and call.receiver_qualified_name in self.aliases})
 
 
-@dataclass(frozen=True)
-class EnumOwner(MemberOwner):
-    """An enum, whose own methods answer questions about its cases."""
-
-    simple_name: str
-
-    def called_by(self, call: CalledMethod) -> bool:
-        return (
-            call.method_name in self.method_names
-            and self.simple_name in call.receiver_chain
-        )
+EnumOwner = declare_record('EnumOwner', [('simple_name', 'str')], _bases=(MemberOwner,), namespace={'called_by': lambda self, call: call.method_name in self.method_names and self.simple_name in call.receiver_chain})
 
 
 MemberObservation = declare_record('MemberObservation', [('kind', 'CensusFamilyKind'), ('family', 'str'), ('file_path', 'str'), ('symbol', 'str'), ('subject', 'str'), ('members', 'frozenset[str]')])
 
 
-@dataclass(frozen=True)
-class _ModuleTypeArgumentResolverFact(ParsedModuleFact):
-    """Cached ``TypeArgumentResolver`` per ``ParsedModule``."""
-
-    resolver: TypeArgumentResolver
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> _ModuleTypeArgumentResolverFact:
-        return cls(TypeArgumentResolver(parsed_module))
+_ModuleTypeArgumentResolverFact = declare_record('_ModuleTypeArgumentResolverFact', [('resolver', 'TypeArgumentResolver')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(TypeArgumentResolver(parsed_module)))})
 
 
 @ScanCache.cached
@@ -369,15 +341,7 @@ def _public_method_names(owner: type) -> frozenset[str]:
     )
 
 
-@dataclass(frozen=True)
-class _ModuleTypeTestShapesFact(ParsedModuleFact):
-    """Cached ``type_test_shapes`` extraction per ``ParsedModule``."""
-
-    shapes: tuple[TypeTestShape, ...]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> _ModuleTypeTestShapesFact:
-        return cls(tuple(type_test_shapes(parsed_module)))
+_ModuleTypeTestShapesFact = declare_record('_ModuleTypeTestShapesFact', [('shapes', 'tuple[TypeTestShape, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(tuple(type_test_shapes(parsed_module))))})
 
 
 class ForeignModuleSource(MemberCensusSource):
@@ -554,20 +518,7 @@ class ModuleCalls:
         return {symbol: tuple(found) for symbol, found in calls.items()}
 
 
-@dataclass(frozen=True)
-class Consumer(MemberObservation):
-    """A function and everything it names of one family."""
-
-    @property
-    def function(self) -> tuple[CensusFamilyKind, str, str, str]:
-        return self.kind, self.family, self.file_path, self.symbol
-
-    def record(self, owners_called: Iterable[str]) -> CensusConsumer:
-        return CensusConsumer(
-            file_path=self.file_path,
-            qualname=self.symbol,
-            owners_called=tuple(sorted(set(owners_called))),
-        )
+Consumer = declare_record('Consumer', _bases=(MemberObservation,), namespace={'function': property(lambda self: (self.kind, self.family, self.file_path, self.symbol)), 'record': lambda self, owners_called: CensusConsumer(file_path=self.file_path, qualname=self.symbol, owners_called=tuple(sorted(set(owners_called))))})
 
 
 @dataclass(frozen=True)

@@ -162,38 +162,16 @@ class CallEvent(Event):
         return candidates
 
 
-@dataclass(frozen=True)
-class WriteEvent(Event):
-    """An assignment through an expression (`self.model = ...`, `x.weight[...] = ...`)."""
-
-    state_write = True
-
-    def handed_over(self) -> tuple[str, ...]:
-        return (self.text,)
+WriteEvent = declare_record('WriteEvent', _bases=(Event,), namespace={'state_write': True, 'handed_over': lambda self: (self.text,)})
 
 
 BindingEvent = declare_record('BindingEvent', _bases=(WriteEvent,), namespace={'state_write': False})
 
 
-@dataclass(frozen=True)
-class ContextBoundaryEvent(Event):
-    """An unresolved context may change state at either boundary."""
-
-    state_write = True
-
-    def handed_over(self) -> tuple[str, ...]:
-        return ()
+ContextBoundaryEvent = declare_record('ContextBoundaryEvent', _bases=(Event,), namespace={'state_write': True, 'handed_over': lambda self: ()})
 
 
-@dataclass(frozen=True)
-class CalledContextExitEvent(ContextBoundaryEvent):
-    """The matching exit of a context-producing call already seen at entry."""
-
-    call: CallEvent
-    state_write = False
-
-    def invalidates(self, graph: MeasurementGraph, caller: FunctionFacts) -> bool:
-        return self.call.invalidates(graph, caller)
+CalledContextExitEvent = declare_record('CalledContextExitEvent', [('call', 'CallEvent')], _bases=(ContextBoundaryEvent,), namespace={'state_write': False, 'invalidates': lambda self, graph, caller: self.call.invalidates(graph, caller)})
 
 
 @dataclass
@@ -516,44 +494,7 @@ class MeasurementGraph:
         )
 
 
-@dataclass(frozen=True)
-class RepeatedMeasurement(DiffGateFinding):
-    """A second measuring call on a value the first already measured, nothing changing it between."""
-
-    file: str
-    function: str
-    argument: str
-    first: Event
-    second: Event
-    measurements: tuple[str, ...]
-
-    pattern_id: ClassVar[PatternId] = PatternId.REPEATED_PURE_MEASUREMENT
-    detector_id = "repeated_pure_measurement"
-    title = "The same pure measurement is taken twice on an unchanged value"
-    why = (
-        "Both calls reach the same measurement with the same input and nothing writes it between "
-        "them, so the second recomputes the first; memoizing at the measurement's owner, keyed on "
-        "what changes its input, removes every repeat at once (Paper1 Thm 4.6)."
-    )
-    capability_gap = "memoize the measurement at its owner, keyed on what changes its input"
-    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY,)
-    observation_tags = (ObservationTag.METHOD_ROLE,)
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"{self.argument} measured again in `{self.function}`: line {self.second.line} "
-            f"`{_short(self.second.text)}` after line {self.first.line} `{_short(self.first.text)}`, "
-            f"with no write between; both reach {', '.join(f'`{m}`' for m in self.measurements)}. "
-            "Memoize at that owner, keyed on what changes its input."
-        )
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (
-            SourceLocation(self.file, self.second.line, self.function),
-            SourceLocation(self.file, self.first.line, self.function),
-        )
+RepeatedMeasurement = declare_record('RepeatedMeasurement', [('file', 'str'), ('function', 'str'), ('argument', 'str'), ('first', 'Event'), ('second', 'Event'), ('measurements', 'tuple[str, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.REPEATED_PURE_MEASUREMENT)], _bases=(DiffGateFinding,), namespace={'detector_id': 'repeated_pure_measurement', 'title': 'The same pure measurement is taken twice on an unchanged value', 'why': "Both calls reach the same measurement with the same input and nothing writes it between them, so the second recomputes the first; memoizing at the measurement's owner, keyed on what changes its input, removes every repeat at once (Paper1 Thm 4.6).", 'capability_gap': 'memoize the measurement at its owner, keyed on what changes its input', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY,), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': property(lambda self: f"{self.argument} measured again in `{self.function}`: line {self.second.line} `{_short(self.second.text)}` after line {self.first.line} `{_short(self.first.text)}`, with no write between; both reach {', '.join((f'`{m}`' for m in self.measurements))}. Memoize at that owner, keyed on what changes its input."), 'evidence': property(lambda self: (SourceLocation(self.file, self.second.line, self.function), SourceLocation(self.file, self.first.line, self.function)))})
 
 
 def _short(text: str) -> str:

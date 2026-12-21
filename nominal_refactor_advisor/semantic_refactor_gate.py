@@ -87,21 +87,7 @@ class DescentCertificateFindingAuthority(FindingDescentCertificateAuthority):
         return tuple(tuple(group) for group in groups.values())
 
 
-@dataclass(frozen=True)
-class RepositoryBackedDescentAuthority(DescentCertificateFindingAuthority):
-    """Resolve finding-backed certificates against repository-proved nominal authorities."""
-
-    repository_graph: SemanticDescentGraph
-
-    def _selection(
-        self,
-        certificates: tuple[ResolvedDescentCertificate, ...],
-    ) -> ResolvedDescentCertificateSelection:
-        return RepositoryBackedDescentCertificateSelection(
-            graph=self.graph,
-            certificates=certificates,
-            repository_graph=self.repository_graph,
-        )
+RepositoryBackedDescentAuthority = declare_record('RepositoryBackedDescentAuthority', [('repository_graph', 'SemanticDescentGraph')], _bases=(DescentCertificateFindingAuthority,), namespace={'_selection': lambda self, certificates: RepositoryBackedDescentCertificateSelection(graph=self.graph, certificates=certificates, repository_graph=self.repository_graph)})
 
 
 FindingCoverage = declare_record('FindingCoverage', [('target_count', 'int'), ('finding_count', 'int', json_report_field(field_name='covered_finding_count'))], _bases=(DataclassJsonReport,))

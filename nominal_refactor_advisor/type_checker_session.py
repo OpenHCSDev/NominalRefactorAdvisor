@@ -8,7 +8,7 @@ its type map, keyed by the receiver's exact source span.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import logging
 from functools import singledispatchmethod, cached_property
@@ -302,18 +302,7 @@ class ScannedBuildRequest(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class WholeScanRequest(ScannedBuildRequest):
-    """Every scanned module: the build of a caller that names no file it will ask about."""
-
-    def settled(
-        self,
-        sources: SourceTexts,
-        path_by_module: Mapping[str, str],
-        text_by_module: Mapping[str, str],
-    ) -> ScannedBuild:
-        del sources, path_by_module, text_by_module
-        return WholeScanBuild()
+WholeScanRequest = declare_record('WholeScanRequest', _bases=(ScannedBuildRequest,), namespace={'settled': lambda self, sources, path_by_module, text_by_module: WholeScanBuild()})
 
 
 @dataclass(frozen=True)
@@ -395,19 +384,7 @@ class TypeCheckerSources(ABC):
             session.stop()
 
 
-@dataclass(frozen=True)
-class SourceFiles(TypeCheckerSources):
-    """Files as they are on disk; mypy names their modules from the package layout."""
-
-    paths: frozenset[str]
-
-    def build_sources(self, options: Options) -> list[BuildSource]:
-        return importlib.import_module("mypy.find_sources").create_source_list(
-            sorted(self.paths), options
-        )
-
-    def ast_resolver(self) -> AstAnnotationResolver:
-        return build_ast_resolver_for_files(self.paths)
+SourceFiles = declare_record('SourceFiles', [('paths', 'frozenset[str]')], _bases=(TypeCheckerSources,), namespace={'build_sources': lambda self, options: importlib.import_module('mypy.find_sources').create_source_list(sorted(self.paths), options), 'ast_resolver': lambda self: build_ast_resolver_for_files(self.paths)})
 
 
 class SourceState(TypeCheckerSources):
@@ -434,19 +411,7 @@ class SourceState(TypeCheckerSources):
         return digest.hexdigest()
 
 
-@dataclass(frozen=True)
-class TextState(SourceState):
-    """A state as plain text, for a child process: no parsed trees cross the process boundary."""
-
-    texts: tuple[tuple[str, str, str], ...]
-
-    state = AliasProperty[tuple[tuple[str, str, str], ...]]('texts')
-
-    def ast_resolver(self) -> AstAnnotationResolver:
-        return AstAnnotationResolver(
-            path_by_module={name: path for path, name, _text in self.texts},
-            text_by_module={name: text for _path, name, text in self.texts},
-        )
+TextState = declare_record('TextState', [('texts', 'tuple[tuple[str, str, str], ...]')], _bases=(SourceState,), namespace={'state': AliasProperty[tuple[tuple[str, str, str], ...]]('texts'), 'ast_resolver': lambda self: AstAnnotationResolver(path_by_module={name: path for path, name, _text in self.texts}, text_by_module={name: text for _path, name, text in self.texts})})
 
 
 @dataclass(frozen=True)
@@ -1666,20 +1631,7 @@ class AstAnnotationTypeChecker(TypeCheckerSession):
         return f"PEP 484 AST annotation fallback ({self.fallback_reason})"
 
 
-@dataclass(frozen=True)
-class UnavailableTypeChecker(TypeCheckerSession):
-    """No build: every receiver's type is this failure."""
-
-    reason: str
-
-    def receiver_types(
-        self, spans: Iterable[ReceiverSpan]
-    ) -> Mapping[ReceiverSpan, ReceiverType]:
-        return {span: FailedReceiverType(self.reason) for span in spans}
-
-    @property
-    def status(self) -> str:
-        return f"no type checker: {self.reason}"
+UnavailableTypeChecker = declare_record('UnavailableTypeChecker', [('reason', 'str')], _bases=(TypeCheckerSession,), namespace={'receiver_types': lambda self, spans: {span: FailedReceiverType(self.reason) for span in spans}, 'status': property(lambda self: f'no type checker: {self.reason}')})
 
 
 @dataclass
@@ -2164,34 +2116,7 @@ class ScannedBuild(ABC):
         raise NotImplementedError
 
 
-class WholeScanBuild(ScannedBuild):
-    """Every scanned module is built, and every one a delta brings."""
-
-    def covers_whole_scan(self) -> bool:
-        return True
-
-    def holds(self, module_name: str) -> bool:
-        del module_name
-        return True
-
-    def delta(
-        self,
-        changed: list[tuple[str, str]],
-        removed: list[tuple[str, str]],
-        asked: Sequence[str],
-        entered: Sequence[str],
-        path_by_module: Mapping[str, str],
-        text_by_module: Mapping[str, str],
-    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
-        del asked, entered, path_by_module, text_by_module
-        return changed, removed, []
-
-    def unbuilt(self, module_names: Iterable[str]) -> list[str]:
-        del module_names
-        return []
-
-    def describe(self, scanned: int) -> str:
-        return f"{scanned} module(s)"
+WholeScanBuild = declare_member('WholeScanBuild', (ScannedBuild,), covers_whole_scan=lambda self: True, holds=lambda self, module_name: True, delta=lambda self, changed, removed, asked, entered, path_by_module, text_by_module: (changed, removed, []), unbuilt=lambda self, module_names: [], describe=lambda self, scanned: f'{scanned} module(s)')
 
 
 @dataclass

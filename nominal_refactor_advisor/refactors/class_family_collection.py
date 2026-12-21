@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable
@@ -307,17 +308,7 @@ class ClassFamilyCollectionProjection:
         )
 
 
-@dataclass(frozen=True)
-class ClassFamilyCollectionCandidate:
-    """One source projection proven equal to a complete nominal class family."""
-
-    statement: ast.Assign | ast.AnnAssign
-    collection: ClassFamilyCollectionProjection
-    membership: ClassFamilyCollectionMembershipProjection
-
-    @property
-    def assignment_name(self) -> str:
-        return SingleAssignmentAndValueNameProjection(self.statement).required_name
+ClassFamilyCollectionCandidate = declare_record('ClassFamilyCollectionCandidate', [('statement', 'ast.Assign | ast.AnnAssign'), ('collection', 'ClassFamilyCollectionProjection'), ('membership', 'ClassFamilyCollectionMembershipProjection')], namespace={'assignment_name': property(lambda self: SingleAssignmentAndValueNameProjection(self.statement).required_name)})
 
 
 @dataclass(frozen=True)

@@ -305,15 +305,7 @@ class PendingModuleSummary(PositionedModuleSummary):
             on_summary(summary)
 
 
-@dataclass(frozen=True)
-class ModuleSummaryRequest(PendingModuleSummary):
-    inputs: ModuleSummaryInput
-    syntax: bytes
-
-    display_source_path = AliasProperty[str]('inputs.import_name')
-
-    def prepare(self) -> tuple[ModuleSummaryInput, QuerySourceText, bytes, ast.Module]:
-        return self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax)
+ModuleSummaryRequest = declare_record('ModuleSummaryRequest', [('inputs', 'ModuleSummaryInput'), ('syntax', 'bytes')], _bases=(PendingModuleSummary,), namespace={'display_source_path': AliasProperty[str]('inputs.import_name'), 'prepare': lambda self: (self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax))})
 
 
 @dataclass(frozen=True)

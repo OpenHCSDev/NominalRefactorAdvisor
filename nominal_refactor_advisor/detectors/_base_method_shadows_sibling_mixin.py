@@ -45,57 +45,13 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
-@dataclass(frozen=True)
-class ShadowedSiblingMixinSite:
-    """One C3 MRO shadowing site where a base no-op stub hides a sibling mixin method."""
-
-    subclass_file_path: str
-    subclass_line: int
-    subclass_qualname: str
-    method_name: str
-    base_file_path: str
-    base_method_line: int
-    base_qualname: str
-    mixin_file_path: str
-    mixin_method_line: int
-    mixin_qualname: str
-
-    def describe(self) -> str:
-        return (
-            f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to "
-            f"base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin "
-            f"`{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; "
-            f"have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place "
-            f"it ahead of `{self.base_qualname}` in the base list)."
-        )
+ShadowedSiblingMixinSite = declare_record('ShadowedSiblingMixinSite', [('subclass_file_path', 'str'), ('subclass_line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('base_file_path', 'str'), ('base_method_line', 'int'), ('base_qualname', 'str'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int'), ('mixin_qualname', 'str')], namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to base default `{self.base_qualname}.{self.method_name}` BEFORE sibling mixin `{self.mixin_qualname}.{self.method_name}`, silently disabling the mixin; have `{self.mixin_qualname}` inherit from `{self.base_qualname}` (or place it ahead of `{self.base_qualname}` in the base list).'})
 
 
-@dataclass(frozen=True)
-class FieldShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
-    """One MI shadowing site where a dataclass field hides a sibling mixin method at runtime."""
-
-    def describe(self) -> str:
-        return (
-            f"`{self.subclass_qualname}.{self.method_name}` inherits dataclass field "
-            f"`{self.base_qualname}.{self.method_name}` which shadows sibling mixin method "
-            f"`{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute "
-            f"hides callable); rename the field or the method."
-        )
+FieldShadowedSiblingMixinSite = declare_record('FieldShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.'})
 
 
-@dataclass(frozen=True)
-class AbstractMethodShadowedSiblingMixinSite(ShadowedSiblingMixinSite):
-    """One MI shadowing site where an `@abstractmethod` precedes a concrete sibling provider in C3 MRO."""
-
-    def describe(self) -> str:
-        return (
-            f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to "
-            f"`@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete "
-            f"sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving "
-            f"`{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); "
-            f"place `{self.mixin_qualname}` (or its owning base) ahead of "
-            f"`{self.base_qualname}` in `{self.subclass_qualname}`'s base list."
-        )
+AbstractMethodShadowedSiblingMixinSite = declare_record('AbstractMethodShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."})
 
 
 @dataclass(frozen=True)

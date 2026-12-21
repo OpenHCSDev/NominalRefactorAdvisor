@@ -19,6 +19,7 @@ registries pass static checks silently:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from abc import ABC, abstractmethod
 import ast
@@ -259,35 +260,14 @@ class _JoinCallableVisitor(ast.NodeVisitor):
         return handler is not None and handler.matches(node, self._arg_count)
 
 
-class _NameIdVisitor(ast.NodeVisitor):
-    def generic_visit(self, node: ast.AST) -> str | None:
-        del node
-        return None
-
-    def visit_Name(self, node: ast.Name) -> str:
-        return node.id
+_NameIdVisitor = declare_member('_NameIdVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: None, visit_Name=lambda self, node: node.id)
 
 
-class _DerivedIterableVisitor(ast.NodeVisitor):
-    def generic_visit(self, node: ast.AST) -> bool:
-        del node
-        return False
-
-    def visit_Tuple(self, node: ast.Tuple | ast.List) -> bool:
-        return bool(node.elts) and all(
-            _DERIVED_CHILD_PATH_EXPR.visit(elt) for elt in node.elts
-        )
-
-    visit_List = visit_Tuple
+_visit_derived_iterable_seq = lambda self, node: bool(node.elts) and all((_DERIVED_CHILD_PATH_EXPR.visit(elt) for elt in node.elts))
+_DerivedIterableVisitor = declare_member('_DerivedIterableVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: False, visit_Tuple=_visit_derived_iterable_seq, visit_List=_visit_derived_iterable_seq)
 
 
-class _AttrReceiverVisitor(ast.NodeVisitor):
-    def generic_visit(self, node: ast.AST) -> ast.AST | None:
-        del node
-        return None
-
-    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
-        return node.value
+_AttrReceiverVisitor = declare_member('_AttrReceiverVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: None, visit_Attribute=lambda self, node: node.value)
 
 
 _DERIVED_CHILD_PATH_EXPR = _DerivedChildPathExprVisitor()
@@ -554,15 +534,7 @@ class _CallFuncKindVisitor(ast.NodeVisitor):
         return False, is_exception_log
 
 
-class _ReturnExprVisitor(ast.NodeVisitor):
-    """Extract `(is_return, returned_expr)` from a trailing handler statement."""
-
-    def generic_visit(self, node: ast.AST) -> tuple[bool, ast.expr | None]:
-        del node
-        return False, None
-
-    def visit_Return(self, node: ast.Return) -> tuple[bool, ast.expr | None]:
-        return True, node.value
+_ReturnExprVisitor = declare_member('_ReturnExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: (False, None), visit_Return=lambda self, node: (True, node.value))
 
 
 _CALL_FUNC_KIND_VISITOR = _CallFuncKindVisitor()
@@ -865,19 +837,7 @@ class SilentExceptionFallbackDetector(
         return findings
 
 
-@dataclass(frozen=True)
-class ClonedDeclaredFamilyCandidate:
-    """Two or more unrelated `DeclaredFamily` roots sharing one family name."""
-
-    family_name: str
-    roots: tuple[CompactIndexedClass, ...]
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return tuple(
-            SourceLocation(root.file_path, root.line, root.qualname)
-            for root in self.roots
-        )
+ClonedDeclaredFamilyCandidate = declare_record('ClonedDeclaredFamilyCandidate', [('family_name', 'str'), ('roots', 'tuple[CompactIndexedClass, ...]')], namespace={'evidence': property(lambda self: tuple((SourceLocation(root.file_path, root.line, root.qualname) for root in self.roots)))})
 
 
 class ClonedDeclaredFamilyDetector(

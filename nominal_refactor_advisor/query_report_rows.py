@@ -7,12 +7,7 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 
 
-@dataclass(frozen=True)
-class QueryPayload:
-    """Dataclass query results carry their own field declarations to JSON."""
-
-    def to_payload(self) -> dict[str, object]:
-        return asdict(self)
+QueryPayload = declare_record('QueryPayload', namespace={'to_payload': lambda self: asdict(self)})
 
 
 QueryReportRow = declare_record('QueryReportRow', [('location', 'str')], _bases=(QueryPayload,))

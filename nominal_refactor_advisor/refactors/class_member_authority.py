@@ -738,24 +738,10 @@ class ClassMemberSourceSelection(ClassMemberSetSpec):
         return members
 
 
-@dataclass(frozen=True)
-class LayoutNeutralClassMemberPromotionReplacementPlan(
-    ClassMemberPromotionReplacementPlanABC
-):
-    """Promote behavior into a layout-neutral mixin authority."""
-
-    def promoted_base_header(self) -> str:
-        return f"class {self.base_name}:\n    __slots__ = ()\n"
+LayoutNeutralClassMemberPromotionReplacementPlan = declare_record('LayoutNeutralClassMemberPromotionReplacementPlan', _bases=(ClassMemberPromotionReplacementPlanABC,), namespace={'promoted_base_header': lambda self: f'class {self.base_name}:\n    __slots__ = ()\n'})
 
 
-@dataclass(frozen=True)
-class DataclassFieldPromotionReplacementPlan(ClassMemberPromotionReplacementPlanABC):
-    """Promote exact fields into a standard dataclass authority."""
-
-    decorator_source: str
-
-    def promoted_base_header(self) -> str:
-        return f"@{self.decorator_source}\nclass {self.base_name}:"
+DataclassFieldPromotionReplacementPlan = declare_record('DataclassFieldPromotionReplacementPlan', [('decorator_source', 'str')], _bases=(ClassMemberPromotionReplacementPlanABC,), namespace={'promoted_base_header': lambda self: f'@{self.decorator_source}\nclass {self.base_name}:'})
 
 
 class ClassMemberAuthoritySourceRewriteABC(ABC):
@@ -812,17 +798,7 @@ class _ExactLeafMethodAncestorPromotionSourceRewrite(
         )
 
 
-@dataclass(frozen=True)
-class NamedClassMemberAuthoritySourceRewriteABC(ClassMemberAuthoritySourceRewriteABC):
-    """Shared claim surface for one source-proved class-member authority."""
-
-    targets: ClassMemberPromotionTargets
-    base_name: str
-    rationale: str
-
-    @property
-    def authority_claim(self) -> AuthorityClaim:
-        return self.targets.new_authority_claim(self.base_name)
+NamedClassMemberAuthoritySourceRewriteABC = declare_record('NamedClassMemberAuthoritySourceRewriteABC', [('targets', 'ClassMemberPromotionTargets'), ('base_name', 'str'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'authority_claim': property(lambda self: self.targets.new_authority_claim(self.base_name))})
 
 
 @dataclass(frozen=True)
@@ -1186,28 +1162,7 @@ class ModuleDeclarationRelocation:
         )
 
 
-@dataclass(frozen=True)
-class _ExistingDataclassFieldAuthoritySourceRewrite(
-    ClassMemberAuthoritySourceRewriteABC
-):
-    """Physical rewrite descending a field cohort from its existing owner."""
-
-    targets: ExistingDataclassFieldAuthorityTargets
-    rationale: str
-
-    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]:
-        return (
-            *self.targets.relocation_edits(),
-            *ClassBaseAdditionReplacementPlan(
-                base_name=self.targets.authority_name,
-                rationale=self.rationale,
-            ).source_edits(self.targets.participants),
-            *ClassMemberDeletionReplacementPlan(
-                member_names=self.targets.component.field_names,
-                statement_type=ClassDeclarationPromotionStatement,
-                rationale=self.rationale,
-            ).source_edits(self.targets.participants),
-        )
+_ExistingDataclassFieldAuthoritySourceRewrite = declare_record('_ExistingDataclassFieldAuthoritySourceRewrite', [('targets', 'ExistingDataclassFieldAuthorityTargets'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'source_edits': lambda self: (*self.targets.relocation_edits(), *ClassBaseAdditionReplacementPlan(base_name=self.targets.authority_name, rationale=self.rationale).source_edits(self.targets.participants), *ClassMemberDeletionReplacementPlan(member_names=self.targets.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale).source_edits(self.targets.participants))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1342,28 +1297,7 @@ class PromoteExactLeafMethodsToAncestorOperation(
         )
 
 
-@dataclass(frozen=True)
-class _ParallelMirroredLeafFamilySourceRewrite(ClassMemberAuthoritySourceRewriteABC):
-    """Generic promotion plans composed for every proved role axis."""
-
-    targets: ParallelMirroredLeafFamilyTargets
-    rationale: str
-
-    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]:
-        return tuple(
-            edit
-            for role, role_targets in zip(
-                self.targets.component.roles,
-                self.targets.role_classes,
-                strict=True,
-            )
-            for edit in LayoutNeutralClassMemberPromotionReplacementPlan(
-                base_name=role.authority_name,
-                member_names=self.targets.component.contract_method_names,
-                statement_type=ClassMethodPromotionStatement,
-                rationale=self.rationale,
-            ).source_edits(role_targets)
-        )
+_ParallelMirroredLeafFamilySourceRewrite = declare_record('_ParallelMirroredLeafFamilySourceRewrite', [('targets', 'ParallelMirroredLeafFamilyTargets'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'source_edits': lambda self: tuple((edit for role, role_targets in zip(self.targets.component.roles, self.targets.role_classes, strict=True) for edit in LayoutNeutralClassMemberPromotionReplacementPlan(base_name=role.authority_name, member_names=self.targets.component.contract_method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(role_targets)))})
 
 
 @dataclass(frozen=True, kw_only=True)

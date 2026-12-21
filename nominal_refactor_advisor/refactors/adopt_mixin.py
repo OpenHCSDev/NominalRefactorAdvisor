@@ -1,7 +1,7 @@
 """Adopt a shared mixin/capability base across target classes atomically."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -427,27 +427,10 @@ class MixinPlacement(ABC):
         return tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))
 
 
-class LeadingPlacement(MixinPlacement):
-    """Before every kept base: the mixin answers where the class's own dropped
-    override answered, ahead of every parent."""
-
-    label = "leading"
-    rank = 0
-
-    @staticmethod
-    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]:
-        return (mixin, *kept)
+LeadingPlacement = declare_member('LeadingPlacement', (MixinPlacement,), label='leading', rank=0, placed=staticmethod(lambda mixin, kept: (mixin, *kept)))
 
 
-class TrailingPlacement(MixinPlacement):
-    """After every kept base: existing parents keep answering shared names."""
-
-    label = "trailing"
-    rank = 1
-
-    @staticmethod
-    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]:
-        return (*kept, mixin)
+TrailingPlacement = declare_member('TrailingPlacement', (MixinPlacement,), label='trailing', rank=1, placed=staticmethod(lambda mixin, kept: (*kept, mixin)))
 
 
 class MemberResolver:

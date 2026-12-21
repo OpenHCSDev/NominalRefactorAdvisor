@@ -1,6 +1,7 @@
 """Dispatch outside the family that owns the cases: a subject decided by comparing literals,
 by testing types, or by primitive handler arms."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import typing
@@ -178,34 +179,13 @@ class DispatchMeasure(PerFileOccurrenceMeasure, NodeCount):
         return len(cls.groups(node))
 
 
-class StringDispatch(DispatchMeasure):
-    """One subject compared against three or more literals (IMPL-1): a family's cases, spelled
-    outside it."""
-
-    @classmethod
-    def collector(cls) -> DispatchCases:
-        return LiteralDispatchCases()
+StringDispatch = declare_member('StringDispatch', (DispatchMeasure,), collector=classmethod(lambda cls: LiteralDispatchCases()))
 
 
-class TypeSwitch(DispatchMeasure):
-    """Three or more type tests on one subject (IMPL-3): behaviour chosen outside the classes it
-    belongs to."""
-
-    @classmethod
-    def collector(cls) -> DispatchCases:
-        return TypeDispatchCases()
+TypeSwitch = declare_member('TypeSwitch', (DispatchMeasure,), collector=classmethod(lambda cls: TypeDispatchCases()))
 
 
-class DispatchArms(DispatchMeasure):
-    """Capability: count distinct arms through the same collector, so growing an existing
-    candidate is visible too. The same three-arm threshold applies; this is a screen, not a
-    proof of domain ownership or a complete no-new-case guard."""
-
-    weight = 1
-
-    @classmethod
-    def occurrences(cls, node: ast.AST) -> int:
-        return sum(len(group) for group in cls.groups(node))
+DispatchArms = declare_member('DispatchArms', (DispatchMeasure,), weight=1, occurrences=classmethod(lambda cls, node: sum((len(group) for group in cls.groups(node)))))
 
 
 class StringDispatchArms(DispatchArms, StringDispatch):

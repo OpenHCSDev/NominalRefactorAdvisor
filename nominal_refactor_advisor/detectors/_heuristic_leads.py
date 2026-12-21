@@ -1,6 +1,7 @@
 """High-recall source leads; no inferred owner or executable migration."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -222,19 +223,7 @@ class LongConditionFactoringLeadDetector(
         return findings
 
 
-@dataclass(frozen=True)
-class RepeatedLiteralRosterMetrics(AggregateSiteCountMetrics):
-    """Distinct identity of one repeated literal roster within a module."""
-
-    module_name: str
-    container_kind: str
-    literals: tuple[str, ...]
-
-    def aggregate_identity_key(self) -> str:
-        return f"roster={self.module_name}:{self.container_kind}:{self.literals!r}"
-
-    def action_key_child_subject(self) -> str | None:
-        return f"{self.container_kind}:{self.literals!r}"
+RepeatedLiteralRosterMetrics = declare_record('RepeatedLiteralRosterMetrics', [('module_name', 'str'), ('container_kind', 'str'), ('literals', 'tuple[str, ...]')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'roster={self.module_name}:{self.container_kind}:{self.literals!r}', 'action_key_child_subject': lambda self: f'{self.container_kind}:{self.literals!r}'})
 
 
 class RepeatedLiteralRosterLeadDetector(

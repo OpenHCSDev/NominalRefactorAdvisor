@@ -297,20 +297,7 @@ class ClassDispatchKind(DispatchKind):
         )
 
 
-@dataclass(frozen=True)
-class ParsedTypeTest:
-    """One parsed type test expression: `isinstance`, `issubclass`, `type(x) is`, `x is`."""
-
-    subject: ast.expr
-    tested_exprs: tuple[ast.expr, ...]
-    kind: DispatchKind
-    negated: bool
-    exact: bool
-    test_node: ast.expr
-    arm_key: object = None
-
-    def arm(self, body: tuple[ast.stmt, ...]) -> TypeTestArm:
-        return TypeTestArm(self.tested_exprs, body, self.exact, arm_key=self.arm_key)
+ParsedTypeTest = declare_record('ParsedTypeTest', [('subject', 'ast.expr'), ('tested_exprs', 'tuple[ast.expr, ...]'), ('kind', 'DispatchKind'), ('negated', 'bool'), ('exact', 'bool'), ('test_node', 'ast.expr'), ('arm_key', 'object', None)], namespace={'arm': lambda self, body: TypeTestArm(self.tested_exprs, body, self.exact, arm_key=self.arm_key)})
 
 
 def _is_pure_subject(expr: ast.expr) -> bool:
@@ -568,12 +555,7 @@ class ElifSiteMixin:
     reassigned_targets = AliasProperty[frozenset[str]]('inner.reassigned_targets')
 
 
-class InlineCallReplacementMixin:
-    """Shared inline `call_expr` replacement rendering."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
+InlineCallReplacementMixin = declare_member('InlineCallReplacementMixin', render_call_replacement=lambda self, call_expr, line_indent='': call_expr)
 
 
 NonPropagatingReturnTypeMixin = declare_member('NonPropagatingReturnTypeMixin', propagates_function_return_type=ConstantProperty[bool](False))
@@ -585,23 +567,13 @@ VoidSiteMixin = declare_member('VoidSiteMixin', (NonPropagatingReturnTypeMixin,)
 PropagatingReturnTypeMixin = declare_member('PropagatingReturnTypeMixin', propagates_function_return_type=ConstantProperty[bool](True))
 
 
-class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
-    """Shared void statement-site capabilities for dispatch, absence, and threaded sites."""
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.is_whole_function  # type: ignore[attr-defined]
+VoidStatementSiteMixin = declare_member('VoidStatementSiteMixin', (VoidSiteMixin, InlineCallReplacementMixin), checks_local_store_escapes=property(lambda self: not self.is_whole_function))
 
 
 LocalEscapeCheckedNonPropagatingSiteMixin = declare_member('LocalEscapeCheckedNonPropagatingSiteMixin', (NonPropagatingReturnTypeMixin,), checks_local_store_escapes=ConstantProperty[bool](True))
 
 
-class ReturningCallSiteMixin(PropagatingReturnTypeMixin):
-    """Shared returning call-replacement and return-type propagation capability."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"return {call_expr}"
+ReturningCallSiteMixin = declare_member('ReturningCallSiteMixin', (PropagatingReturnTypeMixin,), render_call_replacement=lambda self, call_expr, line_indent='': f'return {call_expr}')
 
 
 @dataclass(frozen=True)
@@ -659,29 +631,10 @@ class PrefixGuardedOrTernaryRenderMixin:
         )
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndStatementSiteMixin:
-    """Shared `if PREFIX:\\n    call_expr` capability for guarded `and` statement sites."""
-
-    guard_expr: ast.expr
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}"
+PrefixGuardedAndStatementSiteMixin = declare_record('PrefixGuardedAndStatementSiteMixin', [('guard_expr', 'ast.expr')], namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}'})
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndReturningSiteMixin(PropagatingReturnTypeMixin):
-    """Shared `if PREFIX:\\n    return call_expr\\n<fallback>` capability."""
-
-    guard_expr: ast.expr
-    fallback_return: ast.Return
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    return {call_expr}\n"
-            f"{line_indent}{ast.unparse(self.fallback_return)}"
-        )
+PrefixGuardedAndReturningSiteMixin = declare_record('PrefixGuardedAndReturningSiteMixin', [('guard_expr', 'ast.expr'), ('fallback_return', 'ast.Return')], _bases=(PropagatingReturnTypeMixin,), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if {ast.unparse(self.guard_expr)}:\n{line_indent}    return {call_expr}\n{line_indent}{ast.unparse(self.fallback_return)}'})
 
 
 @dataclass(frozen=True)
@@ -823,14 +776,7 @@ class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
         return None
 
 
-class _GuardedNoTautologicalUnwrap:
-    """Mixin for dispatch sites carrying an extra guard or loop control that blocks direct unwrapping."""
-
-    def tautological_unwrap_edit(
-        self, geometry: SourceTextGeometry
-    ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
-        del geometry
-        return None
+_GuardedNoTautologicalUnwrap = declare_member('_GuardedNoTautologicalUnwrap', tautological_unwrap_edit=lambda self, geometry: None)
 
 
 class _SingleReturnExprInPlaceDefaultMixin:
@@ -874,14 +820,7 @@ class TernaryDispatchSite(
         return start, end, segment, (self.node,)
 
 
-class _PartialExpressionDispatchSiteMixin:
-    """Expression-level dispatch that covers only part of its enclosing expression."""
-
-    def trailing_return_merge_parts(
-        self, subject_dump: str, kind: DispatchKind
-    ) -> tuple[tuple[TypeTestArm, ...], tuple[ast.stmt, ...], tuple[ast.AST, ...]] | None:
-        del subject_dump, kind
-        return None
+_PartialExpressionDispatchSiteMixin = declare_member('_PartialExpressionDispatchSiteMixin', trailing_return_merge_parts=lambda self, subject_dump, kind: None)
 
 
 PrefixGuardedTernaryDispatchSite = declare_record('PrefixGuardedTernaryDispatchSite', _bases=(PrefixGuardedTernarySiteMixin, _PartialExpressionDispatchSiteMixin, _GuardedNoTautologicalUnwrap, TernaryDispatchSite))
@@ -1163,55 +1102,10 @@ class _StatementSpanDispatchSite(StatementSpanSiteMixin, DispatchSite):
         return "\n".join((first, *lines[1:]))
 
 
-@dataclass(frozen=True)
-class StatementDispatchSite(VoidStatementSiteMixin, _StatementSpanDispatchSite):
-    """Void `if/elif/else`, early-return `if`, or `match` replaced by a statement call."""
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        return AssigningStatementDispatchSite(
-            subject=self.subject,
-            kind=self.kind,
-            arms=arms,
-            default_body=default_body,
-            is_whole_function=False,
-            test_nodes=self.test_nodes,
-            replaced_nodes=self.replaced_nodes,
-            target_names=target_names,
-            _reassigned_targets=reassigned_targets,
-        )
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        return YieldingStatementDispatchSite(
-            subject=self.subject,
-            kind=self.kind,
-            arms=arms,
-            default_body=default_body,
-            is_whole_function=self.is_whole_function,
-            test_nodes=self.test_nodes,
-            replaced_nodes=self.replaced_nodes,
-        )
+StatementDispatchSite = declare_record('StatementDispatchSite', _bases=(VoidStatementSiteMixin, _StatementSpanDispatchSite), namespace={'with_assigning_targets': lambda self, target_names, arms, default_body, *, reassigned_targets=frozenset(): AssigningStatementDispatchSite(subject=self.subject, kind=self.kind, arms=arms, default_body=default_body, is_whole_function=False, test_nodes=self.test_nodes, replaced_nodes=self.replaced_nodes, target_names=target_names, _reassigned_targets=reassigned_targets), 'with_yielding_arms': lambda self, arms, default_body: YieldingStatementDispatchSite(subject=self.subject, kind=self.kind, arms=arms, default_body=default_body, is_whole_function=self.is_whole_function, test_nodes=self.test_nodes, replaced_nodes=self.replaced_nodes)})
 
 
-@dataclass(frozen=True)
-class YieldingStatementDispatchSite(_StatementSpanDispatchSite):
-    """Synchronous generator type-test branch replaced by `yield from x.method(...)`."""
-
-    is_yielding = ConstantProperty[bool](True)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"yield from {call_expr}"
+YieldingStatementDispatchSite = declare_record('YieldingStatementDispatchSite', _bases=(_StatementSpanDispatchSite,), namespace={'is_yielding': ConstantProperty[bool](True), 'render_call_replacement': lambda self, call_expr, line_indent='': f'yield from {call_expr}'})
 
 
 class _ReassignedTargetsMixin:
@@ -1283,29 +1177,10 @@ class AnalysisDispatchSiteAdapter(
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class AssigningCallSiteMixin(_ReassignedTargetsMixin):
-    """Shared assigning-target capability for sites replaced by `t1, ... = subject.method(...)`."""
-
-    target_names: tuple[str, ...]
-    _reassigned_targets: frozenset[str] = frozenset()
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"{', '.join(self.target_names)} = {call_expr}"
+AssigningCallSiteMixin = declare_record('AssigningCallSiteMixin', [('target_names', 'tuple[str, ...]'), ('_reassigned_targets', 'frozenset[str]', frozenset())], _bases=(_ReassignedTargetsMixin,), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f"{', '.join(self.target_names)} = {call_expr}"})
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndAssigningRenderMixin(AssigningCallSiteMixin):
-    """Shared `if PREFIX:\\n    t1, ... = call_expr` rendering."""
-
-    guard_expr: ast.expr = ast.Constant(value=True)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
-        )
+PrefixGuardedAndAssigningRenderMixin = declare_record('PrefixGuardedAndAssigningRenderMixin', [('guard_expr', 'ast.expr', ast.Constant(value=True))], _bases=(AssigningCallSiteMixin,), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {', '.join(self.target_names)} = {call_expr}"})
 
 
 AssigningStatementDispatchSite = declare_record('AssigningStatementDispatchSite', _bases=(AssigningCallSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
@@ -1319,35 +1194,7 @@ class ReturningStatementDispatchSite(ReturningCallSiteMixin, _StatementSpanDispa
     """Returning `if/elif/else`, early-return `if`, or `match` replaced by `return x.method(...)`."""
 
 
-@dataclass(frozen=True)
-class PrefixGuardedStatementDispatchSite(
-    PrefixGuardedAndStatementSiteMixin,
-    VoidStatementSiteMixin,
-    _GuardedNoTautologicalUnwrap,
-    _StatementSpanDispatchSite,
-):
-    """Void `if PREFIX and isinstance(x, Sub): body` replaced by `if PREFIX:\\n    x.method(...)`."""
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        return PrefixGuardedAndAssigningDispatchSite(
-            subject=self.subject,
-            kind=self.kind,
-            arms=arms,
-            default_body=default_body,
-            is_whole_function=False,
-            test_nodes=self.test_nodes,
-            replaced_nodes=self.replaced_nodes,
-            target_names=target_names,
-            _reassigned_targets=reassigned_targets,
-            guard_expr=self.guard_expr,
-        )
+PrefixGuardedStatementDispatchSite = declare_record('PrefixGuardedStatementDispatchSite', _bases=(PrefixGuardedAndStatementSiteMixin, VoidStatementSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite), namespace={'with_assigning_targets': lambda self, target_names, arms, default_body, *, reassigned_targets=frozenset(): PrefixGuardedAndAssigningDispatchSite(subject=self.subject, kind=self.kind, arms=arms, default_body=default_body, is_whole_function=False, test_nodes=self.test_nodes, replaced_nodes=self.replaced_nodes, target_names=target_names, _reassigned_targets=reassigned_targets, guard_expr=self.guard_expr)})
 
 
 PrefixGuardedAndReturningDispatchSite = declare_record('PrefixGuardedAndReturningDispatchSite', _bases=(PrefixGuardedAndReturningSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
@@ -1369,39 +1216,10 @@ PrefixGuardedOrDispatchSite = declare_record('PrefixGuardedOrDispatchSite', _bas
 OrElseGuardedStatementDispatchSite = declare_record('OrElseGuardedStatementDispatchSite', [('guard_expr', 'ast.expr'), ('guard_body', 'tuple[ast.stmt, ...]')], _bases=(OrElseGuardedRenderMixin, VoidStatementSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
 
 
-@dataclass(frozen=True)
-class LoopBoolReturnDispatchSite(
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    _GuardedNoTautologicalUnwrap,
-    _StatementSpanDispatchSite,
-):
-    """Type-test or answer dispatch whose every early return yields one pure expression,
-    replaced by `if x.method(...):\\n    return <expr>` (default `True`)."""
-
-    return_expr: ast.expr = field(default_factory=lambda: ast.Constant(value=True))
-
-    returns_constant_bool = ConstantProperty[bool](True)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {call_expr}:\n{line_indent}    return {ast.unparse(self.return_expr)}"
+LoopBoolReturnDispatchSite = declare_record('LoopBoolReturnDispatchSite', [('return_expr', 'ast.expr', field(default_factory=lambda: ast.Constant(value=True)))], _bases=(LocalEscapeCheckedNonPropagatingSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite), namespace={'returns_constant_bool': ConstantProperty[bool](True), 'render_call_replacement': lambda self, call_expr, line_indent='': f'if {call_expr}:\n{line_indent}    return {ast.unparse(self.return_expr)}'})
 
 
-@dataclass(frozen=True)
-class LoopNonNoneReturnDispatchSite(
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    _GuardedNoTautologicalUnwrap,
-    _StatementSpanDispatchSite,
-):
-    """Loop body type-test dispatch whose every early return is proved non-`None`,
-    replaced by `if (_found := x.method(...)) is not None:\\n    return _found`."""
-
-    result_binding: str = "_found"
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if ({self.result_binding} := {call_expr}) is not None:\n"
-            f"{line_indent}    return {self.result_binding}"
-        )
+LoopNonNoneReturnDispatchSite = declare_record('LoopNonNoneReturnDispatchSite', [('result_binding', 'str', '_found')], _bases=(LocalEscapeCheckedNonPropagatingSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite), namespace={'render_call_replacement': lambda self, call_expr, line_indent='': f'if ({self.result_binding} := {call_expr}) is not None:\n{line_indent}    return {self.result_binding}'})
 
 
 def _is_sibling_attribute(expr: ast.Attribute, subject: ast.expr) -> bool:
@@ -1765,17 +1583,7 @@ def _has_non_continue_loop_escape(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 
-class _LocalScopeNodeTransformer(ast.NodeTransformer):
-    """AST transformer that stops at nested function and class scope boundaries."""
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        return node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
-        return node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
-        return node
+_LocalScopeNodeTransformer = declare_member('_LocalScopeNodeTransformer', (ast.NodeTransformer,), visit_FunctionDef=lambda self, node: node, visit_AsyncFunctionDef=lambda self, node: node, visit_ClassDef=lambda self, node: node)
 
 
 class _LoopContinueToReturnRewriter(_LocalScopeNodeTransformer):
@@ -2015,11 +1823,7 @@ def _uniform_pure_return_expr(statements: Sequence[ast.stmt]) -> ast.expr | None
     return uniform
 
 
-class _ReturnToTrueRewriter(_LocalScopeNodeTransformer):
-    """Replace non-nested `return <expr>` statements with `return True`."""
-
-    def visit_Return(self, node: ast.Return) -> ast.Return:
-        return ast.copy_location(ast.Return(value=ast.Constant(value=True)), node)
+_ReturnToTrueRewriter = declare_member('_ReturnToTrueRewriter', (_LocalScopeNodeTransformer,), visit_Return=lambda self, node: ast.copy_location(ast.Return(value=ast.Constant(value=True)), node))
 
 
 def _rewrite_returns_to_true(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
@@ -3547,25 +3351,7 @@ def _build_statement_site(
     )
 
 
-@dataclass(frozen=True)
-class _ExtractedMatchClassCase:
-    """One class-pattern `match` case with its tested class(es), optional alias, and keyword patterns."""
-
-    tested_exprs: tuple[ast.expr, ...]
-    alias: str | None
-    kwd_attrs: tuple[str, ...]
-    kwd_patterns: tuple[ast.pattern, ...]
-
-    @property
-    def has_subpatterns(self) -> bool:
-        return any(
-            not (
-                isinstance(pat, ast.MatchAs)
-                and not match_patterns(pat)
-                and isinstance(pat.name, str)
-            )
-            for pat in self.kwd_patterns
-        )
+_ExtractedMatchClassCase = declare_record('_ExtractedMatchClassCase', [('tested_exprs', 'tuple[ast.expr, ...]'), ('alias', 'str | None'), ('kwd_attrs', 'tuple[str, ...]'), ('kwd_patterns', 'tuple[ast.pattern, ...]')], namespace={'has_subpatterns': property(lambda self: any((not (isinstance(pat, ast.MatchAs) and (not match_patterns(pat)) and isinstance(pat.name, str)) for pat in self.kwd_patterns)))})
 
 
 def _extract_match_pattern_classes(
@@ -4594,16 +4380,7 @@ def _function_local_names(function: FunctionNode) -> frozenset[str]:
     return frozenset(names)
 
 
-@dataclass(frozen=True)
-class CapturedArgument:
-    """One outer local forwarded into the pushed method, renaming on receiver collision."""
-
-    call_expr: str
-    param_name: str
-
-    @classmethod
-    def passthrough(cls, name: str) -> CapturedArgument:
-        return cls(call_expr=name, param_name=name)
+CapturedArgument = declare_record('CapturedArgument', [('call_expr', 'str'), ('param_name', 'str')], namespace={'passthrough': classmethod(lambda cls, name: cls(call_expr=name, param_name=name))})
 
 
 OuterReceiverAlias = declare_record('OuterReceiverAlias', [('source_name', 'str'), ('param_name', 'str')])
@@ -4987,12 +4764,7 @@ class FunctionEnclosure(ABC):
         raise NeedsInput(f'cannot determine whether `{ast.unparse(subject)}` at {source_path}:{subject.lineno} is a class object (`type[...]`) or an instance', NeededInput.PROOF)
 
 
-@dataclass(frozen=True)
-class ModuleEnclosure(FunctionEnclosure):
-    """Top-level function declared directly in a module."""
-
-    def body_statements(self, module: ast.Module) -> list[ast.stmt]:
-        return module.body
+ModuleEnclosure = declare_record('ModuleEnclosure', _bases=(FunctionEnclosure,), namespace={'body_statements': lambda self, module: module.body})
 
 
 def _is_staticmethod(function: FunctionNode) -> bool:
@@ -5002,21 +4774,7 @@ def _is_staticmethod(function: FunctionNode) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class StaticMethodEnclosure(FunctionEnclosure):
-    """`@staticmethod` declared directly on a scanned class (no `self`/`cls` receiver)."""
-
-    owner: ResolvedClassTarget
-
-    def body_statements(self, module: ast.Module) -> list[ast.stmt]:
-        del module
-        return self.owner.node.body
-
-    def enclosing_type_param_names(self) -> frozenset[str]:
-        return frozenset(TYPE_PARAMETERS.names(self.owner.node))
-
-    def declaring_class_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None:
-        return self.owner.required_symbol(snapshot)
+StaticMethodEnclosure = declare_record('StaticMethodEnclosure', [('owner', 'ResolvedClassTarget')], _bases=(FunctionEnclosure,), namespace={'body_statements': lambda self, module: self.owner.node.body, 'enclosing_type_param_names': lambda self: frozenset(TYPE_PARAMETERS.names(self.owner.node)), 'declaring_class_symbol': lambda self, snapshot: self.owner.required_symbol(snapshot)})
 
 
 @dataclass(frozen=True)
@@ -5198,10 +4956,7 @@ class _TupleSubscriptKind(_SequenceSubscriptKind, abstract=True):
         return None
 
 
-class _HomogeneousSequenceSubscriptKind(_SequenceSubscriptKind, abstract=True):
-    @classmethod
-    def element_annotations(cls, slice_node: ast.expr) -> tuple[ast.expr, ...] | None:
-        return (slice_node,)
+_HomogeneousSequenceSubscriptKind = declare_member('_HomogeneousSequenceSubscriptKind', (_SequenceSubscriptKind,), _kwds={'abstract': True}, element_annotations=classmethod(lambda cls, slice_node: (slice_node,)))
 
 
 class _BuiltinTupleSubscript(_TupleSubscriptKind, name="tuple"):
@@ -7217,26 +6972,7 @@ class DispatchMethodTarget(ProofMethodTargetABC["TypeTestDispatchProof"]):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ExistingDispatchMethod(DispatchMethodTarget):
-    """Reuse an already-declared polymorphic method family whose C3 dispatch matches identically."""
-
-    def member_and_import_edits(
-        self,
-        proof: TypeTestDispatchProof,
-        snapshot: CodemodSourceSnapshot,
-        geometry: object,
-        param_names: tuple[str, ...],
-        rationale: str,
-    ) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
-        del proof, snapshot, geometry, param_names, rationale
-        return (), frozenset()
-
-    def rationale(self, proof: TypeTestDispatchProof) -> str:
-        return (
-            f"Reuses existing `{proof.base.qualname}.{self.method_name}` for the "
-            f"type test in `{proof.function.name}`."
-        )
+ExistingDispatchMethod = declare_record('ExistingDispatchMethod', _bases=(DispatchMethodTarget,), namespace={'member_and_import_edits': lambda self, proof, snapshot, geometry, param_names, rationale: ((), frozenset()), 'rationale': lambda self, proof: f'Reuses existing `{proof.base.qualname}.{self.method_name}` for the type test in `{proof.function.name}`.'})
 
 
 @dataclass(frozen=True)
@@ -8098,17 +7834,7 @@ ConsumerBranchProofBase = declare_record('ConsumerBranchProofBase', [('source_pa
 
 
 
-@dataclass(frozen=True, kw_only=True)
-class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
-    """Consumer branch proof whose rationale is owned by its declared `method_target`.
-
-    Each member declares `method_target` as its own field, so the base declares nothing
-    under that name: an abstract property here survived each member's field, whose class
-    attribute `@dataclass` deletes, and left every member abstract and uninstantiable.
-    `rationale` states what it reads through its receiver's type instead."""
-
-    def rationale(self: Any) -> str:
-        return self.method_target.rationale(self)
+MethodTargetProofABC = declare_record('MethodTargetProofABC', _bases=(ConsumerBranchProofBase, SourceEditProofABC), kw_only=True, namespace={'rationale': lambda self: self.method_target.rationale(self)})
 
 
 @dataclass(frozen=True, kw_only=True)

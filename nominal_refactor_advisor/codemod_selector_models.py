@@ -1,7 +1,7 @@
 """Declaration-only values and wire codecs used by codemod selectors."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import os
 import re
@@ -190,19 +190,10 @@ class SourceRewriteTarget(
         return cls.of_roots(snapshot, self.file_path, (self.qualname,))
 
 
-class SourcePathPayloadValueCodec(RequiredStringPayloadValueCodec):
-    """Declare a required path string as a source-reference projection."""
-
-    def nested_records(self, value: object) -> tuple[SourceRewriteTarget, ...]:
-        return (SourceRewriteTarget(file_path=cast(str, self.serialize(value))),)
+SourcePathPayloadValueCodec = declare_member('SourcePathPayloadValueCodec', (RequiredStringPayloadValueCodec,), nested_records=lambda self, value: (SourceRewriteTarget(file_path=cast(str, self.serialize(value))),))
 
 
-@dataclass(frozen=True)
-class SourceRewriteReferences(CodemodPayloadRecord):
-    """Derive source references from the complete declared payload tree."""
-
-    def referenced_source_targets(self) -> tuple[SourceRewriteTarget, ...]:
-        return self.records_of_type(SourceRewriteTarget)
+SourceRewriteReferences = declare_record('SourceRewriteReferences', _bases=(CodemodPayloadRecord,), namespace={'referenced_source_targets': lambda self: self.records_of_type(SourceRewriteTarget)})
 
 
 SourceRewriteTargetPreflightDetail = declare_record('SourceRewriteTargetPreflightDetail', [('target', 'SourceRewriteTarget')], _bases=(CodemodPayloadRecord,))
@@ -228,20 +219,7 @@ class SourceRewritePlanItem(SourceRewriteTargetReference):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class CodemodTargetSelection:
-    """Resolved source-index target ids selected by semantic criteria."""
-
-    target_ids: tuple[str, ...]
-
-    @property
-    def is_empty(self) -> bool:
-        return not self.target_ids
-
-    def digests(self, source_index: SourceIndex) -> tuple[AstTargetDigest, ...]:
-        return tuple(
-            source_index.target_by_id[target_id] for target_id in self.target_ids
-        )
+CodemodTargetSelection = declare_record('CodemodTargetSelection', [('target_ids', 'tuple[str, ...]')], namespace={'is_empty': property(lambda self: not self.target_ids), 'digests': lambda self, source_index: tuple((source_index.target_by_id[target_id] for target_id in self.target_ids))})
 
 
 @dataclass(frozen=True)
@@ -369,15 +347,4 @@ class RegexPatternSet:
         return any(pattern.search(value) is not None for pattern in self.patterns)
 
 
-@dataclass(frozen=True)
-class CallSiteDigest:
-    """Concrete call-site coordinate selected from source text."""
-
-    file_path: str
-    line: int
-    symbol: str
-    enclosing_target_id: str | None = None
-
-    @property
-    def source_location(self) -> SourceLocation:
-        return SourceLocation(self.file_path, self.line, self.symbol)
+CallSiteDigest = declare_record('CallSiteDigest', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('enclosing_target_id', 'str | None', None)], namespace={'source_location': property(lambda self: SourceLocation(self.file_path, self.line, self.symbol))})

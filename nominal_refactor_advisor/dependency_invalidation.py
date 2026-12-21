@@ -315,38 +315,10 @@ class _ClassMemberDeclarationUnit(_TrackedUsageUnit, DeclarationUnit):
         acc.members.add(qualified.rsplit(".", 1)[-1])
 
 
-class MemberUnit(_ClassMemberDeclarationUnit):
-    """A class-level attribute, ClassVar, or method signature + decorators."""
-
-    value = "member"
-
-    @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del key, path
-        return cls._owner_is_used(qualified, reads) and qualified.rsplit(".", 1)[-1] in reads.names
+MemberUnit = declare_member('MemberUnit', (_ClassMemberDeclarationUnit,), value='member', is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: cls._owner_is_used(qualified, reads) and qualified.rsplit('.', 1)[-1] in reads.names))
 
 
-class FieldUnit(_ClassMemberDeclarationUnit):
-    """An annotated instance field shaping a class's layout, dataclass __init__, and equality."""
-
-    value = "field"
-
-    @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del key, path
-        return cls._owner_is_used(qualified, reads)
+FieldUnit = declare_member('FieldUnit', (_ClassMemberDeclarationUnit,), value='field', is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: cls._owner_is_used(qualified, reads)))
 
 
 FamilyUnit = declare_member('FamilyUnit', (_TrackedUsageUnit, DeclarationUnit), value='family')
@@ -383,21 +355,7 @@ class SideEffectUnit(DeclarationUnit):
         return path in reads.imported
 
 
-class WholeModuleUnit(DeclarationUnit):
-    """A module's reduced import-time code (all function/method bodies stripped)."""
-
-    value = "whole_module"
-
-    @classmethod
-    def is_selected_by_reads(
-        cls,
-        key: str,
-        qualified: str,
-        path: str,
-        reads: BuildReads,
-    ) -> bool:
-        del key, qualified, path
-        return reads.dynamic
+WholeModuleUnit = declare_member('WholeModuleUnit', (DeclarationUnit,), value='whole_module', is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: reads.dynamic))
 
 
 @dataclass(frozen=True)
@@ -1807,26 +1765,7 @@ CodeUnit = declare_record('CodeUnit', [('path', 'str'), ('name', 'str')])
 _ObservedReadSurface = declare_record('_ObservedReadSurface', [('names', 'frozenset[str]'), ('imported', 'frozenset[str]'), ('families', 'frozenset[str]')])
 
 
-@dataclass(frozen=True)
-class ExecutedUnits(_ObservedReadSurface):
-    """Exact repository units, names, classes, and families observed during an execution window."""
-
-    units: frozenset[CodeUnit]
-    classes: frozenset[str]
-    loaded: frozenset[str]
-    dynamic: frozenset[str]
-
-    @classmethod
-    def empty(cls) -> ExecutedUnits:
-        return cls(
-            names=frozenset(),
-            imported=frozenset(),
-            families=frozenset(),
-            units=frozenset(),
-            classes=frozenset(),
-            loaded=frozenset(),
-            dynamic=frozenset(),
-        )
+ExecutedUnits = declare_record('ExecutedUnits', [('units', 'frozenset[CodeUnit]'), ('classes', 'frozenset[str]'), ('loaded', 'frozenset[str]'), ('dynamic', 'frozenset[str]')], _bases=(_ObservedReadSurface,), namespace={'empty': classmethod(lambda cls: cls(names=frozenset(), imported=frozenset(), families=frozenset(), units=frozenset(), classes=frozenset(), loaded=frozenset(), dynamic=frozenset()))})
 
 
 def _code_loaded_names(code: types.CodeType) -> frozenset[str]:

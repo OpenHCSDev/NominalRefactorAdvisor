@@ -39,20 +39,7 @@ cap. 20 s failed every cold scan (NRA on itself takes 94 s cold, 147 s with
 tests, on 4 cores, 11-08)."""
 
 
-@dataclass(frozen=True)
-class ImpactDeltaClassifier:
-    def has_positive_impact(self, delta: ImpactDelta) -> bool:
-        return any(
-            (
-                delta.lower_bound_removable_loc > 0,
-                delta.upper_bound_removable_loc > 0,
-                delta.repeated_mappings_centralized > 0,
-                delta.dispatch_sites_eliminated > 0,
-                delta.registration_sites_removed > 0,
-                delta.shared_algorithm_sites_centralized > 0,
-                delta.description_length_savings > 0,
-            )
-        )
+ImpactDeltaClassifier = declare_record('ImpactDeltaClassifier', namespace={'has_positive_impact': lambda self, delta: any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))})
 
 
 IMPACT_DELTA_CLASSIFIER = ImpactDeltaClassifier()

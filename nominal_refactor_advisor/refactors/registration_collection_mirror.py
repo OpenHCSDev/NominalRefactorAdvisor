@@ -8,7 +8,7 @@ or capability mixin), or `Enum` authority.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -101,22 +101,7 @@ class _CollectionShape(ABC):
         raise NotImplementedError
 
 
-class _UnorderedCollectionShape(_CollectionShape):
-    """Collection shape whose equality is order-independent (set, frozenset)."""
-
-    def allows_unknown_order(self, *, order_independent: bool) -> bool:
-        del order_independent
-        return True
-
-    def matches_items(
-        self,
-        items: tuple[str, ...],
-        expected: tuple[str, ...],
-        *,
-        order_independent: bool = False,
-    ) -> bool:
-        del order_independent
-        return len(items) == len(expected) and set(items) == set(expected)
+_UnorderedCollectionShape = declare_member('_UnorderedCollectionShape', (_CollectionShape,), allows_unknown_order=lambda self, *, order_independent: True, matches_items=lambda self, items, expected, *, order_independent=False: len(items) == len(expected) and set(items) == set(expected))
 
 
 class _TupleShape(_CollectionShape):
@@ -129,52 +114,16 @@ class _TupleShape(_CollectionShape):
         return f"tuple({generator_clause})"
 
 
-class _ListShape(_CollectionShape):
-    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
-        del already_tuple
-        return f"list({base_expr})"
-
-    def comprehension_expr(self, generator_clause: str) -> str:
-        return f"[{generator_clause}]"
+_ListShape = declare_member('_ListShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'list({base_expr})', comprehension_expr=lambda self, generator_clause: f'[{generator_clause}]')
 
 
-class _SetShape(_UnorderedCollectionShape):
-    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
-        del already_tuple
-        return f"set({base_expr})"
-
-    def comprehension_expr(self, generator_clause: str) -> str:
-        return f"{{{generator_clause}}}"
+_SetShape = declare_member('_SetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'set({base_expr})', comprehension_expr=lambda self, generator_clause: f'{{{generator_clause}}}')
 
 
-class _FrozensetShape(_UnorderedCollectionShape):
-    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
-        del already_tuple
-        return f"frozenset({base_expr})"
-
-    def comprehension_expr(self, generator_clause: str) -> str:
-        return f"frozenset({generator_clause})"
+_FrozensetShape = declare_member('_FrozensetShape', (_UnorderedCollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'frozenset({base_expr})', comprehension_expr=lambda self, generator_clause: f'frozenset({generator_clause})')
 
 
-@dataclass(frozen=True)
-class _FamilyMemberFact:
-    class_name: str
-    key_name: str
-    string_attrs: tuple[tuple[str, str], ...]
-
-    @classmethod
-    def from_descendant(
-        cls,
-        desc: IndexedClass,
-        *,
-        key_name: str,
-        attrs: dict[str, str],
-    ) -> _FamilyMemberFact:
-        return cls(
-            class_name=desc.simple_name,
-            key_name=key_name,
-            string_attrs=tuple(sorted(attrs.items())),
-        )
+_FamilyMemberFact = declare_record('_FamilyMemberFact', [('class_name', 'str'), ('key_name', 'str'), ('string_attrs', 'tuple[tuple[str, str], ...]')], namespace={'from_descendant': classmethod(lambda cls, desc, *, key_name, attrs: cls(class_name=desc.simple_name, key_name=key_name, string_attrs=tuple(sorted(attrs.items()))))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -295,55 +244,13 @@ class _ClosedFamilyModel(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, kw_only=True)
-class _AutoRegisterFamilyModel(_ClosedFamilyModel):
-    def keys_expr(self) -> str:
-        return f"{self.authority_name}.__registry__"
-
-    def classes_expr(self) -> str:
-        return f"{self.authority_name}.__registry__.values()"
+_AutoRegisterFamilyModel = declare_record('_AutoRegisterFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.__registry__', 'classes_expr': lambda self: f'{self.authority_name}.__registry__.values()'})
 
 
-@dataclass(frozen=True, kw_only=True)
-class _InitSubclassRegistryFamilyModel(_ClosedFamilyModel):
-    """Base class declaring a class-level dict populated inside `__init_subclass__`."""
-
-    registry_attr: str = ""
-
-    def keys_expr(self) -> str:
-        return f"{self.authority_name}.{self.registry_attr}"
-
-    def classes_expr(self) -> str:
-        return f"{self.authority_name}.{self.registry_attr}.values()"
+_InitSubclassRegistryFamilyModel = declare_record('_InitSubclassRegistryFamilyModel', [('registry_attr', 'str', '')], _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'keys_expr': lambda self: f'{self.authority_name}.{self.registry_attr}', 'classes_expr': lambda self: f'{self.authority_name}.{self.registry_attr}.values()'})
 
 
-@dataclass(frozen=True, kw_only=True)
-class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
-    """Closed base class whose direct concrete leaf subclasses enumerate via `__subclasses__()`."""
-
-    def derive_canonical_dict_expr(
-        self,
-        dict_keys: tuple[str, ...],
-        const_repr: str,
-    ) -> str | None:
-        del dict_keys, const_repr
-        return None
-
-    def derive_canonical_keys_expr(
-        self,
-        shape: _CollectionShape,
-        items: tuple[str, ...],
-        *,
-        order_independent: bool = False,
-    ) -> str | None:
-        del shape, items, order_independent
-        return None
-
-    def keys_expr(self) -> str:
-        return ""
-
-    def classes_expr(self) -> str:
-        return f"{self.authority_name}.__subclasses__()"
+_DirectSubclassesFamilyModel = declare_record('_DirectSubclassesFamilyModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'derive_canonical_dict_expr': lambda self, dict_keys, const_repr: None, 'derive_canonical_keys_expr': lambda self, shape, items, *, order_independent=False: None, 'keys_expr': lambda self: '', 'classes_expr': lambda self: f'{self.authority_name}.__subclasses__()'})
 
 
 _DeclaredFamilyBaseModel = declare_record('_DeclaredFamilyBaseModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'classes_already_tuple': ConstantProperty[bool](True)})

@@ -541,23 +541,10 @@ class ClassSource(ClassBoundSource):
 ImplicitClass = declare_record('ImplicitClass', [('describes', 'ClassVar[str]', 'through cls or self')], _bases=(ClassBinding,))
 
 
-@dataclass(frozen=True)
-class PassedArgument:
-    """The destination as a call passes it positionally: the receiver takes its place as is."""
-
-    node: ast.AST
-    value: ast.expr
-
-    def spelled(self, parameter: str, receiver: str) -> str:
-        return receiver
+PassedArgument = declare_record('PassedArgument', [('node', 'ast.AST'), ('value', 'ast.expr')], namespace={'spelled': lambda self, parameter, receiver: receiver})
 
 
-@dataclass(frozen=True)
-class KeywordArgument(PassedArgument):
-    """The destination passed by keyword: the receiver takes its place under its own name."""
-
-    def spelled(self, parameter: str, receiver: str) -> str:
-        return f"{parameter}={receiver}"
+KeywordArgument = declare_record('KeywordArgument', _bases=(PassedArgument,), namespace={'spelled': lambda self, parameter, receiver: f'{parameter}={receiver}'})
 
 
 @dataclass(frozen=True)

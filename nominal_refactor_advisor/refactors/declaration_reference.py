@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -88,12 +89,7 @@ class SpanRewrite:
         return self.reference
 
 
-@dataclass(frozen=True)
-class ImportSpanRewrite(SpanRewrite):
-    """Import-statement span rewrite that leaves the anchored node identity unchanged."""
-
-    def expected(self, node: ast.AST) -> ast.AST:
-        return node
+ImportSpanRewrite = declare_record('ImportSpanRewrite', _bases=(SpanRewrite,), namespace={'expected': lambda self, node: node})
 
 
 @dataclass(frozen=True)

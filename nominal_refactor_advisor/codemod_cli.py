@@ -251,23 +251,7 @@ class _SkippedCodemodClassification:
         }
 
 
-@dataclass(frozen=True)
-class SkippedCodemodStep(_SkippedCodemodClassification):
-    """One chain step skipped under ``--skip-unproved`` after preflight refusal."""
-
-    step_index: int
-    verb_name: str
-    error_type: str
-    error: str
-    needed_inputs: tuple[NeededInput, ...] = ()
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "step_index": self.step_index,
-            "error_type": self.error_type,
-            "error": self.error,
-            **self._classification_dict(),
-        }
+SkippedCodemodStep = declare_record('SkippedCodemodStep', [('step_index', 'int'), ('verb_name', 'str'), ('error_type', 'str'), ('error', 'str'), ('needed_inputs', 'tuple[NeededInput, ...]', ())], _bases=(_SkippedCodemodClassification,), namespace={'to_dict': lambda self: {'step_index': self.step_index, 'error_type': self.error_type, 'error': self.error, **self._classification_dict()}})
 
 
 @dataclass(frozen=True)
@@ -4095,30 +4079,7 @@ def run_codemod_argv(
             temp_stdin_path.unlink(missing_ok=True)
 
 
-@dataclass(frozen=True)
-class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
-    """The native codemod entry's normalized reader and publication choices."""
-
-    roots: tuple[str, ...]
-    source_policy: PythonSourcePathPolicy
-    verb: type[CodemodCliVerb]
-    auto_context: bool
-    exclude_paths: tuple[str, ...]
-    apply: bool
-    json: bool
-    diff: bool
-    context_roots: tuple[str, ...] = ()
-    mutate_siblings: bool = False
-    read_only_paths: tuple[str, ...] = ()
-
-    @property
-    def admission_lane(self) -> AdmissionLane:
-        return CodemodFastLane()
-
-    mutates_workspace = AliasProperty[bool]('apply')
-
-    def invoke(self) -> int:
-        return run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)
+SubmittedCodemodExecutionOptions = declare_record('SubmittedCodemodExecutionOptions', [('roots', 'tuple[str, ...]'), ('source_policy', 'PythonSourcePathPolicy'), ('verb', 'type[CodemodCliVerb]'), ('auto_context', 'bool'), ('exclude_paths', 'tuple[str, ...]'), ('apply', 'bool'), ('json', 'bool'), ('diff', 'bool'), ('context_roots', 'tuple[str, ...]', ()), ('mutate_siblings', 'bool', False), ('read_only_paths', 'tuple[str, ...]', ())], _bases=(NativeExecutionOptions,), namespace={'admission_lane': property(lambda self: CodemodFastLane()), 'mutates_workspace': AliasProperty[bool]('apply'), 'invoke': lambda self: run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)})
 
 
 @dataclass(frozen=True)

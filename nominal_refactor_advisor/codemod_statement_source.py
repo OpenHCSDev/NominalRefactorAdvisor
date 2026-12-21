@@ -189,16 +189,7 @@ class AttachedCommentDeletionSource(StatementDeletionSource):
         return line
 
 
-@dataclass(frozen=True)
-class AssignmentDeletionSource(StatementDeletionSource):
-    """Select complete named assignments before applying shared deletion geometry."""
-
-    def replacements(
-        self, names: tuple[str, ...]
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        return self.replacements_for_statements(
-            NamedAssignmentSelection(names).statements(self.node.body)
-        )
+AssignmentDeletionSource = declare_record('AssignmentDeletionSource', _bases=(StatementDeletionSource,), namespace={'replacements': lambda self, names: self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))})
 
 
 @dataclass(frozen=True)

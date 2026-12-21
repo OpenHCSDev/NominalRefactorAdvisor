@@ -824,20 +824,7 @@ class ModuleFunctionScopeBindings(ParsedModuleFact):
         return False
 
 
-@dataclass(frozen=True)
-class ModuleClassSyntaxFacets(ParsedModuleFact):
-    """One module's class syntax facets, autoregister references included."""
-
-    collects_autoregister: ClassVar[bool] = True
-    facets: CompactClassSyntaxFacets
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(
-            _compact_class_syntax_facets(
-                parsed_module, collect_autoregister=cls.collects_autoregister
-            )
-        )
+ModuleClassSyntaxFacets = declare_record('ModuleClassSyntaxFacets', [('collects_autoregister', 'ClassVar[bool]', True), ('facets', 'CompactClassSyntaxFacets')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(_compact_class_syntax_facets(parsed_module, collect_autoregister=cls.collects_autoregister)))})
 
 
 ModuleClassSyntaxFacetsWithoutAutoregister = declare_record('ModuleClassSyntaxFacetsWithoutAutoregister', [('collects_autoregister', 'ClassVar[bool]', False)], _bases=(ModuleClassSyntaxFacets,))

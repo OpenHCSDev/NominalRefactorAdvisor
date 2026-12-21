@@ -1981,24 +1981,10 @@ class IdentitySpelling(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ResolvedIdentity:
-    """A declared identity: what it is, and where it is declared."""
-
-    identity: str
-    declared_at: tuple[SourceLocation, ...]
-
-    def restated_by(self, site: RestatingSite) -> RestatingSite:
-        return replace(site, group=self.identity)
+ResolvedIdentity = declare_record('ResolvedIdentity', [('identity', 'str'), ('declared_at', 'tuple[SourceLocation, ...]')], namespace={'restated_by': lambda self, site: replace(site, group=self.identity)})
 
 
-class DirectRewriteIdentitySpelling(IdentitySpelling):
-    """Position whose rewrite requirement is carried directly in `detail[1]`."""
-
-    @classmethod
-    def rewrite(cls, detail, identities, file_path):
-        del identities, file_path
-        return ReferenceRewrite(detail[1])
+DirectRewriteIdentitySpelling = declare_member('DirectRewriteIdentitySpelling', (IdentitySpelling,), rewrite=classmethod(lambda cls, detail, identities, file_path: ReferenceRewrite(detail[1])))
 
 
 class ClassLiteralSpelling(IdentitySpelling):
@@ -2050,20 +2036,7 @@ TypeSpelling.rewrite_kind = TypeSpelling
 LazyAnnotationSpelling.rewrite_kind = TypeSpelling
 
 
-class WordSpelling(ClassLiteralSpelling):
-    """A multi-word string passed or returned: a class's name there.
-
-    A one-word class name (Read, Open) is also an ordinary word, so only a
-    multi-word spelling is taken as naming a class outside a type position.
-    A member's spelling passed along is not taken as naming it: field, column
-    and wire names share those spellings by coincidence.
-    """
-
-    tag = "word"
-
-    @classmethod
-    def rewrite(cls, detail, identities, file_path):
-        return ClassNameSpelling.rewrite(detail, identities, file_path)
+WordSpelling = declare_member('WordSpelling', (ClassLiteralSpelling,), tag='word', rewrite=classmethod(lambda cls, detail, identities, file_path: ClassNameSpelling.rewrite(detail, identities, file_path)))
 
 
 class ComparedWordSpelling(ClassLiteralSpelling):
@@ -2355,32 +2328,7 @@ class EnumValueSpelling(IdentitySpelling):
 EnumValueSpelling.rewrite_kind = EnumValueSpelling
 
 
-@dataclass(frozen=True)
-class EnumMember:
-    """One enum member whose value is a string: the enum's qualified name, the member's name, and where the enum is declared."""
-
-    enum: str
-    member: str
-    declared_at: SourceLocation
-
-    @staticmethod
-    def names_member(name: str) -> bool:
-        """Whether a name an enum body binds becomes a member.
-
-        `enum` reserves `_sunder_` and `__dunder__` names (`_ignore_`,
-        `__module__`) and leaves a private `__name` a plain attribute, so a
-        string bound to one is no member's value.
-        """
-
-        return not name.startswith("__") and not (
-            name.startswith("_") and name.endswith("_")
-        )
-
-    def resolved(self) -> ResolvedIdentity:
-        return ResolvedIdentity(
-            f"enum member `{self.enum.rpartition('.')[2]}.{self.member}`",
-            (self.declared_at,),
-        )
+EnumMember = declare_record('EnumMember', [('enum', 'str'), ('member', 'str'), ('declared_at', 'SourceLocation')], namespace={'names_member': staticmethod(lambda name: not name.startswith('__') and (not (name.startswith('_') and name.endswith('_')))), 'resolved': lambda self: ResolvedIdentity(f"enum member `{self.enum.rpartition('.')[2]}.{self.member}`", (self.declared_at,))})
 
 
 # A finding names this many declaring sites of one identity.

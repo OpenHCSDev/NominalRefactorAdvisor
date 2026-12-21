@@ -1,7 +1,7 @@
 """Measures read through the module's own typing bindings: raw string subscripts, written
 ``typing.Any`` and names imported only for the type checker."""
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import typing
@@ -187,12 +187,7 @@ class StringSubscript(WholeModule, OccurrenceMeasure, Headline):
         return len(cls.module_lines(module))
 
 
-class AnyReference(TypingReference):
-    """A reference AnyName asks one question of: does it resolve to ``typing.Any``."""
-
-    @property
-    def is_any(self) -> bool:
-        return self.value is typing.Any
+AnyReference = declare_member('AnyReference', (TypingReference,), is_any=property(lambda self: self.value is typing.Any))
 
 
 class AnyInTypeExpression(MroDispatch):

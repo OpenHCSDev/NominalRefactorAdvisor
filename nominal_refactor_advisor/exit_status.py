@@ -7,6 +7,7 @@ returned.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from dataclasses import dataclass
@@ -30,30 +31,10 @@ class ExitStatus(ForeignValueAdapter):
     def status(self) -> int: ...
 
 
-@dataclass(frozen=True)
-class _IntExitStatus(ExitStatus):
-    adapts = int
-    value: int
-
-    def status(self) -> int:
-        return self.value
+_IntExitStatus = declare_record('_IntExitStatus', [('value', 'int')], _bases=(ExitStatus,), namespace={'adapts': int, 'status': lambda self: self.value})
 
 
-@dataclass(frozen=True)
-class _NoExitStatus(ExitStatus):
-    adapts = type(None)
-    value: None
-
-    def status(self) -> int:
-        return 0
+_NoExitStatus = declare_record('_NoExitStatus', [('value', 'None')], _bases=(ExitStatus,), namespace={'adapts': type(None), 'status': lambda self: 0})
 
 
-@dataclass(frozen=True)
-class _MessageExitStatus(ExitStatus):
-    """Any other code is a message the interpreter prints before exiting with 1."""
-
-    adapts = object
-    value: object
-
-    def status(self) -> int:
-        return 1
+_MessageExitStatus = declare_record('_MessageExitStatus', [('value', 'object')], _bases=(ExitStatus,), namespace={'adapts': object, 'status': lambda self: 1})

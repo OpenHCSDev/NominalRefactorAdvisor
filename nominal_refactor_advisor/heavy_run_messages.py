@@ -54,14 +54,7 @@ from nominal_refactor_advisor.sdk_environment import current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
-@dataclass(frozen=True, kw_only=True)
-class CapturedSourceRequest(HeavyRequest):
-    """A request captures its declared reader roots before entering the queue."""
-
-    reader_roots: tuple[Path, ...]
-
-    def capture_inputs(self) -> SubmittedSourceCorpus:
-        return SubmittedSourceCorpus.capture(self.reader_roots)
+CapturedSourceRequest = declare_record('CapturedSourceRequest', [('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequest,), kw_only=True, namespace={'capture_inputs': lambda self: SubmittedSourceCorpus.capture(self.reader_roots)})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -132,23 +125,7 @@ class DiffAnalysisRequest(AnalysisRequest):
             return super().invoke()
 
 
-@dataclass(frozen=True)
-class QueryInvocation(HeavyRequestOwner):
-    """Nominal `HeavyRequestOwner` for a validated `nra query` CLI invocation."""
-
-    query_argv: tuple[str, ...]
-    primary_root: Path
-    reader_roots: tuple[Path, ...]
-
-    @property
-    def heavy_request(self) -> HeavyRequest:
-        return QueryRequest(
-            argv=("query", *self.query_argv),
-            cwd=str(ExecutionWorkingDirectory.current()),
-            virtual_env=current_virtual_env(),
-            reader_roots=self.reader_roots,
-            invocation=self,
-        )
+QueryInvocation = declare_record('QueryInvocation', [('query_argv', 'tuple[str, ...]'), ('primary_root', 'Path'), ('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequestOwner,), namespace={'heavy_request': property(lambda self: QueryRequest(argv=('query', *self.query_argv), cwd=str(ExecutionWorkingDirectory.current()), virtual_env=current_virtual_env(), reader_roots=self.reader_roots, invocation=self))})
 
 
 @dataclass(frozen=True, kw_only=True)

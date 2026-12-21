@@ -1,6 +1,7 @@
 """Measures a checker program takes: Black, Ruff and mypy run on each revision of the
 changed files, and Black's layout for the size of each class."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 
@@ -236,29 +237,7 @@ class Unformatted(Advisory, CheckedRevision):
         return side, tuple(site for sites in found.values() for site in sites)
 
 
-class LintFindings(Advisory, CheckedRevision):
-    """Ruff diagnostics under the selected rules."""
-
-    finding = re.compile(r"^(?P<path>.+?\.py):(?P<line>\d+):\d+: (?P<message>.*)$", re.MULTILINE)
-
-    @staticmethod
-    def command(repo: Project, tree: Path, selected: list[str], side: type[Side]) -> list[str]:
-        return ["ruff", "check", "--no-cache", "--output-format", "concise", *selected]
-
-    @classmethod
-    def inputs(cls, repo: Project, ref: str, head: str, root: str, selected: list[str]) -> str:
-        """What Ruff's findings on the selected files depend on: the revision's tree and the
-        head's configuration, and nothing installed."""
-        return f"{repo.tree(ref)} {cls.configuration(repo, head)}"
-
-    @classmethod
-    def findings(cls, repo: Project, ref: str, head: str, root: str, selected: list[str],
-                 side: type[Side]) -> tuple[type[Side], tuple[CheckerSite, ...]]:
-        """Ruff reads only the revision's tree and the head's configuration, so its findings
-        are stored under them."""
-        return side, repo.memo(
-            partial(cls.checked, repo, ref, head, root, selected, side),
-            cls.__name__, root, cls.inputs(repo, ref, head, root, selected), *selected)
+LintFindings = declare_member('LintFindings', (Advisory, CheckedRevision), finding=re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+):\\d+: (?P<message>.*)$', re.MULTILINE), command=staticmethod(lambda repo, tree, selected, side: ['ruff', 'check', '--no-cache', '--output-format', 'concise', *selected]), inputs=classmethod(lambda cls, repo, ref, head, root, selected: f'{repo.tree(ref)} {cls.configuration(repo, head)}'), findings=classmethod(lambda cls, repo, ref, head, root, selected, side: (side, repo.memo(partial(cls.checked, repo, ref, head, root, selected, side), cls.__name__, root, cls.inputs(repo, ref, head, root, selected), *selected))))
 
 
 class TypeErrors(CheckedRevision):

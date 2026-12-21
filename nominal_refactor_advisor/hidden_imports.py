@@ -784,72 +784,16 @@ class HiddenImportRefusal(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ClosesCycle(HiddenImportRefusal):
-    """Loading the import would run `reaching`, which already loads the importer
-    at load time: the cycle a cut starts from."""
-
-    hidden: HiddenImport
-    reaching: str
-
-    @property
-    def need(self) -> NeedsInput:
-        return NeedsInput(
-            f"{self.hidden.location}: `{self.reaching}` already imports `{self.hidden.module.module_name}` "
-            "at load; the import hides a cycle, so a declaration has to move first",
-            NeededInput.SOURCE_CHANGE,
-        )
+ClosesCycle = declare_record('ClosesCycle', [('hidden', 'HiddenImport'), ('reaching', 'str')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: `{self.reaching}` already imports `{self.hidden.module.module_name}` at load; the import hides a cycle, so a declaration has to move first', NeededInput.SOURCE_CHANGE))})
 
 
-@dataclass(frozen=True)
-class UnscannedImportBridge(HiddenImportRefusal):
-    """Promoting the import runs a scanned module that imports an unscanned
-    module in the same package, which could import the target module back."""
-
-    hidden: HiddenImport
-    loader: str
-    unscanned: str
-
-    @property
-    def need(self) -> NeedsInput:
-        return NeedsInput(
-            f"{self.hidden.location}: `{self.loader}` imports unscanned `{self.unscanned}` "
-            f"at load; scan the enclosing package (`--context-root`) to prove it does not "
-            f"reach `{self.hidden.module.module_name}`",
-            NeededInput.PROOF,
-        )
+UnscannedImportBridge = declare_record('UnscannedImportBridge', [('hidden', 'HiddenImport'), ('loader', 'str'), ('unscanned', 'str')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: `{self.loader}` imports unscanned `{self.unscanned}` at load; scan the enclosing package (`--context-root`) to prove it does not reach `{self.hidden.module.module_name}`', NeededInput.PROOF))})
 
 
-@dataclass(frozen=True)
-class CrossesForbiddenImportEdge(HiddenImportRefusal):
-    """Promoting the import crosses a repository-declared architectural layer
-    boundary in `[tool.nominal-refactor-advisor] forbidden-imports`."""
-
-    hidden: HiddenImport
-    importer: str
-    loaded: str
-    edge: ForbiddenImportEdge
-
-    @property
-    def need(self) -> NeedsInput:
-        return NeedsInput(
-            f"{self.hidden.location}: promoting this import makes `{self.importer}` load "
-            f"`{self.loaded}`, violating forbidden import edge "
-            f"`{self.edge.source_prefix}` -> `{self.edge.target_prefix}`",
-            NeededInput.SOURCE_CHANGE,
-        )
+CrossesForbiddenImportEdge = declare_record('CrossesForbiddenImportEdge', [('hidden', 'HiddenImport'), ('importer', 'str'), ('loaded', 'str'), ('edge', 'ForbiddenImportEdge')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: promoting this import makes `{self.importer}` load `{self.loaded}`, violating forbidden import edge `{self.edge.source_prefix}` -> `{self.edge.target_prefix}`', NeededInput.SOURCE_CHANGE))})
 
 
-@dataclass(frozen=True)
-class UnpromotableImport(HiddenImportRefusal):
-    """Moving the import would change what a name means, or no operation moves it."""
-
-    hidden: HiddenImport
-    reason: NeedsInput
-
-    @property
-    def need(self) -> NeedsInput:
-        return NeedsInput(f"{self.hidden.location}: {self.reason}", *self.reason.needs)
+UnpromotableImport = declare_record('UnpromotableImport', [('hidden', 'HiddenImport'), ('reason', 'NeedsInput')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: {self.reason}', *self.reason.needs))})
 
 
 
@@ -1037,41 +981,7 @@ class HiddenImportPlan(ParsedModuleSetFact):
 CompactHiddenImport = declare_record('CompactHiddenImport', [('lineno', 'int'), ('is_import_from', 'bool'), ('bindings', 'tuple[ImportedBinding, ...]'), ('candidate_targets', 'tuple[str, ...]'), ('static_unpromotable', 'bool')])
 
 
-@dataclass(frozen=True)
-class HiddenImportModuleFacts:
-    """AST-free per-module facts for hidden-import and cycle detection."""
-
-    file_path: str
-    module_name: str
-    top_level_import_targets: tuple[str, ...]
-    imported_bindings: tuple[ImportedBinding, ...]
-    other_bindings: tuple[str, ...]
-    hidden: tuple[CompactHiddenImport, ...]
-    top_level_imported_modules: tuple[str, ...] = ()
-    type_aliases: tuple[str, ...] = ()
-    marker_classes: tuple[str, ...] = ()
-    top_level_import_edges: tuple[TopLevelImportEdge, ...] = ()
-
-    def runtime_bindings(self) -> RuntimeBindings:
-        return RuntimeBindings(
-            frozenset(self.imported_bindings),
-            frozenset(self.other_bindings),
-        )
-
-    def structural_plan_key(
-        self,
-    ) -> tuple[
-        tuple[CompactHiddenImport, ...],
-        tuple[str, ...],
-        tuple[str, ...],
-        tuple[TopLevelImportEdge, ...],
-    ]:
-        return (
-            self.hidden,
-            self.type_aliases,
-            self.marker_classes,
-            self.top_level_import_edges,
-        )
+HiddenImportModuleFacts = declare_record('HiddenImportModuleFacts', [('file_path', 'str'), ('module_name', 'str'), ('top_level_import_targets', 'tuple[str, ...]'), ('imported_bindings', 'tuple[ImportedBinding, ...]'), ('other_bindings', 'tuple[str, ...]'), ('hidden', 'tuple[CompactHiddenImport, ...]'), ('top_level_imported_modules', 'tuple[str, ...]', ()), ('type_aliases', 'tuple[str, ...]', ()), ('marker_classes', 'tuple[str, ...]', ()), ('top_level_import_edges', 'tuple[TopLevelImportEdge, ...]', ())], namespace={'runtime_bindings': lambda self: RuntimeBindings(frozenset(self.imported_bindings), frozenset(self.other_bindings)), 'structural_plan_key': lambda self: (self.hidden, self.type_aliases, self.marker_classes, self.top_level_import_edges)})
 
 
 class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):

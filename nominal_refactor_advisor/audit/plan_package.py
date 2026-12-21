@@ -119,21 +119,10 @@ class Passed(CheckResult):
         return f"{check}: OK"
 
 
-@dataclass(frozen=True)
-class NeedsReview(CheckResult):
-    lines: tuple[str, ...]
-
-    def render(self, check: str) -> str:
-        return "\n".join([f"{check}: {len(self.lines)} lines to review", *(f"    {line}" for line in self.lines[:30])])
+NeedsReview = declare_record('NeedsReview', [('lines', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'render': lambda self, check: '\n'.join([f'{check}: {len(self.lines)} lines to review', *(f'    {line}' for line in self.lines[:30])])})
 
 
-@dataclass(frozen=True)
-class Failed(CheckResult):
-    problems: tuple[str, ...]
-    fails = True
-
-    def render(self, check: str) -> str:
-        return "\n".join([f"{check}: {len(self.problems)} FAILED", *(f"    {p}" for p in self.problems)])
+Failed = declare_record('Failed', [('problems', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'fails': True, 'render': lambda self, check: '\n'.join([f'{check}: {len(self.problems)} FAILED', *(f'    {p}' for p in self.problems)])})
 
 
 class Check(Family, ABC, root=True, affix="Check"):

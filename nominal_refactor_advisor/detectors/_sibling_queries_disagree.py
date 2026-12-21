@@ -6,6 +6,7 @@ modes from `modes_for_vram`, which reads the unfiltered one: two answers to "whi
 this envelope run", combined as if they agreed."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -47,21 +48,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
 
 
-@dataclass(frozen=True)
-class MethodCall:
-    """`receiver.method(...)` with a bare-name receiver, at `lineno`, and the local names its
-    arguments read."""
-
-    receiver: str
-    method: str
-    lineno: int
-    arguments: tuple[str, ...]
-
-    @property
-    def token(self) -> str:
-        """The name a flow uses for this call's result."""
-
-        return f"{self.receiver}.{self.method}@{self.lineno}"
+MethodCall = declare_record('MethodCall', [('receiver', 'str'), ('method', 'str'), ('lineno', 'int'), ('arguments', 'tuple[str, ...]')], namespace={'token': property(lambda self: f'{self.receiver}.{self.method}@{self.lineno}')})
 
 
 def _reads_tuple(node: ast.AST) -> tuple[str, ...]:
@@ -309,22 +296,7 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
                     )
 
 
-@dataclass(frozen=True)
-class SiblingQueryRead:
-    """A function that reads `filtered` and its source `query`, with one result feeding the
-    other call's arguments."""
-
-    reader: FunctionCallsSite
-    filtered: FunctionCallsSite
-    query: FunctionCallsSite
-    filtered_call: MethodCall
-    query_call: MethodCall
-
-    def through(self) -> str:
-        return ""
-
-    def sites(self) -> tuple[FunctionCallsSite, ...]:
-        return (self.reader, self.filtered, self.query)
+SiblingQueryRead = declare_record('SiblingQueryRead', [('reader', 'FunctionCallsSite'), ('filtered', 'FunctionCallsSite'), ('query', 'FunctionCallsSite'), ('filtered_call', 'MethodCall'), ('query_call', 'MethodCall')], namespace={'through': lambda self: '', 'sites': lambda self: (self.reader, self.filtered, self.query)})
 
 
 @dataclass(frozen=True)

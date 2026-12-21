@@ -24,7 +24,7 @@ scan's, declaration-only; a name the scan binds is always the scan's.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -98,25 +98,10 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 # --- declared types ----------------------------------------------------------
 
 
-class ContainerClass(ABC):
-    """The class a declared collection is an instance of, as its declaration
-    names it: never an abstract base it only reaches by `register()`."""
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return ()
-
-    def joined(self, other: ContainerClass) -> ContainerClass:
-        return self if self == other else UNNAMED_CONTAINER
+ContainerClass = declare_member('ContainerClass', (ABC,), class_symbols=lambda self: (), joined=lambda self, other: self if self == other else UNNAMED_CONTAINER)
 
 
-@dataclass(frozen=True)
-class NamedContainer(ContainerClass):
-    """The container's own class, by the qualified name of the class object."""
-
-    qualified_name: str
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return (self.qualified_name,)
+NamedContainer = declare_record('NamedContainer', [('qualified_name', 'str')], _bases=(ContainerClass,), namespace={'class_symbols': lambda self: (self.qualified_name,)})
 
 
 UnnamedContainer = declare_record('UnnamedContainer', _bases=(ContainerClass,))
@@ -310,44 +295,7 @@ class DeclaredScannedClasses(DeclaredType):
         return self.heterogeneous(other)
 
 
-@dataclass(frozen=True)
-class DeclaredInstance(DeclaredScannedClasses):
-    """An instance of one of these scanned classes, all of one family."""
-
-    symbols: tuple[str, ...]
-
-    def attribute(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return typing.joined(
-            typing.member_read(symbol, name, self) for symbol in self.symbols
-        )
-
-    def called(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return typing.joined(
-            typing.method_call(symbol, name, self) for symbol in self.symbols
-        )
-
-    def awaited_called(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return typing.joined(
-            typing.awaited_method_call(symbol, name, self) for symbol in self.symbols
-        )
-
-    def with_symbols(self, symbols: tuple[str, ...]) -> DeclaredType:
-        return DeclaredInstance(symbols)
-
-    def instance_symbols(self) -> tuple[str, ...]:
-        return self.symbols
-
-    def class_object(self) -> DeclaredType:
-        return DeclaredClassObject(self.symbols)
-
-    def spelled(self) -> str:
-        return " | ".join(f"`{symbol}`" for symbol in self.symbols)
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_instance(self, typing)
-
-    def join_instance(self, other: DeclaredInstance, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self.family_joined(other, typing)
+DeclaredInstance = declare_record('DeclaredInstance', [('symbols', 'tuple[str, ...]')], _bases=(DeclaredScannedClasses,), namespace={'attribute': lambda self, typing, name: typing.joined((typing.member_read(symbol, name, self) for symbol in self.symbols)), 'called': lambda self, typing, name: typing.joined((typing.method_call(symbol, name, self) for symbol in self.symbols)), 'awaited_called': lambda self, typing, name: typing.joined((typing.awaited_method_call(symbol, name, self) for symbol in self.symbols)), 'with_symbols': lambda self, symbols: DeclaredInstance(symbols), 'instance_symbols': lambda self: self.symbols, 'class_object': lambda self: DeclaredClassObject(self.symbols), 'spelled': lambda self: ' | '.join((f'`{symbol}`' for symbol in self.symbols)), 'join': lambda self, other, typing: other.join_instance(self, typing), 'join_instance': lambda self, other, typing: self.family_joined(other, typing)})
 
 
 @dataclass(frozen=True)
@@ -392,49 +340,7 @@ class DeclaredForeignInstance(DeclaredType):
         )
 
 
-@dataclass(frozen=True)
-class DeclaredClassObject(DeclaredScannedClasses):
-    """Scanned classes themselves, not instances: calling their methods passes
-    the class as `cls`. Their `class_symbols` are the classes they denote, so a
-    class-level answer read off one is that class's."""
-
-    symbols: tuple[str, ...]
-
-    def attribute(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return typing.joined(
-            typing.class_member_read(symbol, name, DeclaredInstance((symbol,)))
-            for symbol in self.symbols
-        )
-
-    def called(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return typing.joined(
-            typing.method_call(symbol, name, DeclaredInstance((symbol,)))
-            for symbol in self.symbols
-        )
-
-    def awaited_called(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return typing.joined(
-            typing.awaited_method_call(symbol, name, DeclaredInstance((symbol,)))
-            for symbol in self.symbols
-        )
-
-    def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        """Iterating an enum class yields its members."""
-        return typing.joined(typing.enum_members(symbol) for symbol in self.symbols)
-
-    def with_symbols(self, symbols: tuple[str, ...]) -> DeclaredType:
-        return DeclaredClassObject(symbols)
-
-    def spelled(self) -> str:
-        return " | ".join(f"the class `{symbol}`" for symbol in self.symbols)
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_class_object(self, typing)
-
-    def join_class_object(
-        self, other: DeclaredClassObject, typing: DeclaredReceiverTyping
-    ) -> DeclaredType:
-        return self.family_joined(other, typing)
+DeclaredClassObject = declare_record('DeclaredClassObject', [('symbols', 'tuple[str, ...]')], _bases=(DeclaredScannedClasses,), namespace={'attribute': lambda self, typing, name: typing.joined((typing.class_member_read(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols)), 'called': lambda self, typing, name: typing.joined((typing.method_call(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols)), 'awaited_called': lambda self, typing, name: typing.joined((typing.awaited_method_call(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols)), 'element': lambda self, typing: typing.joined((typing.enum_members(symbol) for symbol in self.symbols)), 'with_symbols': lambda self, symbols: DeclaredClassObject(symbols), 'spelled': lambda self: ' | '.join((f'the class `{symbol}`' for symbol in self.symbols)), 'join': lambda self, other, typing: other.join_class_object(self, typing), 'join_class_object': lambda self, other, typing: self.family_joined(other, typing)})
 
 
 class _DeclaredContainerType(DeclaredType):
@@ -446,42 +352,10 @@ class _DeclaredContainerType(DeclaredType):
         return self.container.class_symbols()
 
 
-class _SelfSlicingDeclaredType(DeclaredType):
-    """A declared type that slicing preserves unchanged."""
-
-    def sliced(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
+_SelfSlicingDeclaredType = declare_member('_SelfSlicingDeclaredType', (DeclaredType,), sliced=lambda self, typing: self)
 
 
-@dataclass(frozen=True)
-class DeclaredCollection(_DeclaredContainerType, _SelfSlicingDeclaredType):
-    """An iterable whose every element is declared as one type."""
-
-    item: DeclaredType
-    container: ContainerClass
-
-    def carried_types(self) -> tuple[DeclaredType, ...]:
-        return (self.item,)
-
-    def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self.item
-
-    def indexed(self, position: int) -> DeclaredType:
-        return self.item
-
-    def subscripted(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self.item
-
-    def spelled(self) -> str:
-        return f"a collection of {self.item.spelled()}"
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_collection(self, typing)
-
-    def join_collection(self, other: DeclaredCollection, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredCollection(
-            self.item.join(other.item, typing), self.container.joined(other.container)
-        )
+DeclaredCollection = declare_record('DeclaredCollection', [('item', 'DeclaredType'), ('container', 'ContainerClass')], _bases=(_DeclaredContainerType, _SelfSlicingDeclaredType), namespace={'carried_types': lambda self: (self.item,), 'element': lambda self, typing: self.item, 'indexed': lambda self, position: self.item, 'subscripted': lambda self, typing: self.item, 'spelled': lambda self: f'a collection of {self.item.spelled()}', 'join': lambda self, other, typing: other.join_collection(self, typing), 'join_collection': lambda self, other, typing: DeclaredCollection(self.item.join(other.item, typing), self.container.joined(other.container))})
 
 
 @dataclass(frozen=True)
@@ -575,132 +449,22 @@ class MappingMethod(ABC):
         raise NotImplementedError
 
 
-class MappingKeys(MappingMethod):
-    names = frozenset(("keys",))
-
-    @staticmethod
-    def of(mapping: DeclaredMapping) -> DeclaredType:
-        return DeclaredCollection(mapping.key, UNNAMED_CONTAINER)
+MappingKeys = declare_member('MappingKeys', (MappingMethod,), names=frozenset(('keys',)), of=staticmethod(lambda mapping: DeclaredCollection(mapping.key, UNNAMED_CONTAINER)))
 
 
-class MappingValues(MappingMethod):
-    names = frozenset(("values",))
-
-    @staticmethod
-    def of(mapping: DeclaredMapping) -> DeclaredType:
-        return DeclaredCollection(mapping.value, UNNAMED_CONTAINER)
+MappingValues = declare_member('MappingValues', (MappingMethod,), names=frozenset(('values',)), of=staticmethod(lambda mapping: DeclaredCollection(mapping.value, UNNAMED_CONTAINER)))
 
 
-class MappingItems(MappingMethod):
-    names = frozenset(("items",))
-
-    @staticmethod
-    def of(mapping: DeclaredMapping) -> DeclaredType:
-        return DeclaredCollection(
-            DeclaredTuple((mapping.key, mapping.value)), UNNAMED_CONTAINER
-        )
+MappingItems = declare_member('MappingItems', (MappingMethod,), names=frozenset(('items',)), of=staticmethod(lambda mapping: DeclaredCollection(DeclaredTuple((mapping.key, mapping.value)), UNNAMED_CONTAINER)))
 
 
-class MappingValueLookup(MappingMethod):
-    """`get`, `pop`, `setdefault`: a value, or the absent arm a receiver read excludes."""
-
-    names = frozenset(("get", "pop", "setdefault"))
-
-    @staticmethod
-    def of(mapping: DeclaredMapping) -> DeclaredType:
-        return mapping.value
+MappingValueLookup = declare_member('MappingValueLookup', (MappingMethod,), names=frozenset(('get', 'pop', 'setdefault')), of=staticmethod(lambda mapping: mapping.value))
 
 
-@dataclass(frozen=True)
-class DeclaredNone(DeclaredType):
-    """`None`: the absent arm of an `X | None`, which reading a receiver excludes."""
-
-    def outside_family_symbols(self, family: frozenset[str]) -> tuple[str, ...] | None:
-        del family
-        return ()
-
-    def spelled(self) -> str:
-        return "`None`"
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_none(self)
-
-    def join_instance(self, other: DeclaredInstance, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other
-
-    def join_collection(self, other: DeclaredCollection, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other
-
-    def join_tuple(self, other: DeclaredTuple, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other
-
-    def join_mapping(self, other: DeclaredMapping, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other
-
-    def join_class_object(
-        self, other: DeclaredClassObject, typing: DeclaredReceiverTyping
-    ) -> DeclaredType:
-        return other
-
-    def join_foreign(self, other: DeclaredForeignInstance) -> DeclaredType:
-        return other
+DeclaredNone = declare_record('DeclaredNone', _bases=(DeclaredType,), namespace={'outside_family_symbols': lambda self, family: (), 'spelled': lambda self: '`None`', 'join': lambda self, other, typing: other.join_none(self), 'join_instance': lambda self, other, typing: other, 'join_collection': lambda self, other, typing: other, 'join_tuple': lambda self, other, typing: other, 'join_mapping': lambda self, other, typing: other, 'join_class_object': lambda self, other, typing: other, 'join_foreign': lambda self, other: other})
 
 
-@dataclass(frozen=True)
-class UndeclaredType(_SelfSlicingDeclaredType):
-    """Nothing the scan declares fixes the type; the reason names which step failed."""
-
-    reason: str
-
-    def declared_items(self) -> tuple[DeclaredType, ...]:
-        return ()
-
-    def attribute(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return self
-
-    def called(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
-        return self
-
-    def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def indexed(self, position: int) -> DeclaredType:
-        return self
-
-    def subscripted(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def spelled(self) -> str:
-        return "an undeclared type"
-
-    def why_no_class(self) -> str:
-        return self.reason
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_undeclared(self)
-
-    def join_instance(self, other: DeclaredInstance, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def join_collection(self, other: DeclaredCollection, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def join_tuple(self, other: DeclaredTuple, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def join_mapping(self, other: DeclaredMapping, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def join_class_object(
-        self, other: DeclaredClassObject, typing: DeclaredReceiverTyping
-    ) -> DeclaredType:
-        return self
-
-    def join_undeclared(self, other: UndeclaredType) -> DeclaredType:
-        return self
-
-    def join_foreign(self, other: DeclaredForeignInstance) -> DeclaredType:
-        return self
+UndeclaredType = declare_record('UndeclaredType', [('reason', 'str')], _bases=(_SelfSlicingDeclaredType,), namespace={'declared_items': lambda self: (), 'attribute': lambda self, typing, name: self, 'called': lambda self, typing, name: self, 'element': lambda self, typing: self, 'indexed': lambda self, position: self, 'subscripted': lambda self, typing: self, 'spelled': lambda self: 'an undeclared type', 'why_no_class': lambda self: self.reason, 'join': lambda self, other, typing: other.join_undeclared(self), 'join_instance': lambda self, other, typing: self, 'join_collection': lambda self, other, typing: self, 'join_tuple': lambda self, other, typing: self, 'join_mapping': lambda self, other, typing: self, 'join_class_object': lambda self, other, typing: self, 'join_undeclared': lambda self, other: self, 'join_foreign': lambda self, other: self})
 
 
 # --- annotation heads ----------------------------------------------------------
@@ -748,77 +512,19 @@ def _typing_names(*names: str) -> frozenset[str]:
     )
 
 
-class OptionalHead(AnnotationHead):
-    spellings = _typing_names("Optional")
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return typed[0].join(DeclaredNone(), typing)
+OptionalHead = declare_member('OptionalHead', (AnnotationHead,), spellings=_typing_names('Optional'), declared=lambda self, items, typed, typing, named: typed[0].join(DeclaredNone(), typing))
 
 
-class UnionHead(AnnotationHead):
-    spellings = _typing_names("Union")
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return typing.joined(typed)
+UnionHead = declare_member('UnionHead', (AnnotationHead,), spellings=_typing_names('Union'), declared=lambda self, items, typed, typing, named: typing.joined(typed))
 
 
-class QualifierHead(AnnotationHead):
-    """`ClassVar[T]`, `Final[T]`, `Annotated[T, ...]`: a value of T."""
-
-    spellings = _typing_names("ClassVar", "Final", "Annotated")
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return typed[0]
+QualifierHead = declare_member('QualifierHead', (AnnotationHead,), spellings=_typing_names('ClassVar', 'Final', 'Annotated'), declared=lambda self, items, typed, typing, named: typed[0])
 
 
-class ClassObjectHead(AnnotationHead):
-    spellings = frozenset(("builtins.type", "typing.Type"))
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return typed[0].class_object()
+ClassObjectHead = declare_member('ClassObjectHead', (AnnotationHead,), spellings=frozenset(('builtins.type', 'typing.Type')), declared=lambda self, items, typed, typing, named: typed[0].class_object())
 
 
-class HomogeneousHead(AnnotationHead):
-    """A collection whose every element is its first argument."""
-
-    spellings = frozenset(
-        (
-            *(f"builtins.{name}" for name in ("list", "set", "frozenset")),
-            *_typing_names(
-                "List",
-                "Set",
-                "FrozenSet",
-                "Sequence",
-                "MutableSequence",
-                "Iterable",
-                "Iterator",
-                "Collection",
-                "AbstractSet",
-                "MutableSet",
-                "Reversible",
-                "Deque",
-                "Generator",
-            ),
-            *(
-                f"collections.abc.{name}"
-                for name in (
-                    "Sequence",
-                    "MutableSequence",
-                    "Iterable",
-                    "Iterator",
-                    "Collection",
-                    "Set",
-                    "MutableSet",
-                    "Reversible",
-                    "Generator",
-                )
-            ),
-            "collections.deque",
-        )
-    )
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return DeclaredCollection(typed[0], self.container)
+HomogeneousHead = declare_member('HomogeneousHead', (AnnotationHead,), spellings=frozenset((*(f'builtins.{name}' for name in ('list', 'set', 'frozenset')), *_typing_names('List', 'Set', 'FrozenSet', 'Sequence', 'MutableSequence', 'Iterable', 'Iterator', 'Collection', 'AbstractSet', 'MutableSet', 'Reversible', 'Deque', 'Generator'), *(f'collections.abc.{name}' for name in ('Sequence', 'MutableSequence', 'Iterable', 'Iterator', 'Collection', 'Set', 'MutableSet', 'Reversible', 'Generator')), 'collections.deque')), declared=lambda self, items, typed, typing, named: DeclaredCollection(typed[0], self.container))
 
 
 class TupleHead(AnnotationHead):
@@ -852,13 +558,7 @@ class MappingHead(AnnotationHead):
         return DeclaredMapping(typed[0], typed[1], self.container)
 
 
-class ClassHead(AnnotationHead):
-    """A subscripted class (`Family[Key]`): an instance of the class itself."""
-
-    spellings = frozenset()
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return named()
+ClassHead = declare_member('ClassHead', (AnnotationHead,), spellings=frozenset(), declared=lambda self, items, typed, typing, named: named())
 
 
 SELF_SPELLINGS = _typing_names("Self")
@@ -1808,28 +1508,7 @@ class ScannedClass(ScannedClassLookup):
         return self
 
 
-@dataclass(frozen=True)
-class UnscannedName(ScannedClassLookup):
-    qualified: str
-
-    def instance(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.unscanned(self.qualified)
-
-    def annotation_instance(
-        self, typing: DeclaredReceiverTyping, scope: AnnotationScope
-    ) -> DeclaredType:
-        return typing.unscanned_annotation(self.qualified, scope)
-
-    def class_object(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.unscanned(self.qualified)
-
-    def constructed(
-        self, typing: DeclaredReceiverTyping, module_name: str, parts: tuple[str, ...]
-    ) -> DeclaredType:
-        return typing.called_unscanned(module_name, parts)
-
-    def declared_by(self, declarations: StubDeclarations) -> ScannedClassLookup:
-        return declarations.chased(self.qualified)
+UnscannedName = declare_record('UnscannedName', [('qualified', 'str')], _bases=(ScannedClassLookup,), namespace={'instance': lambda self, typing: typing.unscanned(self.qualified), 'annotation_instance': lambda self, typing, scope: typing.unscanned_annotation(self.qualified, scope), 'class_object': lambda self, typing: typing.unscanned(self.qualified), 'constructed': lambda self, typing, module_name, parts: typing.called_unscanned(module_name, parts), 'declared_by': lambda self, declarations: declarations.chased(self.qualified)})
 
 
 @dataclass
@@ -2234,69 +1913,19 @@ class ReceiverRoot(ABC):
         return ()
 
 
-@dataclass(frozen=True)
-class AnnotatedRoot(ReceiverRoot):
-    """A value declared by an annotation, read in its module."""
-
-    module_name: str
-    annotation: str
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.annotation_source_type(
-            self.module_name, self.annotation, OUTSIDE_METHOD
-        )
+AnnotatedRoot = declare_record('AnnotatedRoot', [('module_name', 'str'), ('annotation', 'str')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.annotation_source_type(self.module_name, self.annotation, OUTSIDE_METHOD)})
 
 
-@dataclass(frozen=True)
-class CastRoot(AnnotatedRoot):
-    """`cast(T, value)`: declares `T` while retaining `value`'s path for soundness checks."""
-
-    value: ReceiverPath
-
-    def cast_roots(self) -> tuple[CastRoot, ...]:
-        return (self,)
+CastRoot = declare_record('CastRoot', [('value', 'ReceiverPath')], _bases=(AnnotatedRoot,), namespace={'cast_roots': lambda self: (self,)})
 
 
-@dataclass(frozen=True)
-class MethodAnnotatedRoot(AnnotatedRoot):
-    """An annotation inside a method, where `Self` is the method's class."""
-
-    class_symbol: str
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.annotation_source_type(
-            self.module_name,
-            self.annotation,
-            AnnotationScope(DeclaredInstance((self.class_symbol,))),
-        )
+MethodAnnotatedRoot = declare_record('MethodAnnotatedRoot', [('class_symbol', 'str')], _bases=(AnnotatedRoot,), namespace={'declared': lambda self, typing: typing.annotation_source_type(self.module_name, self.annotation, AnnotationScope(DeclaredInstance((self.class_symbol,))))})
 
 
-@dataclass(frozen=True)
-class InheritedParameterRoot(ReceiverRoot):
-    """An unannotated override parameter inheriting its base method's declared annotation."""
-
-    class_symbol: str
-    method_name: str
-    param_index: int
-    param_name: str
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.inherited_parameter_type(
-            self.class_symbol,
-            self.method_name,
-            self.param_index,
-            self.param_name,
-        )
+InheritedParameterRoot = declare_record('InheritedParameterRoot', [('class_symbol', 'str'), ('method_name', 'str'), ('param_index', 'int'), ('param_name', 'str')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.inherited_parameter_type(self.class_symbol, self.method_name, self.param_index, self.param_name)})
 
 
-@dataclass(frozen=True)
-class OwnInstanceRoot(ReceiverRoot):
-    """A method's own first parameter, or `cls(...)` in a classmethod: an instance of the class."""
-
-    class_symbol: str
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredInstance((self.class_symbol,))
+OwnInstanceRoot = declare_record('OwnInstanceRoot', [('class_symbol', 'str')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: DeclaredInstance((self.class_symbol,))})
 
 
 @dataclass(frozen=True)
@@ -2375,144 +2004,34 @@ class CalledReferenceRoot(ReceiverRoot):
         return typing.reference(self.module_name, self.parts[:-1]).class_symbols()
 
 
-@dataclass(frozen=True)
-class AwaitedCalledReferenceRoot(ReceiverRoot):
-    """An awaited call of a module-level async function or class method."""
-
-    module_name: str
-    parts: tuple[str, ...]
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.awaited_called_reference(self.module_name, self.parts)
+AwaitedCalledReferenceRoot = declare_record('AwaitedCalledReferenceRoot', [('module_name', 'str'), ('parts', 'tuple[str, ...]')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.awaited_called_reference(self.module_name, self.parts)})
 
 
-@dataclass(frozen=True)
-class AgreeingRoot(ReceiverRoot):
-    """A local bound more than once: the join of every binding's declared type."""
-
-    name: str
-    bindings: tuple[ReceiverPath, ...]
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        """Its bindings join as a union does; a binding to `None` is the absent
-        arm, which reading the receiver excludes."""
-
-        return typing.joined(binding.declared(typing) for binding in self.bindings)
-
-    def cast_roots(self) -> tuple[CastRoot, ...]:
-        return tuple(root for binding in self.bindings for root in binding.root.cast_roots())
-
-    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
-        return tuple(
-            sub
-            for binding in self.bindings
-            for sub in binding.branch_paths_with(trailing_steps)
-        )
+AgreeingRoot = declare_record('AgreeingRoot', [('name', 'str'), ('bindings', 'tuple[ReceiverPath, ...]')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.joined((binding.declared(typing) for binding in self.bindings)), 'cast_roots': lambda self: tuple((root for binding in self.bindings for root in binding.root.cast_roots())), 'branch_paths': lambda self, trailing_steps: tuple((sub for binding in self.bindings for sub in binding.branch_paths_with(trailing_steps)))})
 
 
-@dataclass(frozen=True)
-class NoneRoot(ReceiverRoot):
-    """The literal `None`."""
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredNone()
+NoneRoot = declare_record('NoneRoot', _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: DeclaredNone()})
 
 
-@dataclass(frozen=True)
-class UnionRoot(ReceiverRoot):
-    """`A if test else B`: either arm, joined as a union is."""
-
-    arms: tuple[ReceiverPath, ...]
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.joined(arm.declared(typing) for arm in self.arms)
-
-    def cast_roots(self) -> tuple[CastRoot, ...]:
-        return tuple(root for arm in self.arms for root in arm.root.cast_roots())
-
-    def branch_paths(self, trailing_steps: tuple[ReceiverStep, ...]) -> tuple[ReceiverPath, ...]:
-        return tuple(
-            sub for arm in self.arms for sub in arm.branch_paths_with(trailing_steps)
-        )
+UnionRoot = declare_record('UnionRoot', [('arms', 'tuple[ReceiverPath, ...]')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.joined((arm.declared(typing) for arm in self.arms)), 'cast_roots': lambda self: tuple((root for arm in self.arms for root in arm.root.cast_roots())), 'branch_paths': lambda self, trailing_steps: tuple((sub for arm in self.arms for sub in arm.branch_paths_with(trailing_steps)))})
 
 
-@dataclass(frozen=True)
-class MappingItemsRoot(ReceiverRoot):
-    """Dictionary display components, without claiming a homogeneous type."""
-
-    parts: tuple[ReceiverPath, ...]
-
-    def carried_parts(self) -> tuple[ReceiverPath, ...]:
-        return self.parts
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return UndeclaredType("dictionary display key/value types are not projected")
+MappingItemsRoot = declare_record('MappingItemsRoot', [('parts', 'tuple[ReceiverPath, ...]')], _bases=(ReceiverRoot,), namespace={'carried_parts': lambda self: self.parts, 'declared': lambda self, typing: UndeclaredType('dictionary display key/value types are not projected')})
 
 
-@dataclass(frozen=True)
-class TupleDisplayRoot(ReceiverRoot):
-    """`(a, b)`: a tuple with each position's own type."""
-
-    items: tuple[ReceiverPath, ...]
-
-    def carried_parts(self) -> tuple[ReceiverPath, ...]:
-        return self.items
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredTuple(tuple(item.declared(typing) for item in self.items))
+TupleDisplayRoot = declare_record('TupleDisplayRoot', [('items', 'tuple[ReceiverPath, ...]')], _bases=(ReceiverRoot,), namespace={'carried_parts': lambda self: self.items, 'declared': lambda self, typing: DeclaredTuple(tuple((item.declared(typing) for item in self.items)))})
 
 
-@dataclass(frozen=True)
-class CollectionDisplayRoot(ReceiverRoot):
-    """`[a, b]`, `{a, b}`, or a comprehension: a collection of its elements' joined type."""
-
-    elements: tuple[ReceiverPath, ...]
-    container: ContainerClass
-
-    def carried_parts(self) -> tuple[ReceiverPath, ...]:
-        return self.elements
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredCollection(
-            typing.joined(element.declared(typing) for element in self.elements),
-            self.container,
-        )
+CollectionDisplayRoot = declare_record('CollectionDisplayRoot', [('elements', 'tuple[ReceiverPath, ...]'), ('container', 'ContainerClass')], _bases=(ReceiverRoot,), namespace={'carried_parts': lambda self: self.elements, 'declared': lambda self, typing: DeclaredCollection(typing.joined((element.declared(typing) for element in self.elements)), self.container)})
 
 
-@dataclass(frozen=True)
-class LiteralRoot(ReceiverRoot):
-    """A literal: an instance of its builtin class."""
-
-    qualified_name: str
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.chased(self.qualified_name).instance(typing)
+LiteralRoot = declare_record('LiteralRoot', [('qualified_name', 'str')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.chased(self.qualified_name).instance(typing)})
 
 
-@dataclass(frozen=True)
-class MappingDisplayRoot(ReceiverRoot):
-    """A dict comprehension: a mapping of its key's type to its value's."""
-
-    key: ReceiverPath
-    value: ReceiverPath
-
-    def carried_parts(self) -> tuple[ReceiverPath, ...]:
-        return self.key, self.value
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredMapping(
-            self.key.declared(typing), self.value.declared(typing), DICT_CONTAINER
-        )
+MappingDisplayRoot = declare_record('MappingDisplayRoot', [('key', 'ReceiverPath'), ('value', 'ReceiverPath')], _bases=(ReceiverRoot,), namespace={'carried_parts': lambda self: (self.key, self.value), 'declared': lambda self, typing: DeclaredMapping(self.key.declared(typing), self.value.declared(typing), DICT_CONTAINER)})
 
 
-@dataclass(frozen=True)
-class UnresolvedRoot(ReceiverRoot):
-    """No declaration fixes the receiver's root; the reason says why."""
-
-    reason: str
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return UndeclaredType(self.reason)
+UnresolvedRoot = declare_record('UnresolvedRoot', [('reason', 'str')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: UndeclaredType(self.reason)})
 
 
 class ReceiverStep(ABC):
@@ -2580,60 +2099,22 @@ class AwaitCallStep(CallStep):
         return declared.awaited_called(typing, self.name)
 
 
-@dataclass(frozen=True)
-class ElementStep(ReceiverStep):
-    """Iterating the value: `for x in E` binds an element of E."""
-
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return declared.element(typing)
+ElementStep = declare_record('ElementStep', _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: declared.element(typing)})
 
 
-@dataclass(frozen=True)
-class IndexStep(ReceiverStep):
-    """`E[k]` with a constant integer k."""
-
-    position: int
-
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return declared.indexed(self.position)
+IndexStep = declare_record('IndexStep', [('position', 'int')], _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: declared.indexed(self.position)})
 
 
-@dataclass(frozen=True)
-class SubscriptStep(ReceiverStep):
-    """`E[k]` with any other key: a collection's element or a mapping's value."""
-
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return declared.subscripted(typing)
+SubscriptStep = declare_record('SubscriptStep', _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: declared.subscripted(typing)})
 
 
-@dataclass(frozen=True)
-class SliceStep(ReceiverStep):
-    """`E[i:j]`: a sequence of E's elements."""
-
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return declared.sliced(typing)
+SliceStep = declare_record('SliceStep', _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: declared.sliced(typing)})
 
 
-@dataclass(frozen=True)
-class CollectedStep(ReceiverStep):
-    """`sorted(E)`, `list(E)`, `tuple(E)`, `set(E)`, `frozenset(E)`, `reversed(E)`,
-    `iter(E)`: E's elements, in the class the call constructs."""
-
-    container: ContainerClass
-
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredCollection(declared.element(typing), self.container)
+CollectedStep = declare_record('CollectedStep', [('container', 'ContainerClass')], _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: DeclaredCollection(declared.element(typing), self.container)})
 
 
-@dataclass(frozen=True)
-class EnumeratedStep(ReceiverStep):
-    """`enumerate(E)`: pairs of a count and an element of E."""
-
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredCollection(
-            DeclaredTuple((UndeclaredType("an enumerate count"), declared.element(typing))),
-            container_of(enumerate),
-        )
+EnumeratedStep = declare_record('EnumeratedStep', _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: DeclaredCollection(DeclaredTuple((UndeclaredType('an enumerate count'), declared.element(typing))), container_of(enumerate))})
 
 
 @dataclass(frozen=True)
@@ -2830,11 +2311,7 @@ class AsyncFunctionAssignmentScope(FunctionAssignmentScope):
     adapts = ast.AsyncFunctionDef
 
 
-class LambdaAssignmentScope(AssignmentScopeReference):
-    adapts = ast.Lambda
-
-    def admits_local_target(self, builder: ReceiverPathBuilder, reference: ExpressionReference) -> bool:
-        return reference.binds_in_local_scope(frozenset())
+LambdaAssignmentScope = declare_member('LambdaAssignmentScope', (AssignmentScopeReference,), adapts=ast.Lambda, admits_local_target=lambda self, builder, reference: reference.binds_in_local_scope(frozenset()))
 
 
 class ExternalAssignmentScope(AssignmentScopeReference):
@@ -3447,20 +2924,7 @@ class MethodPlacement(FunctionPlacement):
         )
 
 
-class FreeFunctionPlacement(FunctionPlacement):
-    """A def outside a class body: no parameter is fixed and `Self` names nothing."""
-
-    def first_parameter(self, function: FunctionNode) -> Iterator[ReceiverPath]:
-        return iter(())
-
-    def annotated(self, module_name: str, annotation: str) -> ReceiverRoot:
-        return AnnotatedRoot(module_name, annotation)
-
-    def unannotated_parameter(
-        self, function: FunctionNode, index: int, name: str
-    ) -> ReceiverPath:
-        del function, index
-        return unresolved(f"`{name}` declares no annotation")
+FreeFunctionPlacement = declare_member('FreeFunctionPlacement', (FunctionPlacement,), first_parameter=lambda self, function: iter(()), annotated=lambda self, module_name, annotation: AnnotatedRoot(module_name, annotation), unannotated_parameter=lambda self, function, index, name: unresolved(f'`{name}` declares no annotation'))
 
 
 def _value_thunk(

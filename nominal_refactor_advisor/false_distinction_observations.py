@@ -639,21 +639,7 @@ class AdjacentTypeArms(UndistinguishedTypeArms):
 
 
 
-@dataclass(frozen=True)
-class TypeArmsLikeElse(UndistinguishedTypeArms):
-    """Trailing rungs whose body is the `else` body: their tests change nothing."""
-
-    first: int
-
-    @property
-    def merged(self) -> tuple[TypeTestRung, ...]:
-        return self.rungs[self.first :]
-
-    def collapsed(
-        self, geometry: SourceTextGeometry, fit: RewrittenLineFit
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        del fit
-        return tuple(self.deleted(geometry, rung) for rung in self.merged)
+TypeArmsLikeElse = declare_record('TypeArmsLikeElse', [('first', 'int')], _bases=(UndistinguishedTypeArms,), namespace={'merged': property(lambda self: self.rungs[self.first:]), 'collapsed': lambda self, geometry, fit: tuple((self.deleted(geometry, rung) for rung in self.merged))})
 
 
 class UndistinguishedTypeArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -836,27 +822,13 @@ class SiblingTestFilter(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class AllSiblingTests(SiblingTestFilter):
-    """Parse every discovered sibling test file."""
-
-    def matches(self, path: Path) -> bool:
-        del path
-        return True
+AllSiblingTests = declare_record('AllSiblingTests', _bases=(SiblingTestFilter,), namespace={'matches': lambda self, path: True})
 
 
 ALL_SIBLING_TESTS = AllSiblingTests()
 
 
-@dataclass(frozen=True)
-class EmptySiblingTests(SiblingTestFilter):
-    """No candidate names survived, so no sibling test file needs parsing."""
-
-    is_empty: ClassVar[bool] = True
-
-    def matches(self, path: Path) -> bool:
-        del path
-        return False
+EmptySiblingTests = declare_record('EmptySiblingTests', [('is_empty', 'ClassVar[bool]', True)], _bases=(SiblingTestFilter,), namespace={'matches': lambda self, path: False})
 
 
 EMPTY_SIBLING_TESTS = EmptySiblingTests()

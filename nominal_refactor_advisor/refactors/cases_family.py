@@ -143,12 +143,7 @@ class ValueComparison(Comparison):
     """Decided by the operands' values; operands it cannot compare are UNKNOWN."""
 
 
-class IdentityComparison(Comparison):
-    """``is``/``is not``: decided only between None and bools, which are singletons."""
-
-    @classmethod
-    def accepts_operands(cls, left: object, right: object) -> bool:
-        return all(value is None or isinstance(value, bool) for value in (left, right))
+IdentityComparison = declare_member('IdentityComparison', (Comparison,), accepts_operands=classmethod(lambda cls, left, right: all((value is None or isinstance(value, bool) for value in (left, right)))))
 
 
 EqualComparison = declare_member('EqualComparison', (ValueComparison,), node=ast.Eq, apply=staticmethod(operator.eq))
@@ -169,22 +164,10 @@ GreaterComparison = declare_member('GreaterComparison', (ValueComparison,), node
 GreaterEqualComparison = declare_member('GreaterEqualComparison', (ValueComparison,), node=ast.GtE, apply=staticmethod(operator.ge))
 
 
-class ContainsComparison(ValueComparison):
-    node = ast.In
-    inverse = ast.NotIn
-
-    @staticmethod
-    def apply(left: object, right: object) -> object:
-        return left in right
+ContainsComparison = declare_member('ContainsComparison', (ValueComparison,), node=ast.In, inverse=ast.NotIn, apply=staticmethod(lambda left, right: left in right))
 
 
-class NotContainsComparison(ValueComparison):
-    node = ast.NotIn
-    inverse = ast.In
-
-    @staticmethod
-    def apply(left: object, right: object) -> object:
-        return left not in right
+NotContainsComparison = declare_member('NotContainsComparison', (ValueComparison,), node=ast.NotIn, inverse=ast.In, apply=staticmethod(lambda left, right: left not in right))
 
 
 IsComparison = declare_member('IsComparison', (IdentityComparison,), node=ast.Is, inverse=ast.IsNot, apply=staticmethod(operator.is_))
@@ -2378,13 +2361,7 @@ class MethodScope(FunctionScope):
         return super().name_type(types, module, node, depth)
 
 
-class ModuleScope(Scope):
-    """A read outside every function: no parameter or local declares its names."""
-
-    def name_type(
-        self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int
-    ) -> DeclaredType:
-        return UNKNOWN_TYPE
+ModuleScope = declare_member('ModuleScope', (Scope,), name_type=lambda self, types, module, node, depth: UNKNOWN_TYPE)
 
 
 MODULE_SCOPE = ModuleScope()
@@ -2416,13 +2393,7 @@ class ClassBody(Enclosure):
         return MethodScope(function, self.owner, arguments[0])
 
 
-class FreeBody(Enclosure):
-    """A module or function body: a def here binds no receiver."""
-
-    def scope_for(
-        self, function: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> FunctionScope:
-        return FunctionScope(function)
+FreeBody = declare_member('FreeBody', (Enclosure,), scope_for=lambda self, function: FunctionScope(function))
 
 
 FREE_BODY = FreeBody()

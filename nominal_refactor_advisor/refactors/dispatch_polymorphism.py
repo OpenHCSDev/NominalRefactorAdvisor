@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -504,39 +505,10 @@ class DispatchAxis:
         return ast.unparse(self.expression)
 
 
-@dataclass(frozen=True)
-class DispatchPolymorphismArm:
-    """One branch body and every literal that selects it."""
-
-    is_guarded: ClassVar[bool] = False
-
-    literals: tuple[ast.Constant, ...]
-    statements: tuple[ast.stmt, ...]
-
-    @property
-    def cases(self) -> tuple[DispatchPolymorphismCase, ...]:
-        return tuple(DispatchPolymorphismCase(literal, self) for literal in self.literals)
-
-    def guard_return_statements(self) -> tuple[ast.stmt, ...]:
-        return ()
-
-    def guard_loaded_names(self) -> frozenset[str]:
-        return frozenset()
+DispatchPolymorphismArm = declare_record('DispatchPolymorphismArm', [('is_guarded', 'ClassVar[bool]', False), ('literals', 'tuple[ast.Constant, ...]'), ('statements', 'tuple[ast.stmt, ...]')], namespace={'cases': property(lambda self: tuple((DispatchPolymorphismCase(literal, self) for literal in self.literals))), 'guard_return_statements': lambda self: (), 'guard_loaded_names': lambda self: frozenset()})
 
 
-@dataclass(frozen=True)
-class GuardedDispatchPolymorphismArm(DispatchPolymorphismArm):
-    """One branch body guarded by an additional side-effect-preserving predicate."""
-
-    is_guarded: ClassVar[bool] = True
-
-    guard: ast.expr
-
-    def guard_return_statements(self) -> tuple[ast.stmt, ...]:
-        return (ast.Return(value=self.guard),)
-
-    def guard_loaded_names(self) -> frozenset[str]:
-        return _free_loaded_names((ast.Expr(value=self.guard),))
+GuardedDispatchPolymorphismArm = declare_record('GuardedDispatchPolymorphismArm', [('is_guarded', 'ClassVar[bool]', True), ('guard', 'ast.expr')], _bases=(DispatchPolymorphismArm,), namespace={'guard_return_statements': lambda self: (ast.Return(value=self.guard),), 'guard_loaded_names': lambda self: _free_loaded_names((ast.Expr(value=self.guard),))})
 
 
 @dataclass(frozen=True)
@@ -599,20 +571,10 @@ class DispatchCallSiteFraming(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class DirectCallSiteFraming(DispatchCallSiteFraming):
-    """Emit the dispatch call directly at the replaced statement's indentation."""
-
-    def frame(self, lines: tuple[str, ...]) -> tuple[str, ...]:
-        return lines
+DirectCallSiteFraming = declare_record('DirectCallSiteFraming', _bases=(DispatchCallSiteFraming,), namespace={'frame': lambda self, lines: lines})
 
 
-@dataclass(frozen=True)
-class ElifElseCallSiteFraming(DispatchCallSiteFraming):
-    """Wrap an extracted `elif` dispatch tail inside an `else:` branch."""
-
-    def frame(self, lines: tuple[str, ...]) -> tuple[str, ...]:
-        return ("else:", *(f"    {line}" for line in lines))
+ElifElseCallSiteFraming = declare_record('ElifElseCallSiteFraming', _bases=(DispatchCallSiteFraming,), namespace={'frame': lambda self, lines: ('else:', *(f'    {line}' for line in lines))})
 
 
 class DispatchControlFlow(ABC):
@@ -655,79 +617,10 @@ class DispatchControlFlow(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class DirectControlFlow(DispatchControlFlow):
-    """Direct void or assigning call without loop-break signaling."""
-
-    def void_case_exit_lines(self) -> tuple[str, ...]:
-        return ()
-
-    def assign_case_exit_lines(self, return_expr: str) -> tuple[str, ...]:
-        return (f"        return {return_expr}",)
-
-    def void_invoke_lines(self, call_expr: str) -> tuple[str, ...]:
-        return (call_expr,)
-
-    def assign_invoke_lines(
-        self,
-        call_expr: str,
-        target_source: str,
-    ) -> tuple[str, ...]:
-        return (f"{target_source} = {call_expr}",)
-
-    def void_continue_return(self) -> ast.Return:
-        return ast.Return(value=None)
-
-    def assign_continue_return(self, return_expr: str) -> ast.Return:
-        return _return_expr_node(return_expr)
-
-    def void_break_return(self) -> ast.Return:
-        return ast.Return(value=None)
-
-    def assign_break_return(self, return_expr: str) -> ast.Return:
-        return _return_expr_node(return_expr)
+DirectControlFlow = declare_record('DirectControlFlow', _bases=(DispatchControlFlow,), namespace={'void_case_exit_lines': lambda self: (), 'assign_case_exit_lines': lambda self, return_expr: (f'        return {return_expr}',), 'void_invoke_lines': lambda self, call_expr: (call_expr,), 'assign_invoke_lines': lambda self, call_expr, target_source: (f'{target_source} = {call_expr}',), 'void_continue_return': lambda self: ast.Return(value=None), 'assign_continue_return': lambda self, return_expr: _return_expr_node(return_expr), 'void_break_return': lambda self: ast.Return(value=None), 'assign_break_return': lambda self, return_expr: _return_expr_node(return_expr)})
 
 
-@dataclass(frozen=True)
-class LoopBreakControlFlow(DispatchControlFlow):
-    """Loop dispatch call that propagates `break` via a leading boolean return value."""
-
-    break_binding: str
-
-    def void_case_exit_lines(self) -> tuple[str, ...]:
-        return ("        return False",)
-
-    def assign_case_exit_lines(self, return_expr: str) -> tuple[str, ...]:
-        return (f"        return (False, {return_expr})",)
-
-    def void_invoke_lines(self, call_expr: str) -> tuple[str, ...]:
-        return (
-            f"if {call_expr}:",
-            "    break",
-        )
-
-    def assign_invoke_lines(
-        self,
-        call_expr: str,
-        target_source: str,
-    ) -> tuple[str, ...]:
-        return (
-            f"{self.break_binding}, {target_source} = {call_expr}",
-            f"if {self.break_binding}:",
-            "    break",
-        )
-
-    def void_continue_return(self) -> ast.Return:
-        return _return_expr_node("False")
-
-    def assign_continue_return(self, return_expr: str) -> ast.Return:
-        return _return_expr_node(f"(False, {return_expr})")
-
-    def void_break_return(self) -> ast.Return:
-        return _return_expr_node("True")
-
-    def assign_break_return(self, return_expr: str) -> ast.Return:
-        return _return_expr_node(f"(True, {return_expr})")
+LoopBreakControlFlow = declare_record('LoopBreakControlFlow', [('break_binding', 'str')], _bases=(DispatchControlFlow,), namespace={'void_case_exit_lines': lambda self: ('        return False',), 'assign_case_exit_lines': lambda self, return_expr: (f'        return (False, {return_expr})',), 'void_invoke_lines': lambda self, call_expr: (f'if {call_expr}:', '    break'), 'assign_invoke_lines': lambda self, call_expr, target_source: (f'{self.break_binding}, {target_source} = {call_expr}', f'if {self.break_binding}:', '    break'), 'void_continue_return': lambda self: _return_expr_node('False'), 'assign_continue_return': lambda self, return_expr: _return_expr_node(f'(False, {return_expr})'), 'void_break_return': lambda self: _return_expr_node('True'), 'assign_break_return': lambda self, return_expr: _return_expr_node(f'(True, {return_expr})')})
 
 
 class DispatchMatchMode(ABC):
@@ -955,51 +848,10 @@ class DispatchPolymorphismExtraction(ABC):
         )
 
 
-@dataclass(frozen=True)
-class TerminalDispatchExtraction(DispatchPolymorphismExtraction):
-    """Terminal dispatch where every arm returns or raises."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        return self.match_mode.format_terminal(
-            lookup_line=f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            case_type_binding=case_type_binding,
-            call_arguments=call_arguments,
-            return_line=f"return {case_type_binding}().{method_name}({call_arguments})",
-            fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else (),
-        )
+TerminalDispatchExtraction = declare_record('TerminalDispatchExtraction', _bases=(DispatchPolymorphismExtraction,), namespace={'dispatch_call_lines': lambda self, *, case_type_binding, base_name, axis_source, method_name, call_arguments: self.match_mode.format_terminal(lookup_line=f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', case_type_binding=case_type_binding, call_arguments=call_arguments, return_line=f'return {case_type_binding}().{method_name}({call_arguments})', fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else ())})
 
 
-@dataclass(frozen=True)
-class ConditionalExprDispatchExtraction(DispatchPolymorphismExtraction):
-    """Single-name assignment from a nested conditional-expression literal dispatch."""
-
-    target_lhs: str
-    fallback_source: str
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            (
-                f"{self.target_lhs} = {self.fallback_source} if {case_type_binding} is None "
-                f"else {case_type_binding}().{method_name}({call_arguments})"
-            ),
-        )
+ConditionalExprDispatchExtraction = declare_record('ConditionalExprDispatchExtraction', [('target_lhs', 'str'), ('fallback_source', 'str')], _bases=(DispatchPolymorphismExtraction,), namespace={'dispatch_call_lines': lambda self, *, case_type_binding, base_name, axis_source, method_name, call_arguments: (f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', f'{self.target_lhs} = {self.fallback_source} if {case_type_binding} is None else {case_type_binding}().{method_name}({call_arguments})')})
 
 
 @dataclass(frozen=True)
@@ -1033,20 +885,7 @@ class AssigningDispatchExtraction(DispatchPolymorphismExtraction):
         return self.control_flow.assign_invoke_lines(call_expr, self.target_source)
 
 
-@dataclass(frozen=True)
-class YieldDispatchExtraction(DispatchPolymorphismExtraction):
-    """Generator dispatch where arms yield values and the host delegates via `yield from`."""
-
-    def _hit_lines(self, call_expr: str) -> tuple[str, ...]:
-        return (f"yield from {call_expr}",)
-
-    def with_scope_return(self) -> DispatchPolymorphismExtraction:
-        return ReturningYieldDispatchExtraction(
-            arms=self.arms,
-            fallback_statements=self.fallback_statements,
-            replaced_statements=self.replaced_statements,
-            captured_locals=self.captured_locals,
-        )
+YieldDispatchExtraction = declare_record('YieldDispatchExtraction', _bases=(DispatchPolymorphismExtraction,), namespace={'_hit_lines': lambda self, call_expr: (f'yield from {call_expr}',), 'with_scope_return': lambda self: ReturningYieldDispatchExtraction(arms=self.arms, fallback_statements=self.fallback_statements, replaced_statements=self.replaced_statements, captured_locals=self.captured_locals)})
 
 
 @dataclass(frozen=True)
@@ -1077,46 +916,13 @@ class ReturningYieldDispatchExtraction(YieldDispatchExtraction):
         )
 
 
-@dataclass(frozen=True)
-class _DispatchScope:
-    """One statement block (function top level, for loop, or try body) searched for a dispatch."""
-
-    statements: tuple[ast.stmt, ...]
-    enclosing_prefix_bound_order: tuple[str, ...]
-    enclosing_all_prefix_bound: frozenset[str]
-    enclosing_outside_statements: tuple[ast.stmt, ...]
-    enclosing_outside_loads: frozenset[str]
-    allows_terminal: bool
-    allows_yield_loop_tail: bool = False
-    in_loop: bool = False
-
-    def finalize_extraction(
-        self,
-        extraction: DispatchPolymorphismExtraction,
-    ) -> DispatchPolymorphismExtraction:
-        return extraction
+_DispatchScope = declare_record('_DispatchScope', [('statements', 'tuple[ast.stmt, ...]'), ('enclosing_prefix_bound_order', 'tuple[str, ...]'), ('enclosing_all_prefix_bound', 'frozenset[str]'), ('enclosing_outside_statements', 'tuple[ast.stmt, ...]'), ('enclosing_outside_loads', 'frozenset[str]'), ('allows_terminal', 'bool'), ('allows_yield_loop_tail', 'bool', False), ('in_loop', 'bool', False)], namespace={'finalize_extraction': lambda self, extraction: extraction})
 
 
-@dataclass(frozen=True)
-class _ReturningDispatchScope(_DispatchScope):
-    """Terminal `if` scope with trailing statements after it, requiring generator dispatches to return."""
-
-    def finalize_extraction(
-        self,
-        extraction: DispatchPolymorphismExtraction,
-    ) -> DispatchPolymorphismExtraction:
-        return extraction.with_scope_return()
+_ReturningDispatchScope = declare_record('_ReturningDispatchScope', _bases=(_DispatchScope,), namespace={'finalize_extraction': lambda self, extraction: extraction.with_scope_return()})
 
 
-@dataclass(frozen=True)
-class _ElifTailDispatchScope(_DispatchScope):
-    """Trailing `elif` dispatch chain inside an outer non-axis `if`/`elif`, rewritten under `else:`."""
-
-    def finalize_extraction(
-        self,
-        extraction: DispatchPolymorphismExtraction,
-    ) -> DispatchPolymorphismExtraction:
-        return extraction.with_elif_else_framing()
+_ElifTailDispatchScope = declare_record('_ElifTailDispatchScope', _bases=(_DispatchScope,), namespace={'finalize_extraction': lambda self, extraction: extraction.with_elif_else_framing()})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2891,25 +2697,7 @@ class DispatchPolymorphismHost(ABC, metaclass=AutoRegisterMeta):
         return statements
 
 
-@dataclass(frozen=True)
-class ModuleFunctionDispatchHost(DispatchPolymorphismHost):
-    """A module function whose family is declared just above it."""
-
-    target_kind = AstTargetNodeKind.FUNCTION
-
-    @classmethod
-    def resolved(
-        cls,
-        target_digest: AstTargetDigest,
-        node: ast.FunctionDef,
-        module: ast.Module,
-    ) -> ModuleFunctionDispatchHost:
-        del target_digest, module
-        return cls(node)
-
-    insertion_anchor = AliasProperty[ast.stmt]('node')
-
-    strategy_name_source = AliasProperty[str]('node.name')
+ModuleFunctionDispatchHost = declare_record('ModuleFunctionDispatchHost', _bases=(DispatchPolymorphismHost,), namespace={'target_kind': AstTargetNodeKind.FUNCTION, 'resolved': classmethod(lambda cls, target_digest, node, module: cls(node)), 'insertion_anchor': AliasProperty[ast.stmt]('node'), 'strategy_name_source': AliasProperty[str]('node.name')})
 
 
 class _ClassCellCaseRewriter(ast.NodeTransformer):

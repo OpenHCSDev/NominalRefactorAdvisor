@@ -898,17 +898,7 @@ class FunctionSuiteSourceAuthority(FunctionRegionSourceAuthority):
         )
 
 
-@dataclass(frozen=True)
-class FunctionBodySourceAuthority(FunctionSuiteSourceAuthority):
-    """Own the function suite, including its first nested declaration's decorators."""
-
-    def replacement(self, body_source: str, /) -> SourceTextSpanReplacement:
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=self.layout.span.start_offset,
-            end_offset=self.layout.span.end_offset,
-            replacement_source=(self.layout.newline if self.layout.is_inline else "")
-            + self.layout.render(body_source),
-        )
+FunctionBodySourceAuthority = declare_record('FunctionBodySourceAuthority', _bases=(FunctionSuiteSourceAuthority,), namespace={'replacement': lambda self, body_source, /: SourceTextSpanReplacement.from_offsets(start_offset=self.layout.span.start_offset, end_offset=self.layout.span.end_offset, replacement_source=(self.layout.newline if self.layout.is_inline else '') + self.layout.render(body_source))})
 
 
 @dataclass(frozen=True)

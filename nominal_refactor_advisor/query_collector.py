@@ -315,15 +315,7 @@ class _SpecialCalleeTypeResolver(ABC, metaclass=AutoRegisterMeta):
     ) -> str: ...
 
 
-class _CurrentClassCalleeTypeResolver(_SpecialCalleeTypeResolver):
-    @classmethod
-    def resolve(
-        cls,
-        collector: _ReferenceAndFieldCollector,
-        call_node: ast.Call,
-    ) -> str:
-        del call_node
-        return collector._current_class_fqn()
+_CurrentClassCalleeTypeResolver = declare_member('_CurrentClassCalleeTypeResolver', (_SpecialCalleeTypeResolver,), resolve=classmethod(lambda cls, collector, call_node: collector._current_class_fqn()))
 
 
 class _ClsCalleeTypeResolver(_CurrentClassCalleeTypeResolver):
