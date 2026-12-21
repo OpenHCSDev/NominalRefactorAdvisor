@@ -630,7 +630,10 @@ class DeclarationReferenceFindingRecipeSynthesizer(
             )
         carried = self.carried(finding)
         if not carried:
-            return self.reference_metrics(finding).uncarried_evaluation(self)
+            return self.reference_metrics(finding).uncarried_evaluation(
+                reject=self.rejected_evaluation,
+                cover=self.covered_evaluation,
+            )
         recipe = RefactorRecipe(
             recipe_id=f"{finding.stable_id}-declaration-references",
             reason="Write the scan's spelled declarations as the references they spell.",
