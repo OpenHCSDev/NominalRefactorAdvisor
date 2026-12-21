@@ -51,10 +51,8 @@ class DataclassRuntimeDeclaration(StrEnum):
     def dataclass_decorator_for_name(cls, reference_name: str | None) -> Self | None:
         """Resolve a standard dataclass decorator from either source spelling."""
         return next((member for member in cls if member.is_dataclass_decorator and member.matches_reference_name(reference_name)), None)
-
 if TYPE_CHECKING:
     from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution
-
 NativeScalar: TypeAlias = str | int | bool | None
 NativeDictionaryKey: TypeAlias = NativeScalar | type
 NativeConstantAtom: TypeAlias = NativeScalar | types.EllipsisType
@@ -101,8 +99,7 @@ class NativeConstantContentsABC(ABC):
         pending: list[object] = list(cast(tuple[object, ...], value))
         examined: set[int] = {id(value)}
         while pending:
-            item = pending.pop()
-            if id((item_type := type(item))) in _NATIVE_CONSTANT_ATOM_TYPE_IDS: continue
+            if id((item_type := type((item := pending.pop())))) in _NATIVE_CONSTANT_ATOM_TYPE_IDS: continue
             if item_type is not tuple: return False
             if (item_id := id(item)) in examined: continue
             examined.add(item_id)
@@ -175,8 +172,7 @@ class NativeLanguageFeature(QualifiedDeclaration):
     @cached_property
     def export_name(self) -> str:
         namespace = vars(self.module)
-        if len((matches := tuple((name for name in self.module.all_feature_names if namespace[name] is self.declaration)))) != 1:
-            raise ValueError('Native language feature has no unique declared export')
+        if len((matches := tuple((name for name in self.module.all_feature_names if namespace[name] is self.declaration)))) != 1: raise ValueError('Native language feature has no unique declared export')
         return matches[0]
     @property
     def qualified_name(self) -> str: return f'{self.module.__name__}.{self.export_name}'
@@ -201,10 +197,8 @@ class NativeDeclaration(QualifiedDeclaration):
     @property
     @lru_cache(maxsize=None)
     def node(self) -> ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef:
-        try:
-            source = inspect.getsource(self.declaration)
-        except (OSError, TypeError) as error:
-            raise ValueError('Native declaration has no inspectable source') from error
+        try: source = inspect.getsource(self.declaration)
+        except (OSError, TypeError) as error: raise ValueError('Native declaration has no inspectable source') from error
         if len((statements := ast.parse(dedent(source)).body)) != 1 or not isinstance(statements[0], (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             raise ValueError('Native source does not identify one declaration')
         return statements[0]
@@ -273,7 +267,14 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
             raise ValueError('Owner-independent wrapper differs from its claimed functools contract')
         cls._require_decorator_shape(_docless_body(NativeDeclaration(decorator).node))
         _require_wraps_shape(_docless_body(NativeDeclaration(functools.wraps).node))
-        _require_update_wrapper_shape(NativeDeclaration(functools.update_wrapper).node)
+        node = NativeDeclaration(functools.update_wrapper).node
+        for child in ast.walk(node):
+            match child:
+                case ast.Call(func=ast.Name(id='getattr' | 'setattr')) | ast.Call(func=ast.Attribute(attr='update', value=ast.Call(func=ast.Name(id='getattr')))): continue
+                case ast.Call(): raise ValueError('functools.update_wrapper calls outside its claimed contract')
+                case ast.Attribute(ctx=ast.Store()) if not (child.attr == '__wrapped__' and isinstance(child.value, ast.Name) and (child.value.id == 'wrapper')):
+                    raise ValueError('functools.update_wrapper stores outside its claimed contract')
+                case ast.Lambda() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Yield() | ast.Await() if child is not node: raise ValueError('functools.update_wrapper has code outside its claimed contract')
     @classmethod
     def _require_decorator_shape(cls, body: tuple[ast.stmt, ...]) -> None:
         match body:
@@ -283,29 +284,14 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
 
 def _docless_body(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.stmt, ...]:
     match (body := tuple(node.body)):
-        case [ast.Expr(value=ast.Constant(value=str())), *rest]:
-            return tuple(rest)
+        case [ast.Expr(value=ast.Constant(value=str())), *rest]: return tuple(rest)
     return body
 
 def _require_wraps_shape(body: tuple[ast.stmt, ...]) -> None:
     """`wraps` only constructs a native partial over `update_wrapper` from its own names."""
     match body:
-        case [ast.Return(value=ast.Call(func=ast.Name(id='partial'), args=[ast.Name(id='update_wrapper')], keywords=keywords))] if all((isinstance(keyword.value, ast.Name) for keyword in keywords)):
-            return
+        case [ast.Return(value=ast.Call(func=ast.Name(id='partial'), args=[ast.Name(id='update_wrapper')], keywords=keywords))] if all((isinstance(keyword.value, ast.Name) for keyword in keywords)): return
     raise ValueError('functools.wraps differs from its claimed shape')
-
-def _require_update_wrapper_shape(node: ast.AST) -> None:
-    """`update_wrapper` calls only `getattr`, `setattr` and a dict's `update`, and its only attribute store is `wrapper.__wrapped__`: no call reaches a user object."""
-    for child in ast.walk(node):
-        match child:
-            case ast.Call(func=ast.Name(id='getattr' | 'setattr')) | ast.Call(func=ast.Attribute(attr='update', value=ast.Call(func=ast.Name(id='getattr')))):
-                continue
-            case ast.Call():
-                raise ValueError('functools.update_wrapper calls outside its claimed contract')
-            case ast.Attribute(ctx=ast.Store()) if not (child.attr == '__wrapped__' and isinstance(child.value, ast.Name) and (child.value.id == 'wrapper')):
-                raise ValueError('functools.update_wrapper stores outside its claimed contract')
-            case ast.Lambda() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Yield() | ast.Await() if child is not node:
-                raise ValueError('functools.update_wrapper has code outside its claimed contract')
 
 class ContextManagerWrapper(OwnerIndependentMethodWrapper):
     """`contextlib.contextmanager`: the wrapper it returns builds a generator context manager from the function it wrapped, each time it is called."""
@@ -340,7 +326,6 @@ class NativeTypeDeclaration(NativeDeclaration):
     @classmethod
     def from_qualified_name(cls, qualified_name: str) -> NativeTypeDeclaration:
         module_name, _, name = qualified_name.rpartition('.')
-        module = next((module for module in cls.native_modules if module.__name__ == module_name))
-        if type((declaration := vars(module)[name])) is not type: raise ValueError('Native export does not identify an exact type')
+        if type((declaration := vars(next((module for module in cls.native_modules if module.__name__ == module_name)))[name])) is not type: raise ValueError('Native export does not identify an exact type')
         return cls(declaration)
     def __reduce__(self) -> tuple[Callable[[str], NativeTypeDeclaration], tuple[str]]: return (type(self).from_qualified_name, (self.qualified_name,))

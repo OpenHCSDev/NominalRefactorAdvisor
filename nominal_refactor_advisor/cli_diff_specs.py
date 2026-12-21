@@ -80,10 +80,8 @@ def try_submit_thin_diff_base(argv: tuple[str, ...], *, fallback: Callable[[], i
     """
     if HeavyRun.holding(): return None
     parser = _build_thin_diff_parser()
-    try:
-        args, unknown = parser.parse_known_args(argv)
-    except (argparse.ArgumentError, SystemExit):
-        return None
+    try: args, unknown = parser.parse_known_args(argv)
+    except (argparse.ArgumentError, SystemExit): return None
     if unknown or args.diff_base is None or args.json_payload not in {'agent', 'full', 'summary', 'loop'}: return None
     invocation = DiffRequestInvocation(args=args, argv=argv)
     return None if any((not path.exists() for path in invocation.requested_paths)) else HeavyRunClient.outcome(invocation.heavy_request).result(fallback)

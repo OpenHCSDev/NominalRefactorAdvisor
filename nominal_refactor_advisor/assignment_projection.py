@@ -30,7 +30,6 @@ class AssignmentTargetNameProjection:
     def named_target(self) -> ast.Name | None: return self.target if isinstance(self.target, ast.Name) else None
     @property
     def direct_name(self) -> str | None: return None if (target := self.named_target) is None else target.id
-
 AssignmentStatementNameProjection = declare_record('AssignmentStatementNameProjection', [('statement', 'ast.stmt')], namespace={'targets': property(lambda self: tuple(self.statement.targets) if isinstance(self.statement, ast.Assign) else (self.statement.target,) if isinstance(self.statement, (ast.AnnAssign, ast.AugAssign)) else ()), 'names': property(lambda self: tuple((name for target in self.targets for name in AssignmentTargetNameProjection(target).names))), 'direct_name': property(lambda self: AssignmentTargetNameProjection(targets[0]).direct_name if len((targets := self.targets)) == 1 else None), 'binds_only_names': property(lambda self: bool(self.targets) and all((AssignmentTargetNameProjection(target).binds_only_names for target in self.targets)))})
 
 @dataclass(frozen=True)
@@ -42,9 +41,7 @@ class NamedAssignmentSelection:
         selected = []
         occurrences = {name: 0 for name in requested}
         for statement in body:
-            projection = AssignmentStatementNameProjection(statement)
-            names = frozenset(projection.names)
-            if not (matched := (requested & names)): continue
+            if not (matched := (requested & (names := frozenset((projection := AssignmentStatementNameProjection(statement)).names)))): continue
             if names - requested: raise ValueError(f'Selected assignment statement also declares unselected names {tuple(sorted(names - requested))!r}')
             if not projection.binds_only_names: raise ValueError('Selected assignment also writes a non-name target')
             for name in matched: occurrences[name] += 1

@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
@@ -11,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import ClassVar
 from zmqruntime.execution.responses import WireResponse
-from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ExecutionStatusSnapshot, PongResponse, ResponseType
+from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ExecutionStatusSnapshot, ResponseType
 from zmqruntime.timeouts import OperationDeadline
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
@@ -19,7 +18,6 @@ from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunCo
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, ReceiptJournal, RunReceipt
-from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 class OriginalOperationClient(HeavyRunClient):
     """Observe an existing execution; even SDK reconnects may never start a server."""
@@ -28,16 +26,13 @@ class OriginalOperationClient(HeavyRunClient):
         return self.connect_existing(timeout=timeout)
     @staticmethod
     def original_record(response: WireResponse, execution_id: str) -> ExecutionRecord:
-        if (snapshot := ExecutionStatusSnapshot.from_dict(response)).status is not ResponseType.OK or snapshot.execution is None:
-            raise RuntimeError(f'Cannot observe original execution {execution_id}: {response}')
+        if (snapshot := ExecutionStatusSnapshot.from_dict(response)).status is not ResponseType.OK or snapshot.execution is None: raise RuntimeError(f'Cannot observe original execution {execution_id}: {response}')
         if snapshot.execution.execution_id != execution_id: raise ValueError('The observer received another execution identity')
         return snapshot.execution
     def terminal_record(self, execution_id: str, deadline: OperationDeadline) -> ExecutionRecord:
-        if not self.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
-            raise ConnectionError(f'The original server for execution {execution_id} is unavailable; not starting one')
+        if not self.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline): raise ConnectionError(f'The original server for execution {execution_id} is unavailable; not starting one')
         self._ensure_progress_subscription(timeout_ms=deadline.remaining_milliseconds())
-        if ExecutionStatus((record := self.original_record(self.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id)).status).is_terminal:
-            return record
+        if ExecutionStatus((record := self.original_record(self.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id)).status).is_terminal: return record
         print(f'nra: observing original execution {execution_id}; server status {record.status}', file=sys.stderr, flush=True)
         if (response := self._wait_for_terminal(execution_id, deadline.remaining_seconds())) is None:
             raise TimeoutError(f'No terminal notification for original execution {execution_id} before the observation deadline; this is an observation timeout, not a source-check verdict')
@@ -51,16 +46,13 @@ class OriginalOperationClient(HeavyRunClient):
         if len((endpoints := cls.scan_servers((config.default_port,), config=config, timeout_ms=min(deadline.remaining_milliseconds(), cls._endpoint_scan_timeout_ms)))) != 1 or endpoints[0].launch is None:
             raise ConnectionError(f'The original endpoint for operation {request.operation.hex} has no readable launch root; its outcome remains UNKNOWN and no server will be started')
         client = cls.for_operation(request, code_root=Path(endpoints[0].launch.code_root))
-        try:
-            yield client
-        finally:
-            client.disconnect()
+        try: yield client
+        finally: client.disconnect()
     @classmethod
     def read_capacity(cls, request: HeavyRequest, seconds: float, execution_id: str) -> OriginalCapacity:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'inspect original capacity {execution_id}')
         with cls.at_original_endpoint(request, deadline) as client:
-            if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
-                raise ConnectionError('The original capacity endpoint is unavailable; no server will be started')
+            if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline): raise ConnectionError('The original capacity endpoint is unavailable; no server will be started')
             if (endpoint := client.get_server_info_snapshot()).process_identity is None: raise RuntimeError('The original endpoint supplied no process identity')
             return OriginalCapacity.observed(request, client.original_record(client.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id), endpoint.process_identity)
     @classmethod
@@ -72,8 +64,7 @@ class OriginalOperationClient(HeavyRunClient):
     def cancel_original(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float, execution_id: str) -> RunReceipt:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel original execution {execution_id}')
         with cls.at_original_endpoint(request, deadline) as client:
-            if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
-                raise ConnectionError('The original cancellation endpoint is unavailable; no server will be started')
+            if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline): raise ConnectionError('The original cancellation endpoint is unavailable; no server will be started')
             if (response := client.cancel_execution_reply(execution_id, timeout_ms=deadline.remaining_milliseconds())).status is not ResponseType.OK:
                 raise RuntimeError(f'The original cancellation failed: {response.error}')
             retained = journal.read(request.operation)
@@ -103,8 +94,7 @@ def main(argv: Sequence[str] | None=None) -> int:
     args = parser.parse_args(argv)
     wait_requested = args.wait is not None
     wait_seconds = args.wait if wait_requested else HeavyRunClient.connect_seconds
-    journal = ReceiptJournal(args.receipt_home)
-    if (binding := journal.recorded_runtime(args.operation)).needs_reexec():
+    if (binding := (journal := ReceiptJournal(args.receipt_home)).recorded_runtime(args.operation)).needs_reexec():
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output: arguments.append('--show-output')
         if args.show_request: arguments.append('--show-request')
@@ -115,8 +105,7 @@ def main(argv: Sequence[str] | None=None) -> int:
         if wait_requested: arguments.extend(('--wait', str(wait_seconds)))
         return binding.run_recovery_subprocess(main.__module__, main.__name__, arguments)
     if args.show_diff:
-        try:
-            patch = RetainedPreviewPatch.load(journal.preview_patch_path(args.operation))
+        try: patch = RetainedPreviewPatch.load(journal.preview_patch_path(args.operation))
         except (FileNotFoundError, ValueError, OSError) as error:
             print(f'nra: {error}', file=sys.stderr, flush=True)
             return 1
@@ -138,12 +127,10 @@ def main(argv: Sequence[str] | None=None) -> int:
         if args.capacity or args.cancel or wait_requested or args.show_output:
             receipt = journal.read(args.operation)
             try:
-                if args.capacity:
-                    capacity = receipt.read_capacity(lambda execution_id: OriginalOperationClient.read_capacity(receipt.request, wait_seconds, execution_id))
+                if args.capacity: capacity = receipt.read_capacity(lambda execution_id: OriginalOperationClient.read_capacity(receipt.request, wait_seconds, execution_id))
                 elif args.cancel:
                     receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(receipt.request, journal, wait_seconds, execution_id), cancel_local=lambda: OriginalOperationClient.cancel_local(receipt.request, journal, wait_seconds))
-                elif wait_requested:
-                    observed = receipt.wait_for_terminal(lambda execution_id: observation.enter_context(OriginalOperationClient.read_terminal(receipt.request, wait_seconds, execution_id)))
+                elif wait_requested: observed = receipt.wait_for_terminal(lambda execution_id: observation.enter_context(OriginalOperationClient.read_terminal(receipt.request, wait_seconds, execution_id)))
             except TimeoutError as error:
                 print(f'nra: {error}', file=sys.stderr, flush=True)
                 observer_exit = 124
@@ -155,5 +142,4 @@ def main(argv: Sequence[str] | None=None) -> int:
             return observer_exit
         print(json.dumps({**summary, 'operation': args.operation.hex, **({'capacity': asdict(capacity)} if capacity is not None else {}), **binding.metadata_fields(), 'observer_source_directory': str(ChildSearchPath.package_directory())}, sort_keys=True), flush=True)
         return observer_exit
-
 if __name__ == '__main__': raise SystemExit(main())

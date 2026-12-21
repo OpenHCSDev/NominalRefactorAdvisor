@@ -1,11 +1,11 @@
 """Aggregates of parse outcomes, and the tables that render them."""
 from __future__ import annotations
+from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable
 from nominal_refactor_advisor.json_reports import JsonObject, JsonReport
-from nominal_refactor_advisor.audit.measures import Headline, Measure, MeasuredRevisions, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
-from nominal_refactor_advisor.audit.repository import Repository
+from nominal_refactor_advisor.audit.measures import Headline, MeasuredRevisions, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
 Undeclared = declare_member('Undeclared', (MechanismOwners,), owns_mechanism=lambda self, path: False)
 CensusRun = declare_record('CensusRun', [('repo', 'Repository'), ('owners', 'MechanismOwners'), ('table', 'NodeTable', field(default_factory=NodeTable.of_family))], _bases=(MeasuredRevisions,), namespace={'read': lambda self, path, text: self.table.measure(self.owners, path, text), 'measure': lambda self, rev, path: self.read(path, self.repo.source(rev, path))})
 
@@ -41,8 +41,7 @@ class DensityTable:
     columns: tuple[tuple[str, Tally], ...]
     minimum_lines: ClassVar[int] = 500
     def render(self) -> str:
-        if any((tally.code_lines < self.minimum_lines for _, tally in self.columns)):
-            return f'(densities omitted: under {self.minimum_lines} net code lines, a ratio of changes to net lines is meaningless)'
+        if any((tally.code_lines < self.minimum_lines for _, tally in self.columns)): return f'(densities omitted: under {self.minimum_lines} net code lines, a ratio of changes to net lines is meaningless)'
         header = 'per 1,000 code lines'.ljust(24) + ''.join((name.rjust(14) for name, _ in self.columns))
         rows = [measure.family_name.ljust(24) + ''.join((f'{tally.density(measure):14.2f}' for _, tally in self.columns)) for measure in NodeCount.members()]
         headline = ' + '.join((m.family_name for m in Headline.members()))

@@ -39,10 +39,8 @@ class DirectModuleClassGraph:
     @cached_property
     def classes_by_name(self) -> dict[str, ast.ClassDef]:
         class_nodes = tuple((statement for statement in self.module.body if isinstance(statement, ast.ClassDef)))
-        try:
-            return UniqueIdentityIndexAuthority.declarations_by_handle(class_nodes, lambda node: node.name)
-        except ValueError as error:
-            raise ValueError('Registry refactors require unique top-level class names') from error
+        try: return UniqueIdentityIndexAuthority.declarations_by_handle(class_nodes, lambda node: node.name)
+        except ValueError as error: raise ValueError('Registry refactors require unique top-level class names') from error
     def descends_from(self, node: ast.ClassDef, ancestor_name: str) -> bool:
         pending = [base.id for base in node.bases if isinstance(base, ast.Name)]
         visited: set[str] = set()
@@ -67,10 +65,8 @@ class SourceModuleMappingKeyAuthority(MappingKeyResolverABC[ast.Module]):
         for name, node in DirectModuleClassGraph(self.module).classes_by_name.items():
             snapshot = bindings.snapshot_before(node.lineno)
             def qualified_reference(reference: ast.expr, shadowed_names: frozenset[str]) -> str | None: return None if not (parts := ExpressionReference.decoded(reference).attribute_chain) or parts[0] in shadowed_names else next(iter(NominalReferences.of((snapshot.reference_for(parts),)).bound_names), None)
-            try:
-                declarations[name] = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{self.parsed_module.module_name}.{name}', qualified_reference=qualified_reference)
-            except ValueError:
-                continue
+            try: declarations[name] = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{self.parsed_module.module_name}.{name}', qualified_reference=qualified_reference)
+            except ValueError: continue
         return declarations
     def _lexical_mapping_key(self, reference: LexicalValueReference, context: ast.Module) -> Hashable:
         if context is not self.module or len(reference.attribute_path) != 1: raise ValueError('Mapping key reference has no exact module declaration')
@@ -99,16 +95,13 @@ class SourceClassKeyEntry:
     def captured_class(self, environment: NativeReferenceEnvironment) -> CapturedReferenceResolution: return environment.capture(self.value_node)
     @property
     def key_value(self) -> Hashable:
-        try:
-            return LiteralExpressionEffects(self.key_node).hashable_value
-        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as error:
-            raise ValueError(f'Registry key equivalence remains unproved for {self.key_source!r}') from error
+        try: return LiteralExpressionEffects(self.key_node).hashable_value
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as error: raise ValueError(f'Registry key equivalence remains unproved for {self.key_source!r}') from error
     class_name = AliasProperty[str]('class_node.name')
     @property
     def key_source(self) -> str: return ast.unparse(self.key_node)
     def require_relocatable_key(self, module: ast.Module) -> None:
-        if (reference_names := _relocatable_key_reference_names(self.key_node)) is None:
-            raise ValueError(f'Registry key for {self.class_name!r} is not a relocatable declaration expression')
+        if (reference_names := _relocatable_key_reference_names(self.key_node)) is None: raise ValueError(f'Registry key for {self.class_name!r} is not a relocatable declaration expression')
         if (unresolved_names := (reference_names - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement for statement in module.body if statement.lineno < self.class_node.lineno)))):
             raise ValueError(f'Registry key for {self.class_name!r} depends on names not bound before its declaration: {tuple(sorted(unresolved_names))!r}')
 
@@ -138,16 +131,14 @@ class RegistryEntries(ABC):
     def require_class_mapping(self, contents: NamespaceContentsABC, environment: NativeReferenceEnvironment) -> None:
         """Require complete unordered keys and source class values at this observation."""
         contents.require_closed()
-        if contents.kernel is not environment.kernel or environment.source.module.module is not self.module:
-            raise ValueError('Class mapping requires its original source execution')
+        if contents.kernel is not environment.kernel or environment.source.module.module is not self.module: raise ValueError('Class mapping requires its original source execution')
         if len(frozenset((keys := self.mapping_key_values))) != len(keys): raise ValueError('Class mapping requires unique declared keys')
         if contents.names != frozenset(keys): raise ValueError('Complete keys do not match the selected class entries')
         for key, entry in zip(keys, self.entries, strict=True): entry.require_class_value(contents.require_member(key), environment)
     def require_destination_key_compatibility(self, authority: AutoRegisterClassAuthority) -> None: authority.require_requested_key_compatibility(tuple(zip(self.class_names, self.mapping_key_values, strict=True)))
     def require_ordered_unique_entries(self) -> None:
         if len(frozenset(self.class_names)) != len(self.class_names): raise ValueError('Each registered declaration must have exactly one key')
-        if self.class_names != tuple((node.name for node in sorted(self.class_nodes, key=lambda node: node.lineno))):
-            raise ValueError('Registry order must match class declaration order')
+        if self.class_names != tuple((node.name for node in sorted(self.class_nodes, key=lambda node: node.lineno))): raise ValueError('Registry order must match class declaration order')
         for entry in self.entries: entry.require_relocatable_key(self.module)
         if len(frozenset((keys := self.mapping_key_values))) != len(keys): raise ValueError('Registry keys must be unique')
 
@@ -187,10 +178,8 @@ class DirectManualRegistryComponent(RegistryEntries):
     @staticmethod
     def entries_from_dict_assignment(statement: ast.stmt, class_nodes: dict[str, ast.ClassDef]) -> tuple[DirectManualRegistryEntry, ...]:
         if not isinstance(statement, RegistryAssignment): return ()
-        try:
-            registry_name = ExpressionReference.decoded(_assignment_target(statement)).identifier
-        except ValueError:
-            return ()
+        try: registry_name = ExpressionReference.decoded(_assignment_target(statement)).identifier
+        except ValueError: return ()
         value = _assignment_value(statement)
         if registry_name is None or not isinstance(value, ast.Dict) or (not value.keys): return ()
         entries = []
@@ -210,16 +199,13 @@ class DirectManualRegistryComponent(RegistryEntries):
         assignments = []
         for statement in module.body:
             if not isinstance(statement, RegistryAssignment): continue
-            try:
-                target_name = ExpressionReference.decoded(_assignment_target(statement)).identifier
-            except ValueError:
-                continue
+            try: target_name = ExpressionReference.decoded(_assignment_target(statement)).identifier
+            except ValueError: continue
             if target_name == registry_name: assignments.append(statement)
         return tuple(assignments)
     @property
     def registry_name(self) -> str:
-        if (registry_name := ExpressionReference.decoded(_assignment_target(self.registry_assignment)).identifier) is None:
-            raise ValueError('Registry assignment target is not a name')
+        if (registry_name := ExpressionReference.decoded(_assignment_target(self.registry_assignment)).identifier) is None: raise ValueError('Registry assignment target is not a name')
         return registry_name
     @cached_property
     def class_graph(self) -> DirectModuleClassGraph: return DirectModuleClassGraph(self.module)
@@ -261,12 +247,9 @@ class DirectManualRegistryComponent(RegistryEntries):
         if len(self.entries) < 2: raise NeedsInput('Manual registry conversion requires at least two classes', NeededInput.OPERATION)
         self.require_ordered_unique_entries()
         if not isinstance(self.registry_value, ast.Dict): raise NeedsInput(f'Registry {self.registry_name!r} is not initialized as a dict', NeededInput.OPERATION)
-        if self.unsupported_registration_nodes:
-            raise NeedsInput(f'Registry {self.registry_name!r} includes behavior-bearing registration calls or decorators', NeededInput.SOURCE_CHANGE)
-        if self.eager_observation_before_registration:
-            raise NeedsInput(f'Registry {self.registry_name!r} is observed while its manual population is still in progress', NeededInput.PROOF)
-        if not self.declares_registry_entries and (not self.initializes_empty_registry):
-            raise NeedsInput(f'Registry {self.registry_name!r} is neither empty nor a direct class map', NeededInput.OPERATION)
+        if self.unsupported_registration_nodes: raise NeedsInput(f'Registry {self.registry_name!r} includes behavior-bearing registration calls or decorators', NeededInput.SOURCE_CHANGE)
+        if self.eager_observation_before_registration: raise NeedsInput(f'Registry {self.registry_name!r} is observed while its manual population is still in progress', NeededInput.PROOF)
+        if not self.declares_registry_entries and (not self.initializes_empty_registry): raise NeedsInput(f'Registry {self.registry_name!r} is neither empty nor a direct class map', NeededInput.OPERATION)
         if self.existing_authority_node is None and any((class_node.keywords for class_node in self.class_nodes)):
             raise NeedsInput('Generated registry authority cannot cross class keyword boundaries', NeededInput.OPERATION)
         if self.existing_authority_node is None:
@@ -304,8 +287,7 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
         super().require_original_entry_values(environment)
     @classmethod
     def from_module_authority(cls, module: ast.Module, authority_name: str) -> AutoRegisterInstanceViewComponent:
-        class_graph = DirectModuleClassGraph(module)
-        if (authority_node := class_graph.classes_by_name.get(authority_name)) is None:
+        if (authority_node := (class_graph := DirectModuleClassGraph(module)).classes_by_name.get(authority_name)) is None:
             raise NeedsInput(f'AutoRegister authority {authority_name!r} is not a top-level class', NeededInput.OPERATION)
         authority = AutoRegisterClassAuthority.decoded(authority_node).keyed_family()
         candidates = tuple((candidate for statement in module.body if (candidate := cls.from_assignment(module, authority, statement, class_graph)) is not None))
@@ -316,10 +298,8 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
     @classmethod
     def from_assignment(cls, module: ast.Module, authority: KeyedMetaclassFamily, statement: ast.stmt, class_graph: DirectModuleClassGraph) -> AutoRegisterInstanceViewComponent | None:
         if not isinstance(statement, RegistryAssignment): return None
-        try:
-            assignment_name = ExpressionReference.decoded(_assignment_target(statement)).identifier
-        except ValueError:
-            return None
+        try: assignment_name = ExpressionReference.decoded(_assignment_target(statement)).identifier
+        except ValueError: return None
         value = _assignment_value(statement)
         if assignment_name is None or not isinstance(value, ast.Dict) or len(value.keys) < 2 or any((key is None for key in value.keys)): return None
         entries = []
@@ -331,8 +311,7 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
     authority_name = AliasProperty[str]('authority.node.name')
     @property
     def assignment_name(self) -> str:
-        if (assignment_name := ExpressionReference.decoded(_assignment_target(self.assignment)).identifier) is None:
-            raise ValueError('Instance-view assignment target is not a name')
+        if (assignment_name := ExpressionReference.decoded(_assignment_target(self.assignment)).identifier) is None: raise ValueError('Instance-view assignment target is not a name')
         return assignment_name
     def require_complete(self, class_graph: DirectModuleClassGraph) -> None:
         if self.authority.declares_registry and (not (isinstance((registry_value := self.authority.assignment_value(REGISTRY_ATTRIBUTE_NAME)), ast.Dict) and (not registry_value.keys) and (not registry_value.values))):
@@ -347,10 +326,8 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
 def _source_span(node: ast.AST) -> tuple[int, int]: return (node.lineno, node.end_lineno or node.lineno)
 
 def _relocatable_key_reference_names(node: ast.expr) -> frozenset[str] | None:
-    try:
-        LiteralExpressionEffects(node).hashable_value
-    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-        pass
+    try: LiteralExpressionEffects(node).hashable_value
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError): pass
     else:
         return frozenset()
     if isinstance(node, ast.Name): return frozenset((node.id,))

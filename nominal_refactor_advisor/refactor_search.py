@@ -147,9 +147,7 @@ class EndState:
     coverage: FindingCoverage
     @classmethod
     def of(cls, start: CodemodWorkflowScan, end: CodemodWorkflowScan) -> EndState:
-        before = start.sources_by_file_path
-        after = end.sources_by_file_path
-        if (removed := sorted(before.keys() - after.keys())): raise ValueError(f"an end state removes source files: {', '.join(removed)}")
+        if (removed := sorted((before := start.sources_by_file_path).keys() - (after := end.sources_by_file_path).keys())): raise ValueError(f"an end state removes source files: {', '.join(removed)}")
         return cls(sources={path: text for path, text in after.items() if before.get(path) != text}, text_files=dict(end.text_files), findings=tuple(end.findings), coverage=end.coverage)
     def scan_from(self, start: CodemodWorkflowScan) -> CodemodWorkflowScan: return ProvedWorkflowScan(findings=list(self.findings), coverage=self.coverage, proved=start.source_snapshot.with_virtual_sources(self.sources).with_text_files(self.text_files))
 
@@ -173,10 +171,8 @@ class SearchWorkerBudget(ABC):
     @contextmanager
     def scope(self) -> Iterator[None]:
         token = _ACTIVE_SEARCH_WORKER_BUDGET.set(self)
-        try:
-            yield
-        finally:
-            _ACTIVE_SEARCH_WORKER_BUDGET.reset(token)
+        try: yield
+        finally: _ACTIVE_SEARCH_WORKER_BUDGET.reset(token)
     @staticmethod
     def current() -> SearchWorkerBudget: return _ACTIVE_SEARCH_WORKER_BUDGET.get()
 
@@ -377,8 +373,7 @@ class RefactorSearch:
                         with os.fdopen(writer, "wb") as out: out.write(payload)
                         sys.stdout.flush()
                         sys.stderr.flush()
-                    finally:
-                        os._exit(0)
+                    finally: os._exit(0)
                 os.close(writer)
                 children[reader] = (name, pid, bytearray())
             if need_hi:
@@ -520,10 +515,8 @@ class RefactorSearch:
         finally:
             for fd, (_name, pid, _buf) in children.items():
                 os.close(fd)
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                try: os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError: pass
                 os.waitpid(pid, 0)
         if not populated_from_worker or not scan._findings_by_concept: scan.populate_concept_findings(concepts)
     def turn(self, scan: CodemodWorkflowScan, start: StateScore, depth: int) -> SearchTurn:
@@ -562,10 +555,8 @@ class RefactorSearch:
         moves: dict[type[RefactorConcept], SearchMove] = {}
         playable: list[type[RefactorConcept]] = []
         for concept in concepts:
-            if (unplayed := self.unplayed(scan, concept)) is None:
-                playable.append(concept)
-            else:
-                moves[concept] = unplayed
+            if (unplayed := self.unplayed(scan, concept)) is None: playable.append(concept)
+            else: moves[concept] = unplayed
         if scan is not None: playable.sort(key=lambda concept: (concept.search_nice, -len(scan.concept_findings(concept))))
         deferred_by_super: dict[type[RefactorConcept], list[type[RefactorConcept]]] = {}
         active_playable: list[type[RefactorConcept]] = []
@@ -579,10 +570,8 @@ class RefactorSearch:
                 concept_key = playable_keys[concept]
                 if (ancestors := [other for other in playable if other is not concept and issubclass(concept, other) and (playable_keys[other] == concept_key)]):
                     deferred_by_super.setdefault(min(ancestors, key=lambda c: len(c.__mro__)), []).append(concept)
-                else:
-                    active_playable.append(concept)
-        else:
-            active_playable = list(playable)
+                else: active_playable.append(concept)
+        else: active_playable = list(playable)
         waiting: deque[type[RefactorConcept]] = deque(active_playable)
         workers = DetectorAnalysisWorkerPlan(self.budget.workers, len(waiting), minimum_auto_work_items=2).effective_worker_count
         concurrent_plays = min(workers, max(8, (os.cpu_count() or 8) * 5 // 8))
@@ -608,10 +597,8 @@ class RefactorSearch:
                             moves[play.concept] = move
                             if (sub_concepts := deferred_by_super.pop(play.concept, ())):
                                 for sub_concept in sub_concepts:
-                                    if (reused := move.reused_for_subconcept(sub_concept.concept_key())) is not None:
-                                        moves[sub_concept] = reused
-                                    else:
-                                        waiting.append(sub_concept)
+                                    if (reused := move.reused_for_subconcept(sub_concept.concept_key())) is not None: moves[sub_concept] = reused
+                                    else: waiting.append(sub_concept)
                             worker_budget.set_active(min(workers, len(running) + len(waiting)))
         finally:
             for play in running.values(): play.abandon()
@@ -667,8 +654,7 @@ def _parse_cpu_list(spec: str) -> tuple[int, ...]:
         if '-' in part:
             lo_s, hi_s = part.split('-', 1)
             cpus.extend(range(int(lo_s), int(hi_s) + 1))
-        else:
-            cpus.append(int(part))
+        else: cpus.append(int(part))
     return tuple(cpus)
 
 def _background_play_cpu_affinity(priority_count: int, background_count: int) -> frozenset[int] | None:
@@ -677,19 +663,15 @@ def _background_play_cpu_affinity(priority_count: int, background_count: int) ->
     speculative/reproof children. Critical-path plays keep full host affinity so they
     get uncontended physical cores while still spilling across idle cores freely."""
     if not sys.platform.startswith('linux') or priority_count <= 0 or background_count <= 0: return None
-    try:
-        allowed = os.sched_getaffinity(0)
-    except OSError:
-        return None
+    try: allowed = os.sched_getaffinity(0)
+    except OSError: return None
     seen: set[int] = set()
     cores: list[tuple[int, ...]] = []
     for cpu in sorted(allowed):
         if cpu in seen: continue
         sib_path = Path(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list')
-        try:
-            siblings = tuple((c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed))
-        except OSError:
-            siblings = (cpu,)
+        try: siblings = tuple((c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed))
+        except OSError: siblings = (cpu,)
         if not siblings: siblings = (cpu,)
         seen.update(siblings)
         cores.append(siblings)
@@ -724,15 +706,11 @@ class ForkedPlay:
             os.close(reader)
             gc.disable()
             if cpu_affinity is not None:
-                try:
-                    os.sched_setaffinity(0, cpu_affinity)
-                except OSError:
-                    pass
+                try: os.sched_setaffinity(0, cpu_affinity)
+                except OSError: pass
             if concept.search_nice > 0:
-                try:
-                    os.nice(concept.search_nice)
-                except OSError:
-                    pass
+                try: os.nice(concept.search_nice)
+                except OSError: pass
             try:
                 try:
                     move = search.move(scan, start, concept)
@@ -772,8 +750,6 @@ class ForkedPlay:
     def abandon(self) -> None:
         """Another play failed: this worker's move will not be read."""
         os.close(self.reader)
-        try:
-            os.kill(self.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        try: os.kill(self.pid, signal.SIGTERM)
+        except ProcessLookupError: pass
         os.waitpid(self.pid, 0)

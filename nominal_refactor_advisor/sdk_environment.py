@@ -19,10 +19,8 @@ def current_virtual_env() -> str | None:
 def with_virtual_env(virtual_env: str | None) -> Iterator[None]:
     """Use `virtual_env`'s site-packages for external module lookup within this scope."""
     token = ACTIVE_VIRTUAL_ENV.set(virtual_env)
-    try:
-        yield
-    finally:
-        ACTIVE_VIRTUAL_ENV.reset(token)
+    try: yield
+    finally: ACTIVE_VIRTUAL_ENV.reset(token)
 
 @dataclass(frozen=True)
 class SdkEnvironment:
@@ -35,8 +33,7 @@ class SdkEnvironment:
     def running(cls) -> SdkEnvironment:
         try:
             cwd_entries: tuple[str, ...] = (str(Path.cwd()),)
-        except FileNotFoundError:
-            cwd_entries = ()
+        except FileNotFoundError: cwd_entries = ()
         return cls(sys.executable, sys.implementation.cache_tag, tuple(dict.fromkeys((*cwd_entries, *sys.path[1:]))), current_virtual_env(), os.environ.get('PYTHONPATH'))
     @classmethod
     def capture(cls, python: Path, *, timeout: float) -> SdkEnvironment:
@@ -46,10 +43,8 @@ class SdkEnvironment:
     def child_environment(self) -> dict[str, str]:
         environment = dict(os.environ)
         for key, value in (('VIRTUAL_ENV', self.virtual_env), ('PYTHONPATH', self.python_path)):
-            if value is None:
-                environment.pop(key, None)
-            else:
-                environment[key] = value
+            if value is None: environment.pop(key, None)
+            else: environment[key] = value
         return environment
 
 def main() -> None: print(json.dumps(asdict(SdkEnvironment.running())))

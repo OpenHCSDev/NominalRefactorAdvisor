@@ -102,8 +102,7 @@ class _FileEdits:
             if rename.end > covered_end: kept.append(rename)
         ordered = sorted(set(kept), key=lambda span: (span.start, span.end))
         for before, after in pairwise(ordered):
-            if after.start < before.end:
-                raise NeedsInput(f'two rewrites overlap at offset {after.start}: {self.source[before.start:before.end]!r} and {self.source[after.start:after.end]!r}', NeededInput.SOURCE_CHANGE)
+            if after.start < before.end: raise NeedsInput(f'two rewrites overlap at offset {after.start}: {self.source[before.start:before.end]!r} and {self.source[after.start:after.end]!r}', NeededInput.SOURCE_CHANGE)
         return tuple(ordered)
 
 @dataclass(frozen=True)
@@ -141,8 +140,7 @@ class _BoundMethod:
         """Retain body bindings independently of the descriptor's parameter position."""
         name = parameter.arg
         where = f'{file_path}:{method.lineno} `{method.name}`'
-        if (positional := (*method.args.posonlyargs, *method.args.args)).index(parameter) >= len(positional) - len(method.args.defaults):
-            raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
+        if (positional := (*method.args.posonlyargs, *method.args.args)).index(parameter) >= len(positional) - len(method.args.defaults): raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
         normalizing = first if first is not None and first.single_name == name else None
@@ -174,8 +172,7 @@ class _BoundMethod:
         for statement in self.discards:
             kept = [ast.get_source_segment(edits.source, target) or ast.unparse(target) for target in statement.targets if ExpressionReference.decoded(target).attribute_chain != (self.parameter.arg,)]
             statement_start, statement_end = geometry.required_node_offsets(statement)
-            if kept:
-                edits.add(statement_start, statement_end, 'del ' + ', '.join(kept))
+            if kept: edits.add(statement_start, statement_end, 'del ' + ', '.join(kept))
             else:
                 line_start = edits.source.rfind('\n', 0, statement_start) + 1
                 line_end = edits.source.find('\n', statement_end)
@@ -205,8 +202,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
 
                     This does not admit callers, remove decorators or prove a constructor.
                     """
-        if (application := descriptor.native_method_descriptor()).creation.node is not method:
-            raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
+        if (application := descriptor.native_method_descriptor()).creation.node is not method: raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
         constructor = application.native_descriptor_constructor()
         if (variant := cls.__registry__.get(constructor)) is None: raise NeedsInput('Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
         positional = (*method.args.posonlyargs, *method.args.args)
@@ -239,8 +235,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     def require_free_receiver(self) -> None:
         for parameters in _Parameters.within(ast.walk(self.method)):
             if self.receiver_name in _Parameters.parameter_names(parameters): raise NeedsInput(f'{self.where} already declares `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
-        if any((node.id == self.receiver_name for node in _names(ast.walk(self.method)))):
-            raise NeedsInput(f'{self.where} already uses `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
+        if any((node.id == self.receiver_name for node in _names(ast.walk(self.method)))): raise NeedsInput(f'{self.where} already uses `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
 
 class _StaticBoundMethod(_ConstructorBoundMethod):
     native_constructor = NativeDeclaration(staticmethod)
@@ -264,8 +259,7 @@ class _ClassBoundMethod(_ConstructorBoundMethod):
         for statement in self.method.body: scope.visit(statement)
         if scope.binding_nodes.get(self.original_receiver_name): raise NeedsInput(f'{self.where} rebinds its class receiver', NeededInput.SOURCE_CHANGE)
         for parameters in _Parameters.within((node for statement in self.method.body for node in ast.walk(statement))):
-            if self.original_receiver_name in _Parameters.parameter_names(parameters):
-                raise NeedsInput(f'{self.where} shadows its class receiver in a nested scope', NeededInput.SOURCE_CHANGE)
+            if self.original_receiver_name in _Parameters.parameter_names(parameters): raise NeedsInput(f'{self.where} shadows its class receiver in a nested scope', NeededInput.SOURCE_CHANGE)
         for node in _names((node for statement in self.method.body for node in ast.walk(statement))):
             if node.id != self.original_receiver_name: continue
             replacement = self.receiver_name if node in instance_nodes else f'type({self.receiver_name})'
@@ -367,12 +361,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         for member in members:
             for method in _methods(member.node.body):
                 if method.name not in names: continue
-                if any((ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS for decorator in method.decorator_list)):
-                    uncertain.add(method.name)
+                if any((ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS for decorator in method.decorator_list)): uncertain.add(method.name)
                 before = CompactFunctionSignature.from_arguments(method.args)
                 signatures[method.name].append(before)
-                if method in bound:
-                    signatures[method.name].append(CompactFunctionSignature(tuple((parameter for parameter in before.parameters if parameter.name != self.parameter))))
+                if method in bound: signatures[method.name].append(CompactFunctionSignature(tuple((parameter for parameter in before.parameters if parameter.name != self.parameter))))
         for member in members:
             ancestors = set(snapshot.required_class_family_index.ancestor_symbols(member.target.required_symbol(snapshot)))
             for method in _methods(member.node.body):
@@ -389,8 +381,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         removed, argument = passed
         start, end = geometry.required_node_offsets(removed)
         siblings = [*call.arguments, *(entry.node for entry in call.keywords.entries)]
-        if (later := [node for node in siblings if geometry.required_node_offsets(node)[0] > start]):
-            end = geometry.required_node_offsets(later[0])[0]
+        if (later := [node for node in siblings if geometry.required_node_offsets(node)[0] > start]): end = geometry.required_node_offsets(later[0])[0]
         else:
             if (earlier := [node for node in siblings if geometry.required_node_offsets(node)[1] < start]): start = geometry.required_node_offsets(earlier[-1])[1]
             closing = edits.source.find(')', end)

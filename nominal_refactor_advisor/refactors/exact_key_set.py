@@ -14,14 +14,14 @@ Otherwise, report a typed `NeedsInput(..., NeededInput.SOURCE_CHANGE)` naming th
 missing record or family owner so zero `exact_key_set` findings stall in
 `needs_operation`.
 """
-
 from __future__ import annotations
+from typing import ClassVar
+from nominal_refactor_advisor.source_location import SourceLineReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -32,7 +32,6 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.latent_roster import concrete_descendants_of
-from nominal_refactor_advisor.source_location import SourceLineReference
 _CAMEL_BOUNDARY_RE = re.compile('(?<!^)(?=[A-Z])')
 
 def _class_def_for_indexed(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef | None:
@@ -95,10 +94,8 @@ def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
     if len(elts) < 2: return None
     values: list[str] = []
     for elt in elts:
-        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-            values.append(elt.value)
-        else:
-            return None
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str): values.append(elt.value)
+        else: return None
     return None if len((unique := frozenset(values))) < 2 else unique
 
 def matching_dataclass_authorities(class_index: CompactClassFamilyIndex, key_set: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
@@ -140,7 +137,6 @@ def import_dataclasses_edit(snapshot: CodemodSourceSnapshot, consumer_file_path:
             for alias in stmt.names:
                 if alias.name == 'dataclasses' and alias.asname is None: return ()
     return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source='import dataclasses', rationale=rationale),)
-
 FilePathImportEditsFields = declare_record('FilePathImportEditsFields', [('file_path', 'str'), ('owner', 'CompactIndexedClass'), ('replacement_expr', 'str'), ('import_edits', 'tuple[NominalSourceEdit, ...]')], kw_only=True)
 
 @dataclass(frozen=True, kw_only=True)
@@ -159,8 +155,7 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
         literal_node, container_kind, key_set = extracted
         resolved_owner = ResolvedClassTarget.from_rewrite_target(snapshot, owner_target)
         class_index = snapshot.overlap_class_index
-        owner_symbol = class_index.symbol_for(file_path=resolved_owner.file_path, qualname=resolved_owner.qualname)
-        if (owner_indexed := (class_index.class_for(owner_symbol) if owner_symbol is not None else None)) is None or '.' in owner_indexed.qualname:
+        if (owner_indexed := (class_index.class_for(owner_symbol) if (owner_symbol := class_index.symbol_for(file_path=resolved_owner.file_path, qualname=resolved_owner.qualname)) is not None else None)) is None or '.' in owner_indexed.qualname:
             raise NeedsInput(f'authority `{resolved_owner.qualname}` is not a top-level scanned class', NeededInput.SOURCE_CHANGE)
         if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and owner_indexed.simple_name in {node.id for node in walk_function_body_nodes(enclosing_node.body) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}:
             raise NeedsInput(f'name `{owner_indexed.simple_name}` is shadowed locally in `{enclosing_node.name}`', NeededInput.SOURCE_CHANGE)
@@ -175,14 +170,12 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
             replacement_expr = f'frozenset(field.name for field in dataclasses.fields({owner_indexed.simple_name}))' if container_kind == 'frozenset' else f'{{field.name for field in dataclasses.fields({owner_indexed.simple_name})}}'
             rationale = f'Derive exact key set from dataclass `{owner_indexed.qualname}` via `{replacement_expr}`.'
             import_edits = (*import_dataclasses_edit(snapshot, site_file_path, rationale), *import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale))
-        else:
-            raise NeedsInput(f'authority `{owner_indexed.qualname}` no longer owns exact key set {sorted(key_set)}', NeededInput.PROOF)
+        else: raise NeedsInput(f'authority `{owner_indexed.qualname}` no longer owns exact key set {sorted(key_set)}', NeededInput.PROOF)
         return cls(file_path=site_file_path, literal_node=literal_node, owner=owner_indexed, authority_kind=authority_kind, replacement_expr=replacement_expr, import_edits=import_edits)
     def rationale(self) -> str: return f'Derive exact key set from `{self.owner.qualname}` via `{self.replacement_expr}`.'
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
         start, end = geometry.required_node_offsets(self.literal_node)
         return (geometry.nominal_edit(file_path=self.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
-
 DeriveExactKeySetOperation = declare_record('DeriveExactKeySetOperation', [('operation_key_value', 'ClassVar[str]', 'derive_exact_key_set'), ('target', 'SourceRewriteTarget'), ('site', 'SourceLineReference')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := ExactKeySetDerivationProof.proved(snapshot, self.site.file_path, self.site.line, self.target)).edits(snapshot, self.rationale_text(proof.rationale()))})
 __all__ = ('DeriveExactKeySetOperation', 'ExactKeySetDerivationProof', 'ExactKeySetFindingRecipeSynthesizer', 'import_dataclasses_edit', 'import_edit_for_symbol', 'matching_dataclass_authorities', 'matching_declared_family_authorities')

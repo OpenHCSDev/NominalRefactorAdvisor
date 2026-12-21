@@ -14,6 +14,7 @@ the run raises, rather than passing the gate.
 """
 
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import json
 import subprocess
@@ -24,7 +25,6 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
 from nominal_refactor_advisor.audit.checkers import CheckerSite, LintFindings
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -49,10 +49,8 @@ class RuffInvocation:
         requirement: str | None = None
         if (project := DeclaredRoot.nearest_pyproject(self.root / relative_path)) is not None:
             match tomllib.loads(project.read_text()):
-                case {'project': {'requires-python': str(value)}}:
-                    requirement = value
-                case {'project': {'requires-python': _}}:
-                    raise ValueError(f'{project}: requires-python must be a string')
+                case {'project': {'requires-python': str(value)}}: requirement = value
+                case {'project': {'requires-python': _}}: raise ValueError(f'{project}: requires-python must be a string')
         cache_home = advisor_cache_layout.persistent_cache_home()
         cache_home.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='nra-python-target-', dir=cache_home) as scratch:
@@ -100,8 +98,6 @@ def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base
             base.update((site.key for site in ruff_unresolved_names(base_root, tuple((path for path in paths if path in base_sources)), target_version=target_version)))
     written = []
     for diagnostic in head:
-        if base[diagnostic.key]:
-            base[diagnostic.key] -= 1
-        else:
-            written.append(UnresolvedNameWritten(diagnostic))
+        if base[diagnostic.key]: base[diagnostic.key] -= 1
+        else: written.append(UnresolvedNameWritten(diagnostic))
     return tuple(written)

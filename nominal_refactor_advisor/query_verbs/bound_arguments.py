@@ -13,7 +13,6 @@ Three signals, each read from the query index:
 - derived pairs: one public method calls another with its own leading parameter, so one fact
   is answered twice (a lenient getter wrapping a strict one).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -25,9 +24,9 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 _DEFAULT_MIN_METHODS = 4
-"""Methods a class must introduce with one leading parameter before it reads as a bound family."""
+'Methods a class must introduce with one leading parameter before it reads as a bound family.'
 _DEFAULT_MIN_CALL_SITES = 3
-"""Distinct call sites that must thread the leading parameter before binding earns its wrapper."""
+'Distinct call sites that must thread the leading parameter before binding earns its wrapper.'
 DerivedPair = declare_record('DerivedPair', [('answering', 'str'), ('answered_from', 'str')], namespace={'text': property(lambda self: f'{self.answering} answers from {self.answered_from}')})
 
 @dataclass(frozen=True)
@@ -36,7 +35,6 @@ class WrapperPair(DerivedPair):
     fallback: str
     @property
     def text(self) -> str: return f'{super().text}: {self.fallback}'
-
 BoundArgumentFamily = declare_record('BoundArgumentFamily', [('owner', 'str'), ('parameter', 'str'), ('methods', 'tuple[str, ...]'), ('introducers', 'tuple[str, ...]'), ('co_calls', 'tuple[str, ...]'), ('derived_pairs', 'tuple[DerivedPair, ...]'), ('wrapper_pairs', 'tuple[WrapperPair, ...]'), ('codemod_hint', 'str')], _bases=(TextReportRow,), namespace={'strength': property(lambda self: (len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods))), 'lines': lambda self: [f"  {self.owner.rsplit('.', 1)[-1]} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived pair(s), {len(self.wrapper_pairs)} wrapper pair(s)", f"    methods: {', '.join(self.methods)}", *([f"    introduced across: {', '.join(self.introducers)}"] if len(self.introducers) > 1 else []), *(f'    co-call  {co_call}' for co_call in self.co_calls), *(f'    wrapper  {pair.text}' for pair in self.wrapper_pairs), *(f'    derived  {pair.text}' for pair in self.derived_pairs if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}), f'    Next: {self.codemod_hint}']})
 
 def _bound_argument_families_introducer(index: RepositoryQueryIndex, method_fqn: str) -> str:
@@ -48,16 +46,10 @@ def _bound_argument_families_groups(index: RepositoryQueryIndex, min_methods: in
     """(family root, leading parameter) -> method name -> (introducing class, annotation). A subclass that introduces more methods on the same parameter joins its topmost such ancestor: one hierarchy threading one argument is one family."""
     introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     for func_fqn, (leading, annotation) in index.leading_params.items():
-        if (cls := func_fqn.rpartition('.')[0]) in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn:
-            introduced[cls, leading][func_fqn.rpartition('.')[2]] = (cls, annotation)
+        if (cls := func_fqn.rpartition('.')[0]) in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn: introduced[cls, leading][func_fqn.rpartition('.')[2]] = (cls, annotation)
     groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
-    for (cls, leading), methods in introduced.items():
-        groups[next((ancestor for ancestor in reversed(index.c3_mro(cls)) if (ancestor, leading) in introduced)), leading].update(methods)
+    for (cls, leading), methods in introduced.items(): groups[next((ancestor for ancestor in reversed(index.c3_mro(cls)) if (ancestor, leading) in introduced)), leading].update(methods)
     return {key: methods for key, methods in groups.items() if len(methods) >= min_methods}
-
-def _bound_argument_families_wrapper_pairs(index: RepositoryQueryIndex, methods: dict[str, tuple[str, str]]) -> tuple[WrapperPair, ...]:
-    """Methods whose whole body is a sibling family method on the same argument, with the fallback each adds: one fact answered by two names (a lenient getter over a strict one)."""
-    return tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str))
 
 def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[BoundArgumentFamily]:
     index = _wrapper_index
@@ -82,7 +74,7 @@ def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_m
         record = index.classes_by_fqn[cls]
         sites = [f"{path} {scope.rpartition('.')[2]}: `{arg}` -> {', '.join(sorted(calls))}" for (path, scope, arg), calls in sorted(co_called[cls, leading].items()) if len({call.partition('@')[0] for call in calls}) >= 2]
         annotation = next((text for _cls, text in methods.values() if text), '')
-        rows.append(BoundArgumentFamily(location=f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}', owner=cls, parameter=f'{leading}: {annotation}' if annotation else leading, methods=tuple(sorted(methods)), introducers=tuple(sorted({introducer.rsplit('.', 1)[-1] for introducer, _ in methods.values()})), co_calls=tuple(sites), derived_pairs=tuple(sorted(derived[cls, leading], key=str)), wrapper_pairs=_bound_argument_families_wrapper_pairs(_wrapper_index, methods), codemod_hint=BindLeadingArgArguments.example_command(target_file=str(index.module_source_path(record.owner_module)), target_class=record.local_qualname, parameter=leading, root=str(index.root))))
+        rows.append(BoundArgumentFamily(location=f'{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}', owner=cls, parameter=f'{leading}: {annotation}' if annotation else leading, methods=tuple(sorted(methods)), introducers=tuple(sorted({introducer.rsplit('.', 1)[-1] for introducer, _ in methods.values()})), co_calls=tuple(sites), derived_pairs=tuple(sorted(derived[cls, leading], key=str)), wrapper_pairs=tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [_wrapper_index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str)), codemod_hint=BindLeadingArgArguments.example_command(target_file=str(index.module_source_path(record.owner_module)), target_class=record.local_qualname, parameter=leading, root=str(index.root))))
     return sorted(rows, key=lambda row: row.strength, reverse=True)
 
 class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):

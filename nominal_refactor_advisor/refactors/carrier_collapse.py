@@ -80,8 +80,7 @@ class _ClosedCarrierCollapseSourceRewrite:
         if len((matches := tuple((target for target in self.context.source_index.targets_matching_repository_symbol(authority_symbol) if target.node_kind.is_class)))) != 1:
             raise ValueError(f'Carrier authority {authority_symbol!r} has {len(matches)} source targets')
         target = matches[0]
-        if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), ast.ClassDef):
-            raise ValueError(f'Carrier authority {authority_symbol!r} has no class node')
+        if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), ast.ClassDef): raise ValueError(f'Carrier authority {authority_symbol!r} has no class node')
         return ResolvedClassTarget.from_digest(target, node)
     @cached_property
     def participant_rewrites(self) -> tuple[_CarrierCollapseParticipantRewrite, ...]:
@@ -89,7 +88,9 @@ class _ClosedCarrierCollapseSourceRewrite:
         for participant in self.component.participants:
             target, node = self._participant_target(participant)
             field_mapping = self.component.field_mapping_by_participant[participant.symbol]
-            self._require_reconstructible_participant(node, self.geometries_by_file_path[target.file_path])
+            if (geometry := self.geometries_by_file_path[target.file_path]).span_contains_comment(geometry.function_parameter_span(node)): raise ValueError(f'Participant {node.name!r} has comments inside its signature')
+            if tuple((nested for nested in walk_function_body_nodes(node.body) if isinstance(nested, self._nested_scope_types))): raise ValueError(f'Participant {node.name!r} contains nested lexical scopes')
+            if node.type_comment is not None: raise ValueError(f'Participant {node.name!r} has a function type comment')
             rewrites.append(_CarrierCollapseParticipantRewrite(participant=participant, target=target, node=node, field_mapping=field_mapping, carrier_parameter_name=self._carrier_parameter_name(participant, node, frozenset((parameter_name for _field_name, parameter_name in field_mapping))), carrier_annotation=self._carrier_annotation(target, node)))
         return tuple(rewrites)
     def _carrier_annotation(self, target: AstTargetDigest, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr:
@@ -121,14 +122,8 @@ class _ClosedCarrierCollapseSourceRewrite:
         if len((matches := tuple((target for target in self.context.source_index.ast_targets if target.node_kind.is_function_like and target.file_path == participant.context.file_path and (target.qualname == declaration.identity.qualname) and (target.line == declaration.line))))) != 1:
             raise ValueError(f'Participant {participant.symbol!r} has {len(matches)} source targets')
         target = matches[0]
-        if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), (ast.FunctionDef, ast.AsyncFunctionDef)):
-            raise ValueError(f'Participant {participant.symbol!r} has no function node')
+        if not isinstance((node := self.context.ast_target_nodes_by_id.get(target.target_id)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise ValueError(f'Participant {participant.symbol!r} has no function node')
         return (target, node)
-    def _require_reconstructible_participant(self, node: ast.FunctionDef | ast.AsyncFunctionDef, geometry: SourceTextGeometry) -> None:
-        if geometry.span_contains_comment(geometry.function_parameter_span(node)): raise ValueError(f'Participant {node.name!r} has comments inside its signature')
-        if tuple((nested for nested in walk_function_body_nodes(node.body) if isinstance(nested, self._nested_scope_types))):
-            raise ValueError(f'Participant {node.name!r} contains nested lexical scopes')
-        if node.type_comment is not None: raise ValueError(f'Participant {node.name!r} has a function type comment')
     def _carrier_parameter_name(self, participant: CarrierCollapseParticipant, node: ast.FunctionDef | ast.AsyncFunctionDef, mapped_parameter_names: frozenset[str]) -> str:
         class_name = self.component.authority.class_symbol.rsplit('.', 1)[-1]
         stem = '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(class_name)) or 'carrier'
@@ -141,8 +136,7 @@ class _ClosedCarrierCollapseSourceRewrite:
         geometry = self.geometries_by_file_path[resolved_call.context.file_path]
         source_span = resolved_call.call.source_span
         start_offset, end_offset = geometry.byte_span_offsets(source_span)
-        if geometry.span_contains_comment(SourceTextSpan(start_offset, end_offset)):
-            raise ValueError(f'Component call at {resolved_call.context.file_path}:{resolved_call.call.line} contains comments')
+        if geometry.span_contains_comment(SourceTextSpan(start_offset, end_offset)): raise ValueError(f'Component call at {resolved_call.context.file_path}:{resolved_call.call.line} contains comments')
         rewritten = copy.deepcopy(self._call_node(resolved_call.context.file_path, source_span))
         mapped_names = frozenset((parameter_name for _field_name, parameter_name in edge.field_mapping))
         positional_parameter_names = tuple((parameter.name for parameter in resolved_call.call_signature.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
@@ -176,8 +170,7 @@ class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
     def _current_components(self, snapshot: CodemodSourceSnapshot) -> tuple[ClosedCarrierCollapseComponent, ...]:
         _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
         if not authority_target.node_kind.is_class: raise ValueError('carrier-collapse authority target must be a class')
-        if not (components := self.current_components_for_authority(snapshot, authority_target)):
-            raise ValueError(f'Authority {authority_target.qualname!r} has no current carrier-collapse components')
+        if not (components := self.current_components_for_authority(snapshot, authority_target)): raise ValueError(f'Authority {authority_target.qualname!r} has no current carrier-collapse components')
         for component in components: component.require_rewrite_authority()
         return components
     @abstractmethod

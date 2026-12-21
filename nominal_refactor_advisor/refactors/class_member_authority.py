@@ -36,10 +36,9 @@ from graphlib import CycleError, TopologicalSorter
 from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
 from nominal_refactor_advisor.class_index import CLASS_METHOD_OWNERSHIP_HOOK_NAMES
 from nominal_refactor_advisor.class_mro import DeclarationMroType
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from collections.abc import Iterable
 
@@ -54,8 +53,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
     @classmethod
     def require_new_authority(cls, context: CodemodSelectorContext, *, source_path: str, class_names: tuple[str, ...], authority_name: str) -> ClassMemberPromotionTargets:
         """Resolve a cohort and prove one new local base can own its members."""
-        if not (targets := cls.resolve(context, source_path=source_path, class_names=class_names)).supports_base_rewrites():
-            raise ValueError('Class-member factoring requires lossless class headers')
+        if not (targets := cls.resolve(context, source_path=source_path, class_names=class_names)).supports_base_rewrites(): raise ValueError('Class-member factoring requires lossless class headers')
         if authority_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(targets.module_nodes_by_file_path[targets.insertion_target.file_path].body):
             raise ValueError(f'Class-member authority name {authority_name!r} is already bound')
         return targets
@@ -74,15 +72,12 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
     def unresolved_class_target_reason(cls, context: CodemodSelectorContext, *, source_path: str | None, class_names: tuple[str, ...]) -> str:
         nodes_by_target_id = context.ast_target_nodes_by_id
         for class_name in class_names:
-            if (reason := cls.optional_class_target_rejection_reason(context.source_index, nodes_by_target_id, source_path=source_path, class_name=class_name)) is not None:
-                return reason
+            if (reason := cls.optional_class_target_rejection_reason(context.source_index, nodes_by_target_id, source_path=source_path, class_name=class_name)) is not None: return reason
         return 'class targets are unresolved'
     @staticmethod
     def class_target(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> ResolvedClassTarget:
-        if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1:
-            raise ValueError(f'Expected one class target for {class_name!r}')
-        target = matches[0]
-        if not isinstance((node := nodes_by_target_id[target.target_id]), ast.ClassDef): raise ValueError(f'Target {target.qualname!r} is not a class definition')
+        if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1: raise ValueError(f'Expected one class target for {class_name!r}')
+        if not isinstance((node := nodes_by_target_id[(target := matches[0]).target_id]), ast.ClassDef): raise ValueError(f'Target {target.qualname!r} is not a class definition')
         return ResolvedClassTarget.from_digest(target=target, node=node)
     @staticmethod
     def optional_class_target(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> ResolvedClassTarget | None:
@@ -91,8 +86,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         return None if not isinstance((node := nodes_by_target_id[target.target_id]), ast.ClassDef) else ResolvedClassTarget.from_digest(target=target, node=node)
     @staticmethod
     def optional_class_target_rejection_reason(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> str | None:
-        if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1:
-            return f'Expected one class target for {class_name!r}'
+        if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1: return f'Expected one class target for {class_name!r}'
         return f'Target {target.qualname!r} is not a class definition' if not isinstance(nodes_by_target_id[(target := matches[0]).target_id], ast.ClassDef) else None
     @staticmethod
     def matching_class_targets(source_index: SourceIndex, *, source_path: str | None, class_name: str) -> tuple[AstTargetDigest, ...]:
@@ -135,8 +129,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         for method_name in method_names:
             shapes = []
             for class_target in self.targets:
-                if len((matching_methods := tuple((statement for statement in class_target.node.body if ClassMethodPromotionStatement(statement).name == method_name)))) != 1:
-                    return False
+                if len((matching_methods := tuple((statement for statement in class_target.node.body if ClassMethodPromotionStatement(statement).name == method_name)))) != 1: return False
                 shapes.append(ClassMethodPromotionStatement(matching_methods[0]).source_from(self.source_for(class_target.file_path)))
             if len(frozenset(shapes)) != 1: return False
         return True
@@ -170,8 +163,7 @@ class ParallelMirroredLeafFamilyTargets:
     def required_for_root_target(cls, snapshot: CodemodSourceSnapshot, root_target: AstTargetDigest) -> ParallelMirroredLeafFamilyTargets:
         if not root_target.node_kind.is_class: raise ValueError('parallel leaf-family authority target must be a class')
         root_symbol = snapshot.source_index.symbol_for_target(root_target)
-        targets = cls.resolve(snapshot, snapshot.parallel_mirrored_leaf_family_component_builder.required_proven_component(root_symbol))
-        if (failure := targets.validation_failure()) is not None: raise ValueError(failure)
+        if (failure := (targets := cls.resolve(snapshot, snapshot.parallel_mirrored_leaf_family_component_builder.required_proven_component(root_symbol))).validation_failure()) is not None: raise ValueError(failure)
         return targets
     @classmethod
     def resolve(cls, context: CodemodSelectorContext, component: ParallelMirroredLeafFamilyComponent) -> ParallelMirroredLeafFamilyTargets:
@@ -181,15 +173,13 @@ class ParallelMirroredLeafFamilyTargets:
         return cls(component=component, all_classes=all_classes, role_classes=tuple((replace(all_classes, targets=tuple((targets_by_qualname[indexed_class.qualname] for indexed_class in role.classes))) for role in component.roles)))
     def validation_failure(self) -> str | None:
         if not self.role_classes: return 'Parallel leaf-family factoring requires proven role classes'
-        if len(frozenset((authority_names := tuple((role.authority_name for role in self.component.roles))))) != len(authority_names):
-            return 'Parallel leaf-family role authority names are ambiguous'
+        if len(frozenset((authority_names := tuple((role.authority_name for role in self.component.roles))))) != len(authority_names): return 'Parallel leaf-family role authority names are ambiguous'
         bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.all_classes.module_nodes_by_file_path[self.component.roots[0].file_path].body)
         if (colliding_names := tuple((name for name in authority_names if name in bound_names))): return f'Role authority names are already bound: {colliding_names!r}'
         for role_targets in self.role_classes:
             if not role_targets.supports_base_rewrites(): return 'Parallel leaf-family factoring requires lossless class headers'
             if (declaration_failure := role_targets.exact_method_declaration_failure(self.component.contract_method_names)) is not None: return declaration_failure
         return None
-
 ClassMemberSetSpec = declare_record('ClassMemberSetSpec', [('member_names', 'tuple[str, ...]'), ('statement_type', 'type[ClassMemberPromotionStatement]')])
 
 @dataclass(frozen=True)
@@ -243,7 +233,6 @@ class ClassMemberSourceSelection(ClassMemberSetSpec):
         if len((members := tuple((self.statement_type(statement).source_from(self.source_text) for statement in self.source_class.body if self.statement_type(statement).name in self.member_names)))) != len(self.member_names):
             raise ValueError(f'Could not find promoted members {self.member_names!r} on {self.source_class.name!r}')
         return members
-
 LayoutNeutralClassMemberPromotionReplacementPlan = declare_record('LayoutNeutralClassMemberPromotionReplacementPlan', _bases=(ClassMemberPromotionReplacementPlanABC,), namespace={'promoted_base_header': lambda self: f'class {self.base_name}:\n    __slots__ = ()\n'})
 DataclassFieldPromotionReplacementPlan = declare_record('DataclassFieldPromotionReplacementPlan', [('decorator_source', 'str')], _bases=(ClassMemberPromotionReplacementPlanABC,), namespace={'promoted_base_header': lambda self: f'@{self.decorator_source}\nclass {self.base_name}:'})
 
@@ -265,7 +254,6 @@ class _ExactLeafMethodAncestorPromotionSourceRewrite(ClassMemberAuthoritySourceR
         insertion_point = ClassBodySourceAuthority(node=authority.node, source=source)
         replacement_source = SourceTextGeometry(source).target_source_with_replacements(authority, (insertion_point.member_insertion_replacement(member_sources),))
         return SourceSpanReplacement(file_path=authority.file_path, span=SourceLineSpan(authority.line, authority.end_line), replacement_lines=SourceTargetEditor.source_lines(replacement_source), rationale=self.rationale or f'Move exact shared methods to {authority.qualname!r}.')
-
 NamedClassMemberAuthoritySourceRewriteABC = declare_record('NamedClassMemberAuthoritySourceRewriteABC', [('targets', 'ClassMemberPromotionTargets'), ('base_name', 'str'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'authority_claim': property(lambda self: self.targets.new_authority_claim(self.base_name))})
 
 @dataclass(frozen=True)
@@ -277,7 +265,6 @@ class ExactDataclassFieldEvidence:
     def required_component(self, snapshot: CodemodSourceSnapshot, target: AstTargetDigest) -> ExactDataclassFieldAuthorityComponent:
         target.require_kind(AstTargetNodeKind.CLASS, 'Exact dataclass field factoring requires a class target')
         return snapshot.exact_dataclass_field_authority_component_builder.required_component_for_field(file_path=target.file_path, class_qualname=target.qualname, field_name=self.field_name)
-
 _ExactDataclassFieldAuthoritySourceRewrite = declare_record('_ExactDataclassFieldAuthoritySourceRewrite', [('component', 'ExactDataclassFieldAuthorityComponent')], _bases=(NamedClassMemberAuthoritySourceRewriteABC,), namespace={'required': classmethod(lambda cls, snapshot, component, *, base_name, rationale: cls(ClassMemberPromotionTargets.require_new_authority(snapshot, source_path=component.file_path, class_names=component.participant_class_names, authority_name=base_name), base_name, rationale, component)), 'source_edits': lambda self: DataclassFieldPromotionReplacementPlan(base_name=self.base_name, member_names=self.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale, decorator_source=self.component.decorator_source).source_edits(self.targets)})
 ComponentT = TypeVar('ComponentT')
 
@@ -325,11 +312,9 @@ class ExistingDataclassFieldAuthorityTargets:
             raise ValueError('Existing field authority must belong to the proved component')
         if authority_participants[0].fields != component.fields: raise ValueError('Existing field authority must own exactly the repeated fields')
         executable_body = tuple(statements_without_docstring(authority.node.body))
-        if tuple((ClassDeclarationPromotionStatement(statement).name for statement in executable_body)) != component.field_names:
-            raise ValueError('Existing field authority must be behavior-free outside its fields')
+        if tuple((ClassDeclarationPromotionStatement(statement).name for statement in executable_body)) != component.field_names: raise ValueError('Existing field authority must be behavior-free outside its fields')
         resolved = ClassMemberPromotionTargets.resolve(snapshot, source_path=component.file_path, class_names=component.participant_class_names)
-        if len((resolved_authorities := tuple((target for target in resolved.targets if target.target_id == authority.target_id)))) != 1:
-            raise ValueError('Existing field authority source target is ambiguous')
+        if len((resolved_authorities := tuple((target for target in resolved.targets if target.target_id == authority.target_id)))) != 1: raise ValueError('Existing field authority source target is ambiguous')
         if not (participants := replace(resolved, targets=tuple((target for target in resolved.targets if target.target_id != authority.target_id)))).targets:
             raise ValueError('Existing field authority has no participating classes')
         if not participants.supports_base_rewrites(): raise ValueError('Existing field authority requires lossless class headers')
@@ -368,8 +353,8 @@ class ModuleDeclarationRelocation:
         if len((preceding_separator := self.source.splitlines()[self.span.start_line - 3:self.span.start_line - 1])) != 2 or any((line.strip() for line in preceding_separator)):
             raise ValueError(f'Relocating {self.name!r} requires a complete top-level separator')
         module = snapshot.module_nodes_by_file_path[self.file_path]
-        intervening_statements = tuple((statement for statement in module.body if self.insertion_line <= statement.lineno < self.span.start_line))
-        if EagerNameLoadCollector.collect(module, self.name, intervening_statements): raise ValueError(f'{self.name!r} is referenced before its current declaration')
+        if EagerNameLoadCollector.collect(module, self.name, (intervening_statements := tuple((statement for statement in module.body if self.insertion_line <= statement.lineno < self.span.start_line)))):
+            raise ValueError(f'{self.name!r} is referenced before its current declaration')
         if self.name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple((statement for statement in module.body if statement.lineno < self.insertion_line))):
             raise ValueError(f'{self.name!r} is already bound before the new position')
         rebound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(intervening_statements)
@@ -377,7 +362,6 @@ class ModuleDeclarationRelocation:
             raise ValueError(f'{self.name!r} reads {read_while_declared} while declared, bound only after the new position')
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         return () if not self.requires_relocation else (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=(*SourceTargetEditor.source_lines(self.span.source_from(self.source)), '\n', '\n'), rationale=rationale), SourceSpanDeletion(file_path=self.file_path, span=SourceLineSpan(self.span.start_line - 2, self.span.end_line), rationale=rationale))
-
 _ExistingDataclassFieldAuthoritySourceRewrite = declare_record('_ExistingDataclassFieldAuthoritySourceRewrite', [('targets', 'ExistingDataclassFieldAuthorityTargets'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'source_edits': lambda self: (*self.targets.relocation_edits(), *ClassBaseAdditionReplacementPlan(base_name=self.targets.authority_name, rationale=self.rationale).source_edits(self.targets.participants), *ClassMemberDeletionReplacementPlan(member_names=self.targets.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale).source_edits(self.targets.participants))})
 
 @dataclass(frozen=True, kw_only=True)
@@ -389,7 +373,6 @@ class PromoteExactDataclassFieldsToExistingAuthorityOperation(ClassMemberAuthori
         _target_id, target, node = self.target_node_from_context(snapshot)
         if not isinstance(node, ast.ClassDef): raise ValueError('Existing field authority target must be a class')
         return _ExistingDataclassFieldAuthoritySourceRewrite(targets=ExistingDataclassFieldAuthorityTargets.required(snapshot, ExactDataclassFieldEvidence(self.evidence_field_name).required_component(snapshot, target), ResolvedClassTarget.from_digest(target, node)), rationale=self.rationale)
-
 _ExactMethodRoleSourceRewrite = declare_record('_ExactMethodRoleSourceRewrite', [('component', 'ExactMethodRoleComponent')], _bases=(NamedClassMemberAuthoritySourceRewriteABC,), namespace={'required': classmethod(lambda cls, snapshot, component, *, base_name, rationale: cls(ClassMemberPromotionTargets.require_new_authority(snapshot, source_path=component.file_path, class_names=component.participant_class_names, authority_name=base_name), base_name, rationale, component)), 'source_edits': lambda self: LayoutNeutralClassMemberPromotionReplacementPlan(base_name=self.base_name, member_names=self.component.method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(self.targets)})
 
 @dataclass(frozen=True, kw_only=True)
@@ -407,10 +390,9 @@ class PromoteExactLeafMethodsToAncestorOperation(ClassMemberAuthoritySourceRewri
         _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
         if not authority_target.node_kind.is_class: raise ValueError('exact method authority target must be a class')
         authority_symbol = snapshot.source_index.symbol_for_target(authority_target)
-        targets = ExactLeafMethodAncestorPromotionTargets.resolve(snapshot, snapshot.exact_leaf_method_component_builder.required_proven_component(authority_symbol))
-        if (failure := targets.validation_failure()) is not None: raise ValueError(failure)
+        if (failure := (targets := ExactLeafMethodAncestorPromotionTargets.resolve(snapshot, snapshot.exact_leaf_method_component_builder.required_proven_component(authority_symbol))).validation_failure()) is not None:
+            raise ValueError(failure)
         return _ExactLeafMethodAncestorPromotionSourceRewrite(targets=targets, rationale=self.rationale)
-
 _ParallelMirroredLeafFamilySourceRewrite = declare_record('_ParallelMirroredLeafFamilySourceRewrite', [('targets', 'ParallelMirroredLeafFamilyTargets'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'source_edits': lambda self: tuple((edit for role, role_targets in zip(self.targets.component.roles, self.targets.role_classes, strict=True) for edit in LayoutNeutralClassMemberPromotionReplacementPlan(base_name=role.authority_name, member_names=self.targets.component.contract_method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(role_targets)))})
 
 @dataclass(frozen=True, kw_only=True)
@@ -439,8 +421,8 @@ class ClassMemberPromotionStatement(ABC):
         """The class's direct declarations of exactly these names, in body order."""
         requested_names = frozenset(member_names)
         members = tuple((projection for statement in node.body if (projection := cls.for_statement(statement)) is not None and projection.name in requested_names))
-        resolved_names = tuple((member.name for member in members))
-        if (unresolved_names := (requested_names - set(resolved_names))): raise ValueError(f'Class {node.name!r} has no direct declarations of {tuple(sorted(unresolved_names))!r}')
+        if (unresolved_names := (requested_names - set((resolved_names := tuple((member.name for member in members)))))):
+            raise ValueError(f'Class {node.name!r} has no direct declarations of {tuple(sorted(unresolved_names))!r}')
         if len(resolved_names) != len(frozenset(resolved_names)): raise ValueError(f'Class {node.name!r} rebinds a selected member')
         return members
     @property
@@ -544,10 +526,8 @@ def _promoted_member_free_name_collector(_root: ast.AST):
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.Name():
-                if LoadContextProbe.is_load_context(_node.ctx):
-                    loaded.add(_node.id)
-                else:
-                    bound.add(_node.id)
+                if LoadContextProbe.is_load_context(_node.ctx): loaded.add(_node.id)
+                else: bound.add(_node.id)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 bound.add(_node.name)
                 _bind_arguments(_node.args)
@@ -558,8 +538,7 @@ def _promoted_member_free_name_collector(_root: ast.AST):
             case ast.ExceptHandler():
                 bound.update((name for name in (_node.name,) if name))
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return (bound, loaded)
 
@@ -581,8 +560,7 @@ def _module_top_level_import_map(_roots: Iterable[ast.AST]):
                     local = alias.asname or alias.name
                     line = f'from {_node.module} import {alias.name}\n' if not alias.asname else f'from {_node.module} import {alias.name} as {alias.asname}\n'
                     import_lines[local] = (_node.module, line)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     for _root in _roots: _visit(_root)
     return import_lines
 
@@ -590,17 +568,9 @@ def _statement_free_names(statement: ast.stmt) -> frozenset[str]:
     _collector_bound, _collector_loaded = _promoted_member_free_name_collector(statement)
     return frozenset(_collector_loaded - _collector_bound)
 
-def _require_remaining_source_declarations_independent(source_class: ResolvedClassTarget, promoted_names: frozenset[str]) -> None:
-    """Reject promoting a class declaration still referenced in the remaining source class body."""
-    for statement in source_class.node.body:
-        if (projection := ClassMemberPromotionStatement.for_statement(statement)) is None or projection.promoted_name_set & promoted_names: continue
-        projection.require_independent_of_promoted(source_class, promoted_names)
-
 def _cross_module_import_lines(snapshot: CodemodSourceSnapshot, context: ClassMemberMoveProofContext, members: tuple[ClassMemberPromotionStatement, ...]) -> tuple[tuple[str, ...], int | None]:
     """Prove cross-module free-name bindings and derive required destination import lines."""
-    source_class = context.source_class
-    destination_class = context.destination_class
-    if source_class.file_path == destination_class.file_path: return ((), None)
+    if (source_class := context.source_class).file_path == (destination_class := context.destination_class).file_path: return ((), None)
     source_snapshot, destination_snapshot = context.binding_snapshots
     source_module = snapshot.parsed_module_for_source_path(source_class.file_path)
     destination_module = snapshot.parsed_module_for_source_path(destination_class.file_path)
@@ -614,8 +584,7 @@ def _cross_module_import_lines(snapshot: CodemodSourceSnapshot, context: ClassMe
         dst_binding = destination_snapshot.binding_for(name)
         if src_binding is None:
             if source_snapshot.resolves_unshadowed_builtin(name):
-                if not destination_snapshot.resolves_unshadowed_builtin(name):
-                    raise ValueError(f'Cross-module promotion conflicts with shadowed builtin {name!r} in {destination_class.file_path!r}')
+                if not destination_snapshot.resolves_unshadowed_builtin(name): raise ValueError(f'Cross-module promotion conflicts with shadowed builtin {name!r} in {destination_class.file_path!r}')
                 continue
             raise ValueError(f'Cross-module promotion has unproved free name {name!r} in {source_class.file_path!r}')
         if dst_binding == src_binding: continue
@@ -623,8 +592,7 @@ def _cross_module_import_lines(snapshot: CodemodSourceSnapshot, context: ClassMe
         imported = import_collector.get(name)
         if src_binding.kind.projects_as_import_alias and imported is not None:
             origin_module, import_line = imported
-            if origin_module in {source_module.module_name, destination_module.module_name}:
-                raise ValueError(f'Cross-module promotion cannot import {name!r} without creating a cycle')
+            if origin_module in {source_module.module_name, destination_module.module_name}: raise ValueError(f'Cross-module promotion cannot import {name!r} without creating a cycle')
             import_lines.append(import_line)
             continue
         raise ValueError(f'Cross-module promotion depends on source-module binding {name!r} in {source_class.file_path!r}')
@@ -639,35 +607,6 @@ def _require_structural_mro_owner_safe(owner: IndexedClass) -> None:
     if not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(owner.member_binding_names):
         hooks = sorted(CLASS_METHOD_OWNERSHIP_HOOK_NAMES.intersection(owner.member_binding_names))
         raise ValueError(f'Source class creation remains unproved for {location}: declared ownership hooks {hooks!r} require class-creation evidence')
-
-def _structural_declaration_mro_type(snapshot: CodemodSourceSnapshot, hierarchy: SourceNativeClassMro, classes: Mapping[str, IndexedClass], source_class: IndexedClass) -> DeclarationMroType:
-    """Compute Python C3 MRO for pure source hierarchies independent of unrelated module imports."""
-    dependencies: dict[str, tuple[str, ...]] = {}
-    projected: dict[str, type] = {}
-    pending = [source_class.symbol]
-    while pending:
-        if (symbol := pending.pop()) in dependencies or symbol in projected: continue
-        if (owner := classes.get(symbol)) is None:
-            if (native := hierarchy.native_declarations.get(symbol)) is None: raise ValueError(f'MRO base {symbol!r} remains unproved')
-            projected[symbol] = native.mro_type
-            continue
-        _require_structural_mro_owner_safe(owner)
-        line_snapshot = snapshot.parsed_module_for_source_path(owner.file_path).fact(ClassLineBindingSnapshots).snapshots[owner.node.lineno]
-        bases: list[str] = []
-        for base in owner.node.bases:
-            decoded = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base))
-            if not (chain := (decoded.attribute_chain if decoded is not None else None)): raise ValueError('MRO base has no closed declaration binding')
-            if not (qualified_name := line_snapshot.reference_for(chain).qualified_name): raise ValueError('MRO base has no closed declaration binding')
-            bases.append(qualified_name)
-        dependencies[symbol] = tuple(bases)
-        pending.extend(bases)
-    try:
-        for symbol in TopologicalSorter(dependencies).static_order():
-            if symbol not in projected: projected[symbol] = DeclarationMroType.from_declaration(classes[symbol], tuple((projected[base] for base in dependencies[symbol])))
-    except (CycleError, TypeError) as error:
-        raise ValueError('Hierarchy has no consistent native C3 order') from error
-    if not isinstance((result := projected[source_class.symbol]), DeclarationMroType): raise ValueError('Target is not a source class')
-    return result
 
 @dataclass(frozen=True)
 class ClassMemberMoveSelection:
@@ -686,13 +625,15 @@ class ClassMemberMoveSelection:
         requested_names = frozenset(member_names)
         members = ClassMemberPromotionStatement.selected(source_class.node, member_names)
         resolved_names = tuple((member.name for member in members))
-        if (collisions := destination_class.bound_names.intersection(member_names)):
-            raise ValueError(f'Destination class {destination_class.qualname!r} already binds {tuple(sorted(collisions))!r}')
+        if (collisions := destination_class.bound_names.intersection(member_names)): raise ValueError(f'Destination class {destination_class.qualname!r} already binds {tuple(sorted(collisions))!r}')
         promoted_so_far: frozenset[str] = frozenset()
         for member in members:
             member.require_safe_move(context.with_preceding_promoted_names(promoted_so_far))
             promoted_so_far |= member.promoted_name_set
-        _require_remaining_source_declarations_independent(source_class, requested_names)
+        promoted_names = requested_names
+        for statement in source_class.node.body:
+            if (projection := ClassMemberPromotionStatement.for_statement(statement)) is None or projection.promoted_name_set & promoted_names: continue
+            projection.require_independent_of_promoted(source_class, promoted_names)
         required_import_lines, destination_import_insertion_line = _cross_module_import_lines(snapshot, context, members)
         classes = snapshot.required_class_family_index.classes_by_symbol
         source_declaration = classes[source_symbol]
@@ -700,15 +641,38 @@ class ClassMemberMoveSelection:
         namespace_changes = (ClassNamespaceDelta(source_declaration, removed_names=requested_names), ClassNamespaceDelta(destination_declaration, added_names=requested_names & source_declaration.member_binding_names))
         hierarchy = SourceNativeClassMro(snapshot)
         for symbol in (destination_symbol, *snapshot.required_class_family_index.descendant_symbols(destination_symbol)):
-            try:
-                mro_type = hierarchy.for_source_class(classes[symbol])
+            try: mro_type = hierarchy.for_source_class(classes[symbol])
             except CapturedReferenceRejection:
-                mro_type = _structural_declaration_mro_type(snapshot, hierarchy, classes, classes[symbol])
+                _source_class = classes[symbol]
+                dependencies: dict[str, tuple[str, ...]] = {}
+                projected: dict[str, type] = {}
+                pending = [_source_class.symbol]
+                while pending:
+                    if (_symbol := pending.pop()) in dependencies or _symbol in projected: continue
+                    if (owner := classes.get(_symbol)) is None:
+                        if (native := hierarchy.native_declarations.get(_symbol)) is None: raise ValueError(f'MRO base {_symbol!r} remains unproved')
+                        projected[_symbol] = native.mro_type
+                        continue
+                    _require_structural_mro_owner_safe(owner)
+                    line_snapshot = snapshot.parsed_module_for_source_path(owner.file_path).fact(ClassLineBindingSnapshots).snapshots[owner.node.lineno]
+                    bases: list[str] = []
+                    for base in owner.node.bases:
+                        if not (chain := (decoded.attribute_chain if (decoded := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base))) is not None else None)):
+                            raise ValueError('MRO base has no closed declaration binding')
+                        if not (qualified_name := line_snapshot.reference_for(chain).qualified_name): raise ValueError('MRO base has no closed declaration binding')
+                        bases.append(qualified_name)
+                    dependencies[_symbol] = tuple(bases)
+                    pending.extend(bases)
+                try:
+                    for _symbol in TopologicalSorter(dependencies).static_order():
+                        if _symbol not in projected: projected[_symbol] = DeclarationMroType.from_declaration(classes[_symbol], tuple((projected[base] for base in dependencies[_symbol])))
+                except (CycleError, TypeError) as error: raise ValueError('Hierarchy has no consistent native C3 order') from error
+                if not isinstance((result := projected[_source_class.symbol]), DeclarationMroType): raise ValueError('Target is not a source class')
+                mro_type = result
             before = ClassMemberLookupProof(mro_type)
             after = ClassMemberLookupProof(mro_type, namespace_changes)
             for name in resolved_names:
-                if (previous_owner := before.owner_of(name)) is not None:
-                    after.require_owner(name, destination_declaration if previous_owner is source_declaration else previous_owner)
+                if (previous_owner := before.owner_of(name)) is not None: after.require_owner(name, destination_declaration if previous_owner is source_declaration else previous_owner)
         return cls(context=context, members=members, required_import_lines=required_import_lines, destination_import_insertion_line=destination_import_insertion_line)
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         source = self.context.source

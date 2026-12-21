@@ -6,7 +6,6 @@ lattices (`d_down > 0`, Paper 1 Proposition 4.2, Theorem 4.5, Corollary 4.12)
 including manually enumerated `p x q` Cartesian products that collapse to
 orthogonal mixins composed via multiple inheritance at the owner.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
@@ -17,7 +16,7 @@ from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.compound_classitis import find_cartesian_seed_clusters
 from nominal_refactor_advisor.class_overlap import ClassOverlapCandidate, ClassOverlapVerdicts, top_subpackage
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.models import DeclaredBasePickMetrics, DefaultBasePickSpec, FindingMetrics, RefactorFinding
+from nominal_refactor_advisor.models import DeclaredBasePickMetrics
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExceeded, ExactSearchLimits, RequiredRelation, RequiredRelationPair, factor_laminar_relation
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -82,8 +81,7 @@ def _non_dunder_method_identities(verdicts: ClassOverlapVerdicts) -> frozenset[C
     method_identities: set[ClassBodyDeclarationIdentity] = set()
     for declarations in verdicts.bodies.declarations_by_symbol.values():
         for declaration in declarations.values():
-            if declaration.kind.is_concrete_method and (not (declaration.name.startswith('__') and declaration.name.endswith('__'))):
-                method_identities.update(declaration.identities)
+            if declaration.kind.is_concrete_method and (not (declaration.name.startswith('__') and declaration.name.endswith('__'))): method_identities.update(declaration.identities)
     return frozenset(method_identities)
 
 def _extract_bundles(verdicts: ClassOverlapVerdicts, component: frozenset[str], *, allow_single_method_bundles: bool) -> tuple[ProductCapabilityBundle, ...]:
@@ -109,8 +107,7 @@ def _extract_bundles(verdicts: ClassOverlapVerdicts, component: frozenset[str], 
 
 def _find_cartesian_grid(bundles: Sequence[ProductCapabilityBundle]) -> tuple[int, int]:
     """Find the largest `(p, q)` (`p >= 2, q >= 2`) manual Cartesian product where `p` pairwise-disjoint row bundles and `q` pairwise-disjoint column bundles intersect at every `(row, col)` cell."""
-    extents = [frozenset(b.classes) for b in bundles]
-    if (n := len(extents)) < 4: return (0, 0)
+    if (n := len((extents := [frozenset(b.classes) for b in bundles]))) < 4: return (0, 0)
     disjoint_groups: list[tuple[int, ...]] = []
     for i in range(n):
         group = [i]
@@ -142,10 +139,8 @@ def _single_parent_gap(bundles: Sequence[ProductCapabilityBundle], crossing_exte
     if len(bundles) <= _EXACT_GAP_MAX_BUNDLES and len(classes) <= _EXACT_GAP_MAX_CLASSES:
         bundle_keys = tuple((f'bundle_{idx}' for idx in range(len(bundles))))
         pairs = tuple((RequiredRelationPair(implementation_key=bundle_keys[idx], consumer=cls) for idx, bundle in enumerate(bundles) for cls in bundle.classes))
-        try:
-            return (len(factor_laminar_relation(RequiredRelation.from_pairs(bundle_keys, classes, pairs), limits=_EXACT_GAP_LIMITS).residual.pairs), True)
-        except ExactSearchLimitExceeded:
-            pass
+        try: return (len(factor_laminar_relation(RequiredRelation.from_pairs(bundle_keys, classes, pairs), limits=_EXACT_GAP_LIMITS).residual.pairs), True)
+        except ExactSearchLimitExceeded: pass
     return (max((min(len(left - right), len(right - left), len(left & right)) for left, right in crossing_extents)), False)
 
 def certify_crossing_gap(axis_extents: Mapping[str, frozenset[str]]) -> CrossingGapCertificate:
@@ -277,8 +272,7 @@ def product_factorization_candidates(verdicts: ClassOverlapVerdicts, *, reportab
     for candidate in verdicts.reportable_candidates if reportable_candidates is None else reportable_candidates:
         left_sym = candidate.overlap.first.symbol
         right_sym = candidate.overlap.second.symbol
-        if left_sym in covered_by_family or right_sym in covered_by_family or (pass2_symbols is not None and (left_sym not in pass2_symbols or right_sym not in pass2_symbols)):
-            continue
+        if left_sym in covered_by_family or right_sym in covered_by_family or (pass2_symbols is not None and (left_sym not in pass2_symbols or right_sym not in pass2_symbols)): continue
         has_unrelated = any((receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES for receipt in candidate.refusals))
         has_method = any((shared.kind.is_concrete_method for shared in candidate.overlap.shared))
         if has_unrelated and (not has_method): continue
@@ -303,5 +297,4 @@ def product_factorization_candidates(verdicts: ClassOverlapVerdicts, *, reportab
         comp_shared_bases = _shared_domain_ancestors(verdicts, component_symbols, framework_roots)
         _append_candidate_for_component(verdicts, component_symbols, allow_single_method=len(comp_modules) == 1 or bool(comp_shared_bases), framework_roots=framework_roots, out=results)
     return _deduplicate_subsumed(results)
-
 __all__ = ('CrossingGapCertificate', 'ProductCapabilityBundle', 'ProductFactorizationCandidate', 'ProductFactorizationMetrics', 'certify_crossing_gap', 'focused_product_factorization_seed_symbols', 'product_factorization_candidates')

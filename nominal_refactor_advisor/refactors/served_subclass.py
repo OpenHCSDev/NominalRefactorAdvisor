@@ -43,8 +43,7 @@ class ServedClass(CodemodPayloadRecord):
     "Class keywords the declaration gains, such as an intermediate's declared_name=None\n    once moving its abstract members makes it instantiable."
     @cached_property
     def header(self) -> ast.ClassDef:
-        if len((module := ast.parse(f'{self.served_header}:\n    pass\n')).body) != 1 or not isinstance(module.body[0], ast.ClassDef):
-            raise ValueError(f'Served header {self.served_header!r} is not one class header')
+        if len((module := ast.parse(f'{self.served_header}:\n    pass\n')).body) != 1 or not isinstance(module.body[0], ast.ClassDef): raise ValueError(f'Served header {self.served_header!r} is not one class header')
         if (node := module.body[0]).decorator_list: raise ValueError('Served header carries decorators; write them on the class body')
         return node
     @property
@@ -124,14 +123,11 @@ class ServedHeaderBindings:
             module_names = served.module_names(self.snapshot)
             if served.request.served_name in module_names: failures.append(f'{served.request.served_name!r} is already bound in {served.file_path}')
             for name in sorted(served.request.header_reads - module_names):
-                if (provider := self.served_by_name.get(name)) is None:
-                    failures.append(f'{served.request.served_name!r} reads unbound {name!r}')
+                if (provider := self.served_by_name.get(name)) is None: failures.append(f'{served.request.served_name!r} reads unbound {name!r}')
                 elif provider.file_path == served.file_path:
-                    if provider.source_class.node.lineno > served.source_class.node.lineno:
-                        failures.append(f'{served.request.served_name!r} reads {name!r}, served later in its module')
+                    if provider.source_class.node.lineno > served.source_class.node.lineno: failures.append(f'{served.request.served_name!r} reads {name!r}, served later in its module')
                 else:
-                    try:
-                        import_source = graph.required_import_source(importing_file_path=served.file_path, imported_file_path=provider.file_path, imported_name=name)
+                    try: import_source = graph.required_import_source(importing_file_path=served.file_path, imported_file_path=provider.file_path, imported_name=name)
                     except ValueError as refusal:
                         failures.append(str(refusal))
                         continue
@@ -170,8 +166,7 @@ def _class_scope_reads(statement: ast.stmt) -> frozenset[str]:
     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
         arguments = statement.args
         evaluated: tuple[ast.AST, ...] = (*statement.decorator_list, *arguments.defaults, *(default for default in arguments.kw_defaults if default is not None), *(argument.annotation for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *((arguments.vararg,) if arguments.vararg else ()), *((arguments.kwarg,) if arguments.kwarg else ()))).annotated), *declared_annotations(statement))
-    else:
-        evaluated = (statement,)
+    else: evaluated = (statement,)
     return frozenset((node.id for part in evaluated for node in ast.walk(part) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
 
 @dataclass(frozen=True)

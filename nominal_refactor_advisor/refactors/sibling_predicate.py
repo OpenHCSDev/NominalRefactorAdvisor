@@ -8,7 +8,6 @@ This module owns both the pure-AST sibling predicate classifier/normalizer (shar
 `RepeatedSiblingPredicateDetector`) and `ExtractSiblingPredicateHelperOperation`, keeping the
 dependency direction strictly acyclic (`detectors -> refactors`).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 import ast
@@ -20,7 +19,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -41,7 +39,9 @@ _MIN_COMPARE_EXPR_NODES = 7
 _QUANTIFIER_BUILTINS = frozenset({'all', 'any'})
 _PREDICATE_NAME_STOPWORDS: frozenset[str] = frozenset((kw.lower() for kw in keyword.kwlist)) | frozenset({'self', 'cls'}) | _QUANTIFIER_BUILTINS
 _SKIP_DECORATOR_NAMES = frozenset({'overload', 'boundary_decoder'})
+
 def _is_dunder(name: str) -> bool: return name.startswith('__') and name.endswith('__')
+
 def _terminal_name(expr: ast.expr) -> str: return ExpressionReference.decoded(expr).terminal_name or ''
 
 class _AstMatchProbe(ShallowAstNodeProbe):
@@ -153,22 +153,18 @@ class _OuterNotStripper(ShallowAstNodeProbe):
         probe.visit(expr)
         return probe.result
 
-def _comprehension_probe(_node: ast.AST):
-    matched: bool = False
-    match _node:
-        case ast.GeneratorExp():
-            matched = True
-        case ast.ListComp():
-            matched = True
-        case ast.SetComp():
-            matched = True
-    return matched
-
 def _nontrivial_predicate_probe(_node: ast.AST):
     matched: bool = False
     match _node:
         case ast.Call():
-            if _NameOnlyProbe.extract(_node.func) in _QUANTIFIER_BUILTINS and len(_node.args) == 1: matched = _comprehension_probe(_node.args[0])
+            if _NameOnlyProbe.extract(_node.func) in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
+                _in_node = _node.args[0]
+                matched: bool = False
+                match _in_node:
+                    case ast.GeneratorExp(): matched = True
+                    case ast.ListComp(): matched = True
+                    case ast.SetComp(): matched = True
+                matched = matched
         case ast.BoolOp():
             if len(_node.values) < 2: return matched
             if _expr_node_count(_node) < _MIN_BOOLOP_EXPR_NODES: return matched
@@ -228,34 +224,19 @@ def _normalize_predicate_key(expr: ast.expr) -> str:
     copied = ast.parse(ast.unparse(expr), mode='eval').body
     return ast.unparse(_AlphaNormalizer().visit(copied))
 
-def _predicate_test_probe(_roots: Iterable[ast.AST]):
+def _iter_method_predicates(method: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[int, str, str]]:
+    _roots = function_nodes(method)
     hits: list[tuple[int, str, str]] = []
     def _record(lineno: int, test: ast.expr) -> None:
         if _nontrivial_predicate_probe((candidate := _OuterNotStripper.strip(test))): hits.append((lineno, _normalize_predicate_key(candidate), ast.unparse(candidate)))
     for _node in _roots:
         match _node:
-            case ast.If():
-                _record(_node.lineno, _node.test)
-            case ast.IfExp():
-                _record(_node.lineno, _node.test)
-            case ast.While():
-                _record(_node.lineno, _node.test)
-            case ast.Assert():
-                _record(_node.lineno, _node.test)
-    return hits
-
-def _iter_method_predicates(method: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[int, str, str]]:
-    probe = _predicate_test_probe(function_nodes(method))
+            case ast.If(): _record(_node.lineno, _node.test)
+            case ast.IfExp(): _record(_node.lineno, _node.test)
+            case ast.While(): _record(_node.lineno, _node.test)
+            case ast.Assert(): _record(_node.lineno, _node.test)
+    probe = hits
     yield from probe
-
-def _direct_method_collector(_roots, target: list[ast.FunctionDef | ast.AsyncFunctionDef]):
-    _target = target
-    def _add(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not _is_dunder(node.name) and (not _has_skipped_decorator(node)): _target.append(node)
-    for _node in _roots:
-        match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _add(node)
 
 class _ClassBodyCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every class in a module along with its direct non-dunder methods."""
@@ -268,7 +249,13 @@ class _ClassBodyCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         qualname = '.'.join(self._prefix)
         self.class_bases[qualname] = tuple((ast.unparse(base).rsplit('.', 1)[-1] for base in node.bases))
         methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        _direct_method_collector(node.body, methods)
+        _roots, target = (node.body, methods)
+        _target = target
+        def _add(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            if not _is_dunder(node.name) and (not _has_skipped_decorator(node)): _target.append(node)
+        for _node in _roots:
+            match _node:
+                case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _add(node)
         self.classes.append((qualname, methods))
         for stmt in node.body: self.visit(stmt)
         self._prefix.pop()
@@ -312,24 +299,18 @@ def _free_var_collector(expr: ast.AST) -> tuple[str, ...]:
                 _TargetNameCollector(scope).visit(gen.target)
                 for cond in gen.ifs: _visit(cond)
             for expr in exprs: _visit(expr)
-        finally:
-            _bound_scopes.pop()
+        finally: _bound_scopes.pop()
     def _visit(_node):
         match _node:
-            case ast.GeneratorExp() as node:
-                _visit_comp(node.generators, node.elt)
-            case ast.ListComp() as node:
-                _visit_comp(node.generators, node.elt)
-            case ast.SetComp() as node:
-                _visit_comp(node.generators, node.elt)
-            case ast.DictComp() as node:
-                _visit_comp(node.generators, node.key, node.value)
+            case ast.GeneratorExp() as node: _visit_comp(node.generators, node.elt)
+            case ast.ListComp() as node: _visit_comp(node.generators, node.elt)
+            case ast.SetComp() as node: _visit_comp(node.generators, node.elt)
+            case ast.DictComp() as node: _visit_comp(node.generators, node.key, node.value)
             case ast.Name() as node:
                 if not _is_bound(node.id) and node.id not in _seen:
                     _seen.add(node.id)
                     free_names.append(node.id)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(expr)
     return tuple(free_names)
 
@@ -341,14 +322,10 @@ def _predicate_occurrence_collector(_roots: Iterable[ast.AST], target_key: str):
     for _root in _roots:
         for _node in iter_ast_non_nested(_root):
             match _node:
-                case ast.If():
-                    _check_test(_node.test)
-                case ast.IfExp():
-                    _check_test(_node.test)
-                case ast.While():
-                    _check_test(_node.test)
-                case ast.Assert():
-                    _check_test(_node.test)
+                case ast.If(): _check_test(_node.test)
+                case ast.IfExp(): _check_test(_node.test)
+                case ast.While(): _check_test(_node.test)
+                case ast.Assert(): _check_test(_node.test)
     return matches
 
 class _ClassNodeLocator(ast.NodeVisitor):
@@ -392,18 +369,15 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         if not self.target.file_path: raise NeedsInput('extract-sibling-predicate requires a target file path', NeededInput.OPERATION)
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
         if not (class_qualname := (self.target.qualname or '')): raise NeedsInput('extract-sibling-predicate requires a class qualname', NeededInput.OPERATION)
-        if (cls_node := _ClassNodeLocator.find(parsed.module, class_qualname)) is None:
-            raise NeedsInput(f'class `{class_qualname}` not found in `{parsed.file_path}`', NeededInput.OPERATION)
+        if (cls_node := _ClassNodeLocator.find(parsed.module, class_qualname)) is None: raise NeedsInput(f'class `{class_qualname}` not found in `{parsed.file_path}`', NeededInput.OPERATION)
         collector = _ClassBodyCollector()
         collector.visit(parsed.module)
-        if len((methods := next((m_list for qn, m_list in collector.classes if qn == class_qualname), ()))) < 3:
-            raise NeedsInput(f'class `{class_qualname}` has fewer than 3 direct non-dunder methods', NeededInput.PROOF)
+        if len((methods := next((m_list for qn, m_list in collector.classes if qn == class_qualname), ()))) < 3: raise NeedsInput(f'class `{class_qualname}` has fewer than 3 direct non-dunder methods', NeededInput.PROOF)
         if not (target_key := self.predicate_key.strip()):
             counts: dict[str, set[str]] = defaultdict(set)
             for method in methods:
                 for _ln, key, _disp in _iter_method_predicates(method): counts[key].add(method.name)
-            if not (viable := [(len(names), key) for key, names in counts.items() if len(names) >= 3]):
-                raise NeedsInput(f'no predicate is repeated across >=3 sibling methods on `{class_qualname}`', NeededInput.PROOF)
+            if not (viable := [(len(names), key) for key, names in counts.items() if len(names) >= 3]): raise NeedsInput(f'no predicate is repeated across >=3 sibling methods on `{class_qualname}`', NeededInput.PROOF)
             viable.sort(key=lambda item: (-item[0], item[1]))
             target_key = viable[0][1]
         matched_by_method: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, MethodBindingKind, list[ast.expr]]] = [(method, _method_binding_kind(method), occ) for method in methods if (occ := _predicate_occurrence_collector(method.body, target_key))]
@@ -428,16 +402,13 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
                     receiver_param = first_param
                     receiver_binding = binding
                     non_recv = tuple((v for v in local_vars if v != first_param))
-                else:
-                    non_recv = local_vars
+                else: non_recv = local_vars
                 if canonical_free_locals is None:
                     canonical_free_locals = non_recv
                     canonical_expr = expr
-                elif non_recv != canonical_free_locals:
-                    raise NeedsInput(f'predicate free variables differ across sibling methods on `{class_qualname}` ({canonical_free_locals} vs {non_recv})', NeededInput.PROOF)
+                elif non_recv != canonical_free_locals: raise NeedsInput(f'predicate free variables differ across sibling methods on `{class_qualname}` ({canonical_free_locals} vs {non_recv})', NeededInput.PROOF)
         assert canonical_expr is not None and canonical_free_locals is not None
-        if uses_receiver and len(binding_types) > 1:
-            raise NeedsInput(f'predicate uses receiver across mixed method kinds ({sorted((cls.__name__ for cls in binding_types))}) on `{class_qualname}`', NeededInput.PROOF)
+        if uses_receiver and len(binding_types) > 1: raise NeedsInput(f'predicate uses receiver across mixed method kinds ({sorted((cls.__name__ for cls in binding_types))}) on `{class_qualname}`', NeededInput.PROOF)
         class_index = snapshot.compact_class_index
         cls_sym = f'{parsed.module_name}.{class_qualname}'
         forbidden: set[str] = set()
@@ -470,5 +441,4 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         rationale = self.rationale_text(f'Extract predicate repeated across {len(matched_by_method)} sibling methods on `{class_qualname}` into `{helper_name}`.')
         insert_line = min((dec.lineno for dec in first_method.decorator_list)) if first_method.decorator_list else first_method.lineno
         return (SourceInsertion(file_path=parsed.file_path, insertion_line=insert_line, inserted_lines=tuple(helper_block.splitlines(keepends=True)), declared_member_names=(helper_name,), rationale=rationale), *coalesce_multiline_span_edits(parsed.file_path, parsed.source, tuple(span_edits), rationale))
-
 __all__ = ('ExtractSiblingPredicateHelperOperation', '_AstMatchProbe', '_ClassBodyCollector', '_ClassNodeLocator', '_DecoratorTargetProbe', '_IdentityOpProbe', '_LiteralKindProbe', '_NameOnlyProbe', '_has_skipped_decorator', '_is_dunder', '_iter_method_predicates', '_terminal_name')

@@ -1,10 +1,10 @@
 """Measures read through the module's own typing bindings: raw string subscripts, written ``typing.Any`` and names imported only for the type checker."""
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import typing
 import types
-from dataclasses import dataclass
 from typing import Annotated
 import typing_extensions
 from metaclass_registry.mro_dispatch import MroDispatch, handles
@@ -12,8 +12,7 @@ from nominal_refactor_advisor.audit.measures import Headline, WholeModule
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import LocatedSource, OccurrenceMeasure, PerFileMeasure
 
-class Untyped:
-    """What a name stands for when it is bound to no typing declaration; TypingImports.declares answers no for it, as for every other value the typing modules do not declare."""
+class Untyped: """What a name stands for when it is bound to no typing declaration; TypingImports.declares answers no for it, as for every other value the typing modules do not declare."""
 
 class TypingImports(MroDispatch):
     """Resolve unshadowed module imports from the actual stdlib declarations.
@@ -35,10 +34,8 @@ class TypingImports(MroDispatch):
     @handles(ast.ImportFrom)
     def members(self, node: ast.ImportFrom) -> None:
         match node:
-            case ast.ImportFrom(level=0, module=str(name)) if name in self.typing_modules:
-                namespace = vars(self.typing_modules[name])
-            case _:
-                namespace = {}
+            case ast.ImportFrom(level=0, module=str(name)) if name in self.typing_modules: namespace = vars(self.typing_modules[name])
+            case _: namespace = {}
         for item in node.names: self.bind(node, item.asname or item.name, namespace.get(item.name, Untyped))
     @handles(ast.Name)
     def assignment(self, node: ast.Name) -> None:
@@ -55,8 +52,7 @@ class TypingImports(MroDispatch):
     @handles(ast.ExceptHandler)
     def exception_binding(self, node: ast.ExceptHandler) -> None:
         match node:
-            case ast.ExceptHandler(name=str(name)):
-                self.shadowed.add(name)
+            case ast.ExceptHandler(name=str(name)): self.shadowed.add(name)
     @handles(ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)
     def type_parameter(self, node: ast.TypeVar | ast.ParamSpec | ast.TypeVarTuple) -> None: self.shadowed.add(node.name)
     @classmethod
@@ -151,8 +147,7 @@ class AnyInTypeExpression(MroDispatch):
         members = [] if origin is typing.Literal else [node.slice]
         if origin is Annotated:
             match node.slice:
-                case ast.Tuple(elts=[declared, *_]):
-                    members = [declared]
+                case ast.Tuple(elts=[declared, *_]): members = [declared]
         for member in members: self.dispatch_sync(member)
     @handles(ast.Tuple, ast.List)
     def members(self, node: ast.Tuple | ast.List) -> None:
@@ -164,10 +159,8 @@ class AnyInTypeExpression(MroDispatch):
     @handles(ast.Constant)
     def forward_reference(self, node: ast.Constant) -> None:
         if not self.quoted or not isinstance(node.value, str): return
-        try:
-            quoted = ast.parse(node.value.strip(), mode='eval')
-        except (SyntaxError, ValueError):
-            return
+        try: quoted = ast.parse(node.value.strip(), mode='eval')
+        except (SyntaxError, ValueError): return
         self.dispatch_sync(quoted.body)
 
 AnyUse = declare_record('AnyUse', [('line', 'int'), ('site', 'str'), ('owner', 'str')])
@@ -206,16 +199,14 @@ class DeclaredTypeSites(MroDispatch):
         """Whether the class's annotations are its fields."""
         def last_name(expression: ast.AST) -> str:
             match expression:
-                case ast.Call(func=called):
-                    expression = called
+                case ast.Call(func=called): expression = called
             return ast.unparse(expression).rpartition(".")[2]
         decorators = {last_name(decorator) for decorator in owner.decorator_list}
         bases = {last_name(base) for base in owner.bases}
         return "dataclass" in decorators or bool(bases & {"NamedTuple", "TypedDict"})
     def assignment_site(self, scope: Enclosing) -> str:
         match scope:
-            case (*_, ast.ClassDef() as owner):
-                return "dataclass field" if self.record_class(owner) else "class attribute"
+            case (*_, ast.ClassDef() as owner): return "dataclass field" if self.record_class(owner) else "class attribute"
         return "variable"
     @handles(ast.arg)
     def parameter(self, node: ast.arg, scope: Enclosing) -> None: self.declare("parameter", node.annotation, scope)
@@ -266,15 +257,13 @@ class TypeCheckingImport(PerFileMeasure, LocatedSource):
         for node in ast.walk(tree):
             match node:
                 case ast.If(test=test, body=body, orelse=orelse):
-                    for statement in cls.checker_branch(test, body, orelse, imports):
-                        guarded.update(((id(inner), inner) for inner in ast.walk(statement) if isinstance(inner, (ast.Import, ast.ImportFrom))))
+                    for statement in cls.checker_branch(test, body, orelse, imports): guarded.update(((id(inner), inner) for inner in ast.walk(statement) if isinstance(inner, (ast.Import, ast.ImportFrom))))
         return sorted((statement.lineno for statement in guarded.values() for _ in statement.names))
     @classmethod
     def checker_branch(cls, test: ast.expr, body: list[ast.stmt], orelse: list[ast.stmt], imports: dict[str, object]) -> list[ast.stmt]:
         """The statements of an ``if`` that only a type checker reads."""
         match test:
-            case ast.UnaryOp(op=ast.Not(), operand=operand) if cls.type_checking(operand, imports):
-                return orelse
+            case ast.UnaryOp(op=ast.Not(), operand=operand) if cls.type_checking(operand, imports): return orelse
         return body if cls.type_checking(test, imports) else []
     @staticmethod
     def type_checking(test: ast.expr, imports: dict[str, object]) -> bool:

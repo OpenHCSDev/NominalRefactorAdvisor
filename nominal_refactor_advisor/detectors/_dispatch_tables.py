@@ -18,7 +18,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import exception_types, optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -35,7 +34,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.dead_except_family_lookup import CatchRaisedFamilyErrorOperation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceLineActionKeysMixin
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import is_ast
@@ -48,8 +47,7 @@ def _dict_literal_unwrap_probe(expr: ast.expr) -> ast.Dict | None:
     def _visit(_node):
         nonlocal dict_node
         match _node:
-            case ast.Dict() as node:
-                dict_node = node
+            case ast.Dict() as node: dict_node = node
             case ast.Call() as node:
                 if ExpressionReference.decoded(node.func).terminal_name == 'MappingProxyType' and len(node.args) == 1: _visit(node.args[0])
     _visit(expr)
@@ -65,8 +63,7 @@ def _kind_key_label_probe(node: ast.AST) -> str | None:
             _result: str | None = None
             if node.attr == 'declared_name' and (chain := ExpressionReference.decoded(node).attribute_chain): _result = '.'.join(chain)
             return _result
-        case _:
-            return None
+        case _: return None
 
 def _handler_value_probe(expr: ast.expr, local_function_names: frozenset[str]) -> bool:
     _local_function_names = local_function_names
@@ -77,12 +74,9 @@ def _handler_value_probe(expr: ast.expr, local_function_names: frozenset[str]) -
     def _visit(_node):
         nonlocal is_handler
         match _node:
-            case ast.Lambda():
-                is_handler = True
-            case ast.Name() as node:
-                is_handler = _is_callable_identifier(node.id)
-            case ast.Attribute() as node:
-                is_handler = _is_callable_identifier(node.attr)
+            case ast.Lambda(): is_handler = True
+            case ast.Name() as node: is_handler = _is_callable_identifier(node.id)
+            case ast.Attribute() as node: is_handler = _is_callable_identifier(node.attr)
     _visit(expr)
     return is_handler
 
@@ -98,8 +92,7 @@ def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
             if len(node.targets) != 1: return _result
             if (target_name := ExpressionReference.decoded(node.targets[0]).identifier) is not None: _result = (target_name, node.value)
             return _result
-        case _:
-            return None
+        case _: return None
 
 def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | None:
     _table_names = table_names
@@ -109,10 +102,8 @@ def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | No
         if (term := ExpressionReference.decoded(receiver).terminal_name) is not None and term in _table_names: matched_table = term
     match expr:
         case ast.Call():
-            if (chain := ExpressionReference.decoded(expr.func).attribute_chain) and len(chain) >= 2 and (chain[-1] == 'get') and (chain[-2] in _table_names):
-                matched_table = chain[-2]
-        case ast.Subscript():
-            _match_receiver(expr.value)
+            if (chain := ExpressionReference.decoded(expr.func).attribute_chain) and len(chain) >= 2 and (chain[-1] == 'get') and (chain[-2] in _table_names): matched_table = chain[-2]
+        case ast.Subscript(): _match_receiver(expr.value)
     return matched_table
 
 class _TableDispatchUseScanner(ast.NodeVisitor):
@@ -197,7 +188,6 @@ class _KindKeyedHandlerTableCollector(ast.NodeVisitor):
 
 class KindKeyedHandlerTableSiteFamily(RestatingSiteFamily):
     """Collect kind-keyed handler dispatch tables dispatched via `.get(...)` or subscript."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or '{' not in parsed_module.source: return
@@ -236,14 +226,12 @@ class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
     def __init__(self) -> None:
         self.member_named_calls: list[str] = []
         self.has_key_error_source = False
-    def _record_key_error_call(self, attr_name: str, node: ast.Call) -> None:
-        if attr_name == 'pop' and (len(node.args) < 2 and (not node.keywords)): self.has_key_error_source = True
     def visit_Call(self, node: ast.Call) -> None:
         if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) >= 2:
-            if chain[-1] == 'member_named':
-                self.member_named_calls.append('.'.join(chain))
+            if chain[-1] == 'member_named': self.member_named_calls.append('.'.join(chain))
             else:
-                self._record_key_error_call(chain[-1], node)
+                attr_name = chain[-1]
+                if attr_name == 'pop' and (len(node.args) < 2 and (not node.keywords)): self.has_key_error_source = True
         self.generic_visit(node)
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if not is_ast(node.slice, ast.Slice): self.has_key_error_source = True
@@ -275,7 +263,6 @@ class _DeadExceptFamilyLookupVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
     """Collect dead `except KeyError:` handlers guarding `DeclaredFamily.member_named(...)`."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'member_named' not in parsed_module.source or 'KeyError' not in parsed_module.source: return
@@ -295,11 +282,8 @@ class DeadExceptFamilyLookupDetector(SingleFamilyRestatedFactDetector, PrimaryEv
         return f"`{site.symbol}` catches `KeyError` around `{(site.detail[0] if site.detail else 'member_named')}(...)`, which raises `UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch is dead and crashes on unknown inputs; use `member_or_default(...)` or catch `UnknownFamilyMember`."
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
-        if context is None or evidence is None:
-            return self.rejected_evaluation("catching the raised family error needs a source context and the handler's line", (NeededInput.PROOF,))
+        if context is None or evidence is None: return self.rejected_evaluation("catching the raised family error needs a source context and the handler's line", (NeededInput.PROOF,))
         operation = CatchRaisedFamilyErrorOperation(target=SourceRewriteTarget.for_symbol(evidence.file_path, evidence.subject_symbol), handler_line=evidence.line, rationale='')
-        try:
-            operation.source_edits(context)
-        except ValueError as refusal:
-            return self.stopped_evaluation(refusal)
+        try: operation.source_edits(context)
+        except ValueError as refusal: return self.stopped_evaluation(refusal)
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-catch-raised-family-error', reason=f"Catch the error `{evidence.subject_symbol}`'s family lookup raises instead of the `KeyError` it never does.").with_operation(operation))

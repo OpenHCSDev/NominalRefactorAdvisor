@@ -20,15 +20,13 @@ class ForwarderInlineFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, FindingEv
     """
     search_nice = 5
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation('inlining forwarders requires source context and the forwarding members', (NeededInput.PROOF,))
+        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('inlining forwarders requires source context and the forwarding members', (NeededInput.PROOF,))
         proved: list[InlineForwarderOperation] = []
         refused: list[str] = []
         refused_needs: list[NeededInput] = []
         for member in finding.evidence[1:]:
             operation = InlineForwarderOperation(target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol), rationale=f'Read the held object where {member.symbol} only forwarded to it.')
-            try:
-                operation.source_edits(context)
+            try: operation.source_edits(context)
             except ValueError as error:
                 refused.append(f'{member.symbol}: {error}')
                 refused_needs.extend(NeedsInput.needs_of(error))
@@ -49,8 +47,7 @@ class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, Find
         operation = InlineForwarderOperation(target=SourceRewriteTarget(file_path=member.file_path, qualname=member.symbol), rationale=f'Read the receiver attribute directly instead of calling alias `{member.symbol}`.')
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Consumers read the aliased attribute directly; `{member.symbol}` is deleted.').with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
     def _evaluate_repeated_alias(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
@@ -63,8 +60,7 @@ class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, Find
         method_name, = tuple(member_names)
         declaring_classes = []
         for location in finding.evidence:
-            class_qualname = location.symbol.rsplit('.', 1)[0]
-            if (class_symbol := index.symbol_for(file_path=location.file_path, qualname=class_qualname)) is None:
+            if (class_symbol := index.symbol_for(file_path=location.file_path, qualname=location.symbol.rsplit('.', 1)[0])) is None:
                 return self.rejected_evaluation(f'`{location.symbol}` left the source', (NeededInput.PROOF,))
             declaring_classes.append(index.classes_by_symbol[class_symbol])
         if len((shared_direct_bases := set.intersection(*({base for base in indexed.resolved_base_symbols if base in index.classes_by_symbol} for indexed in declaring_classes)))) != 1:
@@ -73,6 +69,5 @@ class AttributeAliasMethodFindingRecipeSynthesizer(PrewarmTypeCheckerMixin, Find
         operation = FoldSharedDeclarationsIntoBaseOperation(target=SourceRewriteTarget(file_path=base.file_path, qualname=base.qualname), member_names=(method_name,), rationale=f'Declare `{method_name}` once on `{base.qualname}` and delete the repeated aliases on its subclasses.')
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every subclass of `{base.qualname}` declares `{method_name}` identically; hoist it onto the shared base.').with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

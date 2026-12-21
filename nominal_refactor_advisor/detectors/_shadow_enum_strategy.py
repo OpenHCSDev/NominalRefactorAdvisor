@@ -9,8 +9,7 @@ hierarchy (`nra codemod collapse-shadow-enum-strategy`).
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass

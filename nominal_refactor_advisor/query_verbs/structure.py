@@ -68,8 +68,7 @@ class ClassQueryEvidence:
         lines = [f"  bases: {', '.join(self.target.raw_bases) or '(none declared)'}", f"  indexed record flags: {', '.join(self.tags) or '(none)'}", f'  constructor requiredness: {self.constructor_requiredness} ({self.requiredness_reason})']
         if self.fields:
             lines.append(f'  mro fields ({len(self.fields)}; source value summaries):')
-            for owner_fqn, (name, annotation, value) in self.fields:
-                lines.append(f"    {name}: {annotation}{(f'; source value: {value}' if value else '; no written value')}  <- {owner_fqn.rsplit('.', 1)[-1]}")
+            for owner_fqn, (name, annotation, value) in self.fields: lines.append(f"    {name}: {annotation}{(f'; source value: {value}' if value else '; no written value')}  <- {owner_fqn.rsplit('.', 1)[-1]}")
         return lines
     def payload(self) -> dict[str, object]:
         return {'raw_bases': list(self.target.raw_bases), 'resolved_bases': list(self.target.resolved_bases), 'record_flags': self.tags, 'constructor_requiredness': self.constructor_requiredness, 'constructor_requiredness_reason': self.requiredness_reason, 'mro': list(self.mro), 'fields': [{'name': field[0], 'type': field[1], 'value_summary': field[2], 'owner': owner} for owner, field in self.fields]}
@@ -90,8 +89,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
     def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_symbols(target_name)
-        if subtrees and len(matches) > 1 and (scoped := tuple((sym for sym in matches if matches_subtrees(index.relpath(index.module_source_path(sym.owner_module)), subtrees)))):
-            matches = scoped
+        if subtrees and len(matches) > 1 and (scoped := tuple((sym for sym in matches if matches_subtrees(index.relpath(index.module_source_path(sym.owner_module)), subtrees)))): matches = scoped
         if not matches:
             return cls._referenced_symbol_result(index, target_name, args, refs) if index.is_module_namespace(target_name.rpartition('.')[0]) and (refs := index.references_to(target_name, short_name='')) else cls._execute_method_fallback(index, target_name, args)
         if len(matches) > 1: return QueryResult.ambiguous_symbols(index, target_name, matches)
@@ -105,8 +103,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         lines = [f'SYMBOL {sym.fqn} [{sym.decl_kind}]', f'  loc: {rel_file}:{sym.start_line}-{sym.stop_line} ({sym.stop_line - sym.start_line + 1} lines)', f'  sig: {sym.call_sig}']
         if sym.doc_summary: lines.append(f'  doc: {sym.doc_summary}')
         if sym.decorator_names: lines.append(f"  decorators: {', '.join(('@' + d for d in sym.decorator_names))}")
-        class_record = index.classes_by_fqn.get(sym.fqn)
-        if (class_evidence := (None if class_record is None else ClassQueryEvidence(index, class_record))) is not None: lines.extend(class_evidence.lines())
+        if (class_evidence := (None if (class_record := index.classes_by_fqn.get(sym.fqn)) is None else ClassQueryEvidence(index, class_record))) is not None: lines.extend(class_evidence.lines())
         if sym.free_names:
             shown_deps = ', '.join(sym.free_names[:24])
             extra = f' (+{len(sym.free_names) - 24} more)' if len(sym.free_names) > 24 else ''
@@ -181,8 +178,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             if not first_line <= line <= last_line or (key := (line, expr)) in seen: continue
             produces = ''
             mutates: tuple[str, ...] = ()
-            if len((direct_classes := index.classes_by_short_name.get(callee_leaf, ()))) == 1 and '.' not in dotted:
-                produces = direct_classes[0].fqn
+            if len((direct_classes := index.classes_by_short_name.get(callee_leaf, ()))) == 1 and '.' not in dotted: produces = direct_classes[0].fqn
             else:
                 if not (receiver := accesses_by_line_name.get((line, callee_leaf), '')) and '.' in dotted:
                     owner_tail = dotted.rsplit('.', 1)[0].rsplit('.', 1)[-1]
@@ -251,10 +247,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         mod_path = owner_source_path or index.module_source_path(owner_cls.owner_module)
         cls_file = mod_path if is_external_owner else index.relpath(mod_path)
-        if not (overrides := list(family_overrides)) and (not is_external_owner) and (requested_cls.fqn == owner_cls.fqn):
-            overrides = cls._collect_subclass_overrides(index, owner_cls, m_name)
-        if subtrees and overrides:
-            overrides = [(ov_cls, ov_row) for ov_cls, ov_row in overrides if matches_subtrees(index.relpath(index.module_source_path(ov_cls.owner_module)), subtrees)]
+        if not (overrides := list(family_overrides)) and (not is_external_owner) and (requested_cls.fqn == owner_cls.fqn): overrides = cls._collect_subclass_overrides(index, owner_cls, m_name)
+        if subtrees and overrides: overrides = [(ov_cls, ov_row) for ov_cls, ov_row in overrides if matches_subtrees(index.relpath(index.module_source_path(ov_cls.owner_module)), subtrees)]
         ref_list = list(index.references_to(f'{owner_cls.fqn}.{m_name}', short_name=''))
         seen_refs = set(ref_list)
         extra_ref_fqns: list[str] = []
@@ -314,8 +308,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if untyped_refs and (not typed_only):
             lines.append(f'    [untyped / name-only] ({len(untyped_refs)}):')
             shown_untyped = limit.within(10).take(untyped_refs)
-            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in shown_untyped:
-                lines.append(f'      {index.relpath(a_path)}:{a_line}  in {a_scope}  ({a_owner}.{m_name}) [{a_mode}]')
+            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in shown_untyped: lines.append(f'      {index.relpath(a_path)}:{a_line}  in {a_scope}  ({a_owner}.{m_name}) [{a_mode}]')
             lines.extend(ResultLimit.hidden_line(len(untyped_refs), len(shown_untyped), '      '))
         if other_typed_refs and (not typed_only):
             top_other = ', '.join((f'{name} ({count})' for name, count in sorted(other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]))
@@ -368,8 +361,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         repo_subs = index.repo_subclasses_of_external_base(requested_ext_cls)
         overrides = list(family_overrides)
-        if subtrees and overrides:
-            overrides = [(ov_cls, ov_row) for ov_cls, ov_row in overrides if matches_subtrees(index.relpath(index.module_source_path(ov_cls.owner_module)), subtrees)]
+        if subtrees and overrides: overrides = [(ov_cls, ov_row) for ov_cls, ov_row in overrides if matches_subtrees(index.relpath(index.module_source_path(ov_cls.owner_module)), subtrees)]
         receiver_query = str(args.receiver or '')
         receiver_filter_data = index.receiver_family_set(receiver_query) if receiver_query else None
         call_expr_by_site: dict[tuple[str, int], str] = {}
@@ -477,8 +469,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             if len(resolved) == 1:
                 requested_cls, owner_cls, member_row, ext_src, is_ext, source = resolved[0]
                 return cls._render_member_result(index, args, requested_cls, owner_cls, member_row, source=source, owner_source_path=ext_src, is_external_owner=is_ext)
-            if len(resolved) > 1:
-                return cls._ambiguous_members_result(index, target_name, [(owner_cls, member_row, ext_src) for _req, owner_cls, member_row, ext_src, _is_ext, _source in resolved])
+            if len(resolved) > 1: return cls._ambiguous_members_result(index, target_name, [(owner_cls, member_row, ext_src) for _req, owner_cls, member_row, ext_src, _is_ext, _source in resolved])
             ext_cls_matches = index.find_external_classes(cls_query)
             ext_resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str]] = []
             seen_ext: set[tuple[str, str]] = set()

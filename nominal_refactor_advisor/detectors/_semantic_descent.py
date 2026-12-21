@@ -5,14 +5,12 @@ import keyword
 from pathlib import Path
 from typing import Callable, ClassVar, Iterator
 from nominal_refactor_advisor.refactors.finding_recipes import SemanticMirrorFindingRecipeEvaluator
-from nominal_refactor_advisor.refactors.registration_collection_mirror import FamilyCollectionMirrorRecipeBuilder
-from nominal_refactor_advisor.refactors.mapping_read_decode import MappingReadDecodeRecipeBuilder
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactFindingStream, CompactProjectionGroups, ContextualGlobalCacheContract, DetectorConfig, SemanticMirrorIssueDetector, IssueDetector, high_confidence_spec, high_confidence_certified_spec
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.models import RefactorFinding, MappingMetrics, SemanticMirrorMetricRelation
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.semantic_descent import CompactSemanticAuthorityModuleProjectionFamily, CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, MirrorEdge, PresentationProjection, PresentationProjectionKind, SemanticAuthorityKind, ResolvedDescentCertificate, SemanticDescentGraph, SemanticDescentGraphCacheIdentity, SemanticFact, normalized_name_variants
+from nominal_refactor_advisor.semantic_descent import CompactSemanticAuthorityModuleProjectionFamily, CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, MirrorEdge, PresentationProjection, SemanticAuthorityKind, ResolvedDescentCertificate, SemanticDescentGraph, SemanticDescentGraphCacheIdentity, SemanticFact, normalized_name_variants
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.mapping_read_decode import ExtractUnmodeledRecordOperation
@@ -184,8 +182,7 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynt
                 inherited_schema.add(name)
                 if name.endswith('_') and keyword.iskeyword(name[:-1]): inherited_schema.add(name[:-1])
             schemas_list.append(inherited_schema)
-            if len(indexed_cls.resolved_base_symbols) < len(indexed_cls.base_references):
-                unscanned_base_dataclass_schemas[indexed_cls.file_path].append((indexed_cls.line, indexed_cls.end_line, inherited_schema))
+            if len(indexed_cls.resolved_base_symbols) < len(indexed_cls.base_references): unscanned_base_dataclass_schemas[indexed_cls.file_path].append((indexed_cls.line, indexed_cls.end_line, inherited_schema))
         schemas = tuple(schemas_list)
         schemas_by_field: dict[str, list[set[str]]] = defaultdict(list)
         for schema_fields in schemas:
@@ -195,11 +192,9 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynt
         resolver = repository.class_reference_resolver
         for module in repository.semantic_projections:
             for projection in module.projections:
-                if not projection.kind.is_mapping_read or projection.class_symbols or len((keys := projection.normalized_tokens)) < 3 or (not all((key.isidentifier() for key in keys))):
-                    continue
+                if not projection.kind.is_mapping_read or projection.class_symbols or len((keys := projection.normalized_tokens)) < 3 or (not all((key.isidentifier() for key in keys))): continue
                 if (modeled := key_modeled_cache.get(keys)) is None:
-                    if not (candidates := schemas_by_field.get(min(keys, key=lambda k: len(schemas_by_field.get(k, ()))))):
-                        modeled = False
+                    if not (candidates := schemas_by_field.get(min(keys, key=lambda k: len(schemas_by_field.get(k, ()))))): modeled = False
                     else:
                         key_set = set(keys)
                         modeled = any((key_set <= fields for fields in candidates))
@@ -216,15 +211,12 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynt
         return [self.build_finding(f"Unmodeled key set {', '.join(keys)} read at {len(sites)} function/subject sites; no matching declared record schema in this scan context.", tuple(sites), metrics=MappingMetrics.from_field_names(mapping_site_count=len(sites), field_names=keys)) for keys, sites in sorted(groups.items())]
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return FindingRecipeActionKey.from_finding_file_subjects(finding, sorted({(evidence.file_path, f'{evidence.symbol}@{evidence.line}') for evidence in finding.evidence}))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation('extracting an unmodeled record needs source context and evidence locations', (NeededInput.PROOF,))
+        if context is None or not finding.evidence: return self.rejected_evaluation('extracting an unmodeled record needs source context and evidence locations', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         specs: list[MappingReadSiteSpec] = []
         for loc in finding.evidence:
-            try:
-                resolved = context.resolve_source_paths((loc.file_path,))
-            except ValueError:
-                return self.rejected_evaluation(f'source path `{loc.file_path}` could not be resolved', (NeededInput.PROOF,))
+            try: resolved = context.resolve_source_paths((loc.file_path,))
+            except ValueError: return self.rejected_evaluation(f'source path `{loc.file_path}` could not be resolved', (NeededInput.PROOF,))
             if len(resolved) != 1: return self.rejected_evaluation(f'source path `{loc.file_path}` did not resolve uniquely', (NeededInput.PROOF,))
             if (spec := MappingReadSiteSpec.from_source_location(loc, next(iter(resolved)))) is None:
                 return self.rejected_evaluation(f'evidence symbol `{loc.symbol}` is not a function:subject mapping read', (NeededInput.PROOF,))
@@ -240,6 +232,5 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynt
             operation = ExtractUnmodeledRecordOperation(target=SourceRewriteTarget(file_path=declaring_file), record_name=record_name, sites=unique_specs)
             keys_label = ', '.join((ks.key for ks in site_proofs[0].key_specs))
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Declare frozen dataclass `{record_name}` for unmodeled keys ({keys_label}) and decode raw mapping reads at the boundary.').with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

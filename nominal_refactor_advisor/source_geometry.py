@@ -56,8 +56,7 @@ class ClassHeaderSourceSpan:
         try:
             tokens = tokenize.generate_tokens(io.StringIO(self.source).readline)
             return any((token.type == tokenize.COMMENT for token in tokens))
-        except tokenize.TokenError:
-            return True
+        except tokenize.TokenError: return True
     @cached_property
     def is_class_statement(self) -> bool:
         """True only for literal `class ...:` statements, not dynamic factory calls."""
@@ -76,8 +75,7 @@ def unenclosed_python_tokens(tokens: Iterable[tokenize.TokenInfo]) -> Iterator[t
     for token in tokens:
         if depth == 0: yield token
         if token.type == tokenize.OP:
-            if token.string in '([{':
-                depth += 1
+            if token.string in '([{': depth += 1
             elif token.string in ')]}': depth -= 1
 
 @dataclass(frozen=True, slots=True)
@@ -202,10 +200,8 @@ class SourceCommentLineIndex:
     is_complete: bool
     @classmethod
     def from_source(cls, source: str) -> SourceCommentLineIndex:
-        try:
-            return cls(comment_lines=frozenset((token.start[0] for token in tokenize.generate_tokens(io.StringIO(source).readline) if token.type == tokenize.COMMENT)), is_complete=True)
-        except (IndentationError, tokenize.TokenError):
-            return cls(frozenset(), is_complete=False)
+        try: return cls(comment_lines=frozenset((token.start[0] for token in tokenize.generate_tokens(io.StringIO(source).readline) if token.type == tokenize.COMMENT)), is_complete=True)
+        except (IndentationError, tokenize.TokenError): return cls(frozenset(), is_complete=False)
     def intersects(self, node: ast.expr | ast.stmt) -> bool:
         """Return true when comments occur within an AST node's line span."""
         end_line = node.end_lineno or node.lineno

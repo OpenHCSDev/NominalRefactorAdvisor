@@ -2,10 +2,8 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
+from collections.abc import Iterator, Sequence
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -32,8 +30,7 @@ class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
     def _dispatch_copies(parsed_module: ParsedModule) -> Iterator[DispatchCopySite]:
         imported_from = {alias.asname or alias.name: node.module for node in parsed_module.module.body if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module for alias in node.names}
         for function in parsed_module.module.body:
-            if not isinstance(function, ast.FunctionDef) or (arms := sum((1 for statement in function.body if isinstance(statement, ast.If) and isinstance(statement.body[-1], ast.Return)))) < _MIN_LADDER_ARMS:
-                continue
+            if not isinstance(function, ast.FunctionDef) or (arms := sum((1 for statement in function.body if isinstance(statement, ast.If) and isinstance(statement.body[-1], ast.Return)))) < _MIN_LADDER_ARMS: continue
             words = frozenset(function.name.strip('_').split('_'))
             for node in ast.walk(function):
                 match node:

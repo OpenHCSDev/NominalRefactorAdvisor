@@ -104,8 +104,7 @@ class FilterSiteABC(ABC):
     @staticmethod
     def tested_variable(call: ast.expr, variable: ast.expr) -> bool:
         match (BuiltinCallName.isinstance_arguments(call), variable):
-            case [[ast.Name(id=subject), _], ast.Name(id=name)]:
-                return subject == name
+            case [[ast.Name(id=subject), _], ast.Name(id=name)]: return subject == name
         return False
     def within_replacement(self, fit: RewrittenLineFit, family_name: str, end_offset: int) -> SourceTextSpanReplacement:
         """Replace the iterable through `end_offset` by its family-filtered form."""
@@ -118,8 +117,7 @@ class ComprehensionFilterSite(FilterSiteABC):
     @classmethod
     def _candidate_from_node(cls, node: ast.AST) -> tuple[ast.Name, ast.Call, ast.expr, Callable[[str, ast.Call, ast.expr], Self]] | None:
         match node:
-            case ast.comprehension(target=ast.Name() as target, iter=iterable, ifs=[ast.Call() as call, *_]):
-                return (target, call, iterable, cls)
+            case ast.comprehension(target=ast.Name() as target, iter=iterable, ifs=[ast.Call() as call, *_]): return (target, call, iterable, cls)
         return None
     def _replacement_end_and_extra(self, fit: RewrittenLineFit) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
         geometry = fit.geometry
@@ -186,8 +184,7 @@ class ForeignFamilyFilterModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFamily[
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
         if 'isinstance' not in (source := parsed_module.source) or 'for ' not in source: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        if not (families_by_members := _foreign_families_by_members(ForeignFamily.concrete_families())):
-            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+        if not (families_by_members := _foreign_families_by_members(ForeignFamily.concrete_families())): return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         candidates: list[tuple[ast.Call, ast.expr, tuple[FunctionNode, ...]]] = []
         enclosing: list[FunctionNode] = []
         skip_types = _SKIP_SUBTREE_TYPES
@@ -205,14 +202,12 @@ class ForeignFamilyFilterModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFamily[
                 match node:
                     case ast.comprehension(target=ast.Name(id=target_name), ifs=[ast.Call() as call, *_]):
                         match BuiltinCallName.isinstance_arguments(call):
-                            case [ast.Name(id=subject), type_argument] if subject == target_name:
-                                candidates.append((call, type_argument, tuple(reversed(enclosing))))
+                            case [ast.Name(id=subject), type_argument] if subject == target_name: candidates.append((call, type_argument, tuple(reversed(enclosing))))
             elif node_type is ast.For:
                 match node:
                     case ast.For(target=ast.Name(id=target_name), body=[ast.If(test=ast.UnaryOp(op=ast.Not(), operand=ast.Call() as call), body=[ast.Continue()], orelse=[]), _, *_]):
                         match BuiltinCallName.isinstance_arguments(call):
-                            case [ast.Name(id=subject), type_argument] if subject == target_name:
-                                candidates.append((call, type_argument, tuple(reversed(enclosing))))
+                            case [ast.Name(id=subject), type_argument] if subject == target_name: candidates.append((call, type_argument, tuple(reversed(enclosing))))
             for child in iter_children(node): _walk(child)
         _walk(parsed_module.module)
         if not candidates: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]

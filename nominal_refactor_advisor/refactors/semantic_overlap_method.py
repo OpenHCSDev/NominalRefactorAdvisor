@@ -5,8 +5,8 @@ differing only in pure constant literals (e.g. a label or numeric constant), the
 shared algorithm moves once onto the common base reading `self.<CLASSVAR>`, each
 sibling declares its constant `ClassVar`, and every duplicate method body goes.
 """
-
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
@@ -14,7 +14,6 @@ import copy
 import keyword as keyword_module
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
@@ -59,8 +58,7 @@ class _ConstantResidueSlot:
 def _find_direct_method(class_node: ast.ClassDef, method_name: str) -> FunctionNode | None: return next((stmt for stmt in class_node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name), None)
 
 def _is_abstractmethod_stub(method: FunctionNode) -> bool:
-    if len(method.decorator_list) != 1 or not (isinstance((dec := method.decorator_list[0]), ast.Name) and dec.id == 'abstractmethod' or (isinstance(dec, ast.Attribute) and dec.attr == 'abstractmethod')):
-        return False
+    if len(method.decorator_list) != 1 or not (isinstance((dec := method.decorator_list[0]), ast.Name) and dec.id == 'abstractmethod' or (isinstance(dec, ast.Attribute) and dec.attr == 'abstractmethod')): return False
     if (stmts := list(method.body)) and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str): stmts = stmts[1:]
     if not stmts: return True
     if len(stmts) != 1: return False
@@ -71,10 +69,8 @@ def _signature_key(method: FunctionNode) -> str: return f"{type(method).__name__
 def _method_uses_super_or_class_cell(method: FunctionNode) -> bool:
     for node in ast.walk(method):
         match node:
-            case ast.Call(func=ast.Name(id='super')):
-                return True
-            case ast.Name(id='__class__'):
-                return True
+            case ast.Call(func=ast.Name(id='super')): return True
+            case ast.Name(id='__class__'): return True
     return False
 
 def _strip_leading_docstring(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]: return tuple(statements[1:]) if statements and isinstance(statements[0], ast.Expr) and isinstance(statements[0].value, ast.Constant) and isinstance(statements[0].value.value, str) else tuple(statements)
@@ -83,8 +79,7 @@ def _constant_key(value: object) -> tuple[type, object]: return (type(value), va
 
 def _anti_unify_bodies(bodies: Sequence[tuple[ast.stmt, ...]], self_param: str) -> tuple[tuple[ast.stmt, ...], tuple[_ConstantResidueSlot, ...]]:
     """Anti-unify `bodies` into one template AST plus constant-only `ClassVar` slots."""
-    if not bodies or any((len(body) != len(bodies[0]) for body in bodies)):
-        raise NeedsInput('sibling methods have different statement counts; pure ClassVar hoisting does not apply', NeededInput.OPERATION)
+    if not bodies or any((len(body) != len(bodies[0]) for body in bodies)): raise NeedsInput('sibling methods have different statement counts; pure ClassVar hoisting does not apply', NeededInput.OPERATION)
     slots: list[_ConstantResidueSlot] = []
     slot_by_key: dict[tuple[tuple[type, object], ...], str] = {}
     def _unify_node(nodes: Sequence[ast.AST], *, allow_constant_slot: bool, inside_joined_str: bool=False) -> ast.AST:
@@ -99,14 +94,12 @@ def _anti_unify_bodies(bodies: Sequence[tuple[ast.stmt, ...]], self_param: str) 
             attr_node = ast.Attribute(value=ast.Name(id=self_param, ctx=ast.Load()), attr=placeholder, ctx=ast.Load())
             return ast.FormattedValue(value=attr_node, conversion=-1, format_spec=None) if inside_joined_str else attr_node
         node_type = type(first)
-        if any((type(node) is not node_type for node in nodes)):
-            raise NeedsInput('sibling methods vary outside constant literals; hook/property factoring needs a separate operation', NeededInput.OPERATION)
+        if any((type(node) is not node_type for node in nodes)): raise NeedsInput('sibling methods vary outside constant literals; hook/property factoring needs a separate operation', NeededInput.OPERATION)
         rebuilt_fields: dict[str, object] = {}
         child_allows_slot = not isinstance(first, ast.MatchValue)
         child_in_joined_str = isinstance(first, ast.JoinedStr)
         for field_name in node_type._fields:
-            field_values = tuple((getattr(node, field_name) for node in nodes))
-            if isinstance((sample := field_values[0]), list):
+            if isinstance((sample := (field_values := tuple((getattr(node, field_name) for node in nodes)))[0]), list):
                 if any((not isinstance(val, list) or len(val) != len(sample) for val in field_values)):
                     raise NeedsInput('sibling methods differ structurally; hook/property factoring needs a separate operation', NeededInput.OPERATION)
                 rebuilt_list: list[object] = []
@@ -114,55 +107,23 @@ def _anti_unify_bodies(bodies: Sequence[tuple[ast.stmt, ...]], self_param: str) 
                     elem_group = tuple((val[idx] for val in field_values))
                     if all((isinstance(elem, ast.AST) for elem in elem_group)):
                         rebuilt_list.append(_unify_node(elem_group, allow_constant_slot=child_allows_slot and isinstance(elem_group[0], ast.expr), inside_joined_str=child_in_joined_str and field_name == 'values'))
-                    elif all((elem is None for elem in elem_group)):
-                        rebuilt_list.append(None)
-                    elif len({elem for elem in elem_group}) == 1:
-                        rebuilt_list.append(elem_group[0])
-                    else:
-                        raise NeedsInput('sibling methods differ in non-constant syntax; hook/property factoring needs a separate operation', NeededInput.OPERATION)
+                    elif all((elem is None for elem in elem_group)): rebuilt_list.append(None)
+                    elif len({elem for elem in elem_group}) == 1: rebuilt_list.append(elem_group[0])
+                    else: raise NeedsInput('sibling methods differ in non-constant syntax; hook/property factoring needs a separate operation', NeededInput.OPERATION)
                 rebuilt_fields[field_name] = rebuilt_list
             elif isinstance(sample, ast.AST):
-                if any((not isinstance(val, ast.AST) for val in field_values)):
-                    raise NeedsInput('sibling methods differ structurally; hook/property factoring needs a separate operation', NeededInput.OPERATION)
+                if any((not isinstance(val, ast.AST) for val in field_values)): raise NeedsInput('sibling methods differ structurally; hook/property factoring needs a separate operation', NeededInput.OPERATION)
                 rebuilt_fields[field_name] = _unify_node(field_values, allow_constant_slot=child_allows_slot and isinstance(sample, ast.expr))
-            elif all((val is None for val in field_values)):
-                rebuilt_fields[field_name] = None
-            elif len({_constant_key(val) for val in field_values}) == 1:
-                rebuilt_fields[field_name] = sample
-            else:
-                raise NeedsInput('sibling methods differ in non-constant attributes; hook/property factoring needs a separate operation', NeededInput.OPERATION)
+            elif all((val is None for val in field_values)): rebuilt_fields[field_name] = None
+            elif len({_constant_key(val) for val in field_values}) == 1: rebuilt_fields[field_name] = sample
+            else: raise NeedsInput('sibling methods differ in non-constant attributes; hook/property factoring needs a separate operation', NeededInput.OPERATION)
         return node_type(**rebuilt_fields)
     template_stmts: list[ast.stmt] = []
     for stmt_idx in range(len(bodies[0])):
-        if not isinstance((unified := _unify_node(tuple((body[stmt_idx] for body in bodies)), allow_constant_slot=False)), ast.stmt):
-            raise NeedsInput('unified template node is not a statement', NeededInput.PROOF)
+        if not isinstance((unified := _unify_node(tuple((body[stmt_idx] for body in bodies)), allow_constant_slot=False)), ast.stmt): raise NeedsInput('unified template node is not a statement', NeededInput.PROOF)
         template_stmts.append(unified)
     if not slots: raise NeedsInput('sibling methods have no varying constant residue; use exact method promotion instead', NeededInput.OPERATION)
     return (tuple(template_stmts), tuple(slots))
-
-def _substitute_placeholders(statements: Sequence[ast.stmt], mapping: dict[str, str]) -> tuple[ast.stmt, ...]:
-    cloned = [copy.deepcopy(stmt) for stmt in statements]
-    for stmt in cloned:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Attribute) and node.attr in mapping: node.attr = mapping[node.attr]
-        ast.fix_missing_locations(stmt)
-    return tuple(cloned)
-
-def _render_method_from_template(template_method: FunctionNode, template_body: tuple[ast.stmt, ...]) -> str:
-    prefix = 'async def' if isinstance(template_method, ast.AsyncFunctionDef) else 'def'
-    args_src = ast.unparse(template_method.args)
-    ret_src = f' -> {ast.unparse(template_method.returns)}' if template_method.returns is not None else ''
-    return '\n'.join((f'{prefix} {template_method.name}({args_src}){ret_src}:', *_render_indented_statements(template_body, '    ')))
-
-def _allocate_classvar_names(method_name: str, slots: tuple[_ConstantResidueSlot, ...], forbidden: frozenset[str]) -> tuple[str, ...]:
-    used = set(forbidden)
-    allocated: list[str] = []
-    stem = method_name.lstrip('_').upper() or 'METHOD'
-    for slot in slots:
-        candidate = require_fresh_declaration_name(f"{stem}_{('LABEL' if slot.prefers_label_suffix else 'VALUE')}", used, kind='ClassVar', alternatives=(f'{stem}_KEY', f'{stem}_TOKEN', f'{stem}_DETAIL') if slot.prefers_label_suffix else (f'{stem}_SETTING', f'{stem}_DEFAULT', f'{stem}_CONSTANT'))
-        used.add(candidate)
-        allocated.append(candidate)
-    return tuple(allocated)
 
 def _needs_classvar_import(snapshot: CodemodSourceSnapshot, file_path: str) -> bool:
     parsed = snapshot.parsed_module_for_source_path(file_path)
@@ -190,33 +151,27 @@ class SemanticOverlapMethodProof:
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, base_target: SourceRewriteTarget, method_name: str, sibling_targets: tuple[SourceRewriteTarget, ...], classvar_names: tuple[str, ...]=()) -> SemanticOverlapMethodProof:
         if len(sibling_targets) < 2: raise NeedsInput('semantic overlap factoring requires at least 2 sibling classes', NeededInput.PROOF)
-        base = ResolvedClassTarget.from_rewrite_target(snapshot, base_target)
-        base_symbol = base.required_symbol(snapshot)
-        index = snapshot.overlap_class_index
-        if base_symbol not in (classes := index.classes_by_symbol): raise NeedsInput(f'base `{base.qualname}` is not in the scanned class index', NeededInput.PROOF)
+        if (base_symbol := (base := ResolvedClassTarget.from_rewrite_target(snapshot, base_target)).required_symbol(snapshot)) not in (classes := (index := snapshot.overlap_class_index).classes_by_symbol):
+            raise NeedsInput(f'base `{base.qualname}` is not in the scanned class index', NeededInput.PROOF)
         siblings: list[ResolvedClassTarget] = []
         sibling_symbols: list[str] = []
         sibling_methods: list[FunctionNode] = []
         base_descendants = index.descendant_symbols(base_symbol)
         seen_sibling_symbols: set[str] = set()
         for target in sibling_targets:
-            sib = ResolvedClassTarget.from_rewrite_target(snapshot, target)
-            if (sib_sym := sib.required_symbol(snapshot)) in seen_sibling_symbols: continue
+            if (sib_sym := (sib := ResolvedClassTarget.from_rewrite_target(snapshot, target)).required_symbol(snapshot)) in seen_sibling_symbols: continue
             seen_sibling_symbols.add(sib_sym)
             if sib_sym not in base_descendants: raise NeedsInput(f'`{sib.qualname}` does not inherit from `{base.qualname}`', NeededInput.PROOF)
             if (method := _find_direct_method(sib.node, method_name)) is None: raise NeedsInput(f'`{sib.qualname}` does not directly declare `{method_name}`', NeededInput.PROOF)
-            if method.decorator_list:
-                raise NeedsInput(f'`{sib.qualname}.{method_name}` is decorated; pure ClassVar hoisting supports plain instance methods only', NeededInput.OPERATION)
+            if method.decorator_list: raise NeedsInput(f'`{sib.qualname}.{method_name}` is decorated; pure ClassVar hoisting supports plain instance methods only', NeededInput.OPERATION)
             if _method_uses_super_or_class_cell(method): raise NeedsInput(f'`{sib.qualname}.{method_name}` uses `super()` or `__class__`', NeededInput.SOURCE_CHANGE)
             siblings.append(sib)
             sibling_symbols.append(sib_sym)
             sibling_methods.append(method)
         if len(siblings) < 2: raise NeedsInput('semantic overlap factoring requires at least 2 distinct sibling classes', NeededInput.PROOF)
         first_sig = _signature_key(sibling_methods[0])
-        if any((_signature_key(method) != first_sig for method in sibling_methods[1:])):
-            raise NeedsInput(f'sibling `{method_name}` signatures disagree across `{base.qualname}`', NeededInput.SOURCE_CHANGE)
-        if not (positional := (*sibling_methods[0].args.posonlyargs, *sibling_methods[0].args.args)):
-            raise NeedsInput(f'`{method_name}` has no receiver parameter', NeededInput.PROOF)
+        if any((_signature_key(method) != first_sig for method in sibling_methods[1:])): raise NeedsInput(f'sibling `{method_name}` signatures disagree across `{base.qualname}`', NeededInput.SOURCE_CHANGE)
+        if not (positional := (*sibling_methods[0].args.posonlyargs, *sibling_methods[0].args.args)): raise NeedsInput(f'`{method_name}` has no receiver parameter', NeededInput.PROOF)
         existing_base_method = _find_direct_method(base.node, method_name)
         base_abstract_method: FunctionNode | None = None
         if existing_base_method is not None:
@@ -243,15 +198,28 @@ class SemanticOverlapMethodProof:
                     raise NeedsInput(f"`{name}` is invalid or collides with an existing member in `{base.qualname}`'s family", NeededInput.OWNER_PICK)
             final_classvar_names = classvar_names
         else:
-            final_classvar_names = _allocate_classvar_names(method_name, slots, frozenset(family_bound_names))
-        template_body = _substitute_placeholders(raw_template, {slot.placeholder_name: cv_name for slot, cv_name in zip(slots, final_classvar_names, strict=True)})
+            forbidden = frozenset(family_bound_names)
+            used = set(forbidden)
+            allocated: list[str] = []
+            stem = method_name.lstrip('_').upper() or 'METHOD'
+            for _slot in slots:
+                candidate = require_fresh_declaration_name(f"{stem}_{('LABEL' if _slot.prefers_label_suffix else 'VALUE')}", used, kind='ClassVar', alternatives=(f'{stem}_KEY', f'{stem}_TOKEN', f'{stem}_DETAIL') if _slot.prefers_label_suffix else (f'{stem}_SETTING', f'{stem}_DEFAULT', f'{stem}_CONSTANT'))
+                used.add(candidate)
+                allocated.append(candidate)
+            final_classvar_names = tuple(allocated)
+        statements, mapping = (raw_template, {slot.placeholder_name: cv_name for slot, cv_name in zip(slots, final_classvar_names, strict=True)})
+        cloned = [copy.deepcopy(stmt) for stmt in statements]
+        for stmt in cloned:
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Attribute) and node.attr in mapping: node.attr = mapping[node.attr]
+            ast.fix_missing_locations(stmt)
+        template_body = tuple(cloned)
         namespace_readers = NamespaceReaders(snapshot)
         for sib_sym in sibling_symbols: namespace_readers.require_unread(classes[sib_sym], frozenset({method_name}))
         local_exclusions = frozenset((arg.arg for arg in ast.walk(sibling_methods[0].args) if isinstance(arg, ast.arg))) | names_stored_in(template_body)
         import_edits: list[NominalSourceEdit] = []
         rationale = f"Hoist shared `{method_name}` onto `{base.qualname}` with ClassVar {', '.join((f'`{name}`' for name in final_classvar_names))}."
-        if _needs_classvar_import(snapshot, base.file_path):
-            import_edits.append(ModuleImportMutation.from_source(file_path=base.file_path, import_source='from typing import ClassVar', rationale=rationale))
+        if _needs_classvar_import(snapshot, base.file_path): import_edits.append(ModuleImportMutation.from_source(file_path=base.file_path, import_source='from typing import ClassVar', rationale=rationale))
         if (source_module := snapshot.parsed_module_for_source_path(siblings[0].file_path)).file_path != base.file_path:
             import_edits.extend(_cross_module_imports_for_body(snapshot, source_module, sibling_methods[0].lineno, base, template_body, local_exclusions, rationale=rationale))
         for sib, sib_method in zip(siblings[1:], sibling_methods[1:], strict=True):
@@ -261,7 +229,11 @@ class SemanticOverlapMethodProof:
         return cls(base=base, base_symbol=base_symbol, method_name=method_name, siblings=tuple(siblings), sibling_methods=tuple(sibling_methods), base_abstract_method=base_abstract_method, template_body=template_body, slots=slots, classvar_names=final_classvar_names, import_edits=tuple(import_edits))
     def rationale(self) -> str: return f"Hoist shared `{self.method_name}` across {len(self.siblings)} sibling(s) onto `{self.base.qualname}` parameterized by ClassVar {', '.join((f'`{name}`' for name in self.classvar_names))}."
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
-        method_source = _render_method_from_template(self.sibling_methods[0], self.template_body)
+        template_method, template_body = (self.sibling_methods[0], self.template_body)
+        prefix = 'async def' if isinstance(template_method, ast.AsyncFunctionDef) else 'def'
+        args_src = ast.unparse(template_method.args)
+        ret_src = f' -> {ast.unparse(template_method.returns)}' if template_method.returns is not None else ''
+        method_source = '\n'.join((f'{prefix} {template_method.name}({args_src}){ret_src}:', *_render_indented_statements(template_body, '    ')))
         classvar_decls = '\n'.join((f'{cv_name}: ClassVar[{slot.type_annotation}]' for cv_name, slot in zip(self.classvar_names, self.slots, strict=True)))
         edits: list[NominalSourceEdit] = list(self.import_edits)
         base_geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.base.file_path])
@@ -285,7 +257,6 @@ class SemanticOverlapMethodProof:
         for file_path, file_replacements in replacements_by_file.items():
             edits.append(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(file_replacements), rationale=rationale))
         return tuple(edits)
-
 FactorSemanticOverlapMethodOperation = declare_record('FactorSemanticOverlapMethodOperation', [('operation_key_value', 'ClassVar[str]', 'factor_semantic_overlap_method'), ('target', 'SourceRewriteTarget'), ('method_name', 'str'), ('sibling_targets', 'tuple[SourceRewriteTarget, ...]'), ('classvar_names', 'tuple[str, ...]')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := SemanticOverlapMethodProof.proved(snapshot, self.target, self.method_name, self.sibling_targets, self.classvar_names)).edits(snapshot, self.rationale_text(proof.rationale()))})
 
 def _common_lowest_base_symbol(snapshot: CodemodSourceSnapshot, sibling_symbols: tuple[str, ...]) -> str | None:
@@ -312,19 +283,15 @@ class SemanticOverlapMethodFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
         for location in finding.evidence:
             if len((matches := [indexed for indexed in classes.values() if indexed.file_path == location.file_path and (indexed.qualname == location.symbol or indexed.simple_name == location.symbol) and (abs(indexed.line - location.line) <= 5)])) != 1:
                 matches = [indexed for indexed in classes.values() if indexed.file_path == location.file_path and (indexed.qualname == location.symbol or indexed.simple_name == location.symbol)]
-            if len(matches) != 1:
-                return self.rejected_evaluation(f'sibling class `{location.symbol}` at {location.file_path}:{location.line} does not resolve uniquely', (NeededInput.PROOF,))
+            if len(matches) != 1: return self.rejected_evaluation(f'sibling class `{location.symbol}` at {location.file_path}:{location.line} does not resolve uniquely', (NeededInput.PROOF,))
             sibling_targets.append(source_rewrite_target(matches[0]))
             sibling_symbols.append(matches[0].symbol)
-        if (base_symbol := _common_lowest_base_symbol(snapshot, tuple(sibling_symbols))) is None:
-            return self.rejected_evaluation('overlapping siblings have no unique lowest scanned base class', (NeededInput.PROOF,))
+        if (base_symbol := _common_lowest_base_symbol(snapshot, tuple(sibling_symbols))) is None: return self.rejected_evaluation('overlapping siblings have no unique lowest scanned base class', (NeededInput.PROOF,))
         base_target = source_rewrite_target(classes[base_symbol])
         try:
             proof = SemanticOverlapMethodProof.proved(snapshot, base_target, method_name, tuple(sibling_targets))
             operation = FactorSemanticOverlapMethodOperation(target=base_target, method_name=method_name, sibling_targets=tuple(sibling_targets), classvar_names=proof.classvar_names)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('FactorSemanticOverlapMethodOperation', 'SemanticOverlapMethodFindingRecipeSynthesizer', 'SemanticOverlapMethodProof')

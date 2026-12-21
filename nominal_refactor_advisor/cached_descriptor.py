@@ -16,8 +16,7 @@ class CachedPropertyDescriptor(OwnerIndependentMethodDecorator):
     @classmethod
     def require_current_source(cls) -> None:
         declaration, = cls.native_declarations
-        if (descriptor := declaration.declaration) is not functools.cached_property or type(descriptor) is not type:
-            raise ValueError('Cached descriptor binding differs from its declaration')
+        if (descriptor := declaration.declaration) is not functools.cached_property or type(descriptor) is not type: raise ValueError('Cached descriptor binding differs from its declaration')
         if type.__getattribute__(descriptor, '__mro__') != (descriptor, object): raise ValueError('Cached descriptor has a nonstandard class order')
         for name, primitive in (('__new__', object.__new__), ('__getattribute__', object.__getattribute__), ('__setattr__', object.__setattr__), ('__delattr__', object.__delattr__)):
             if type.__getattribute__(descriptor, name) is not primitive: raise ValueError(f'Cached descriptor changes {name}')

@@ -1,14 +1,13 @@
 """Hubs whose declarations sit above the hidden imports that read them."""
 from __future__ import annotations
+from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, suspend_cyclic_gc
 from nominal_refactor_advisor.detectors._base import DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.detectors._hidden_imports import CompactHiddenImportCandidateDetector
 from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFamily
-from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.models import HiddenImportCycleMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -27,7 +26,6 @@ from nominal_refactor_advisor.refactors.hidden_import_cuts import HubStays
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from collections.abc import Sequence
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.type_checker_session import TypeErrors
@@ -64,8 +62,7 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
         has_retype = False
         for finding in findings:
             if finding.detector_id != cls.effective_detector_id() or (evidence := finding.primary_evidence) is None: continue
-            if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype):
-                has_retype = True
+            if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype): has_retype = True
             elif isinstance(finding.metrics, DeclaredBasePickMetrics) and finding.metrics.picked_base is not None: has_retype = True
         if has_retype and TypeErrors.is_available(): _ = snapshot.type_errors
     @classmethod
@@ -75,16 +72,12 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None: return self.rejected_evaluation('cutting a hidden cycle needs source context and its hub', (NeededInput.OPERATION,))
-        snapshot = context.execution_snapshot()
-        cuts = HiddenImportCuts.of(snapshot)
-        if not (plans := cuts.plans_for_hub(evidence.symbol)):
+        if not (plans := (cuts := HiddenImportCuts.of((snapshot := context.execution_snapshot()))).plans_for_hub(evidence.symbol)):
             return self.rejected_evaluation(f'`{evidence.symbol}` keeps no cycle a hidden import closes', (NeededInput.SOURCE_CHANGE,))
         if isinstance((plan := next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])), HubStays):
             picked = finding.metrics.picked_base if isinstance(finding.metrics, DeclaredBasePickMetrics) else None
-            try:
-                candidate = ContractBaseCandidate.for_needs(snapshot, cuts.imports, plan.hub, plan.needs, contract_name=None if picked is None else picked.name)
-            except NeedsInput as error:
-                return self.stopped_evaluation(error)
+            try: candidate = ContractBaseCandidate.for_needs(snapshot, cuts.imports, plan.hub, plan.needs, contract_name=None if picked is None else picked.name)
+            except NeedsInput as error: return self.stopped_evaluation(error)
             if candidate is not None and (not candidate.accessed_members):
                 return self.stopped_evaluation(NeedsInput(f"{', '.join((f'`{r}`' for r in candidate.reader_modules))} read{('s' if len(candidate.reader_modules) == 1 else '')} `{candidate.owner_module}.{candidate.class_name}` only by name: move it below its readers or delete the dependency; a contract with no members would only rename the cycle", NeededInput.SOURCE_CHANGE))
             if candidate is not None:
@@ -95,5 +88,4 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
                 operation = DeclareContractBaseOperation(target=SourceRewriteTarget(file_path=candidate.owner_file_path, qualname=candidate.class_name), readers=candidate.readers, hubs=candidate.read_hubs, class_name=candidate.class_name, contract_name=picked.name, docstring=picked.judgement, destination_module=candidate.destination_module)
                 return self.prove_operation_for_finding(finding, context, operation, f'Declaring nominal contract base `{picked.name}` in `{candidate.destination_module}` for `{candidate.class_name}` lets {len(candidate.readers)} guarded import(s) load with no cycle.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
         return plan.evaluate_plan_recipe(context, self, finding)
-
 __all__ = ('HiddenImportCycleCandidate', 'HiddenImportCycleDetector')

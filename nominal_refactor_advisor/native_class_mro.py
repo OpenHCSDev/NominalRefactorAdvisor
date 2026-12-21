@@ -19,32 +19,26 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
     declaration: type
     def require_type_preparation(self) -> None:
         """Require ordinary lookup selecting the actual native type prepare descriptor."""
-        if type(self.declaration) is not type or not any((owner is type for owner in self.native_mro(self.declaration))):
-            raise ValueError('Native preparation requires ordinary metaclass attribute lookup')
+        if type(self.declaration) is not type or not any((owner is type for owner in self.native_mro(self.declaration))): raise ValueError('Native preparation requires ordinary metaclass attribute lookup')
         name = type.__prepare__.__name__
         expected = self.stored_namespace(type)[name]
-        if (owner := self.member_owner(name)) is None or self.stored_namespace(owner)[name] is not expected:
-            raise ValueError('Native preparation does not select the exact type descriptor')
+        if (owner := self.member_owner(name)) is None or self.stored_namespace(owner)[name] is not expected: raise ValueError('Native preparation does not select the exact type descriptor')
     def python_constructor(self, *, start_after: type | None=None) -> FunctionType:
         """Select current Python __new__ through actual ordinary metaclass lookup.
 
-                A constructor's implicit class cell belongs to the selected MRO owner,
-                not necessarily the invoked metaclass. This supplies current operand
-                provenance, not super lookup, invocation or constructor effects.
-                """
+                    A constructor's implicit class cell belongs to the selected MRO owner,
+                    not necessarily the invoked metaclass. This supplies current operand
+                    provenance, not super lookup, invocation or constructor effects.
+                    """
         if type(self.declaration) is not type: raise ValueError('Native metaclass invocation has unproved metameta hooks')
         if (owner := self.member_owner('__new__', start_after=start_after)) is None: raise ValueError('Native metaclass has no selected constructor')
-        if type((descriptor := self.stored_namespace(owner)['__new__'])) is BuiltinFunctionType:
-            raise NativeCompiledClassCreationRequired(self, NativeClassMroDeclaration(owner), NativeDeclaration(descriptor))
+        if type((descriptor := self.stored_namespace(owner)['__new__'])) is BuiltinFunctionType: raise NativeCompiledClassCreationRequired(self, NativeClassMroDeclaration(owner), NativeDeclaration(descriptor))
         if type(descriptor) is not staticmethod or type(descriptor.__func__) is not FunctionType: raise ValueError('Native metaclass has no exact Python constructor source')
-        function = descriptor.__func__
-        if (freevars := function.__code__.co_freevars):
+        if (freevars := (function := descriptor.__func__).__code__.co_freevars):
             if freevars != ('__class__',): raise ValueError('Native constructor closure roles remain unproved')
             if (closure := function.__closure__) is None or len(closure) != 1: raise ValueError('Native constructor has no exact class-cell binding')
-            try:
-                declaration = closure[0].cell_contents
-            except ValueError as error:
-                raise ValueError('Native constructor class cell is empty') from error
+            try: declaration = closure[0].cell_contents
+            except ValueError as error: raise ValueError('Native constructor class cell is empty') from error
             if declaration is not owner: raise ValueError('Native constructor class cell differs from its selected MRO owner')
         return function
     @classmethod
@@ -68,16 +62,13 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
         if type(name) is not str: raise ValueError('Lookup requires an exact native member name')
         mro = self.native_mro(self.declaration)
         if start_after is not None:
-            if len((starts := tuple((index for index, owner in enumerate(mro) if owner is start_after)))) != 1:
-                raise ValueError('Native MRO lookup start owner is absent or ambiguous')
+            if len((starts := tuple((index for index, owner in enumerate(mro) if owner is start_after)))) != 1: raise ValueError('Native MRO lookup start owner is absent or ambiguous')
             mro = mro[starts[0] + 1:]
         return next((owner for owner in mro if name in self.stored_namespace(owner)), None)
     def require_generic_origin(self) -> None:
         """Require the original Generic lookup, not binding or cached results."""
-        if (metaclass := NativeClassMroDeclaration(type(self.declaration))).member_owner('__getitem__') is not None:
-            raise ValueError('Metaclass subscription has no proved generic origin')
-        getter = type.__getattribute__
-        if (getter_owner := metaclass.member_owner(getter.__name__)) is None or self.stored_namespace(getter_owner)[getter.__name__] is not getter or metaclass.member_owner('__class_getitem__') is not None:
+        if (metaclass := NativeClassMroDeclaration(type(self.declaration))).member_owner('__getitem__') is not None: raise ValueError('Metaclass subscription has no proved generic origin')
+        if (getter_owner := metaclass.member_owner((getter := type.__getattribute__).__name__)) is None or self.stored_namespace(getter_owner)[getter.__name__] is not getter or metaclass.member_owner('__class_getitem__') is not None:
             raise ValueError('Metaclass subscription lookup remains unproved')
         if self.member_owner('__class_getitem__') is not Generic: raise ValueError('Custom class subscription has no proved generic origin')
     @lru_cache(maxsize=None)
@@ -98,8 +89,7 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
             projected = native._projected_mro(tuple((projections[base] for base in native_bases)))
             actual = self.native_mro(original)
             projected_declarations = tuple((owner.declaration.declaration if isinstance(owner, DeclarationMroType) else owner for owner in self.native_mro(projected)))
-            if len(actual) != len(projected_declarations) or any((left is not right for left, right in zip(actual, projected_declarations))):
-                raise ValueError('Native class has no matching C3 projection')
+            if len(actual) != len(projected_declarations) or any((left is not right for left, right in zip(actual, projected_declarations))): raise ValueError('Native class has no matching C3 projection')
             projections[native] = projected
         return projections[self]
 

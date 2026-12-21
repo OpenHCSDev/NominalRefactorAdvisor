@@ -53,8 +53,7 @@ class WholeModule(NodeCount, ABC):
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
         match node:
-            case ast.Module():
-                return cls.module_occurrences(node)
+            case ast.Module(): return cls.module_occurrences(node)
         return 0
     @classmethod
     @abstractmethod
@@ -91,14 +90,12 @@ class ForeignNegation(ForeignAttributeProbe, Measure):
     @staticmethod
     def attribute(node: ast.AST) -> ast.Attribute | None:
         match node:
-            case ast.UnaryOp(op=ast.Not(), operand=ast.Attribute() as attribute):
-                return attribute
+            case ast.UnaryOp(op=ast.Not(), operand=ast.Attribute() as attribute): return attribute
         return None
 
 def _is_self(node: ast.expr) -> bool:
     match node:
-        case ast.Name(id='self'):
-            return True
+        case ast.Name(id='self'): return True
     return False
 
 class LiteralKeyGet(PatternMeasure):
@@ -107,8 +104,7 @@ class LiteralKeyGet(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str()), *_]):
-                return True
+            case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str()), *_]): return True
         return False
 
 class StringEquality(NodeCount):
@@ -117,8 +113,7 @@ class StringEquality(NodeCount):
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
         match node:
-            case ast.Compare(ops=ops, comparators=comparators):
-                return sum((1 for op, cmp in zip(ops, comparators) if isinstance(op, (ast.Eq, ast.NotEq)) and _is_string_constant(cmp)))
+            case ast.Compare(ops=ops, comparators=comparators): return sum((1 for op, cmp in zip(ops, comparators) if isinstance(op, (ast.Eq, ast.NotEq)) and _is_string_constant(cmp)))
         return 0
 
 class IsinstanceCall(PatternMeasure):
@@ -127,8 +122,7 @@ class IsinstanceCall(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Name(id='isinstance')):
-                return True
+            case ast.Call(func=ast.Name(id='isinstance')): return True
         return False
 
 class AttributeByName(PatternMeasure):
@@ -137,8 +131,7 @@ class AttributeByName(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Name(id='getattr' | 'hasattr'), args=[_, ast.Constant(value=str()), *_]):
-                return True
+            case ast.Call(func=ast.Name(id='getattr' | 'hasattr'), args=[_, ast.Constant(value=str()), *_]): return True
         return False
 
 class GetattrDefault(PatternMeasure):
@@ -147,8 +140,7 @@ class GetattrDefault(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Name(id='getattr'), args=[_, ast.Constant(value=str()), _]):
-                return True
+            case ast.Call(func=ast.Name(id='getattr'), args=[_, ast.Constant(value=str()), _]): return True
         return False
 
 class JsonLoads(PatternMeasure):
@@ -156,8 +148,7 @@ class JsonLoads(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id='json'), attr='loads')):
-                return True
+            case ast.Call(func=ast.Attribute(value=ast.Name(id='json'), attr='loads')): return True
         return False
 
 class LongFunction(PatternMeasure):
@@ -166,8 +157,7 @@ class LongFunction(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.FunctionDef(lineno=start, end_lineno=int() as end) | ast.AsyncFunctionDef(lineno=start, end_lineno=int() as end):
-                return end - start + 1 > cls.lines
+            case ast.FunctionDef(lineno=start, end_lineno=int() as end) | ast.AsyncFunctionDef(lineno=start, end_lineno=int() as end): return end - start + 1 > cls.lines
         return False
 
 ClassDefinition = declare_member('ClassDefinition', (PatternMeasure,), node_types=(ast.ClassDef,), matches=classmethod(lambda cls, node: True))
@@ -177,20 +167,17 @@ class AbstractBase(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.ClassDef(bases=bases):
-                return any((_base_name(base) in ('ABC', 'Protocol') for base in bases))
+            case ast.ClassDef(bases=bases): return any((_base_name(base) in ('ABC', 'Protocol') for base in bases))
         return False
 
 def _is_string_constant(node: ast.AST) -> bool:
     match node:
-        case ast.Constant(value=str()):
-            return True
+        case ast.Constant(value=str()): return True
     return False
 
 def _base_name(node: ast.AST) -> str:
     match node:
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            return name
+        case ast.Name(id=name) | ast.Attribute(attr=name): return name
     return ''
 
 @dataclass
@@ -241,10 +228,8 @@ class NodeTable:
         return cls(measures, {node_type: tuple(found) for node_type, found in table.items()})
     def measure(self, owners: MechanismOwners, path: str, text: str) -> ParseOutcome:
         lines = code_lines(text)
-        try:
-            tree = ast.parse(text)
-        except SyntaxError as error:
-            return Unparsed(path, lines, str(error))
+        try: tree = ast.parse(text)
+        except SyntaxError as error: return Unparsed(path, lines, str(error))
         tally = Tally(code_lines=lines)
         for node in ast.walk(tree):
             for measure in self.by_node.get(type(node), ()):

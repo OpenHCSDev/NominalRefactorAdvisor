@@ -28,8 +28,7 @@ class CliProgress:
         try:
             progress._line("starting")
             yield progress
-        finally:
-            cls._active.remove(progress)
+        finally: cls._active.remove(progress)
         # An exception still unwinds the scope, but must not announce completion.
         progress._line("finished")
     @classmethod

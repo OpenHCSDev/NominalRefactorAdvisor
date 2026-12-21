@@ -24,29 +24,24 @@ class ExactDataclassDecorator:
     @classmethod
     def from_class(cls, indexed_class: IndexedClass, binding_snapshot: ModuleNominalBindingSnapshot, source_segments: SourceLineSegmentAuthority, comment_lines: SourceCommentLineIndex) -> ExactDataclassDecorator:
         if len((decorators := indexed_class.node.decorator_list)) != 1: raise ValueError('Field authority factoring requires one dataclass decorator')
-        decorator = decorators[0]
-        if (parts := ExpressionReference.decoded(decorator.func if isinstance(decorator, ast.Call) else decorator).attribute_chain) is None:
+        if (parts := ExpressionReference.decoded(decorator.func if isinstance((decorator := decorators[0]), ast.Call) else decorator).attribute_chain) is None:
             raise ValueError('Dataclass decorator has no nominal reference')
-        binding = binding_snapshot.binding_for(parts[0])
-        if DataclassRuntimeDeclaration.dataclass_decorator_for_name(None if binding is None else '.'.join((binding.qualified_name, *parts[1:]))) is None:
+        if DataclassRuntimeDeclaration.dataclass_decorator_for_name(None if (binding := binding_snapshot.binding_for(parts[0])) is None else '.'.join((binding.qualified_name, *parts[1:]))) is None:
             raise ValueError('Dataclass decorator is not the standard declaration')
         frozen = False
         if isinstance(decorator, ast.Call):
             if decorator.args or CallKeywords.of(decorator.keywords).splats: raise ValueError('Dataclass decorator options must be explicit keywords')
-            if (unsupported := tuple((keyword.arg for keyword in decorator.keywords if keyword.arg != 'frozen'))):
-                raise ValueError(f'Field authority factoring does not yet prove dataclass options {unsupported!r}')
+            if (unsupported := tuple((keyword.arg for keyword in decorator.keywords if keyword.arg != 'frozen'))): raise ValueError(f'Field authority factoring does not yet prove dataclass options {unsupported!r}')
             if len((frozen_values := tuple((keyword.value for keyword in decorator.keywords if keyword.arg == 'frozen')))) > 1 or (frozen_values and (not (isinstance(frozen_values[0], ast.Constant) and isinstance(frozen_values[0].value, bool)))):
                 raise ValueError('Dataclass frozen option must be one boolean literal')
             frozen = bool(frozen_values and frozen_values[0].value)
-        if (source := source_segments.segment_for_node(decorator)) is None or '\n' in source or comment_lines.intersects(decorator):
-            raise ValueError('Dataclass decorator source is not losslessly reusable')
+        if (source := source_segments.segment_for_node(decorator)) is None or '\n' in source or comment_lines.intersects(decorator): raise ValueError('Dataclass decorator source is not losslessly reusable')
         return cls(frozen, source)
 
 class DefaultFreeField(StatementValueQuestion[None]):
     """A promoted field moves without a default: one with a value stays put."""
     def supplied(self, value: SuppliedValue) -> None: raise ValueError('Promoted dataclass fields must be default-free names')
     def bare(self, value: NoStatementValue) -> None: """A bare annotation is the default-free field the promotion moves."""
-
 DEFAULT_FREE_FIELD = DefaultFreeField()
 
 @dataclass(frozen=True)
@@ -59,15 +54,12 @@ class ExactDataclassFieldSemantics:
     def from_statement(cls, statement: ast.AnnAssign, scope: ClassBodyModuleScope, class_bound_names: frozenset[str], comment_lines: SourceCommentLineIndex, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> ExactDataclassFieldSemantics:
         if not isinstance(statement.target, ast.Name): raise ValueError('Promoted dataclass fields must be default-free names')
         StatementValue.of(statement).answer(DEFAULT_FREE_FIELD)
-        if comment_lines.intersects(statement) or (statement.lineno > 1 and statement.lineno - 1 in comment_lines.comment_lines):
-            raise ValueError('Promoted dataclass fields must not carry comments')
+        if comment_lines.intersects(statement) or (statement.lineno > 1 and statement.lineno - 1 in comment_lines.comment_lines): raise ValueError('Promoted dataclass fields must not carry comments')
         if annotation_mode.annotations_execute_at_declaration: raise ValueError('Field authority factoring requires postponed annotation evaluation')
         normal_form, = ClassBodyNormalForm.of_assignment(statement, scope, class_bound_names)
         if normal_form.class_scope_names: raise ValueError(f'Field {statement.target.id!r} depends on class-local binding {normal_form.class_scope_names[0]!r}')
-        if (unbound := (*normal_form.unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
-            raise ValueError(f'Field {statement.target.id!r} has unresolved annotation binding {unbound[0]!r}')
+        if (unbound := (*normal_form.unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))): raise ValueError(f'Field {statement.target.id!r} has unresolved annotation binding {unbound[0]!r}')
         return cls(statement.target.id, normal_form.digest, normal_form)
-
 ExactDataclassFieldParticipant = declare_record('ExactDataclassFieldParticipant', [('indexed_class', 'IndexedClass'), ('decorator', 'ExactDataclassDecorator'), ('fields', 'tuple[ExactDataclassFieldSemantics, ...]')])
 
 @dataclass(frozen=True)
@@ -78,8 +70,7 @@ class ExactDataclassFieldAuthorityComponent:
     def __post_init__(self) -> None:
         if len(self.participants) < 2 or len(self.fields) < 2: raise ValueError('Exact dataclass field authority requires repeated field structure')
         if len({item.indexed_class.file_path for item in self.participants}) != 1: raise ValueError('Exact dataclass field authority must be module-local')
-        if any((participant.fields[:len(self.fields)] != self.fields for participant in self.participants)):
-            raise ValueError('Exact dataclass field authority has a divergent prefix')
+        if any((participant.fields[:len(self.fields)] != self.fields for participant in self.participants)): raise ValueError('Exact dataclass field authority has a divergent prefix')
     @property
     def file_path(self) -> str: return self.participants[0].indexed_class.file_path
     @property
@@ -110,10 +101,8 @@ class ExactDataclassFieldAuthorityComponentBuilder:
             comment_lines = SourceCommentLineIndex.from_source(parsed_module.source)
             annotation_mode = ModuleAnnotationEvaluationMode.from_module(parsed_module.module)
             for indexed_class in indexed_classes:
-                try:
-                    participant = self._participant(indexed_class, scopes[indexed_class.line], source_segments, comment_lines, annotation_mode)
-                except ValueError:
-                    continue
+                try: participant = self._participant(indexed_class, scopes[indexed_class.line], source_segments, comment_lines, annotation_mode)
+                except ValueError: continue
                 participants.append(participant)
         return sorted_tuple(participants, key=lambda item: (item.indexed_class.file_path, item.indexed_class.line, item.indexed_class.qualname))
     @cached_property
@@ -129,12 +118,10 @@ class ExactDataclassFieldAuthorityComponentBuilder:
         node = indexed_class.node
         refusal = 'Dataclass is not a base-free promotion participant'
         declaration = indexed_class.dataclass_declaration.require_standard(refusal)
-        if '.' in indexed_class.qualname or node.bases or node.keywords or declaration.failures or (not ClassHeaderSourceSpan(node, source_segments.lines).is_reconstructible):
-            raise ValueError(refusal)
+        if '.' in indexed_class.qualname or node.bases or node.keywords or declaration.failures or (not ClassHeaderSourceSpan(node, source_segments.lines).is_reconstructible): raise ValueError(refusal)
         if any((isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and (child.id in {'super', '__class__'}) for statement in FunctionDefinition.within(node.body) for child in ast.walk(statement))):
             raise ValueError('Dataclass methods depend on the current MRO')
-        if not declaration.fields or any((not field.role.contributes_stored_init_field for field in declaration.fields)):
-            raise ValueError('Dataclass fields do not form a stored-init product')
+        if not declaration.fields or any((not field.role.contributes_stored_init_field for field in declaration.fields)): raise ValueError('Dataclass fields do not form a stored-init product')
         direct_fields: list[ast.AnnAssign] = []
         field_phase = True
         for index, statement in enumerate(node.body):
@@ -144,8 +131,7 @@ class ExactDataclassFieldAuthorityComponentBuilder:
                 direct_fields.append(statement)
                 continue
             field_phase = False
-        if tuple((field.name for field in declaration.fields)) != tuple((statement.target.id for statement in direct_fields)):
-            raise ValueError('Dataclass field declarations are not source-complete')
+        if tuple((field.name for field in declaration.fields)) != tuple((statement.target.id for statement in direct_fields)): raise ValueError('Dataclass field declarations are not source-complete')
         decorator = ExactDataclassDecorator.from_class(indexed_class, scope.declaration, source_segments, comment_lines)
         class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         return ExactDataclassFieldParticipant(indexed_class, decorator, tuple((ExactDataclassFieldSemantics.from_statement(statement, scope, class_bound_names, comment_lines, annotation_mode) for statement in direct_fields)))

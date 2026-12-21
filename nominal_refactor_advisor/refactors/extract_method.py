@@ -9,7 +9,6 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from collections.abc import Iterable
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -19,6 +18,7 @@ def _line_start_offsets(source: str) -> list[int]:
     return offsets
 
 def _source_segment_single_line(source: str, node: ast.AST) -> str: return '' if not (segment := ast.get_source_segment(source, node)) else ' '.join((part.strip() for part in segment.splitlines())).strip()
+
 def _end_line_of(stmt: ast.stmt) -> int: return ends[0] if (ends := end_line_numbers(stmt)) else stmt.lineno
 
 def _all_param_names(args: ast.arguments) -> tuple[str, ...]:
@@ -27,21 +27,10 @@ def _all_param_names(args: ast.arguments) -> tuple[str, ...]:
     if args.kwarg: names.append(args.kwarg.arg)
     return tuple(names)
 
-def _param_annotations(source: str, args: ast.arguments) -> dict[str, str]:
-    annotations: dict[str, str] = {}
-    all_args: list[ast.arg] = [*args.posonlyargs, *args.args, *args.kwonlyargs]
-    if args.vararg: all_args.append(args.vararg)
-    if args.kwarg: all_args.append(args.kwarg)
-    for arg in all_args:
-        if (decls := declared_annotations(arg)) and (rendered := _source_segment_single_line(source, decls[0])): annotations[arg.arg] = rendered
-    return annotations
-
 def _decorator_leaf_name(node: ast.AST) -> str:
     match node:
-        case ast.Name():
-            return node.id
-        case ast.Attribute():
-            return node.attr
+        case ast.Name(): return node.id
+        case ast.Attribute(): return node.attr
     return ''
 
 def _decorator_leaf_names(fn: _FunctionNode) -> tuple[str, ...]: return tuple((name for dec in fn.decorator_list if (name := _decorator_leaf_name(dec))))
@@ -81,14 +70,12 @@ def _record_sibling_member(stmt: ast.stmt, locator: _FunctionLocator) -> None:
         case ast.FunctionDef() | ast.AsyncFunctionDef():
             locator.sibling_names.add(stmt.name)
             if stmt.name == locator._method_name: locator.matched.append(stmt)
-        case ast.ClassDef():
-            locator.sibling_names.add(stmt.name)
+        case ast.ClassDef(): locator.sibling_names.add(stmt.name)
     return None
 
 def _descend_into_class(stmt: ast.stmt, locator: _FunctionLocator) -> None:
     match stmt:
-        case ast.ClassDef():
-            locator.visit(stmt)
+        case ast.ClassDef(): locator.visit(stmt)
     return None
 
 @singledispatch
@@ -100,22 +87,18 @@ def _collect_target_names_name(node: ast.Name, out: set[str]) -> None: out.add(n
 
 def _record_name_access(_ctx: ast.expr_context, name: str, collector: _ScopeBindingCollector) -> None:
     match _ctx:
-        case ast.Load():
-            collector._record_read(name)
-        case ast.Store() | ast.Del():
-            collector._record_store(name)
+        case ast.Load(): collector._record_read(name)
+        case ast.Store() | ast.Del(): collector._record_store(name)
     return None
 
 def _plain_name_id(node: ast.AST) -> str:
     match node:
-        case ast.Name():
-            return node.id
+        case ast.Name(): return node.id
     return ''
 
 def _is_async_fn(_node: ast.AST) -> bool:
     match _node:
-        case ast.AsyncFunctionDef():
-            return True
+        case ast.AsyncFunctionDef(): return True
     return False
 
 class _ScopeBindingCollector:
@@ -151,13 +134,11 @@ class _ScopeBindingCollector:
                 _collect_target_names(gen.target, scope)
                 for cond in gen.ifs: self.scan(cond)
             for expr in body_exprs: self.scan(expr)
-        finally:
-            self._shadow_scopes.pop()
+        finally: self._shadow_scopes.pop()
 
 def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> None:
     match node:
-        case ast.Name():
-            _record_name_access(node.ctx, node.id, collector)
+        case ast.Name(): _record_name_access(node.ctx, node.id, collector)
         case ast.AugAssign():
             if (target_name := _plain_name_id(node.target)):
                 collector._record_read(target_name)
@@ -188,8 +169,7 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
             collector._shadow_scopes.append(nested_params)
             try:
                 for stmt in node.body: collector.scan(stmt)
-            finally:
-                collector._shadow_scopes.pop()
+            finally: collector._shadow_scopes.pop()
         case ast.ClassDef():
             for dec in node.decorator_list: collector.scan(dec)
             for base in node.bases: collector.scan(base)
@@ -199,14 +179,10 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
             for default in (*node.args.defaults, *node.args.kw_defaults):
                 if default: collector.scan(default)
             collector._shadow_scopes.append(set(_all_param_names(node.args)))
-            try:
-                collector.scan(node.body)
-            finally:
-                collector._shadow_scopes.pop()
-        case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
-            collector.scan_comprehension(node.generators, (node.elt,))
-        case ast.DictComp():
-            collector.scan_comprehension(node.generators, (node.key, node.value))
+            try: collector.scan(node.body)
+            finally: collector._shadow_scopes.pop()
+        case ast.ListComp() | ast.SetComp() | ast.GeneratorExp(): collector.scan_comprehension(node.generators, (node.elt,))
+        case ast.DictComp(): collector.scan_comprehension(node.generators, (node.key, node.value))
         case _:
             for child in ast.iter_child_nodes(node): _scan_scope_binding(child, collector)
 
@@ -221,16 +197,11 @@ def _control_flow_probe(_roots: Iterable[ast.AST]):
     def _visit(_node: ast.AST) -> None:
         nonlocal _loop_depth, has_outer_loop_jump, has_return, has_scope_mutation, has_yield
         match _node:
-            case ast.Return():
-                has_return = True
-            case ast.Yield():
-                has_yield = True
-            case ast.YieldFrom():
-                has_yield = True
-            case ast.Global():
-                has_scope_mutation = True
-            case ast.Nonlocal():
-                has_scope_mutation = True
+            case ast.Return(): has_return = True
+            case ast.Yield(): has_yield = True
+            case ast.YieldFrom(): has_yield = True
+            case ast.Global(): has_scope_mutation = True
+            case ast.Nonlocal(): has_scope_mutation = True
             case ast.Break():
                 if _loop_depth == 0: has_outer_loop_jump = True
             case ast.Continue():
@@ -247,23 +218,17 @@ def _control_flow_probe(_roots: Iterable[ast.AST]):
                 _loop_depth += 1
                 _visit_children(_node)
                 _loop_depth -= 1
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                return
-            case ast.ClassDef():
-                return
-            case _:
-                _visit_children(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): return
+            case ast.ClassDef(): return
+            case _: _visit_children(_node)
     for _root in _roots: _visit(_root)
     return (has_outer_loop_jump, has_return, has_scope_mutation, has_yield)
 
 def _stmt_always_returns(_stmt: ast.stmt) -> bool:
     match _stmt:
-        case ast.Return() | ast.Raise():
-            return True
-        case ast.If():
-            return bool(_stmt.orelse) and _stmts_always_return(_stmt.body) and _stmts_always_return(_stmt.orelse)
-        case ast.With() | ast.AsyncWith():
-            return _stmts_always_return(_stmt.body)
+        case ast.Return() | ast.Raise(): return True
+        case ast.If(): return bool(_stmt.orelse) and _stmts_always_return(_stmt.body) and _stmts_always_return(_stmt.orelse)
+        case ast.With() | ast.AsyncWith(): return _stmts_always_return(_stmt.body)
         case ast.Try():
             return True if _stmt.finalbody and _stmts_always_return(_stmt.finalbody) else (_stmts_always_return(_stmt.body) or (bool(_stmt.orelse) and _stmts_always_return(_stmt.orelse))) and all((_stmts_always_return(h.body) for h in _stmt.handlers))
     return False
@@ -275,10 +240,8 @@ def _dedent_and_reindent(lines: Sequence[str], target_indent: str) -> str:
     min_indent = min((len(line) - len(line.lstrip(' ')) for line in non_blank), default=0)
     rendered: list[str] = []
     for line in lines:
-        if not line.strip():
-            rendered.append('\n')
-        else:
-            rendered.append(f'{target_indent}{line[min_indent:]}')
+        if not line.strip(): rendered.append('\n')
+        else: rendered.append(f'{target_indent}{line[min_indent:]}')
     return ''.join(rendered)
 
 @dataclass(frozen=True, kw_only=True)
@@ -296,8 +259,7 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         parsed = snapshot.parsed_module_for_source_path(source_path)
         locator = _FunctionLocator(self.owner_qualname, self.method_name)
         locator.visit(parsed.module)
-        if len(locator.matched) != 1:
-            raise ValueError(f"expected exactly one definition of {(f'{self.owner_qualname}.' if self.owner_qualname else '')}{self.method_name} in {source_path}; found {len(locator.matched)}")
+        if len(locator.matched) != 1: raise ValueError(f"expected exactly one definition of {(f'{self.owner_qualname}.' if self.owner_qualname else '')}{self.method_name} in {source_path}; found {len(locator.matched)}")
         if self.helper_name in locator.sibling_names: raise ValueError(f'helper name {self.helper_name!r} already exists in target scope')
         fn_node = locator.matched[0]
         is_async = _is_async_fn(fn_node)
@@ -305,12 +267,10 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         for idx, stmt in enumerate(fn_node.body):
             s_start = statement_start_line(stmt)
             if (s_end := _end_line_of(stmt)) < self.start_line or s_start > self.end_line: continue
-            if s_start < self.start_line or s_end > self.end_line:
-                raise ValueError(f'line range {self.start_line}-{self.end_line} cuts through statement at lines {s_start}-{s_end}')
+            if s_start < self.start_line or s_end > self.end_line: raise ValueError(f'line range {self.start_line}-{self.end_line} cuts through statement at lines {s_start}-{s_end}')
             selected_indices.append(idx)
         if not selected_indices: raise ValueError(f'no top-level statements in {self.method_name} fall within lines {self.start_line}-{self.end_line}')
-        if selected_indices != list(range((first_idx := selected_indices[0]), (last_idx := selected_indices[-1]) + 1)):
-            raise ValueError('selected statements must form a contiguous span')
+        if selected_indices != list(range((first_idx := selected_indices[0]), (last_idx := selected_indices[-1]) + 1)): raise ValueError('selected statements must form a contiguous span')
         before_stmts = fn_node.body[:first_idx]
         span_stmts = fn_node.body[first_idx:last_idx + 1]
         after_stmts = fn_node.body[last_idx + 1:]
@@ -348,7 +308,14 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         free_inputs = tuple((name for name in span_collector.reads_in_order if name in bound_before and name != receiver_param))
         after_reads = set(after_collector.reads_in_order)
         live_outputs = tuple((name for name in span_collector.stored_in_order if name in after_reads and name != receiver_param))
-        ann_map = _param_annotations(parsed.source, fn_node.args)
+        source, args = (parsed.source, fn_node.args)
+        annotations: dict[str, str] = {}
+        all_args: list[ast.arg] = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        if args.vararg: all_args.append(args.vararg)
+        if args.kwarg: all_args.append(args.kwarg)
+        for arg in all_args:
+            if (decls := declared_annotations(arg)) and (rendered := _source_segment_single_line(source, decls[0])): annotations[arg.arg] = rendered
+        ann_map = annotations
         ann_map.update(_collect_local_annotations(parsed.source, before_stmts))
         formatted_params: list[str] = []
         if receiver_param: formatted_params.append(receiver_param)
@@ -376,13 +343,11 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         helper_source = ''.join(header_lines) + helper_body
         call_args = ', '.join(free_inputs)
         call_expr = f"{('await ' if is_async else '')}{call_prefix}{self.helper_name}({call_args})"
-        if tail_returns:
-            call_line = f'{stmt_indent}return {call_expr}\n'
+        if tail_returns: call_line = f'{stmt_indent}return {call_expr}\n'
         elif live_outputs:
             lhs = ', '.join(live_outputs)
             call_line = f'{stmt_indent}{lhs} = {call_expr}\n'
-        else:
-            call_line = f'{stmt_indent}{call_expr}\n'
+        else: call_line = f'{stmt_indent}{call_expr}\n'
         insert_offset = offsets[_end_line_of(fn_node)]
         replacements = (SourceTextSpanReplacement.from_offsets(start_offset=offsets[span_start_line - 1], end_offset=offsets[span_end_line], replacement_source=call_line), SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=helper_source))
         return (SourceTextGeometry(parsed.source).nominal_edit(file_path=source_path, replacements=replacements),)

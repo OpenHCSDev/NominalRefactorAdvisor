@@ -4,7 +4,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallableDecl, _is_receiver_param_name, is_public_concrete_callable, matches_subtrees, normalize_subtree_prefixes
@@ -45,8 +44,7 @@ class ProducersQueryVerb(SubtreeScoped):
             anc_mod = modules_by_name.get(anc_rec.owner_module)
             anc_rel = index.relpath(anc_mod.source_path) if anc_mod else anc_rec.owner_module
             for m_name, kind, lineno, sig, is_abs, is_callable in anc_rec.members:
-                if m_name in seen_factory_names or not (False if not is_public_concrete_callable(m_name, is_abs=is_abs, is_callable=is_callable) else kind in {'classmethod', 'staticmethod'}):
-                    continue
+                if m_name in seen_factory_names or not (False if not is_public_concrete_callable(m_name, is_abs=is_abs, is_callable=is_callable) else kind in {'classmethod', 'staticmethod'}): continue
                 seen_factory_names.add(m_name)
                 factory_meta.append((m_name, kind, anc_rec.short_name, f'{anc_rel}:{lineno}', sig))
         target_mod = modules_by_name.get(target.owner_module)
@@ -64,13 +62,11 @@ class ProducersQueryVerb(SubtreeScoped):
                     consumer_module_factories[rel_path][f'{callee_leaf}(...)'] += 1
                     scope_called_factories[mod.source_path, scope].add(f'{callee_leaf}(...)')
                     continue
-                if callee_leaf in seen_factory_names:
-                    owner_part = dotted.rsplit('.', 1)[0] if '.' in dotted else ''
-                    if (owner_tail := (owner_part.rsplit('.', 1)[-1] if owner_part else '')) in family_short_names or _is_receiver_param_name(owner_tail):
-                        if _is_receiver_param_name(owner_tail) and mod.import_name != target.owner_module: continue
-                        factory_caller_modules[callee_leaf][rel_path] += 1
-                        consumer_module_factories[rel_path][callee_leaf] += 1
-                        scope_called_factories[mod.source_path, scope].add(f'{target.short_name}.{callee_leaf}')
+                if callee_leaf in seen_factory_names and ((owner_tail := (owner_part.rsplit('.', 1)[-1] if (owner_part := (dotted.rsplit('.', 1)[0] if '.' in dotted else '')) else '')) in family_short_names or _is_receiver_param_name(owner_tail)):
+                    if _is_receiver_param_name(owner_tail) and mod.import_name != target.owner_module: continue
+                    factory_caller_modules[callee_leaf][rel_path] += 1
+                    consumer_module_factories[rel_path][callee_leaf] += 1
+                    scope_called_factories[mod.source_path, scope].add(f'{target.short_name}.{callee_leaf}')
         owned_rows: list[OwnedFactoryRow] = [OwnedFactoryRow(name='__init__', location=f'{target_rel}:{target.start_line}', kind='constructor', owner=target.short_name, signature=f'{target.short_name}(...)', caller_count=sum(factory_caller_modules['__init__'].values()), consumer_modules=tuple(sorted(factory_caller_modules['__init__'])))]
         for m_name, kind, owner_short, loc, sig in factory_meta:
             counts = factory_caller_modules.get(m_name, Counter())

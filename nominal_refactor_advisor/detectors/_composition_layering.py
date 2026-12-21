@@ -1,12 +1,11 @@
 """Declarations a composition root's layering places above the code reading them."""
 from __future__ import annotations
+from nominal_refactor_advisor.composition_layering import LayerRead
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Sequence
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, ScanCache
 from nominal_refactor_advisor.source_identity import ModuleNameSite
-from nominal_refactor_advisor.composition_layering import CompositionLayeringModuleFacts, CompositionLayeringModuleFamily, CompositionRootLayering, LayerRead
+from nominal_refactor_advisor.composition_layering import CompositionLayeringModuleFacts, CompositionLayeringModuleFamily, CompositionRootLayering
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.detectors._base import CompactProjectionCandidateDetector, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -57,11 +56,9 @@ class LayeringViolationDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
         if context is None or evidence is None: return self.rejected_evaluation('moving a misplaced declaration needs source context and its declaration', (NeededInput.OPERATION,))
         snapshot = context.execution_snapshot()
         layering = snapshot.module_set.fact(CompositionRootLayering)
-        module = snapshot.parsed_module_for_source_path(evidence.file_path).module_name
-        if evidence.symbol == module:
+        if evidence.symbol == (module := snapshot.parsed_module_for_source_path(evidence.file_path).module_name):
             return self.rejected_evaluation(f'code below its layer imports the module `{module}` itself; a move takes named declarations', (NeededInput.OPERATION,))
-        if not (reads := layering.by_declaration.get((module, evidence.symbol))):
-            return self.rejected_evaluation(f'`{module}.{evidence.symbol}` is read from no layer below it', (NeededInput.SOURCE_CHANGE,))
+        if not (reads := layering.by_declaration.get((module, evidence.symbol))): return self.rejected_evaluation(f'`{module}.{evidence.symbol}` is read from no layer below it', (NeededInput.SOURCE_CHANGE,))
         if not layering.layer_of(module, (evidence.symbol,)):
             return self.rejected_evaluation(f"no service at or below {', '.join(sorted({f'`{read.lower}`' for read in reads}))} loads every module reading `{evidence.symbol}`", (NeededInput.SOURCE_CHANGE,))
         cuts = HiddenImportCuts.of(snapshot)
@@ -71,8 +68,6 @@ class LayeringViolationDetector(PrimaryEvidenceActionKeysMixin, FindingRecipeSyn
             destination = cuts.destination(module, users, tuple(sorted({read.reader for read in reads})), closure)
             operation = HubCut(module, (), (), evidence.file_path, closure.qualnames, destination).operation()
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Moving {len(closure.qualnames)} declaration(s) to `{destination}` puts `{evidence.symbol}` in the layer of the {len(reads)} read(s) of it.').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('LayeringViolationCandidate', 'LayeringViolationDetector')

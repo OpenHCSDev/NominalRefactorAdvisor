@@ -1,7 +1,7 @@
 """Modules outside the scan, read from their installed source and never run."""
 from __future__ import annotations
-import ast
 import os
+import ast
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -53,10 +53,8 @@ class InstalledModule:
     def with_virtual_env(cls, virtual_env: str | None) -> Iterator[None]:
         """Use `virtual_env`'s site-packages for external module lookup within this scope."""
         token = cls._virtual_env.set(virtual_env)
-        try:
-            yield
-        finally:
-            cls._virtual_env.reset(token)
+        try: yield
+        finally: cls._virtual_env.reset(token)
     @classmethod
     def current_family_cache_dir(cls) -> Path | None: return cls._family_cache_dir.get() if cls._family_cache_dir_explicit.get() else cls._default_family_cache_dir()
     @classmethod
@@ -66,8 +64,7 @@ class InstalledModule:
         cache_token = cls._family_cache_dir.set(family_cache_dir)
         explicit_token = cls._family_cache_dir_explicit.set(True)
         root_token = cls._repo_root.set(DeclaredRoot.enclosing_repo_root(scanned))
-        try:
-            yield
+        try: yield
         finally:
             cls._repo_root.reset(root_token)
             cls._family_cache_dir_explicit.reset(explicit_token)
@@ -87,10 +84,8 @@ class InstalledModule:
             yield
             return
         root_token = cls._repo_root.set(repo_root)
-        try:
-            yield
-        finally:
-            cls._repo_root.reset(root_token)
+        try: yield
+        finally: cls._repo_root.reset(root_token)
     @classmethod
     @contextmanager
     def cached_if_unset(cls, family_cache_dir: Path | None, *, scanned: Path | None=None) -> Iterator[None]:
@@ -104,8 +99,7 @@ class InstalledModule:
         cache_token = cls._family_cache_dir.set(family_cache_dir) if set_cache else None
         explicit_token = cls._family_cache_dir_explicit.set(True) if set_cache else None
         root_token = cls._repo_root.set(repo_root) if set_root else None
-        try:
-            yield
+        try: yield
         finally:
             if root_token is not None: cls._repo_root.reset(root_token)
             if explicit_token is not None: cls._family_cache_dir_explicit.reset(explicit_token)
@@ -120,18 +114,12 @@ class InstalledModule:
     @lru_cache(maxsize=32)
     def _linked_worktree_main_root(repo_root: Path) -> Path | None:
         if not (git_entry := (repo_root / '.git')).is_file(): return None
-        try:
-            header = git_entry.read_text(encoding='utf-8').strip()
-        except OSError:
-            return None
+        try: header = git_entry.read_text(encoding='utf-8').strip()
+        except OSError: return None
         if not header.startswith('gitdir:'): return None
-        raw_gitdir = Path(header.partition(':')[2].strip())
-        gitdir = raw_gitdir if raw_gitdir.is_absolute() else (repo_root / raw_gitdir).resolve()
-        if not (commondir_file := (gitdir / 'commondir')).is_file(): return None
-        try:
-            raw_common = Path(commondir_file.read_text(encoding='utf-8').strip())
-        except OSError:
-            return None
+        if not (commondir_file := ((gitdir := (raw_gitdir if (raw_gitdir := Path(header.partition(':')[2].strip())).is_absolute() else (repo_root / raw_gitdir).resolve())) / 'commondir')).is_file(): return None
+        try: raw_common = Path(commondir_file.read_text(encoding='utf-8').strip())
+        except OSError: return None
         return common_git.parent if (common_git := (raw_common if raw_common.is_absolute() else (gitdir / raw_common).resolve())).name == '.git' else None
     @staticmethod
     def _collect_site_packages(lib_dirs: Iterable[Path]) -> tuple[str, ...]:
@@ -211,8 +199,7 @@ class InstalledModule:
     @staticmethod
     @lru_cache(maxsize=128)
     def _located_source(module_name: str, stub: bool, repo_root: Path | None, virtual_env: str | None) -> tuple[Path, str] | None:
-        with InstalledModule.with_virtual_env(virtual_env):
-            path = InstalledModule.stub_path(module_name, repo_root=repo_root) if stub else InstalledModule.source_path(module_name, repo_root=repo_root)
+        with InstalledModule.with_virtual_env(virtual_env): path = InstalledModule.stub_path(module_name, repo_root=repo_root) if stub else InstalledModule.source_path(module_name, repo_root=repo_root)
         return None if path is None else (path, path.read_text())
     @staticmethod
     def located_source(module_name: str, stub: bool=False, repo_root: Path | None=None) -> tuple[Path, str] | None:
@@ -221,10 +208,8 @@ class InstalledModule:
     @staticmethod
     def parse_located(path: Path, module_name: str, source: str) -> ParsedModule | None:
         """Parse one located external source transiently without retaining its AST."""
-        try:
-            module = ast.parse(source, filename=str(path))
-        except SyntaxError:
-            return None
+        try: module = ast.parse(source, filename=str(path))
+        except SyntaxError: return None
         return SourceModule.from_path_identity(PythonModulePathIdentity(path=path, import_name=module_name), source).parsed_module(module)
     @classmethod
     def family_items(cls, module_name: str, family: type[CollectedFamily[ItemT]], stub: bool=False, repo_root: Path | None=None) -> tuple[ItemT, ...] | None:
@@ -238,8 +223,7 @@ class InstalledModule:
             cls._family_items_cache[cache_key] = None
             return None
         path, source = located
-        context = CollectedFamilyCacheContext.from_source(path=path, module_name=module_name, source=source, family_cache_dir=cache_dir)
-        if (cached := context.load_items(family)) is not None:
+        if (cached := (context := CollectedFamilyCacheContext.from_source(path=path, module_name=module_name, source=source, family_cache_dir=cache_dir)).load_items(family)) is not None:
             cls._family_items_cache[cache_key] = cast(tuple[object, ...], cached)
             return cached
         if (parsed := cls.parse_located(path, module_name, source)) is None:
@@ -291,5 +275,4 @@ class InstalledModule:
         cls._parsed.cache_clear()
         cls._family_items_cache.clear()
         return evicted
-
 ResidentRepoStore.register_clearable(InstalledModule.clear_caches)

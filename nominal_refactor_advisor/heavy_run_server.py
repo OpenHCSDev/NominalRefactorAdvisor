@@ -59,12 +59,11 @@ from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, Stop
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.resident_analyzer import ResidentAnalyzer, run_resident_analyzer
-from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionCancelled, ExecutionWorkingDirectory
+from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-class OtherNraCode(RuntimeError):
-    """The admitted request failed its code/zygote proof; it is never run a second time."""
+class OtherNraCode(RuntimeError): """The admitted request failed its code/zygote proof; it is never run a second time."""
 
 def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     """Run `request` here, in a worker the zygote forked and admitted for it, as `nra` would in its
@@ -130,8 +129,7 @@ class _ZygoteForkChannel:
         except BaseException:
             os.close(server_fd)
             raise
-        finally:
-            os.close(worker_fd)
+        finally: os.close(worker_fd)
         return (_ForkedResidentProcess(pid, self), Connection(server_fd))
     def poll_pid(self, pid: int) -> int | None:
         with self._lock:
@@ -146,10 +144,8 @@ class _ZygoteForkChannel:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            try:
-                self._sock.close()
-            except OSError:
-                pass
+            try: self._sock.close()
+            except OSError: pass
 
 class _ForkedResidentProcess:
     """Process handle for a `ResidentAnalyzer` forked from the pre-warmed `Zygote`."""
@@ -214,20 +210,15 @@ class _WorkerBackend:
     dead: bool = False
     pid = AliasProperty[int]('proc.pid')
     def send(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
-        try:
-            self.conn.send(command)
-        except (BrokenPipeError, EOFError, OSError):
-            return False
+        try: self.conn.send(command)
+        except (BrokenPipeError, EOFError, OSError): return False
         return True
     @staticmethod
     def _kill_process_group(pid: int) -> None:
-        try:
-            os.killpg(pid, signal.SIGKILL)
+        try: os.killpg(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            try: os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError: pass
     @classmethod
     def format_exit_status(cls, proc: _WorkerProcess) -> str:
         """Describe how `proc` ended (`killed by SIGKILL (signal 9)` / `exited with status N`)."""
@@ -235,29 +226,22 @@ class _WorkerBackend:
         if returncode is None: return 'exited'
         if returncode < 0:
             signum = -returncode
-            try:
-                sig_name = signal.Signals(signum).name
-            except ValueError:
-                return f'killed by signal {signum}'
+            try: sig_name = signal.Signals(signum).name
+            except ValueError: return f'killed by signal {signum}'
             return f'killed by {sig_name} (signal {signum})'
         return f'exited with status {returncode}'
     @classmethod
     def reap_process(cls, proc: _WorkerProcess, *, timeout: float=2.0) -> None:
         if proc.poll() is not None: return
-        try:
-            proc.wait(timeout=timeout)
+        try: proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             cls._kill_process_group(proc.pid)
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                pass
+            try: proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired: pass
     def respawn(self) -> None:
         old_proc, old_conn = (self.proc, self.conn)
-        try:
-            old_conn.close()
-        except OSError:
-            pass
+        try: old_conn.close()
+        except OSError: pass
         self.reap_process(old_proc)
         self.proc, self.conn = self.starter()
         self.dead = False
@@ -265,16 +249,12 @@ class _WorkerBackend:
         self.dead = True
         logging.getLogger(__name__).error('%s PID %d did not respond to InterruptJob(%s) within %.1fs; terminating it', self.name, self.pid, execution_id, timeout_seconds)
         self._kill_process_group(self.pid)
-        try:
-            self.conn.close()
-        except OSError:
-            pass
+        try: self.conn.close()
+        except OSError: pass
     def reap_and_close(self) -> None:
         self.reap_process(self.proc)
-        try:
-            self.conn.close()
-        except OSError:
-            pass
+        try: self.conn.close()
+        except OSError: pass
 
 class _WorkerTarget(ABC):
     """Execution target selected by `AdmissionLane.select_backend`."""
@@ -330,18 +310,14 @@ class _ResidentSlot:
     def current_pss_kib(self) -> int: return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
     def record_completed_peak(self) -> None:
         if self.active_memory_cost is None or (observed_pss_kib := self.current_pss_kib()) <= 0: return
-        try:
-            self.active_memory_cost.remember_peak(observed_pss_kib)
-        except OSError:
-            pass
+        try: self.active_memory_cost.remember_peak(observed_pss_kib)
+        except OSError: pass
     def record_emergency_lower_bound(self, observed_pss_kib: int) -> None:
         if observed_pss_kib <= 0: return
         if (cost := self.active_memory_cost) is None and self.last_repository: cost = HeavyJobMemoryCost.at(self.last_repository)
         if cost is None: return
-        try:
-            cost.remember_lower_bound(observed_pss_kib)
-        except OSError:
-            pass
+        try: cost.remember_lower_bound(observed_pss_kib)
+        except OSError: pass
     @property
     def is_busy(self) -> bool: return bool(self._active_job_id)
     @property
@@ -397,8 +373,7 @@ class _ResidentPool(_WorkerTarget):
         try:
             memory = HostMemory.read()
             reservations = HostMemoryReservations.here().snapshot()
-        except OSError as error:
-            return (ResidentAdmissionUnavailableBlocker(error=repr(error)), ())
+        except OSError as error: return (ResidentAdmissionUnavailableBlocker(error=repr(error)), ())
         lane = job.admission_lane
         if active_count >= 1 and (not lane.permits_second_slot(memory.available_kib, self.second_slot_min_available_kib)):
             return (ResidentSecondSlotMemoryBlocker(available_kib=memory.available_kib, min_available_kib=self.second_slot_min_available_kib), ())
@@ -533,8 +508,7 @@ class _ResidentPool(_WorkerTarget):
                     self.drain()
                     return
                 slot.mark_interrupted()
-                try:
-                    os.kill(slot.backend.pid, signal.SIGUSR1)
+                try: os.kill(slot.backend.pid, signal.SIGUSR1)
                 except ProcessLookupError:
                     slot.release()
                     self._fail_exited_backend(slot.backend, execution_id)
@@ -551,18 +525,15 @@ class _ResidentPool(_WorkerTarget):
             if slot.wedged_past(now, interrupt_timeout_seconds):
                 slot.backend.terminate_wedged(job_id, interrupt_timeout_seconds)
                 continue
-            if slot.interrupted_at == 0.0 and slot.caller_is_dead():
-                self._interrupt_slot(slot, job_id, 'cancelled: submitting client exited')
+            if slot.interrupted_at == 0.0 and slot.caller_is_dead(): self._interrupt_slot(slot, job_id, 'cancelled: submitting client exited')
             elif slot.interrupted_at == 0.0 and slot.execution_expired(now):
                 assert slot.execution_timeout_seconds is not None
                 self._interrupt_slot(slot, job_id, f'cancelled: admitted execution budget exceeded ({slot.execution_timeout_seconds:.1f}s)')
     def _interrupt_slot(self, slot: _ResidentSlot, job_id: str, reason: str) -> None:
         slot.mark_interrupted()
         self._server.record_cancel_reason(job_id, reason)
-        try:
-            os.kill(slot.backend.pid, signal.SIGUSR1)
-        except ProcessLookupError:
-            pass
+        try: os.kill(slot.backend.pid, signal.SIGUSR1)
+        except ProcessLookupError: pass
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
         for slot in self._slots:
             if slot.owns(execution_id):
@@ -571,10 +542,8 @@ class _ResidentPool(_WorkerTarget):
     def shed_pressure(self) -> None:
         for slot in self._slots:
             if not slot.backend.dead:
-                try:
-                    os.kill(slot.backend.pid, signal.SIGUSR2)
-                except ProcessLookupError:
-                    pass
+                try: os.kill(slot.backend.pid, signal.SIGUSR2)
+                except ProcessLookupError: pass
     def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
         if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)) or not (busy := [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]):
             return False
@@ -588,10 +557,8 @@ class _ResidentPool(_WorkerTarget):
         floor_gib = memory.emergency_floor_kib() / 1048576
         self._server.record_cancel_reason(victim_job_id, f'terminated by host memory watchdog: host MemAvailable {avail_gib:.2f} GiB dropped below emergency floor {floor_gib:.2f} GiB (resident worker {victim.backend.name} PID {victim.backend.pid}, PSS {victim_pss_kib / 1048576:.2f} GiB)')
         logging.getLogger(__name__).warning('Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB (PSS=%d MiB)', victim.backend.name, victim.backend.pid, victim_job_id, memory.available_kib // 1024, memory.emergency_floor_kib() // 1024, victim_pss_kib // 1024)
-        try:
-            os.kill(victim.backend.pid, signal.SIGUSR1)
-        except ProcessLookupError:
-            pass
+        try: os.kill(victim.backend.pid, signal.SIGUSR1)
+        except ProcessLookupError: pass
         return True
     def stop_all(self) -> None:
         stop_reason = 'heavy-run server is stopping (runtime upgrade or shutdown)'
@@ -601,10 +568,8 @@ class _ResidentPool(_WorkerTarget):
         for slot in self._slots:
             if slot.is_busy and (not slot.backend.dead):
                 self._server.record_cancel_reason(slot.active_job_id(), stop_reason)
-                try:
-                    os.kill(slot.backend.pid, signal.SIGUSR1)
-                except ProcessLookupError:
-                    pass
+                try: os.kill(slot.backend.pid, signal.SIGUSR1)
+                except ProcessLookupError: pass
             slot.backend.send(StopZygote())
     def reap_and_close_all(self) -> None:
         for slot in self._slots: slot.backend.reap_and_close()
@@ -640,10 +605,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             return (proc, conn)
         def _start_resident() -> tuple[_WorkerProcess, Connection]:
             if (channel := self._zygote_fork_channel) is not None:
-                try:
-                    return channel.fork_resident()
-                except (EOFError, OSError):
-                    channel.close()
+                try: return channel.fork_resident()
+                except (EOFError, OSError): channel.close()
             return _spawn_worker_process(_serve_resident_fd.__name__)
         zygote_proc, zygote_conn = _start_zygote()
         self._zygote_backend = _WorkerBackend(Zygote.__name__, _start_zygote, zygote_proc, zygote_conn)
@@ -669,8 +632,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._sending = threading.RLock()
         self._cancel_lock = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
-        for backend, target in ((self._zygote_backend, self._zygote_target), *((b, self._resident_pool) for b in self._resident_backends)):
-            self._start_receiver_thread(backend, target)
+        for backend, target in ((self._zygote_backend, self._zygote_target), *((b, self._resident_pool) for b in self._resident_backends)): self._start_receiver_thread(backend, target)
         self._command_dispatcher = threading.Thread(target=self._dispatch_commands, daemon=True)
         self._command_dispatcher.start()
         self._resident_watchdog = threading.Thread(target=self._resident_watchdog_loop, name='nra-resident-watchdog', daemon=True)
@@ -687,10 +649,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         """Monitor host memory outside single-threaded resident workers; shed or cancel on pressure."""
         while not self._stop_watchdog.wait(self.resident_watchdog_seconds):
             with self._sending: self._resident_pool.reap_wedged_and_abandoned(self.wedged_interrupt_grace_seconds)
-            try:
-                memory = HostMemory.read()
-            except OSError:
-                continue
+            try: memory = HostMemory.read()
+            except OSError: continue
             if memory.available_kib < memory.critical_floor_kib():
                 with self._sending: self._resident_pool.shed_pressure()
             if memory.available_kib < memory.emergency_floor_kib():
@@ -805,10 +765,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             self._job_targets.pop(execution_id, None)
             cancel_reason = self._cancel_reasons.pop(execution_id, '')
         if waiting is None or waiting.done(): return
-        if cancel_reason:
-            waiting.set_result(HeavyAnswer.failed(cancel_reason))
-        else:
-            waiting.set_exception(fallback_exc)
+        if cancel_reason: waiting.set_result(HeavyAnswer.failed(cancel_reason))
+        else: waiting.set_exception(fallback_exc)
     def _terminate_wedged_backend(self, execution_id: str) -> None:
         """Kill an unresponsive worker backend so `_receive_answers` unblocks waiters cleanly."""
         with self._cancel_lock: target = self._job_targets.get(execution_id, self._zygote_target)
@@ -881,10 +839,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     if (waiting := self._waiting.pop(job_id, None)) is not None: to_resolve.append((waiting, cancel_reason))
             for waiting, cancel_reason in to_resolve:
                 if waiting.done(): continue
-                if cancel_reason:
-                    waiting.set_result(HeavyAnswer.failed(cancel_reason))
-                else:
-                    waiting.set_exception(gone)
+                if cancel_reason: waiting.set_result(HeavyAnswer.failed(cancel_reason))
+                else: waiting.set_exception(gone)
             self._commands.put(partial(self._dispatch_backend_died, target, backend, proc))
     def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
         with self._cancel_lock:
@@ -904,10 +860,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self.send_progress_update(TaskProgress(execution_id=job_id, subject_id=record.subject_id, phase=progress.label, status=progress.description, percent=0.0, timestamp=time.time(), completed=0, total=0).to_dict())
     def _handle_execute(self, message: dict[str, object]) -> dict[str, object]:
         self._lifetime = self._lifetime.refreshed()
-        try:
-            self._lifetime.require_admission()
-        except CoordinatorDraining as draining:
-            return dict(ExecuteResponse(ResponseType.ERROR, error=str(draining)).to_dict())
+        try: self._lifetime.require_admission()
+        except CoordinatorDraining as draining: return dict(ExecuteResponse(ResponseType.ERROR, error=str(draining)).to_dict())
         request, error = self._validate_and_parse(message, ExecuteRequest)
         if error: return error
         operation = OperationIdentity.parse(request.subject_id)
@@ -938,8 +892,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             answer: Future[HeavyAnswer] = Future()
             self._waiting[execution_id] = answer
             self._commands.put(partial(self._dispatch_run_job, job))
-        try:
-            resolved = answer.result()
+        try: resolved = answer.result()
         except BaseException:
             with self._cancel_lock: self._waiting.pop(execution_id, None)
             raise

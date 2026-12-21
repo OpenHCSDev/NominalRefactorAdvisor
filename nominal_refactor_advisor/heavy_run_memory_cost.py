@@ -28,8 +28,7 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
     def remember_peak(self, peak: int) -> None:
         """Snap upward immediately on a higher clean peak; decay gently downward when clean runs stay well below an older spike so a one-off cold-seed run cannot pin the scheduler forecast at multiple GiB forever."""
         if peak <= 0: return
-        if (current := self.measured_kib()) <= 0 or peak >= current:
-            recorded = peak
+        if (current := self.measured_kib()) <= 0 or peak >= current: recorded = peak
         else:
             num = self._DOWNWARD_DECAY_NUMERATOR
             den = self._DOWNWARD_DECAY_DENOMINATOR
@@ -65,6 +64,5 @@ def repository_of(directory: str) -> str:
     """The repository a directory belongs to, as its git common directory: every worktree of one repository answers the same. A directory outside any repository is its own."""
     for candidate in (Path(directory), *Path(directory).parents):
         if (dot_git := (candidate / '.git')).is_dir(): return str(dot_git.resolve())
-        if dot_git.is_file():
-            return str(git_dir.parent.parent if (git_dir := (candidate / dot_git.read_text().partition('gitdir:')[2].strip()).resolve()).parent.name == 'worktrees' else git_dir)
+        if dot_git.is_file(): return str(git_dir.parent.parent if (git_dir := (candidate / dot_git.read_text().partition('gitdir:')[2].strip()).resolve()).parent.name == 'worktrees' else git_dir)
     return directory

@@ -16,7 +16,7 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, A
 from nominal_refactor_advisor.refactors.function_operations import require_none
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 DECORATOR_KINDS = {'property': 'property', 'classmethod': 'classmethod', 'abstractmethod': 'abstract'}
-"""The decorators a constant method may carry, by the kind each declares."""
+'The decorators a constant method may carry, by the kind each declares.'
 
 class _MutableValue(ForeignFamily):
     """A display or comprehension: it builds a fresh object each time it runs."""
@@ -43,13 +43,11 @@ class _ConstantMethod:
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, file_path: str, class_node: ast.ClassDef, method: ast.FunctionDef) -> _ConstantMethod:
         where = f'{file_path}:{method.lineno}'
-        arguments = method.args
-        if len((*arguments.posonlyargs, *arguments.args)) != 1 or any((arguments.vararg, arguments.kwarg, *arguments.kwonlyargs)):
+        if len((*(arguments := method.args).posonlyargs, *arguments.args)) != 1 or any((arguments.vararg, arguments.kwarg, *arguments.kwonlyargs)):
             raise NeedsInput(f'{where} `{method.name}` takes more than its receiver', NeededInput.SOURCE_CHANGE)
         kinds: set[str] = set()
         for decorator in method.decorator_list:
-            chain = ExpressionReference.decoded(decorator).attribute_chain or ()
-            if (kind := DECORATOR_KINDS.get(chain[-1] if chain else '')) is None:
+            if (kind := DECORATOR_KINDS.get(chain[-1] if (chain := (ExpressionReference.decoded(decorator).attribute_chain or ())) else '')) is None:
                 raise NeedsInput(f'{where} `{method.name}` is decorated with `{ast.unparse(decorator)}`, which a class attribute drops', NeededInput.SOURCE_CHANGE)
             kinds.add(kind)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
@@ -119,9 +117,7 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
         if (qualname := self.target.qualname) is None or '.' not in qualname: raise NeedsInput('method_to_classvar needs a Class.method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, name = qualname.rsplit('.', 1)
-        base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
-        base_method = self._declared(base.node, name, f'{source_path}:{base.node.lineno}')
-        if (declared_type := base_method.returns) is None:
+        if (declared_type := (base_method := self._declared((base := ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))).node, name, f'{source_path}:{base.node.lineno}')).returns) is None:
             raise NeedsInput(f'{source_path}:{base_method.lineno} `{qualname}` needs a return annotation to type the class attribute', NeededInput.SOURCE_CHANGE)
         base_definition = _ConstantMethod.of(snapshot, source_path, base.node, base_method)
         members = [base_definition]
@@ -134,8 +130,7 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
             definition = _ConstantMethod.of(snapshot, declaration.file_path, member.node, self._declared(member.node, name, declaration.qualname))
             definition.require_value()
             members.append(definition)
-        if len({definition.accessor for definition in members}) != 1:
-            raise NeedsInput(f'`{qualname}` is a method in some members and a property in others', NeededInput.SOURCE_CHANGE)
+        if len({definition.accessor for definition in members}) != 1: raise NeedsInput(f'`{qualname}` is a method in some members and a property in others', NeededInput.SOURCE_CHANGE)
         if len(members) < 2: raise NeedsInput(f'`{qualname}` has no member that overrides it', NeededInput.SOURCE_CHANGE)
         answered = (AnsweredProperty if 'property' in base_definition.accessor else AnsweredMethod)(snapshot, base, base_method)
         require_none(answered)
@@ -146,8 +141,7 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
             replacements.setdefault(definition.file_path, []).append((definition.span(SourceTextGeometry(source)), definition.declaration(source, type_text) if definition is base_definition else definition.assignment(source)))
         if 'property' not in base_definition.accessor:
             for use in answered.answering_calls():
-                if (call := ExpressionReference.decoded(use.node)).arguments or call.keywords.entries:
-                    raise NeedsInput(f'{use.where} calls `{name}` with arguments', NeededInput.SOURCE_CHANGE)
+                if (call := ExpressionReference.decoded(use.node)).arguments or call.keywords.entries: raise NeedsInput(f'{use.where} calls `{name}` with arguments', NeededInput.SOURCE_CHANGE)
                 source = snapshot.sources_by_file_path[use.file_path]
                 offsets = SourceTextGeometry(source).required_node_offsets(use.node)
                 replacements.setdefault(use.file_path, []).append((offsets, ast.get_source_segment(source, use.attribute) or ast.unparse(use.attribute)))

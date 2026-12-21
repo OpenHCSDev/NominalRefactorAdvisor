@@ -3,7 +3,6 @@
 Purely repo-agnostic: uses CamelCase tokenization, the resolved inheritance graph,
 and declared member bindings/AST bodies with zero project-specific vocabulary.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -80,10 +79,8 @@ def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, p
         expression = member.expression or ''
         if prefix_lower in member.name.lower() or prefix_lower in expression.lower(): return True
     if (module_ast := parsed_module) is None:
-        try:
-            module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
-        except (OSError, SyntaxError):
-            return True
+        try: module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
+        except (OSError, SyntaxError): return True
     if (class_node := _TopLevelClassLookup(indexed.simple_name, indexed.line).find_in(module_ast)) is None: return True
     visitor = _PrefixMentionVisitor(indexed.simple_name, prefix_lower)
     for stmt in class_node.body:
@@ -129,8 +126,7 @@ class PrefixedStandaloneCapabilityCandidate(PrefixedCapabilityClassCandidate):
         operation = RenameTopLevelDeclarationAuthorityOperation(target=source_rewrite_target(self.indexed), new_name=self.core_name, rationale=f'Rename consumer-prefixed capability class `{self.indexed.qualname}` to `{self.core_name}` across all repository consumers with zero compatibility alias.')
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'`{self.indexed.qualname}` has zero `{self.prefix}` dependencies and serves multiple hierarchies; renaming to `{self.core_name}` removes the flattened consumer prefix.').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return synthesizer.stopped_evaluation(error)
+        except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
         return synthesizer.executable_evaluation(recipe)
 
 @dataclass(frozen=True)
@@ -157,10 +153,8 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
         operation = ComposeExistingClassesOperation(target=source_rewrite_target(lead), owners=(source_rewrite_target(existing_core),), composers=composers[1:], rationale=f'Compose existing `{self.core_name}` base across prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.') if existing_core is not None else CreateMixinOperation(target=source_rewrite_target(lead), member_names=self.shared_member_names, mixin_name=self.core_name, docstring=f'Shared `{self.core_name}` declarations.', composers=composers, rationale=f'Extract shared `{self.core_name}` base from prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.')
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Factor shared `{self.core_name}` members from prefixed siblings into one unprefixed base (Paper 1 Theorem 4.8).').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return synthesizer.stopped_evaluation(error)
+        except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
         return synthesizer.executable_evaluation(recipe)
-
 _PrefixStructuralIndex = declare_record('_PrefixStructuralIndex', [('last_token_counts', 'Counter[str]'), ('compound_prefix_counts', 'Counter[str]'), ('prefix_family_witnesses', 'dict[str, set[str]]'), ('module_core_suffixes', 'dict[tuple[str, tuple[str, ...]], set[str]]'), ('repo_core_suffixes', 'dict[tuple[str, ...], set[str]]')])
 
 def _prefix_structural_maps(class_index: CompactClassFamilyIndex) -> _PrefixStructuralIndex:
@@ -238,8 +232,7 @@ def _repeated_suffixed_sibling_candidates(class_index: CompactClassFamilyIndex, 
         if not target_core_names: return ()
     suffix_groups: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in sorted(classes.items()):
-        if not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS or len((tokens := split_camel_tokens(indexed.simple_name))) < 2:
-            continue
+        if not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS or len((tokens := split_camel_tokens(indexed.simple_name))) < 2: continue
         for split_idx in range(1, len(tokens)):
             core_tokens = tokens[split_idx:]
             core_name = ''.join(core_tokens)
@@ -262,8 +255,7 @@ def _repeated_suffixed_sibling_candidates(class_index: CompactClassFamilyIndex, 
                 if left_cls.simple_name == right_cls.simple_name or PythonSourcePathPolicy.crosses_test_to_production_boundary(left_cls.file_path, right_cls.file_path) or PythonSourcePathPolicy.crosses_test_to_production_boundary(right_cls.file_path, left_cls.file_path):
                     continue
                 right_decls = {(decl.name, decl.kind, decl.digest) for decl in right_cls.body_declarations}
-                if len((shared := (left_decls & right_decls))) < _MIN_SIBLING_SHARED_MEMBERS or len(shared) / max(len(left_decls), len(right_decls)) < _MIN_SIBLING_OVERLAP_RATIO:
-                    continue
+                if len((shared := (left_decls & right_decls))) < _MIN_SIBLING_SHARED_MEMBERS or len(shared) / max(len(left_decls), len(right_decls)) < _MIN_SIBLING_OVERLAP_RATIO: continue
                 emitted_pairs.add(pair)
                 candidates.append(RepeatedSuffixedSiblingCandidate(members=tuple(sorted((left_cls, right_cls), key=lambda cls: (cls.file_path, cls.line, cls.qualname))), core_name=core_name, shared_member_names=tuple(sorted({name for name, _, _ in shared}))))
     return tuple(candidates)
@@ -282,15 +274,11 @@ class PrefixedCapabilityClassFindingRecipeSynthesizer(PrimaryEvidenceActionKeysM
     def _evaluate_with_context(self, finding: RefactorFinding, evidence_items: tuple[SourceLocation, ...], context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if not evidence_items: return self.rejected_evaluation('renaming a prefixed capability class requires its class witness', (NeededInput.PROOF,))
         evidence = evidence_items[0]
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
-        if (symbol := index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)) is None:
+        if (symbol := (index := (snapshot := context.execution_snapshot()).overlap_class_index).symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)) is None:
             return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         parsed_by_path = {mod.file_path: mod.module for mod in snapshot.parsed_modules}
-        structural = _prefix_structural_maps(index)
-        if (standalone := _standalone_candidate_for(symbol, index, structural, parsed_by_path)) is not None: return standalone.synthesize_recipe(finding, context, self)
+        if (standalone := _standalone_candidate_for(symbol, index, (structural := _prefix_structural_maps(index)), parsed_by_path)) is not None: return standalone.synthesize_recipe(finding, context, self)
         for sibling in _repeated_suffixed_sibling_candidates(index, structural.last_token_counts):
             if sibling.members[0].symbol == symbol: return sibling.synthesize_recipe(finding, context, self)
         return self.rejected_evaluation(f'`{evidence.symbol}` no longer matches a prefixed capability class candidate', (NeededInput.PROOF,))
-
 __all__ = ('PrefixedCapabilityClassCandidate', 'PrefixedCapabilityClassFindingRecipeSynthesizer', 'PrefixedStandaloneCapabilityCandidate', 'RepeatedSuffixedSiblingCandidate', 'prefixed_capability_candidates', 'split_camel_tokens')

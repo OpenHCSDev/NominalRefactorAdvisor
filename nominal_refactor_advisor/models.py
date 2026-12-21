@@ -240,10 +240,8 @@ def _focused_regression_evidence(head_finding: RefactorFinding, base_finding: Re
     remaining_base = Counter(((loc.file_path, loc.symbol) for loc in base_finding.evidence))
     added: list[SourceLocation] = []
     for loc in head_finding.evidence:
-        if remaining_base[(key := (loc.file_path, loc.symbol))] > 0:
-            remaining_base[key] -= 1
-        else:
-            added.append(loc)
+        if remaining_base[(key := (loc.file_path, loc.symbol))] > 0: remaining_base[key] -= 1
+        else: added.append(loc)
     return changed_added if (changed_added := tuple((loc for loc in added if not changed_files or loc.file_path in changed_files))) else tuple(added) if added else _focused_addition_evidence(head_finding, changed_files)
 
 def _with_focused_diff_evidence(head_finding: RefactorFinding, focused: tuple[SourceLocation, ...], *, summary_prefix: str='') -> RefactorFinding:
@@ -413,8 +411,7 @@ def _default_pascal_name(raw: str, fallback: str='Shared') -> str:
     return candidate
 
 def _default_snake_name(raw: str, fallback: str='handle') -> str:
-    if not (cleaned := re.sub('[^0-9A-Za-z]+', '_', re.sub('([a-z0-9])([A-Z])', '\\1_\\2', raw)).strip('_').lower()) or not cleaned[0].isalpha():
-        cleaned = f'{fallback}_{cleaned}' if cleaned else fallback
+    if not (cleaned := re.sub('[^0-9A-Za-z]+', '_', re.sub('([a-z0-9])([A-Z])', '\\1_\\2', raw)).strip('_').lower()) or not cleaned[0].isalpha(): cleaned = f'{fallback}_{cleaned}' if cleaned else fallback
     if keyword.iskeyword(cleaned): cleaned = f'{cleaned}_value'
     return cleaned
 
@@ -506,8 +503,7 @@ class ConstantSubtypeAnswerMetrics(ConsumerLocationRegressionMixin, ConsumerBase
         if len(self.consumer_locations) > 1:
             reserved_methods: list[ConsumerMethodPick] = []
             for loc in self.consumer_locations:
-                if (method_name := reserve_fresh_declaration_name(f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}", used_names)) is None:
-                    return None
+                if (method_name := reserve_fresh_declaration_name(f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}", used_names)) is None: return None
                 reserved_methods.append(ConsumerMethodPick(line=loc.line, name=method_name, judgement=_clean_pick_docstring(f'Answer {self.member_name} branch for {loc.symbol}.'), symbol=loc.symbol))
             return DefaultBasePickSpec(owner=self.consumer_symbol, name=(methods := tuple(reserved_methods))[0].name, judgement=methods[0].judgement, consumer_methods=methods)
         consumer_snake = _default_snake_name(self.consumer_symbol.rpartition('.')[2], 'case')
@@ -685,8 +681,7 @@ class FindingObligationClass(SemanticRecord):
     declaration: RequiredRelationIdentity
     @classmethod
     def from_semantics(cls, semantics: FindingSemantics, *, declaration: type[RequiredRelationDeclaration]) -> FindingObligationClass:
-        pattern_id = declaration.required_relation_pattern_id()
-        if semantics.pattern_id is not pattern_id:
+        if semantics.pattern_id is not (pattern_id := declaration.required_relation_pattern_id()):
             raise ValueError(f'{declaration.required_relation_identity()} owns {pattern_id.name}, but the finding reports {semantics.pattern_id.name}.')
         return cls(declaration=declaration.required_relation_identity())
 
@@ -703,16 +698,14 @@ class RefactorFinding(FindingSemantics):
     occurrence: int = 0
     'Source-order position among distinct findings sharing one identity: two\n    identical decisions in one function are two obligations, not one. Numbered\n    once, by ``SortedFindingsAuthority``; 0 for every finding with no twin.'
     def __post_init__(self) -> None:
-        if not isinstance(self.evidence, tuple):
-            raise TypeError(f'{type(self).__name__}.evidence for detector {self.detector_id!r} must be a tuple of SourceLocation records; got {type(self.evidence).__name__}.')
+        if not isinstance(self.evidence, tuple): raise TypeError(f'{type(self).__name__}.evidence for detector {self.detector_id!r} must be a tuple of SourceLocation records; got {type(self.evidence).__name__}.')
         if (invalid_items := tuple((item for item in self.evidence if not isinstance(item, SourceLocation)))):
             invalid_types = ', '.join(sorted({type(item).__name__ for item in invalid_items}))
             raise TypeError(f'{type(self).__name__}.evidence for detector {self.detector_id!r} must contain SourceLocation records; got {invalid_types}.')
         if self.projection_evidence is not None: self.require_declared_evidence_member(self.projection_evidence, field_name='projection_evidence')
         if self.authority_evidence is not None: self.require_declared_evidence_member(self.authority_evidence, field_name='authority_evidence')
     def require_declared_evidence_member(self, location: SourceLocation, *, field_name: str) -> None:
-        if not isinstance(location, SourceLocation):
-            raise TypeError(f'{type(self).__name__}.{field_name} for detector {self.detector_id!r} must be a SourceLocation; got {type(location).__name__}.')
+        if not isinstance(location, SourceLocation): raise TypeError(f'{type(self).__name__}.{field_name} for detector {self.detector_id!r} must be a SourceLocation; got {type(location).__name__}.')
         if location not in self.evidence: raise ValueError(f'{type(self).__name__}.{field_name} for detector {self.detector_id!r} must also occur in evidence.')
     def record_compression_certificate(self, target: list[CompressionCertificate]) -> None:
         """Append this finding's compression certificate to `target` when present."""
@@ -796,8 +789,7 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         return (-self.outcome.description_length_savings, -(self.relation_factorization.compounding_choke_count() if self.relation_factorization else 0), self.certification.leverage_rank(), -len(self.evidence), self.subsystem, self.pattern_evidence.pattern_ids, self.summary)
     def momentum_headline(self) -> str:
         badges = [str(self.certification)]
-        if self.outcome.description_length_before:
-            badges.append(f'MDL {self.outcome.description_length_before} -> {self.outcome.description_length_after} (-{self.outcome.description_length_savings})')
+        if self.outcome.description_length_before: badges.append(f'MDL {self.outcome.description_length_before} -> {self.outcome.description_length_after} (-{self.outcome.description_length_savings})')
         action = self.relation_factorization.headline_action() if self.relation_factorization else self.supporting_findings[0] if self.supporting_findings else self.summary
         return f"`{self.subsystem}` [{' | '.join(badges)}] — {action}"
     def touched_files(self) -> frozenset[str]: return frozenset((item.file_path for item in self.evidence if item.file_path))

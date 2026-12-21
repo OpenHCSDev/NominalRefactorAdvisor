@@ -45,8 +45,7 @@ class TypedManifestDecoder(ManifestDecoder[ManifestT]):
         if value is None and self.allow_none: return cast(ManifestT, self.none_value)
         if self.reject_bool and isinstance(value, bool): raise TypeError(f'{context} must be {self.type_label}')
         if not isinstance(value, self.expected_types): raise TypeError(f'{context} must be {self.type_label}')
-        result = self.projection(value)
-        if (error := self.validation_error(result)): raise ValueError(f'{context} must be {error}')
+        if (error := self.validation_error((result := self.projection(value)))): raise ValueError(f'{context} must be {error}')
         return result
 
 MANIFEST_MAPPING = TypedManifestDecoder[Mapping[str, object]](expected_types=(Mapping,), type_label='an object', projection=lambda value: cast(Mapping[str, object], value))
@@ -74,8 +73,7 @@ class DetectorExpectation(SemanticRecord):
         row = MANIFEST_MAPPING(value, 'detector expectation')
         detector_id = MANIFEST_STRING(row.get('detector_id'), 'detector_id')
         min_count = _non_negative_int(row.get('min_count', 1), 'min_count')
-        if (max_count := _optional_non_negative_int(row.get('max_count'), 'max_count')) is not None and max_count < min_count:
-            raise ValueError('max_count must be greater than or equal to min_count')
+        if (max_count := _optional_non_negative_int(row.get('max_count'), 'max_count')) is not None and max_count < min_count: raise ValueError('max_count must be greater than or equal to min_count')
         return cls(detector_id=detector_id, min_count=min_count, max_count=max_count)
     def underflow_reason(self, observed_count: int) -> str | None: return f'missing_detector:{self.detector_id}' if observed_count == 0 and self.min_count > 0 else f'under_min:{self.detector_id}:{observed_count}<{self.min_count}' if observed_count < self.min_count else None
     def overflow_reason(self, observed_count: int) -> str | None: return f'over_max:{self.detector_id}:{observed_count}>{self.max_count}' if self.max_count is not None and observed_count > self.max_count else None

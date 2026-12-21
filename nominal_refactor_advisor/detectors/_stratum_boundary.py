@@ -8,12 +8,10 @@ Closes the escape hatch where an agent hides an upward layer import behind `if T
 or a local import, and reports the exact bridge symbol(s), `min_legal_stratum` / `max_caller_stratum`
 bounds, and `nra boundary` prescription.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import import_modules
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -28,12 +26,9 @@ _StratumImportSite = declare_record('_StratumImportSite', [('target_module', 'st
 
 def _type_checking_test_probe(node: ast.AST):
     match node:
-        case ast.Name():
-            return True if node.id == 'TYPE_CHECKING' else False
-        case ast.Attribute():
-            return True if node.attr == 'TYPE_CHECKING' else False
-        case _:
-            return False
+        case ast.Name(): return True if node.id == 'TYPE_CHECKING' else False
+        case ast.Attribute(): return True if node.attr == 'TYPE_CHECKING' else False
+        case _: return False
 
 class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every import site (top-level, TYPE_CHECKING, and local) with exact kind."""
@@ -76,8 +71,7 @@ class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
 def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_graph: SymbolDependencyGraph, bounds_map: dict[str, SymbolStratumBounds], stratum_graph: StratumGraph) -> str:
     notes: list[str] = []
     if site.enclosing_symbol:
-        fqn = f'{module_name}.{site.enclosing_symbol}'
-        if (b := bounds_map.get(fqn)) is not None and b.is_inverted:
+        if (b := bounds_map.get((fqn := f'{module_name}.{site.enclosing_symbol}'))) is not None and b.is_inverted:
             min_s = ','.join(b.min_legal_strata) or 'none'
             max_s = ','.join(b.max_caller_strata) or 'none'
             notes.append(f'Symbol `{fqn}` is proved inverted (min_legal_stratum={min_s} > max_caller_stratum={max_s}): introduce an ABC/hook seam rather than hiding the import.')
@@ -87,8 +81,7 @@ def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_g
         tgt_stratum_name = stratum_graph.stratum_for_module(site.target_module)
         upper_prefixes: tuple[str, ...] = ()
         forbid_ext: frozenset[str] = frozenset()
-        if tgt_stratum_name is not None:
-            upper_prefixes = stratum_graph.by_name[tgt_stratum_name].modules
+        if tgt_stratum_name is not None: upper_prefixes = stratum_graph.by_name[tgt_stratum_name].modules
         elif src_stratum_name is not None: forbid_ext = stratum_graph.by_name[src_stratum_name].forbid_external
         def _matches_upper(mod: str) -> bool: return any((mod == p or mod.startswith(f'{p}.') for p in upper_prefixes))
         if (bridge := sym_graph.module_bridge_summary(module_name, is_upper_symbol=lambda sym: _matches_upper(sym.rsplit('.', 1)[0]), is_upper_module=_matches_upper, forbid_externals=forbid_ext)).bridge_symbols:
@@ -96,8 +89,7 @@ def _format_symbol_bounds_note(module_name: str, site: _StratumImportSite, sym_g
             if len(bridge.bridge_symbols) > 5: short_bridges += f' (+{len(bridge.bridge_symbols) - 5})'
             if bridge.clean_symbols:
                 notes.append(f'Mixed-file bridge: only {len(bridge.bridge_symbols)} of {bridge.total_symbols} symbol(s) [{short_bridges}] require this upper/external edge ({len(bridge.clean_symbols)} symbol(s) are lower-clean — split the container).')
-            else:
-                notes.append(f'Bridge symbol(s): [{short_bridges}].')
+            else: notes.append(f'Bridge symbol(s): [{short_bridges}].')
     return ' ' + ' '.join(notes) if notes else ''
 
 class StratumBoundaryViolationDetector(IssueDetector):
@@ -116,8 +108,7 @@ class StratumBoundaryViolationDetector(IssueDetector):
             with mod.transient_ast() as tree: collector.visit(tree)
             seen_keys: set[tuple[str, int, str]] = set()
             for site in collector.sites:
-                if (reason := stratum_graph.violation_reason(mod.module_name, site.target_module)) is None or (dedup := (site.target_module, site.lineno, site.import_kind)) in seen_keys:
-                    continue
+                if (reason := stratum_graph.violation_reason(mod.module_name, site.target_module)) is None or (dedup := (site.target_module, site.lineno, site.import_kind)) in seen_keys: continue
                 seen_keys.add(dedup)
                 raw_violations.append((mod, site, reason))
         if not raw_violations: return []
@@ -131,10 +122,8 @@ class StratumBoundaryViolationDetector(IssueDetector):
             escape_note = ' (`if TYPE_CHECKING:` and local imports count as real stratum edges — hiding an upward import does not fix a stratum violation.)' if site.import_kind != 'top-level' else ''
             bounds_note = _format_symbol_bounds_note(mod.module_name, site, sym_graph, bounds_map, stratum_graph)
             cmd_note = ''
-            if src_stratum is not None and tgt_stratum is not None:
-                cmd_note = f' Run `nra boundary --lower {src_stratum} --upper {tgt_stratum}` for the global hoist/split/min-cut plan.'
+            if src_stratum is not None and tgt_stratum is not None: cmd_note = f' Run `nra boundary --lower {src_stratum} --upper {tgt_stratum}` for the global hoist/split/min-cut plan.'
             elif src_stratum is not None: cmd_note = f' Run `nra boundary --lower {src_stratum}` for the global hoist/split/min-cut plan.'
             findings.append(self.build_finding(f'`{mod.module_name}` has a {kind_label} of `{site.target_module}`: {reason}.{escape_note}{bounds_note}{cmd_note}', (SourceLocation(file_path=str(mod.path), line=site.lineno, symbol=site.enclosing_symbol or mod.module_name),)))
         return findings
-
 __all__ = ('StratumBoundaryViolationDetector',)

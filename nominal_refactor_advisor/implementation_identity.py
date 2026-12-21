@@ -32,13 +32,10 @@ class ImplementationSource:
     @classmethod
     @ScanCache.cached
     def from_module_name(cls, module_name: str) -> Self:
-        module = sys.modules.get(module_name)
-        if not isinstance((source_path := (None if module is None else module.__dict__.get('__file__'))), str): return cls(module_name, _text_signature(module_name), module_name)
+        if not isinstance((source_path := (None if (module := sys.modules.get(module_name)) is None else module.__dict__.get('__file__'))), str): return cls(module_name, _text_signature(module_name), module_name)
         path = Path(source_path)
-        try:
-            path_stat = path.stat()
-        except OSError:
-            return cls(module_name, _text_signature(str(path)), str(path))
+        try: path_stat = path.stat()
+        except OSError: return cls(module_name, _text_signature(str(path)), str(path))
         return cls(module_name, _source_signature((path_text := _resolved_source_path(source_path)), path_stat.st_mtime_ns, path_stat.st_size), path_text)
 
 def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]:
@@ -48,7 +45,6 @@ def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]:
 def declaration_implementation_module_names(declarations: Iterable[type[object]]) -> tuple[str, ...]:
     """Derive implementation owners from nominal declarations and their MROs."""
     return _declaration_implementation_module_names(tuple(declarations))
-
 _PACKAGE_ROOT = Path(__file__).resolve().parent
 _PACKAGE_PREFIX = __package__ or 'nominal_refactor_advisor'
 
@@ -67,10 +63,8 @@ def _package_tree_fingerprint(package_root: Path) -> str:
     hasher.update(f'{sys.version_info.major}.{sys.version_info.minor}\n'.encode())
     for rel in rel_paths:
         full_path = os.path.join(resolved_root, rel)
-        try:
-            payload = Path(full_path).read_bytes()
-        except OSError:
-            continue
+        try: payload = Path(full_path).read_bytes()
+        except OSError: continue
         file_digest = hashlib.blake2s(payload, digest_size=12).hexdigest()
         hasher.update(f'{rel}\x00{file_digest}\n'.encode())
     return hasher.hexdigest()
@@ -84,10 +78,8 @@ def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_
         module_name = declaration.__module__
         if '<locals>' in (qualname := declaration.__qualname__) or (module_name != package_prefix and (not module_name.startswith(f'{package_prefix}.'))) or (module := sys.modules.get(module_name)) is None or ((module_file := module.__file__) is None):
             return None
-        try:
-            Path(module_file).resolve().relative_to(resolved_root)
-        except ValueError:
-            return None
+        try: Path(module_file).resolve().relative_to(resolved_root)
+        except ValueError: return None
         parts.append(f'{module_name}:{qualname}')
     return ';'.join(parts)
 
@@ -117,10 +109,8 @@ class _DeclarationIdentityDiskCache:
             return None
         digest: str | None = None
         for candidate in candidates:
-            try:
-                payload = candidate.read_bytes()
-            except OSError:
-                continue
+            try: payload = candidate.read_bytes()
+            except OSError: continue
             digest = hashlib.blake2s(payload, digest_size=12).hexdigest()
             break
         self._module_digests[module_name] = digest
@@ -136,10 +126,8 @@ class _DeclarationIdentityDiskCache:
     def _ensure_loaded(self) -> None:
         if self._loaded: return
         self._loaded = True
-        try:
-            raw_text = self._cache_path.read_text(encoding='utf-8')
-        except (OSError, UnicodeDecodeError):
-            return
+        try: raw_text = self._cache_path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError): return
         if not (lines := [line for line in raw_text.split('\n') if line]) or lines[0] != self._header: return
         loaded: dict[str, tuple[str, tuple[str, ...]]] = {}
         for line in lines[1:]:
@@ -155,11 +143,9 @@ class _DeclarationIdentityDiskCache:
         stored_digest, module_names = entry
         return None if (current_digest := self._reached_modules_digest(module_names)) is None or current_digest != stored_digest else module_names
     def put(self, declaration_tuple: tuple[type[object], ...], module_names: tuple[str, ...]) -> None:
-        if (cache_key := _declaration_cache_key(declaration_tuple, self._package_root, self._package_prefix)) is None or (reached_digest := self._reached_modules_digest(module_names)) is None:
-            return
+        if (cache_key := _declaration_cache_key(declaration_tuple, self._package_root, self._package_prefix)) is None or (reached_digest := self._reached_modules_digest(module_names)) is None: return
         self._ensure_loaded()
-        new_entry = (reached_digest, module_names)
-        if self._entries.get(cache_key) == new_entry: return
+        if self._entries.get(cache_key) == (new_entry := (reached_digest, module_names)): return
         self._entries[cache_key] = new_entry
         self._dirty = True
     def flush(self) -> None:
@@ -178,10 +164,8 @@ class _DeclarationIdentityDiskCache:
             tmp_path = None
         except OSError:
             if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                try: tmp_path.unlink(missing_ok=True)
+                except OSError: pass
 
 @cache
 def _default_declaration_disk_cache() -> _DeclarationIdentityDiskCache:
@@ -192,8 +176,7 @@ def _default_declaration_disk_cache() -> _DeclarationIdentityDiskCache:
 @cache
 def _declaration_implementation_module_names(declaration_tuple: tuple[type[object], ...]) -> tuple[str, ...]:
     """Kept for the process and persisted per package-tree fingerprint: the walk reads only imported declarations, which cannot change under a live process, and the package-tree stat fingerprint invalidates on any source edit under nominal_refactor_advisor."""
-    disk_cache = _default_declaration_disk_cache()
-    if (cached := disk_cache.get(declaration_tuple)) is not None: return cached
+    if (cached := (disk_cache := _default_declaration_disk_cache()).get(declaration_tuple)) is not None: return cached
     computed = implementation_module_names(declaration_tuple)
     disk_cache.put(declaration_tuple, computed)
     return computed
@@ -210,9 +193,7 @@ class _ImplementationDependencyTraversal:
         for value in values: reached |= graph.reached_modules(value)
         return graph.module_names(reached)
 
-class AnswerDeclaration:
-    """A declaration whose members compute the answers a cache holds (a detector)."""
-
+class AnswerDeclaration: """A declaration whose members compute the answers a cache holds (a detector)."""
 AnswerFreeDeclaration = declare_member('AnswerFreeDeclaration', contributes_to=staticmethod(lambda owner: not issubclass(owner, AnswerFreeDeclaration) or issubclass(owner, AnswerDeclaration)))
 _DependencyNode = declare_record('_DependencyNode', [('value', 'object'), ('module_names', 'tuple[str, ...]'), ('dependencies', 'tuple[object, ...]')], slots=True)
 
@@ -269,8 +250,7 @@ class _DependencyGraph:
             value_id = id(value)
             for dependency in dependencies:
                 dependency_id = id(dependency)
-                if (finished := self._reached.get(dependency_id)) is not None:
-                    mask[value_id] |= finished
+                if (finished := self._reached.get(dependency_id)) is not None: mask[value_id] |= finished
                 elif dependency_id not in order:
                     frames.append(enter(dependency))
                     break
@@ -354,12 +334,9 @@ def _annotation_dependencies(function: object, function_globals: Mapping[str, ob
 @sheddable_lru_cache(maxsize=4096)
 def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
     """Reuse syntax across scans; resolve each name in its own live globals."""
-    if '.' not in annotation and "'" not in annotation and ('"' not in annotation):
-        return tuple((tok for tok in _ANNOTATION_IDENT_RE.findall(annotation) if not keyword.iskeyword(tok)))
-    try:
-        annotation_tree = ast.parse(annotation, mode='eval')
-    except SyntaxError:
-        return ()
+    if '.' not in annotation and "'" not in annotation and ('"' not in annotation): return tuple((tok for tok in _ANNOTATION_IDENT_RE.findall(annotation) if not keyword.iskeyword(tok)))
+    try: annotation_tree = ast.parse(annotation, mode='eval')
+    except SyntaxError: return ()
     names: list[str] = []
     annotation_stack: list[ast.AST] = [annotation_tree]
     while annotation_stack:
@@ -370,10 +347,8 @@ def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
 def _closure_dependencies(function: object) -> tuple[object, ...]:
     dependencies: list[object] = []
     for cell in getattr(function, '__closure__', ()) or ():
-        try:
-            dependencies.append(cell.cell_contents)
-        except ValueError:
-            continue
+        try: dependencies.append(cell.cell_contents)
+        except ValueError: continue
     return tuple(dependencies)
 
 def _descriptor_dependencies(value: object) -> tuple[object, ...]: return tuple((dependency for attribute_name in ('func', 'fget', 'fset', 'fdel', '__wrapped__') if (dependency := getattr(value, attribute_name, None)) is not None and dependency is not value))
@@ -385,8 +360,6 @@ def _text_signature(value: str) -> str: return hashlib.blake2s(value.encode('utf
 
 @sheddable_lru_cache(maxsize=4096)
 def _source_signature(path_text: str, mtime_ns: int, size: int) -> str:
-    try:
-        payload = Path(path_text).read_bytes()
-    except OSError:
-        payload = path_text.encode('utf-8')
+    try: payload = Path(path_text).read_bytes()
+    except OSError: payload = path_text.encode('utf-8')
     return hashlib.blake2s(payload, digest_size=16).hexdigest()

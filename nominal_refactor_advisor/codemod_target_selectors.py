@@ -14,7 +14,6 @@ from nominal_refactor_advisor.codemod_selector_models import CallSiteDigest, Cod
 from nominal_refactor_advisor.codemod_source_edits import SourceTargetEditor
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex
 
 @dataclass(frozen=True)
@@ -153,11 +152,9 @@ def _call_site_selector_visitor(_root, *, file_path: str, source_index: SourceIn
     def _visit(_node):
         match _node:
             case ast.Call() as node:
-                if (symbol := _call_symbol(node)) in _s_allowed_names:
-                    call_sites.append(CallSiteDigest(file_path=_s_file_path, line=node.lineno, symbol=symbol, enclosing_target_id=_enclosing_target_id(node.lineno)))
+                if (symbol := _call_symbol(node)) in _s_allowed_names: call_sites.append(CallSiteDigest(file_path=_s_file_path, line=node.lineno, symbol=symbol, enclosing_target_id=_enclosing_target_id(node.lineno)))
                 visit_children(node, _visit)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return call_sites
 

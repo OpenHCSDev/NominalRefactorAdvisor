@@ -27,7 +27,6 @@ base's class name and docstring::
     {"finding": "<id>", "owner": "VirtualBusPhase", "because": "...",
      "name": "BusReaderPhase", "judgement": "The phases that read what the writer wrote."}
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import hashlib
@@ -35,7 +34,6 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.models import ConsumerMethodPick, DeclaredBasePick, DeclaredBasePickMetrics, ProductAxisPick, RefactorFinding
@@ -70,8 +68,7 @@ class OwnerPicks:
                 classes = frozenset((metrics.owner_symbol, *metrics.restating_symbols))
                 if any((classes <= composers and any((c.candidate_id == cid for c in metrics.owner_candidates)) for composers, cid in covered_mixin_groups)) or not (permitted := [candidate for candidate in metrics.owner_candidates if candidate.permitted or candidate.keyword_cure]):
                     continue
-                best = max(permitted, key=lambda c: c.confidence)
-                if (default := best.default_pick(finding.stable_id, reserved)) is None: continue
+                if (default := (best := max(permitted, key=lambda c: c.confidence)).default_pick(finding.stable_id, reserved)) is None: continue
                 synthesized.append(default)
                 if isinstance(best, BlockOwnerCandidate): covered_mixin_groups.append((frozenset(best.composers), best.candidate_id))
             elif isinstance(metrics, DeclaredBasePickMetrics):
@@ -158,5 +155,4 @@ class OwnerPicks:
                 owner, because, candidates = finding.metrics.owner_pick_template_defaults(finding.authority_evidence)
             entries.append({'finding': finding_id, 'owner': owner, 'because': because, 'name': '', 'judgement': '', '_hint': {'detector_id': detector_id, 'location': location, 'symbol': symbol, 'reason': reason, 'candidates': candidates}})
         return {'_instructions': 'Fill `owner`, `because`, `name`, and `judgement` (or set `owner` to null with a concrete `because` to decline), then re-run NRA with `--codemod-owner-picks <this-file> --codemod-apply`.', 'picks': entries}
-
 __all__ = ('OwnerPick', 'OwnerPickOutcome', 'OwnerPickReport', 'OwnerPicks')

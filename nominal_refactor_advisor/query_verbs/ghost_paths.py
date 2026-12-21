@@ -98,8 +98,7 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
             seen_ids.add(cand.entry_id)
             if (hit := hits_by_id.get(cand.entry_id)) is not None and hit.hit_count > 0:
                 rows.append(_observed_row(path_id=cand.entry_id, kind=cand.kind, location=cand.location, hit=hit, now=now, unused_days=unused_days))
-            else:
-                rows.append(_NeverHitGhostRow(path_id=cand.entry_id, kind=cand.kind, location=cand.location))
+            else: rows.append(_NeverHitGhostRow(path_id=cand.entry_id, kind=cand.kind, location=cand.location))
         if not subtrees:
             for path_id, rec in sorted(hits_by_id.items()):
                 if path_id in seen_ids or rec.hit_count <= 0: continue

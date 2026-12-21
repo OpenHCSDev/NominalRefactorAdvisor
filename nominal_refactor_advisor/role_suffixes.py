@@ -5,8 +5,8 @@ compact detectors / `--diff-base` share one owner with zero duplication.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
 from typing import ClassVar
+from nominal_refactor_advisor.class_families.declarative import declare_member
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 DOMAIN_ROLE_SUFFIXES: tuple[str, ...] = ('Orchestrator', 'CachePolicy', 'CacheStore', 'Prefetcher', 'Dispatcher', 'Controller', 'Evaluator', 'Scheduler', 'Collector', 'Validator', 'Pipeline', 'Registry', 'Renderer', 'Profiler', 'Batcher', 'Trainer', 'Manager', 'Tracker', 'Planner', 'Session', 'Monitor', 'Builder', 'Watcher', 'Sampler', 'Loader', 'Runner', 'Worker', 'Engine', 'Router', 'Writer', 'Reader', 'Feeder', 'Buffer', 'Cache', 'Store', 'Queue', 'Pool')
 EXTERNAL_NON_FAMILY_BASES: frozenset[str] = frozenset({'Exception', 'BaseException', 'Protocol', 'TypedDict', 'NamedTuple', 'Enum', 'StrEnum', 'IntEnum', 'Flag', 'IntFlag'})

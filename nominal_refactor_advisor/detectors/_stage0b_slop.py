@@ -38,12 +38,9 @@ _MIN_SIBLING_SHARED_SHINGLES = 6
 
 def _leaf_name(node: ast.AST) -> str:
     match node:
-        case ast.Name():
-            return node.id
-        case ast.Attribute():
-            return node.attr
-        case ast.Call():
-            return _leaf_name(node.func)
+        case ast.Name(): return node.id
+        case ast.Attribute(): return node.attr
+        case ast.Call(): return _leaf_name(node.func)
     return ''
 
 @singledispatch
@@ -54,8 +51,7 @@ def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool: return _is_str_constant(stm
 
 def _is_str_constant(expr: ast.expr) -> bool:
     match expr:
-        case ast.Constant():
-            return _is_str_value(expr.value)
+        case ast.Constant(): return _is_str_value(expr.value)
     return False
 
 @singledispatch
@@ -66,8 +62,7 @@ def _is_str_value_str(_value: str) -> bool: return True
 
 def _is_not_implemented_raise(stmt: ast.stmt) -> bool:
     match stmt:
-        case ast.Raise():
-            return False if stmt.exc is None else _leaf_name(stmt.exc) == 'NotImplementedError'
+        case ast.Raise(): return False if stmt.exc is None else _leaf_name(stmt.exc) == 'NotImplementedError'
     return False
 
 def _collect_class_defs(node: ast.AST, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:
@@ -82,8 +77,7 @@ def _collect_class_defs(node: ast.AST, prefix: tuple[str, ...], out: list[tuple[
 
 def _append_method(stmt: ast.stmt, out: list[_FunctionNode]) -> None:
     match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            out.append(stmt)
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(stmt)
     return None
 
 def _class_methods(cls_node: ast.ClassDef) -> list[_FunctionNode]:
@@ -103,7 +97,6 @@ def _make_site(file_path: str, lineno: int, symbol: str, group: str, detail: tup
 
 class PseudoAbstractMethodSiteFamily(RestatingSiteFamily):
     """Collect methods raising `NotImplementedError` without an enforced `ABC` + `@abstractmethod`."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'NotImplementedError' not in parsed_module.source: return
@@ -131,8 +124,7 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
 
 def _is_init_false_call(expr: ast.expr) -> bool:
     match expr:
-        case ast.Call():
-            return False if not _is_dc_field_call(expr) else any((kw.arg == 'init' and _is_false_constant(kw.value) for kw in expr.keywords))
+        case ast.Call(): return False if not _is_dc_field_call(expr) else any((kw.arg == 'init' and _is_false_constant(kw.value) for kw in expr.keywords))
     return False
 
 _DC_FIELD_FN = dataclasses.field.__name__
@@ -142,20 +134,17 @@ def _is_dc_field_call(expr: ast.Call) -> bool: return _leaf_name(expr.func) == _
 
 def _is_false_constant(expr: ast.expr) -> bool:
     match expr:
-        case ast.Constant():
-            return expr.value is False
+        case ast.Constant(): return expr.value is False
     return False
 
 def _field_has_default(expr: ast.expr) -> bool:
     match expr:
-        case ast.Call():
-            return True if not _is_dc_field_call(expr) else any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
+        case ast.Call(): return True if not _is_dc_field_call(expr) else any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
     return True
 
 def _is_classvar_or_initvar(ann: ast.expr) -> bool:
     match ann:
-        case ast.Subscript():
-            return _leaf_name(ann.value) in _DC_NON_FIELD_TYPES
+        case ast.Subscript(): return _leaf_name(ann.value) in _DC_NON_FIELD_TYPES
     return _leaf_name(ann) in _DC_NON_FIELD_TYPES
 
 def _record_dataclass_field(stmt: ast.stmt, required: list[str], defaulted: list[str]) -> None:
@@ -166,10 +155,8 @@ def _record_dataclass_field(stmt: ast.stmt, required: list[str], defaulted: list
                 required.append(name)
                 return
             if _is_init_false_call((val := values[0])): return
-            if _field_has_default(val):
-                defaulted.append(name)
-            else:
-                required.append(name)
+            if _field_has_default(val): defaulted.append(name)
+            else: required.append(name)
     return None
 
 def _collect_same_type_calls(node: ast.AST, cls_name: str, out: list[ast.Call]) -> None:
@@ -182,7 +169,6 @@ def _collect_same_type_calls(node: ast.AST, cls_name: str, out: list[ast.Call]) 
 
 class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
     """Collect same-type dataclass factories/transforms that silently omit defaulted fields."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'dataclass' not in parsed_module.source: return
@@ -200,8 +186,7 @@ class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
                 calls: list[ast.Call] = []
                 for stmt in method.body: _collect_same_type_calls(stmt, cls_node.name, calls)
                 for call in calls:
-                    if call.args or not all((kw.arg for kw in call.keywords)) or (not (provided := {kw.arg for kw in call.keywords if kw.arg})) or (not (omitted := sorted(defaulted_set - provided))):
-                        continue
+                    if call.args or not all((kw.arg for kw in call.keywords)) or (not (provided := {kw.arg for kw in call.keywords if kw.arg})) or (not (omitted := sorted(defaulted_set - provided))): continue
                     yield _make_site(parsed_module.file_path, call.lineno, f'{qual}.{method.name}', ', '.join(omitted), (f"omits {', '.join(omitted)}",))
 
 class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetector):
@@ -217,12 +202,9 @@ class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetect
 
 def _node_shape_token(node: ast.AST) -> str:
     match node:
-        case ast.Attribute():
-            return f'Attr:{node.attr}'
-        case ast.Call():
-            return f'Call:{name}' if (name := _leaf_name(node.func)) else 'Call'
-        case ast.Compare():
-            return f"Cmp:{','.join((type(op).__name__ for op in node.ops))}"
+        case ast.Attribute(): return f'Attr:{node.attr}'
+        case ast.Call(): return f'Call:{name}' if (name := _leaf_name(node.func)) else 'Call'
+        case ast.Compare(): return f"Cmp:{','.join((type(op).__name__ for op in node.ops))}"
     return type(node).__name__
 
 def _method_shape_shingles(method: _FunctionNode) -> set[tuple[str, str, str]]: return set() if len((tokens := [_node_shape_token(node) for stmt in method.body if not _is_docstring_stmt(stmt) for node in ast.walk(stmt)])) < 3 else {(tokens[i], tokens[i + 1], tokens[i + 2]) for i in range(len(tokens) - 2)}
@@ -230,8 +212,7 @@ def _method_shape_shingles(method: _FunctionNode) -> set[tuple[str, str, str]]: 
 @singledispatch
 def _is_counted_stmt(_node: ast.AST) -> bool: return False
 
-for _stmt_cls in (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.If, ast.For, ast.AsyncFor, ast.While, ast.Return, ast.Expr, ast.With, ast.AsyncWith, ast.Try):
-    _is_counted_stmt.register(_stmt_cls)(lambda _node: True)
+for _stmt_cls in (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.If, ast.For, ast.AsyncFor, ast.While, ast.Return, ast.Expr, ast.With, ast.AsyncWith, ast.Try): _is_counted_stmt.register(_stmt_cls)(lambda _node: True)
 
 def _method_statement_count(method: _FunctionNode) -> int:
     count = 0
@@ -244,7 +225,6 @@ def _method_statement_count(method: _FunctionNode) -> int:
 
 class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
     """Collect pairs of substantial sibling methods on the same class with near-identical bodies."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path): return
@@ -276,10 +256,8 @@ class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):
 
 def _bound_source_pair(expr: ast.AST) -> tuple[str, str] | None:
     match expr:
-        case ast.Attribute():
-            return (recv, expr.attr) if (recv := _leaf_name(expr.value)) and recv not in {'self', 'cls'} else None
-        case ast.Call():
-            return _bound_source_pair(expr.func)
+        case ast.Attribute(): return (recv, expr.attr) if (recv := _leaf_name(expr.value)) and recv not in {'self', 'cls'} else None
+        case ast.Call(): return _bound_source_pair(expr.func)
     return None
 
 def _record_bound_binding(stmt: ast.AST, bindings: dict[str, tuple[str, str]]) -> None:
@@ -306,8 +284,7 @@ def _collect_bound_sources_in_expr(expr: ast.AST, bindings: dict[str, tuple[str,
 
 def _is_order_compare(node: ast.AST) -> bool:
     match node:
-        case ast.Compare():
-            return any((type(op).__name__ in {'Gt', 'GtE', 'Lt', 'LtE'} for op in node.ops))
+        case ast.Compare(): return any((type(op).__name__ in {'Gt', 'GtE', 'Lt', 'LtE'} for op in node.ops))
     return False
 
 def _contains_order_compare(expr: ast.AST, order_aliases: dict[str, tuple[tuple[str, str], ...]]) -> bool:

@@ -9,7 +9,6 @@ symbol-level dependency graph:
 plus symbol-level co-location vs semantic cycle classification and `min_legal_stratum` /
 `max_caller_stratum` inversion proofs.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -37,8 +36,7 @@ def _resolve_layer_spec(specs: Sequence[str], stratum_graph: StratumGraph) -> tu
             if (decl := stratum_graph.by_name.get(token)) is not None:
                 prefixes.extend(decl.modules)
                 forbid_ext.update(decl.forbid_external)
-            else:
-                prefixes.append(token)
+            else: prefixes.append(token)
     return (tuple(dict.fromkeys(prefixes)), frozenset(forbid_ext), ','.join(labels) if labels else '')
 
 def _format_plan_lines(plan: BoundaryPlan, *, limit: int, dest_dir_label: str='<dest_dir>') -> list[str]:
@@ -71,8 +69,7 @@ def _format_plan_lines(plan: BoundaryPlan, *, limit: int, dest_dir_label: str='<
             caller_note = f" | callers: {', '.join(seam.lower_callers[:3])}" if seam.lower_callers else ''
             lines.append(f"     - {seam.symbol.fqn} ({seam.symbol.file_path}:{seam.symbol.line}) [{'; '.join(reasons)}]{caller_note}")
         if len(plan.inversion_seams) > limit: lines.append(f'     ... (+{len(plan.inversion_seams) - limit} more)')
-    else:
-        lines.append('  3. TRUE MIN-CUT INVERSION SEAMS: 0 (boundary is cleanly separable without new ABCs!)')
+    else: lines.append('  3. TRUE MIN-CUT INVERSION SEAMS: 0 (boundary is cleanly separable without new ABCs!)')
     if plan.colocation_cycles:
         lines.append(f'  CO-LOCATION CYCLES ({len(plan.colocation_cycles)} — symbol graph is a DAG, split containers):')
         for cyc in plan.colocation_cycles[:limit]: lines.append(f"     - {', '.join(cyc.file_scc)}")
@@ -96,32 +93,9 @@ def _format_stratum_bounds_lines(bounds: Sequence[SymbolStratumBounds], *, limit
         if len(inverted) > limit: lines.append(f'    ... (+{len(inverted) - limit} more)')
     if misplaced:
         lines.append('  MISPLACED SYMBOLS (feasible target stratum exists — move symbol):')
-        for item in misplaced[:limit]:
-            lines.append(f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) [declared={item.declared_stratum} -> legal={','.join(item.feasible_strata)}]")
+        for item in misplaced[:limit]: lines.append(f"    - {item.symbol.fqn} ({item.symbol.file_path}:{item.symbol.line}) [declared={item.declared_stratum} -> legal={','.join(item.feasible_strata)}]")
         if len(misplaced) > limit: lines.append(f'    ... (+{len(misplaced) - limit} more)')
     return lines
-
-def _build_boundary_chain_steps(plans: Sequence[BoundaryPlan], *, root: Path, dest_dir: Path, limit: int) -> list[list[str]]:
-    steps: list[list[str]] = []
-    seen_sources: set[str] = set()
-    for plan in plans:
-        for mod in plan.pure_hoists[:limit]:
-            src_path = (root / mod.file_path).resolve()
-            if (src_key := str(src_path)) in seen_sources or src_path == (dst_path := (dest_dir / src_path.name).resolve()): continue
-            seen_sources.add(src_key)
-            steps.append(['move', str(src_path), str(dst_path)])
-        for mod in plan.mixed_file_splits[:limit]:
-            if not mod.clean_symbols: continue
-            src_path = (root / mod.file_path).resolve()
-            if (src_key := str(src_path)) in seen_sources: continue
-            roots = ','.join((sym.rsplit('.', 1)[-1] for sym in mod.clean_symbols))
-            if src_path == (dst_path := (dest_dir / f'{src_path.stem}_extracted.py').resolve()): continue
-            seen_sources.add(src_key)
-            step = ['extract', str(src_path), str(dst_path), '--roots', roots]
-            if mod.bridge_symbols: step.extend(['--stop', ','.join((sym.rsplit('.', 1)[-1] for sym in mod.bridge_symbols))])
-            steps.append(step)
-    return steps
-
 BoundaryStepFailure = declare_record('BoundaryStepFailure', [('step', 'tuple[str, ...]'), ('reason', 'str')])
 
 @dataclass(frozen=True)
@@ -148,7 +122,6 @@ class BoundaryPlanExecutionResult:
         for failure in self.dropped_steps: lines.append(f"  ! DROPPED {' '.join(failure.step)}: {failure.reason}")
         if not self.applied and self.executed_steps: lines.append('  (dry-run preview — re-run with --apply to write changes to disk)')
         return lines
-
 _BOUNDARY_PREFLIGHT_ERRORS = (CodemodOperationPreflightError, CodemodPlanPreflightError, FileNotFoundError, ValueError)
 
 def _record_step_failure(dropped: list[BoundaryStepFailure], step: tuple[str, ...], exc: Exception, *, drop_failing: bool) -> None:
@@ -168,8 +141,7 @@ def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, a
         if (step_verb := verbs_by_name.get(verb_name)) is None:
             _record_step_failure(dropped, step_tuple, ValueError(f'boundary step {idx} references unknown codemod verb `{verb_name}`'), drop_failing=drop_failing)
             continue
-        try:
-            ops = tuple(step_verb.build_operations(_parse_chain_step_args(step_verb, verb_args, idx), snapshot))
+        try: ops = tuple(step_verb.build_operations(_parse_chain_step_args(step_verb, verb_args, idx), snapshot))
         except _BOUNDARY_PREFLIGHT_ERRORS as exc:
             _record_step_failure(dropped, step_tuple, exc, drop_failing=drop_failing)
             continue
@@ -178,14 +150,12 @@ def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, a
     result: CodemodExecutionResult | None = None
     if selected_steps:
         combined_ops = tuple((op for _, ops in selected_steps for op in ops))
-        try:
-            result = run_codemod(combined_ops, apply=apply, snapshot=snapshot)
+        try: result = run_codemod(combined_ops, apply=apply, snapshot=snapshot)
         except _BOUNDARY_PREFLIGHT_ERRORS:
             if not drop_failing: raise
             valid_steps: list[tuple[tuple[str, ...], tuple[RefactorRecipeOperation, ...]]] = []
             for step_tuple, ops in selected_steps:
-                try:
-                    run_codemod(ops, apply=False, snapshot=snapshot)
+                try: run_codemod(ops, apply=False, snapshot=snapshot)
                 except _BOUNDARY_PREFLIGHT_ERRORS as exc:
                     _record_step_failure(dropped, step_tuple, exc, drop_failing=True)
                     continue
@@ -273,10 +243,26 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
         if args.emit_plan or should_execute:
             if not args.dest_dir: raise ValueError(f"{('--execute-plan/--apply' if should_execute else '--emit-plan')} requires --dest-dir <dir>")
             if not (dest_path := Path(args.dest_dir)).is_absolute(): dest_path = (index.root / dest_path).resolve()
-            steps = _build_boundary_chain_steps(plans, root=index.root, dest_dir=dest_path, limit=limit)
+            root, dest_dir = (index.root, dest_path)
+            steps: list[list[str]] = []
+            seen_sources: set[str] = set()
+            for _plan in plans:
+                for _mod in _plan.pure_hoists[:limit]:
+                    if (src_key := str((src_path := (root / _mod.file_path).resolve()))) in seen_sources or src_path == (dst_path := (dest_dir / src_path.name).resolve()): continue
+                    seen_sources.add(src_key)
+                    steps.append(['move', str(src_path), str(dst_path)])
+                for _mod in _plan.mixed_file_splits[:limit]:
+                    if not _mod.clean_symbols: continue
+                    if (src_key := str((src_path := (root / _mod.file_path).resolve()))) in seen_sources: continue
+                    roots = ','.join((sym.rsplit('.', 1)[-1] for sym in _mod.clean_symbols))
+                    if src_path == (dst_path := (dest_dir / f'{src_path.stem}_extracted.py').resolve()): continue
+                    seen_sources.add(src_key)
+                    step = ['extract', str(src_path), str(dst_path), '--roots', roots]
+                    if _mod.bridge_symbols: step.extend(['--stop', ','.join((sym.rsplit('.', 1)[-1] for sym in _mod.bridge_symbols))])
+                    steps.append(step)
+            steps = steps
             if should_execute:
                 return QueryResult.from_lines((outcome := execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), drop_failing=bool(args.drop_failing))).format_lines(), outcome.to_json_dict())
             return QueryResult.from_lines([json.dumps((plan_payload := {'steps': steps}), indent=2)], plan_payload)
         return QueryResult.from_lines(lines, {'plans': [p.to_json_dict() for p in plans], 'stratum_audit': bounds_payload})
-
 __all__ = ('BoundaryPlanExecutionResult', 'BoundaryQueryVerb', 'BoundaryStepFailure', 'execute_boundary_plan_steps')

@@ -95,20 +95,16 @@ class SelectionCountExpectation(CodemodPayloadRecord):
         if self.maximum is not None and self.exact > self.maximum: raise ValueError('selection_count exact cannot exceed max')
     def require_actual_count(self, actual_count: int) -> None:
         self.validate_definition()
-        if self.exact is not None and actual_count != self.exact:
-            raise ValueError(f'Selected-target operation expected exactly {self.exact} target(s), but selector resolved {actual_count}')
-        if self.minimum is not None and actual_count < self.minimum:
-            raise ValueError(f'Selected-target operation expected at least {self.minimum} target(s), but selector resolved {actual_count}')
-        if self.maximum is not None and actual_count > self.maximum:
-            raise ValueError(f'Selected-target operation expected at most {self.maximum} target(s), but selector resolved {actual_count}')
+        if self.exact is not None and actual_count != self.exact: raise ValueError(f'Selected-target operation expected exactly {self.exact} target(s), but selector resolved {actual_count}')
+        if self.minimum is not None and actual_count < self.minimum: raise ValueError(f'Selected-target operation expected at least {self.minimum} target(s), but selector resolved {actual_count}')
+        if self.maximum is not None and actual_count > self.maximum: raise ValueError(f'Selected-target operation expected at most {self.maximum} target(s), but selector resolved {actual_count}')
 
 @dataclass(frozen=True)
 class NodeKindArrayPayloadValueCodec(OptionalStringArrayPayloadValueCodec):
     """AST target-node kind array payload semantics."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[AstTargetNodeKind, ...]: return tuple((AstTargetNodeKind(value) for value in super().read(payload, field_name)))
     def serialize(self, value: object) -> JsonValue:
-        if not isinstance(value, (list, tuple)) or not all((isinstance(item, AstTargetNodeKind) for item in value)):
-            raise TypeError('node-kind payload codec requires AstTargetNodeKind values')
+        if not isinstance(value, (list, tuple)) or not all((isinstance(item, AstTargetNodeKind) for item in value)): raise TypeError('node-kind payload codec requires AstTargetNodeKind values')
         return tuple((item.value for item in value))
 
 @dataclass(frozen=True)
@@ -127,10 +123,8 @@ class RegexPatternSet:
     patterns: tuple[re.Pattern[str], ...] = ()
     @classmethod
     def from_patterns(cls, patterns: Iterable[str]) -> RegexPatternSet:
-        try:
-            return cls(tuple((re.compile(pattern) for pattern in patterns)))
-        except re.error as error:
-            raise ValueError(f'Invalid selector regex pattern: {error}') from error
+        try: return cls(tuple((re.compile(pattern) for pattern in patterns)))
+        except re.error as error: raise ValueError(f'Invalid selector regex pattern: {error}') from error
     def matches(self, value: str) -> bool: return True if not self.patterns else any((pattern.search(value) is not None for pattern in self.patterns))
 
 CallSiteDigest = declare_record('CallSiteDigest', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('enclosing_target_id', 'str | None', None)], namespace={'source_location': property(lambda self: SourceLocation(self.file_path, self.line, self.symbol))})

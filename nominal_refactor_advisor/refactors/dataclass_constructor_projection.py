@@ -15,7 +15,7 @@ from nominal_refactor_advisor.codemod_declaration_source import PythonExpression
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
-from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 DataclassConstructorFieldArgument = declare_record('DataclassConstructorFieldArgument', _bases=(ProductFieldValue,))
@@ -39,8 +39,7 @@ class DataclassConstructorProjectionMethod:
             return None
         receiver = positional_parameters[0]
         keyword_parameters = (*method_node.args.args, *method_node.args.kwonlyargs) if method_node.args.posonlyargs else (*method_node.args.args[1:], *method_node.args.kwonlyargs)
-        if len(frozenset((parameter_names := tuple((parameter.arg for parameter in keyword_parameters))))) != len(parameter_names) or frozenset(parameter_names) != frozenset(remaining_keyword_names):
-            return None
+        if len(frozenset((parameter_names := tuple((parameter.arg for parameter in keyword_parameters))))) != len(parameter_names) or frozenset(parameter_names) != frozenset(remaining_keyword_names): return None
         constructor = NominalConstructorCall.from_context(context, authority.file_path, method_node, body[0].value)
         return None if constructor is None or constructor.constructor_symbol != constructor_symbol or frozenset(constructor.keyword_names) != frozenset((*authority.field_names, *parameter_names)) or any((not cls.keyword_forwards_receiver_field(constructor, field_name, receiver.arg) for field_name in authority.field_names)) else None if any((not cls.keyword_forwards_parameter(constructor, parameter_name) for parameter_name in parameter_names)) else cls(node=method_node, constructor=constructor, receiver_name=receiver.arg, parameter_names=parameter_names)
     @staticmethod
@@ -48,7 +47,6 @@ class DataclassConstructorProjectionMethod:
         return bool((keyword := constructor.keyword_argument(field_name)) is not None and isinstance(keyword.value, ast.Attribute) and isinstance(keyword.value.value, ast.Name) and (keyword.value.value.id == receiver_name) and (keyword.value.attr == field_name))
     @staticmethod
     def keyword_forwards_parameter(constructor: NominalConstructorCall, parameter_name: str) -> bool: return bool((keyword := constructor.keyword_argument(parameter_name)) is not None and isinstance(keyword.value, ast.Name) and (keyword.value.id == parameter_name))
-
 DataclassConstructorProjectionCandidate = declare_record('DataclassConstructorProjectionCandidate', [('projection', 'DataclassConstructorProjectionTarget'), ('authority_method', 'DataclassConstructorProjectionMethod'), ('source_replacement', 'SourceTextReplacement')])
 
 @dataclass(frozen=True)
@@ -82,11 +80,9 @@ class DataclassConstructorProjectionDerivation(SourceDerivedDataclassProjection[
     @staticmethod
     def _constructor_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassConstructorProjectionTarget, authority_method: DataclassConstructorProjectionMethod) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
-        geometry = SourceTextGeometry(source)
-        if (offsets := geometry.node_offsets(projection.call_node)) is None or (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source): return None
+        if (offsets := (geometry := SourceTextGeometry(source)).node_offsets(projection.call_node)) is None or (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source): return None
         replacement_call = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments]), attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
         return replacement_span.replacement(source, PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
-
 DeriveDataclassConstructorProjectionOperation = declare_record('DeriveDataclassConstructorProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassConstructorProjectionDerivation})
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,8 +94,7 @@ class DataclassConstructorProjectionMappingRecipeBuilder(DataclassAuthorityMappi
     rejection_requirement = 'one nominal constructor call that is equivalent to a direct authority method'
     operation_cls = DeriveDataclassConstructorProjectionOperation
     def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
-        if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is None:
-            return False
+        if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is None: return False
         field_names = frozenset(self.finding.metrics.plan_field_names)
         return any((field_names <= frozenset(CallKeywords.of(call.keywords).names) for call in ast.walk(function_return.return_node.value) if isinstance(call, ast.Call)))
     def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> ResolvedFunctionProjectionTarget | None: return FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)

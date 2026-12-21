@@ -9,16 +9,13 @@ from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Iterator, Mapping, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, NonNestedScopeVisitor, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
-from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.ast_tools import CollectedFamily, NonNestedScopeVisitor, ParsedModule
+from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
@@ -71,27 +68,20 @@ def _unconditional_call_collector(_roots, has_backward: bool):
     (discarded_calls): list[tuple[ast.Call, str]] = []
     def _visit(_node):
         match _node:
-            case ast.If():
-                pass
-            case ast.For():
-                pass
-            case ast.AsyncFor():
-                pass
-            case ast.While():
-                pass
+            case ast.If(): pass
+            case ast.For(): pass
+            case ast.AsyncFor(): pass
+            case ast.While(): pass
             case ast.Expr() as node:
                 if _has_backward: discarded_calls.extend(_attribute_call_probe(node.value))
                 _visit(node.value)
             case ast.Call() as node:
                 _probe_attr, _probe_receiver_terminal = _attr_receiver_probe(node.func)
-                if _probe_attr == 'synchronize' and _probe_receiver_terminal == 'cuda':
-                    direct_syncs.append((node, 'cuda.synchronize'))
+                if _probe_attr == 'synchronize' and _probe_receiver_terminal == 'cuda': direct_syncs.append((node, 'cuda.synchronize'))
                 elif _has_backward and _probe_attr in _DIRECT_SYNC_ATTRS: direct_syncs.append((node, _probe_attr))
                 visit_children(node, _visit)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                return
-            case _:
-                visit_children(_node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
+            case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
     return (discarded_calls, direct_syncs)
 
@@ -119,14 +109,10 @@ def _loop_visitor(_root: ast.AST, parsed_module: ParsedModule):
         for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         match _node:
-            case ast.For():
-                _scan_loop(_node)
-            case ast.AsyncFor():
-                _scan_loop(_node)
-            case ast.While():
-                _scan_loop(_node)
-            case _:
-                _visit_children(_node)
+            case ast.For(): _scan_loop(_node)
+            case ast.AsyncFor(): _scan_loop(_node)
+            case ast.While(): _scan_loop(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return sites
 
@@ -147,13 +133,11 @@ class HotLoopDeviceSyncDetector(FileScopedEscapeDetector[RestatingSite, SyncSibl
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(HotLoopDeviceSyncSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))):
-            return {}
+        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(HotLoopDeviceSyncSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))): return {}
         if not (needed_groups := frozenset((site.group for site in target_sites if site.group))): return {HotLoopDeviceSyncSiteFamily: scope_context.target_module_names}
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
-            if mod_name not in req_mods and 'class ' in source and any((suffix in source for suffix in _DEFERRED_SUFFIXES)) and any((name in source for name in needed_groups)):
-                req_mods.add(mod_name)
+            if mod_name not in req_mods and 'class ' in source and any((suffix in source for suffix in _DEFERRED_SUFFIXES)) and any((name in source for name in needed_groups)): req_mods.add(mod_name)
         return {HotLoopDeviceSyncSiteFamily: frozenset(req_mods)}
     def joined(self, modules: Sequence[ScanModule[RestatingSite, SyncSiblingFacts]]) -> dict[str, tuple[str, ...]]:
         siblings: dict[str, set[str]] = {}
@@ -166,10 +150,8 @@ class HotLoopDeviceSyncDetector(FileScopedEscapeDetector[RestatingSite, SyncSibl
     def describe(self, sites: Sequence[RestatingSite], context: dict[str, tuple[str, ...]]) -> str:
         labels: list[str] = []
         for site in sites:
-            if (alts := context.get(site.group, ())[:2]):
-                labels.append(f"`{site.detail[0]}` (use `{'/'.join(alts)}`)")
-            else:
-                labels.append(f'`{site.detail[0]}`')
+            if (alts := context.get(site.group, ())[:2]): labels.append(f"`{site.detail[0]}` (use `{'/'.join(alts)}`)")
+            else: labels.append(f'`{site.detail[0]}`')
         return f'{len(sites)} unguarded host-device sync(s) inside training/step loop: {_listed(labels)} — stalls the GPU every step.'
 
 __all__ = ['HotLoopDeviceSyncDetector', 'HotLoopDeviceSyncSiteFamily', 'SyncSiblingFacts']

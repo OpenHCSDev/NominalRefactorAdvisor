@@ -3,10 +3,8 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from collections.abc import Iterator, Sequence
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -162,27 +160,22 @@ class SiblingOverrideBlockDetector(
         return self._findings_from_sites(_find_sibling_override_blocks_from_compact(CompactClassFamilyIndex.require(context), SiblingOverrideBlockProjectionFamily.modules_in(projections_by_family)))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return FindingRecipeActionKey.from_finding_file_subjects(finding, tuple(((loc.file_path, f'{loc.symbol}@{loc.line}') for loc in finding.evidence[:-1])))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 3:
-            return self.rejected_evaluation('extracting a sibling override block requires at least 2 sibling sites and the declaring ancestor', (NeededInput.PROOF,))
+        if context is None or len(finding.evidence) < 3: return self.rejected_evaluation('extracting a sibling override block requires at least 2 sibling sites and the declaring ancestor', (NeededInput.PROOF,))
         ancestor_loc = finding.evidence[-1]
         sibling_locs = finding.evidence[:-1]
         if '.' not in ancestor_loc.symbol: return self.rejected_evaluation('ancestor evidence must name `Ancestor.method`', (NeededInput.PROOF,))
         ancestor_qualname, method_name = ancestor_loc.symbol.rsplit('.', 1)
         snapshot = context.execution_snapshot()
-        try:
-            anc_resolved = context.resolve_source_paths((ancestor_loc.file_path,))
-        except ValueError:
-            return self.rejected_evaluation('ancestor source path could not be resolved', (NeededInput.PROOF,))
+        try: anc_resolved = context.resolve_source_paths((ancestor_loc.file_path,))
+        except ValueError: return self.rejected_evaluation('ancestor source path could not be resolved', (NeededInput.PROOF,))
         if len(anc_resolved) != 1: return self.rejected_evaluation('ancestor source path did not resolve uniquely', (NeededInput.PROOF,))
         anc_path = next(iter(anc_resolved))
         occ_specs: list[SiblingBlockOccurrenceSpec] = []
         for loc in sibling_locs:
             if '.' not in loc.symbol: return self.rejected_evaluation(f'sibling evidence `{loc.symbol}` must name `Class.method`', (NeededInput.PROOF,))
             sib_qual, sib_method = loc.symbol.rsplit('.', 1)
-            try:
-                resolved = context.resolve_source_paths((loc.file_path,))
-            except ValueError:
-                return self.rejected_evaluation(f'sibling source path `{loc.file_path}` could not be resolved', (NeededInput.PROOF,))
+            try: resolved = context.resolve_source_paths((loc.file_path,))
+            except ValueError: return self.rejected_evaluation(f'sibling source path `{loc.file_path}` could not be resolved', (NeededInput.PROOF,))
             if len(resolved) != 1: return self.rejected_evaluation(f'sibling source path `{loc.file_path}` did not resolve uniquely', (NeededInput.PROOF,))
             occ_specs.append(SiblingBlockOccurrenceSpec(file_path=next(iter(resolved)), class_qualname=sib_qual, method_name=sib_method, first_stmt_line=loc.line))
         ancestor_target = SourceRewriteTarget.for_symbol(anc_path, ancestor_qualname)
@@ -190,8 +183,7 @@ class SiblingOverrideBlockDetector(
         try:
             resolved_ancestor = ResolvedClassTarget.from_rewrite_target(snapshot, ancestor_target)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Extract repeated chained block in sibling overrides of `{ancestor_qualname}.{method_name}` into one shared helper.').with_authority_claim(ast_target_authority_claim_from_target(resolved_ancestor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 __all__ = ('CompactChainedBlockSummary', 'CompactMethodBlocksModule', 'CompactMethodBlocksSite', 'SiblingOverrideBlockDetector', 'SiblingOverrideBlockProjectionFamily')

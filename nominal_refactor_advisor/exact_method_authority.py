@@ -4,7 +4,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cached_property
 from itertools import combinations
 from typing import Callable, ClassVar, Self, TypeAlias
@@ -16,7 +15,7 @@ from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplici
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
-from nominal_refactor_advisor.semantic_description_length import CompressionCertificate, ExactMethodRoleCompressionProfile, ExistingAuthorityMethodPromotionCompressionProfile
+from nominal_refactor_advisor.semantic_description_length import ExactMethodRoleCompressionProfile, ExistingAuthorityMethodPromotionCompressionProfile
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 ClosedLeafMethodAuthorityPredicate: TypeAlias = Callable[['ClosedLeafMethodAuthorityProof'], bool]
@@ -38,7 +37,6 @@ class ClosedLeafMethodAuthorityViolation(AttributedStrEnum):
     @property
     def explanation(self) -> str: return self._explanation
     def is_violated_by(self, proof: ClosedLeafMethodAuthorityProof) -> bool: return self._predicate(proof)
-
 ClosedLeafMethodAuthorityProof = declare_record('ClosedLeafMethodAuthorityProof', [('authority_symbol', 'str'), ('authority_simple_name', 'str'), ('participant_symbols', 'tuple[str, ...]'), ('common_direct_base_symbols', 'tuple[str, ...]'), ('common_declared_nominal_base_names', 'tuple[str, ...]'), ('authority_direct_child_symbols', 'tuple[str, ...]'), ('non_leaf_participant_symbols', 'tuple[str, ...]'), ('incompletely_resolved_symbols', 'tuple[str, ...]'), ('method_ownership_sensitive_symbols', 'tuple[str, ...]'), ('authority_lineage_member_names', 'tuple[str, ...]'), ('competing_ancestor_member_names', 'tuple[str, ...]'), ('promoted_method_names', 'tuple[str, ...]'), ('receiver_member_names', 'tuple[str, ...]')], namespace={'participant_symbol_set': cached_property(lambda self: frozenset(self.participant_symbols)), 'promoted_method_name_set': cached_property(lambda self: frozenset(self.promoted_method_names)), 'authority_lineage_member_name_set': cached_property(lambda self: frozenset(self.authority_lineage_member_names)), 'common_declared_nominal_base_simple_names': cached_property(lambda self: frozenset((name.rsplit('.', 1)[-1] for name in self.common_declared_nominal_base_names))), 'violations': cached_property(lambda self: tuple((violation for violation in ClosedLeafMethodAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not self.violations), 'rejection_reason': property(lambda self: '; '.join((violation.explanation for violation in self.violations)))})
 
 @dataclass(frozen=True)
@@ -67,8 +65,7 @@ class ExactMethodOrbitComponent:
         if not self.orbits: raise ValueError('Exact-method component requires at least one method orbit')
         cohort = (self.orbits[0].file_path, self.orbits[0].class_symbols)
         if any(((orbit.file_path, orbit.class_symbols) != cohort for orbit in self.orbits)): raise ValueError('Exact-method component orbits must share one class cohort')
-        if (method_names := tuple((orbit.method_name for orbit in self.orbits))) != tuple(sorted(set(method_names))):
-            raise ValueError('Exact-method component orbits must be uniquely ordered')
+        if (method_names := tuple((orbit.method_name for orbit in self.orbits))) != tuple(sorted(set(method_names))): raise ValueError('Exact-method component orbits must be uniquely ordered')
     @property
     def file_path(self) -> str: return self.orbits[0].file_path
     @property
@@ -87,7 +84,6 @@ class ExactMethodOrbitComponent:
     def statement_count(self) -> int: return sum((orbit.methods[0].statement_count for orbit in self.orbits))
     @property
     def method_line_count(self) -> int: return sum((orbit.methods[0].line_count for orbit in self.orbits))
-
 ExactMethodRoleComponent = declare_record('ExactMethodRoleComponent', _bases=(ExactMethodOrbitComponent,), namespace={'line': property(lambda self: min(self.line_numbers)), 'compression_certificate': cached_property(lambda self: ExactMethodRoleCompressionProfile(class_count=len(self.participant_class_names), method_line_count=self.method_line_count).compression_certificate), 'evidence_locations': cached_property(lambda self: tuple((SourceLocation(self.file_path, line, method_symbol) for line, method_symbol in zip(self.line_numbers, self.method_symbols, strict=True))))})
 ExactMirroredLeafRoleComponent = declare_record('ExactMirroredLeafRoleComponent', [('role_name', 'str'), ('classes', 'tuple[CompactIndexedClass, ...]'), ('method_orbits', 'tuple[CompactExactMethodOrbit, ...]')], namespace={'authority_name': property(lambda self: CLASS_NAME_ALGEBRA.pascal_identifier(self.role_name))})
 
@@ -112,7 +108,6 @@ class ParallelMirroredLeafFamilyComponent:
     def leaf_classes(self) -> tuple[CompactIndexedClass, ...]: return tuple((indexed_class for role in self.roles for indexed_class in role.classes))
     @cached_property
     def evidence_locations(self) -> tuple[SourceLocation, ...]: return tuple((SourceLocation(root.file_path, root.line, root.symbol) for root in self.roots)) + tuple((SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.symbol) for indexed_class in self.leaf_classes))
-
 ExactLeafMethodAncestorPromotionComponent = declare_record('ExactLeafMethodAncestorPromotionComponent', [('authority', 'CompactIndexedClass'), ('proof', 'ClosedLeafMethodAuthorityProof')], _bases=(ExactMethodOrbitComponent,), namespace={'line': AliasProperty[int]('authority.line'), 'authority_symbol': AliasProperty[str]('authority.symbol'), 'authority_name': AliasProperty[str]('authority.qualname'), 'compression_certificate': cached_property(lambda self: ExistingAuthorityMethodPromotionCompressionProfile(class_count=len(self.participant_class_symbols), method_line_count=self.method_line_count).compression_certificate), 'evidence_locations': cached_property(lambda self: (SourceLocation(self.file_path, self.authority.line, self.authority_symbol), *(SourceLocation(self.file_path, line, method_symbol) for line, method_symbol in zip(self.line_numbers, self.method_symbols, strict=True))))})
 
 @dataclass(frozen=True)
@@ -133,16 +128,13 @@ class ExactLeafMethodAncestorPromotionComponentBuilder:
         methods_by_role: dict[tuple[str, str, str], list[tuple[CompactIndexedClass, CompactClassMethod]]] = defaultdict(list)
         methods = self.class_method_multiplicity.unambiguous_declarations_by_handle.values()
         for method in methods:
-            if (source_digest := method.exact_promotion_source_digest) is None or (indexed_class := self.class_index.class_for(method.class_symbol)) is None or '.' in indexed_class.qualname:
-                continue
+            if (source_digest := method.exact_promotion_source_digest) is None or (indexed_class := self.class_index.class_for(method.class_symbol)) is None or '.' in indexed_class.qualname: continue
             methods_by_role[indexed_class.file_path, method.method_name, source_digest].append((indexed_class, method))
         orbits = []
         for (_file_path, _method_name, _source_digest), class_methods in methods_by_role.items():
             if len(class_methods) < 2: continue
             ordered = tuple(sorted(class_methods, key=lambda item: (item[0].line, item[0].symbol)))
-            indexed_classes = tuple((item[0] for item in ordered))
-            methods = tuple((item[1] for item in ordered))
-            if (orbit := CompactExactMethodOrbit.from_declarations(indexed_classes, methods)) is not None: orbits.append(orbit)
+            if (orbit := CompactExactMethodOrbit.from_declarations(tuple((item[0] for item in ordered)), tuple((item[1] for item in ordered)))) is not None: orbits.append(orbit)
         return sorted_tuple(orbits, key=lambda orbit: (orbit.file_path, orbit.method_name, orbit.class_symbols))
     @cached_property
     def assessed_components(self) -> tuple[ExactLeafMethodAncestorPromotionComponent, ...]:
@@ -153,8 +145,8 @@ class ExactLeafMethodAncestorPromotionComponentBuilder:
             orbits_by_family[authority_symbol, orbit.class_symbols].append(orbit)
         components = []
         for (authority_symbol, _participant_symbols), family_orbits in orbits_by_family.items():
-            orbits = tuple(sorted(family_orbits, key=lambda orbit: orbit.method_name))
-            if (proof := self._authority_proof(authority_symbol, orbits)) is None or (authority := self.class_index.class_for(authority_symbol)) is None: continue
+            if (proof := self._authority_proof(authority_symbol, (orbits := tuple(sorted(family_orbits, key=lambda orbit: orbit.method_name))))) is None or (authority := self.class_index.class_for(authority_symbol)) is None:
+                continue
             component = ExactLeafMethodAncestorPromotionComponent(authority=authority, orbits=orbits, proof=proof)
             components.append(component)
         return sorted_tuple(components, key=lambda component: (component.file_path, component.authority_symbol, component.method_names))
@@ -192,8 +184,7 @@ def receiver_closed_exact_method_orbits(orbits: tuple[CompactExactMethodOrbit, .
     reverse_dependencies: dict[str, set[str]] = defaultdict(set)
     invalid_names: set[str] = set()
     for orbit in orbits:
-        if (requirements := frozenset((member_name for method in orbit.methods for member_name in method.receiver_member_names))) - orbit_by_name.keys():
-            invalid_names.add(orbit.method_name)
+        if (requirements := frozenset((member_name for method in orbit.methods for member_name in method.receiver_member_names))) - orbit_by_name.keys(): invalid_names.add(orbit.method_name)
         for requirement in requirements & orbit_by_name.keys(): reverse_dependencies[requirement].add(orbit.method_name)
     pending = deque(invalid_names)
     while pending:

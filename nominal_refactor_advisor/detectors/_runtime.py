@@ -3,11 +3,11 @@
 This module groups detector classes around builder duplication, runtime
 selection, wrapper surfaces, and dynamic dispatch residue.
 """
-
 from __future__ import annotations
+from nominal_refactor_advisor.class_syntax_facets import CompactExactTypeGuard
+from abc import ABC
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-import hashlib
 import os
 import re
 import tempfile
@@ -18,28 +18,27 @@ from inspect import Signature, signature
 from itertools import combinations
 from pathlib import Path
 from enum import StrEnum
-from functools import cached_property, lru_cache
-from typing import Generic, Self, TypeAlias, TypeVar, cast
+from functools import cached_property
+from typing import Self, TypeAlias, TypeVar, cast
 from tree_sitter import Node
 from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
-from nominal_refactor_advisor.class_syntax_facets import CompactExactTypeGuard
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, ForeignFamily
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
-from nominal_refactor_advisor.ast_tools import LITERAL_DISPATCH_CASE_MATCHER, CollectedFamily, CollectedFamilyCacheContext, CollectedFamilyDemand, ParsedModule, ParsedModuleFact, ParsedModuleSet, SourceModule, collect_family_items, suspend_cyclic_gc, walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import LITERAL_DISPATCH_CASE_MATCHER, CollectedFamily, CollectedFamilyCacheContext, CollectedFamilyDemand, ParsedModule, ParsedModuleFact, ParsedModuleSet, SourceModule, collect_family_items, walk_function_body_nodes
 from nominal_refactor_advisor.lexical_scopes import LexicalNameResolution
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, LatentRosterMatch, LatentRosterObservation, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, build_compact_class_family_index, nominal_reference_root
 from nominal_refactor_advisor.exact_method_authority import ParallelMirroredLeafFamilyComponent, ParallelMirroredLeafFamilyComponentBuilder
-from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeModuleProjection, EnumKeyedDerivedMapFacadeModuleProjectionFamily
+from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeModuleProjectionFamily
 from nominal_refactor_advisor.codemod_foreign_adapter_source import ForeignAdapterBindChainModuleFamily
 from nominal_refactor_advisor.codemod_static_projection_source import StaticProjectionCallModuleFamily
 from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyFilterModuleFamily
-from nominal_refactor_advisor.refactors.finding_recipes import KeyedMirrorFindingRecipeSynthesizer, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, SemanticMirrorFindingRecipeEvaluator, SourceDesignLeadRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import KeyedMirrorFindingRecipeSynthesizer, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, SemanticMirrorFindingRecipeEvaluator
 from nominal_refactor_advisor.refactors.latent_roster import concrete_descendants_of, is_effectively_abstract_class
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.installed_owners import RegistrationOwners
@@ -60,14 +59,13 @@ from nominal_refactor_advisor.semantic_description_length import CompressionCert
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjectionComponent, TypeKeyedBehaviorProjectionComponentBuilder
-from abc import ABC
 from pathlib import Path
 from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import _builder_call_shape, statements_without_docstring
 from nominal_refactor_advisor.models import DispatchCountMetrics, MappingMetrics, RegistrationMetrics
 from nominal_refactor_advisor.observation_families import NumericLiteralDispatchObservationFamily, RegistrationShapeFamily
 from nominal_refactor_advisor.observation_shapes import BuilderCallShape, LiteralDispatchObservation, RegistrationShape
-from nominal_refactor_advisor.detectors._base import CANDIDATE_COLLECTION_AUTHORITY, CompactClassIndexMultiProjectionDetector, CompactClassProjectionContextCandidateDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactContextCandidateDetector, CompactGroupedShapeIssueDetector, CompactModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ConcreteConfigFieldProbeCandidate, ConfiguredModuleCollectorCandidateDetector, DetectorConfig, FlattenedModuleCollectorCandidateDetector, FocusedCompactScopeContext, FunctionEvidenceLocationsCandidate, IssueDetector, LatentImplementationRosterCandidate, LineWitnessCandidate, ManualConcreteSubclassRosterCandidate, ModuleBuilderCallShapes, ModuleCollectorCandidateDetector, PerModuleIssueDetector, PredicateSelectedConcreteFamilyCandidate, RequireAnyTargetProjectionMixin, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector, _module_builder_call_shapes, certified_spec, finding_spec_template, high_confidence_spec
+from nominal_refactor_advisor.detectors._base import CANDIDATE_COLLECTION_AUTHORITY, CompactClassIndexMultiProjectionDetector, CompactClassProjectionContextCandidateDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ConcreteConfigFieldProbeCandidate, ConfiguredModuleCollectorCandidateDetector, DetectorConfig, FocusedCompactScopeContext, FunctionEvidenceLocationsCandidate, IssueDetector, LatentImplementationRosterCandidate, LineWitnessCandidate, ManualConcreteSubclassRosterCandidate, ModuleBuilderCallShapes, ModuleCollectorCandidateDetector, PerModuleIssueDetector, PredicateSelectedConcreteFamilyCandidate, RequireAnyTargetProjectionMixin, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector, _module_builder_call_shapes, certified_spec, finding_spec_template, high_confidence_spec
 from nominal_refactor_advisor.detectors._helpers import _concrete_config_field_probe_candidates, _guarded_wrapper_spec_pairs
 from nominal_refactor_advisor.detectors._substrate_support import _constant_string
 from nominal_refactor_advisor.detectors._base import high_confidence_certified_spec
@@ -122,15 +120,11 @@ class RegexPatternOperation(StrEnum):
     @classmethod
     def for_qualified_name(cls, name: str | None) -> RegexPatternOperation | None: return next((operation for operation in cls if operation.value == name), None)
     def pattern_literal(self, call: ast.Call) -> str | None:
-        if any((isinstance(argument, ast.Starred) for argument in call.args)) or CallKeywords.of(call.keywords).splats or len({keyword.arg for keyword in call.keywords}) != len(call.keywords):
-            return None
-        try:
-            bound = self.call_signature.bind(*call.args, **{keyword.arg: keyword.value for keyword in call.keywords})
-        except TypeError:
-            return None
+        if any((isinstance(argument, ast.Starred) for argument in call.args)) or CallKeywords.of(call.keywords).splats or len({keyword.arg for keyword in call.keywords}) != len(call.keywords): return None
+        try: bound = self.call_signature.bind(*call.args, **{keyword.arg: keyword.value for keyword in call.keywords})
+        except TypeError: return None
         pattern_name = next(iter(self.call_signature.parameters))
         return expression.value if isinstance((expression := bound.arguments[pattern_name]), ast.Constant) and isinstance(expression.value, str) else None
-
 FunctionRegexBundle = declare_record('FunctionRegexBundle', [('function_name', 'str'), ('literal_lines', 'dict[str, int]')], namespace={'owner_name': property(lambda self: self.function_name.rpartition('.')[0] or '<module>')})
 RepeatedLocalRegexBundleCandidate = declare_record('RepeatedLocalRegexBundleCandidate', [('owner_name', 'str'), ('regex_literals', 'tuple[str, ...]')], _bases=(FunctionEvidenceLocationsCandidate,), namespace={'witness_name': ConstantProperty[str]('repeated local regex bundle')})
 
@@ -178,7 +172,6 @@ class RegexBundleModuleProjection(ParsedModuleFact):
                 lines = tuple((min((bundle.literal_lines[pattern] for pattern in shared)) for bundle in (left, right)))
                 candidates.append(RepeatedLocalRegexBundleCandidate(file_path=module.file_path, line=min(lines), owner_name=owner_name, function_names=(left.function_name, right.function_name), regex_literals=shared, line_numbers=lines))
         return sorted_tuple(candidates, key=lambda candidate: (candidate.file_path, candidate.line, candidate.function_names, candidate.regex_literals))
-
 RepeatedLocalRegexBundleDetector = declare_member('RepeatedLocalRegexBundleDetector', (ConfiguredModuleCollectorCandidateDetector[RepeatedLocalRegexBundleCandidate],), candidate_collector=RegexBundleModuleProjection.collect, finding_spec=high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Sibling functions repeat regex patterns', 'Calls to imported standard-library regex declarations repeat substantial pattern literals. These sites provide evidence for consolidating syntax; the shared semantic owner remains a practitioner decision.', 'one declared owner for pattern syntax that is intended to change together', 'lexically external calls resolve through stable module bindings to regex declarations', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE), (ObservationTag.NORMALIZED_AST, ObservationTag.DATAFLOW_ROOT)), _finding_for_candidate=lambda self, candidate: self.build_finding(f"{candidate.file_path} repeats {len(candidate.regex_literals)} regex pattern literals across {', '.join(candidate.function_names)}.", candidate.evidence_locations, metrics=MappingMetrics.from_field_names(mapping_site_count=len(candidate.function_names), mapping_name='repeated regex patterns', field_names=candidate.regex_literals, source_name=candidate.owner_name, identity_field_names=())))
 
 class LiteralDispatchFindingFactory:
@@ -187,7 +180,6 @@ class LiteralDispatchFindingFactory:
     def findings(self, detector: PerModuleIssueDetector, module: ParsedModule, config: DetectorConfig, observation_family: type[object], *, case_summary_label: str, relation_case_label: str) -> list[RefactorFinding]:
         observations: tuple[LiteralDispatchObservation, ...] = CANDIDATE_COLLECTION_AUTHORITY.typed_family_items(module, observation_family, LiteralDispatchObservation)
         return [self.finding(detector, module, observation, case_summary_label=case_summary_label, relation_case_label=relation_case_label) for observation in observations if len(observation.literal_cases) >= config.min_string_cases]
-
 LITERAL_DISPATCH_FINDING_FACTORY = LiteralDispatchFindingFactory()
 _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS = frozenset({'artifact', 'default', 'formal', 'kernel', 'lean', 'manifest', 'policy', 'profile', 'schema', 'theorem'})
 _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS = 3
@@ -242,14 +234,12 @@ def source_constants(source_module: SourceModule, syntax_index: NativePythonSynt
                 calls.append(expression)
                 break
         return [] if not has_formal_boundary_consumer(calls, constants) else [FormalBoundaryPythonStringConstant(file_path=source_module.file_path, target_name=constant.target_name, value=constant.value, line=constant.line) for constant in constants]
-    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
-        return None
+    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
 
 def native_assignment_may_declare_constant(syntax_index: NativePythonSyntaxIndex, statement: Node) -> bool:
     statement_source = syntax_index.source_for(statement).decode('utf-8')
     lowered_source = statement_source.lower()
     return bool(statement_source) and any((token in lowered_source for token in _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS)) and any((token in lowered_source for token in _FORMAL_BOUNDARY_STRING_ID_TOKENS))
-
 _FORMAL_BOUNDARY_EXTERNAL_FILE_SUFFIXES = frozenset({'.json', '.lean', '.toml', '.yaml', '.yml'})
 _FORMAL_BOUNDARY_EXTERNAL_PATH_HINT_TOKENS = frozenset({'artifact', 'bundle', 'formal', 'kernel', 'lean', 'manifest', 'policy', 'profile', 'schema', 'theorem'})
 _FORMAL_BOUNDARY_EXTERNAL_IGNORED_DIR_NAMES = frozenset({'.git', '.mypy_cache', '.pytest_cache', '.pytest-tmp', '.ruff_cache', '.venv', '__pycache__', 'benchmark_results', 'build', 'diagnostics', 'dist', 'htmlcov', 'node_modules', 'site-packages', 'venv'})
@@ -270,19 +260,17 @@ def _formal_boundary_python_constants_by_value(constants: FormalBoundaryStringCo
     for constant in constants: grouped[constant.value].append(constant)
     return grouped
 
-def _formal_boundary_nearest_repository_root(path: Path) -> Path:
-    current = path if path.is_dir() else path.parent
+def _formal_boundary_scan_root_for_paths(file_paths: Sequence[str]) -> Path | None:
+    if not file_paths: return None
+    resolved_paths = tuple((str(Path(path).resolve()) for path in file_paths))
+    if (common_path := Path(os.path.commonpath(resolved_paths))).is_file(): common_path = common_path.parent
+    _path = common_path
+    current = _path if _path.is_dir() else _path.parent
     temp_root = Path(tempfile.gettempdir()).resolve()
     for candidate in (current, *current.parents):
         if candidate.resolve() == temp_root: continue
         if (candidate / '.git').exists() or (candidate / 'pyproject.toml').exists(): return candidate
     return current.parent if current.parent != current else current
-
-def _formal_boundary_scan_root_for_paths(file_paths: Sequence[str]) -> Path | None:
-    if not file_paths: return None
-    resolved_paths = tuple((str(Path(path).resolve()) for path in file_paths))
-    if (common_path := Path(os.path.commonpath(resolved_paths))).is_file(): common_path = common_path.parent
-    return _formal_boundary_nearest_repository_root(common_path)
 
 def _formal_boundary_external_file_paths(root: Path) -> tuple[Path, ...]:
     paths: list[Path] = []
@@ -294,8 +282,7 @@ def _formal_boundary_external_file_paths(root: Path) -> tuple[Path, ...]:
                 continue
             try:
                 if path.stat().st_size > _FORMAL_BOUNDARY_EXTERNAL_MAX_BYTES: continue
-            except OSError:
-                continue
+            except OSError: continue
             paths.append(path)
             if len(paths) >= _FORMAL_BOUNDARY_EXTERNAL_MAX_FILES: return tuple(paths)
     return tuple(paths)
@@ -309,28 +296,8 @@ def _formal_boundary_external_string_sites(path: Path, values: tuple[str, ...]) 
         with path.open(encoding='utf-8', errors='ignore') as source:
             for line_number, line in enumerate(source, start=1):
                 for match in pattern.finditer(line): sites.append(FormalBoundaryExternalStringSite(target_name=match.group(0), value=match.group(0), line=line_number, path=path))
-    except OSError:
-        return ()
+    except OSError: return ()
     return tuple(sites)
-
-def _formal_boundary_external_sites_by_value(path: Path, values: tuple[str, ...]) -> FormalBoundaryExternalSitesByValue:
-    grouped: FormalBoundaryExternalSitesByValue = defaultdict(list)
-    for site in _formal_boundary_external_string_sites(path, values): grouped[site.value].append(site)
-    return grouped
-
-def _formal_boundary_python_evidence_for_values(constants_by_value: FormalBoundaryStringConstantsByValue, values: tuple[str, ...]) -> tuple[SourceLocation, ...]:
-    evidence: list[SourceLocation] = []
-    for value in values:
-        constant = constants_by_value[value][0]
-        evidence.append(SourceLocation(constant.file_path, constant.line, constant.target_name))
-    return tuple(evidence)
-
-def _formal_boundary_external_evidence_for_values(sites_by_value: FormalBoundaryExternalSitesByValue, values: tuple[str, ...]) -> tuple[SourceLocation, ...]:
-    evidence: list[SourceLocation] = []
-    for value in values:
-        site = sites_by_value[value][0]
-        evidence.append(SourceLocation(str(site.path), site.line, value))
-    return tuple(evidence)
 
 def formal_boundary_external_string_registry_mirror_authority_findings(detector: IssueDetector, modules: ParsedModuleSet) -> list[RefactorFinding]: return findings_from_constants(detector, _module_formal_boundary_string_constants(modules))
 
@@ -342,10 +309,21 @@ def findings_from_constants(detector: IssueDetector, constants: FormalBoundarySt
     return [finding for path in external_paths if (finding := finding_for_external_path(detector, constants_by_value, values, path)) is not None]
 
 def finding_for_external_path(detector: IssueDetector, constants_by_value: FormalBoundaryStringConstantsByValue, values: tuple[str, ...], path: Path) -> RefactorFinding | None:
-    sites_by_value = _formal_boundary_external_sites_by_value(path, values)
-    if len((shared_values := tuple(sorted(set(sites_by_value) & set(constants_by_value))))) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS: return None
-    projection_evidence = _formal_boundary_python_evidence_for_values(constants_by_value, shared_values[:6])
-    authority_evidence = _formal_boundary_external_evidence_for_values(sites_by_value, shared_values[:6])
+    grouped: FormalBoundaryExternalSitesByValue = defaultdict(list)
+    for site in _formal_boundary_external_string_sites(path, values): grouped[site.value].append(site)
+    if len((shared_values := tuple(sorted(set((sites_by_value := grouped)) & set(constants_by_value))))) < _FORMAL_BOUNDARY_LITERAL_REGISTRY_MIN_FIELDS: return None
+    _values = shared_values[:6]
+    evidence: list[SourceLocation] = []
+    for value in _values:
+        constant = constants_by_value[value][0]
+        evidence.append(SourceLocation(constant.file_path, constant.line, constant.target_name))
+    projection_evidence = tuple(evidence)
+    _values = shared_values[:6]
+    evidence: list[SourceLocation] = []
+    for value in _values:
+        _site = sites_by_value[value][0]
+        evidence.append(SourceLocation(str(_site.path), _site.line, value))
+    authority_evidence = tuple(evidence)
     return detector.build_finding(formal_boundary_external_string_registry_mirror_authority_summary(path, shared_values), projection_evidence + authority_evidence, projection_evidence=projection_evidence[0], authority_evidence=authority_evidence[0], metrics=MappingMetrics.from_field_names(mapping_site_count=2, field_names=shared_values, mapping_name='formal_boundary_external_string_registry', source_name=str(path)))
 
 def formal_boundary_external_string_registry_mirror_authority_summary(path: Path, shared_values: tuple[str, ...]) -> str:
@@ -367,7 +345,6 @@ class FormalBoundaryExternalStringRegistryMirrorDetector(RequireAnyTargetProject
         values = tuple(sorted(constants_by_value))
         findings = [finding for path in matching_external if (finding := finding_for_external_path(self, constants_by_value, values, path)) is not None and any((includes_path(Path(loc.file_path)) for loc in finding.evidence))]
         return self._normalize_findings(findings, config)
-
 _GENERATED_BOUNDARY_TOKENS = frozenset({'autogen', 'autogenerated', 'generated'})
 GeneratedBoundarySemanticConstantSite = declare_record('GeneratedBoundarySemanticConstantSite', [('generated_boundary', 'bool')], _bases=(FormalBoundaryPythonStringConstant,), namespace={'key': property(lambda self: (self.target_name, self.value)), 'source_location': lambda self: SourceLocation(self.file_path, self.line, self.target_name)})
 
@@ -376,8 +353,7 @@ def source_sites(source_module: SourceModule, syntax_index: NativePythonSyntaxIn
     if not syntax_index.is_complete: return None
     try:
         return list(sites_from_statements(source_module.file_path, tuple((syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements() if generated_boundary_semantic_constant_authority_native_assignment_may_declare_constant(syntax_index, node))), source_is_generated_boundary(source_module.module_name, source_module.path, source_module.source)))
-    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
-        return None
+    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
 
 def generated_boundary_semantic_constant_authority_native_assignment_may_declare_constant(syntax_index: NativePythonSyntaxIndex, statement: Node) -> bool:
     """Return whether native syntax can contain an owned constant site."""
@@ -410,6 +386,7 @@ def sites_from_statements(file_path: str, statements: Sequence[ast.stmt], genera
     return tuple(sites)
 
 def is_semantic_constant_name(name: str) -> bool: return name.isupper() and '_' in name
+
 def module_is_generated_boundary(module: ParsedModule) -> bool: return source_is_generated_boundary(module.module_name, module.path, module.source)
 
 def source_is_generated_boundary(module_name: str, path: Path, source: str) -> bool:
@@ -424,7 +401,6 @@ def finding_for_key(detector: IssueDetector, key: tuple[str, str], sites: Sequen
     authority_evidence = generated_sites[0].source_location()
     projection_evidence = runtime_sites[0].source_location()
     return detector.build_finding(f'`{target_name}` mirrors generated semantic constant value {value!r} across generated and non-generated Python modules.', (authority_evidence, projection_evidence), projection_evidence=projection_evidence, authority_evidence=authority_evidence, metrics=MappingMetrics.from_field_names(mapping_site_count=len(matching_sites), field_names=(target_name, value), mapping_name='generated_boundary_semantic_constant', source_name=target_name))
-
 GeneratedBoundarySemanticConstantSiteFamily = declare_member('GeneratedBoundarySemanticConstantSiteFamily', (CollectedFamily[GeneratedBoundarySemanticConstantSite],), item_type=GeneratedBoundarySemanticConstantSite, report_presence_predicate=staticmethod(lambda items, config: bool(items)), source_collector=staticmethod(source_sites), collect=classmethod(lambda cls, parsed_module: list(module_sites(parsed_module))))
 
 class GeneratedBoundarySemanticConstantMirrorDetector(RequireAnyTargetProjectionMixin, CompactModuleProjectionDetectorMixin[GeneratedBoundarySemanticConstantSite], SemanticMirrorIssueDetector, SemanticMirrorFindingRecipeEvaluator):
@@ -433,14 +409,12 @@ class GeneratedBoundarySemanticConstantMirrorDetector(RequireAnyTargetProjection
     finding_spec = high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Generated semantic constants should not be mirrored in runtime code', 'When generated and non-generated Python modules declare the same uppercase semantic constant with the same value, the generated artifact is no longer the only source of truth. Runtime code should depend on the generated nominal authority or catalog instead of copying the generated fact.', 'generated semantic constants are read from one generated authority', 'same semantic constant name and value is declared on both sides of the generated/runtime boundary', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.KEYWORD_MAPPING, ObservationTag.BUILDER_CALL, ObservationTag.DATAFLOW_ROOT))
     def _findings_from_compact_projections(self, projections: Sequence[GeneratedBoundarySemanticConstantSite], config: DetectorConfig) -> list[RefactorFinding]: return findings_from_sites(self, projections)
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (target_sites := tuple((site for module in modules if includes_path(module.path) for site in collect_family_items(module, GeneratedBoundarySemanticConstantSiteFamily)))):
-            return []
+        if not (target_sites := tuple((site for module in modules if includes_path(module.path) for site in collect_family_items(module, GeneratedBoundarySemanticConstantSiteFamily)))): return []
         target_keys = frozenset((site.key for site in target_sites))
         target_names = frozenset((site.target_name for site in target_sites))
         if not any((site.generated_boundary for site in target_sites)) and (not any((module_is_generated_boundary(module) for module in modules))): return []
         collected: list[GeneratedBoundarySemanticConstantSite] = [site for module in modules if not (not includes_path(module.path) and (not any((name in module.source for name in target_names)))) for site in collect_family_items(module, GeneratedBoundarySemanticConstantSiteFamily) if site.key in target_keys]
         return self._normalize_findings([finding for finding in findings_from_sites(self, collected) if any((includes_path(Path(loc.file_path)) for loc in finding.evidence))], config)
-
 RuntimeNamespaceBridgeSite = declare_record('RuntimeNamespaceBridgeSite', [('line', 'int'), ('symbol', 'str'), ('bridge_kind', 'RuntimeNamespaceBridgeKind')])
 RuntimeNamespaceBridgeKind = StrEnum('RuntimeNamespaceBridgeKind', {'RUNTIME_BRIDGE_IMPORT': 'runtime_bridge_namespace import', 'GLOBALS_UPDATE': 'globals update', 'RUNTIME_BRIDGE_GLOBALS_UPDATE': 'runtime_bridge_namespace globals update', 'GUARDED_GLOBALS_DEFINITION': 'guarded globals definition'}, module=__name__)
 _RUNTIME_BRIDGE_NAMESPACE_NAME = 'runtime_bridge_namespace'
@@ -512,8 +486,7 @@ def _native_repeated_builder_call_shapes(source_module: SourceModule, syntax_ind
             for call in sorted(calls_by_function.get(function, ()), key=lambda node: (node.start_byte, -node.end_byte)):
                 if (shape := _builder_call_shape(parsed_module, syntax_index.expression_for(call), class_name, function_name, module_class_names)) is not None: shapes.append(shape)
         return sorted(shapes, key=_builder_call_projection_sort_key)
-    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
-        return None
+    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
 
 def _native_ancestors_until(node: Node, boundary: Node) -> tuple[Node, ...]:
     ancestors: list[Node] = []
@@ -526,7 +499,6 @@ def _native_ancestors_until(node: Node, boundary: Node) -> tuple[Node, ...]:
 def _builder_call_projection_sort_key(shape: BuilderCallShape) -> tuple[str, int, str, tuple[str, ...], tuple[str, ...]]:
     """Canonical family order independent of parser traversal details."""
     return (shape.file_path, shape.lineno, shape.symbol, shape.field_names, shape.value_fingerprint)
-
 RepeatedBuilderCallProjectionDemand = declare_record('RepeatedBuilderCallProjectionDemand', [('callee_names', 'frozenset[str]')], _bases=(CollectedFamilyDemand,), namespace={'from_report_targets': classmethod(lambda cls, target_items: cls(callee_names=frozenset((builder.callee_name for builder in target_items if isinstance(builder, BuilderCallShape))))), 'includes': lambda self, builder: builder.callee_name in self.callee_names, 'project': lambda self, items: tuple((item for item in items if isinstance(item, BuilderCallShape) and self.includes(item)))})
 
 def _collect_repeated_builder_call_ast_demand(module: ParsedModule, demand: object) -> list[object]:
@@ -554,7 +526,6 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
         return demand.project(items)
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[BuilderCallShape]: return sorted(_module_builder_call_shapes(parsed_module), key=_builder_call_projection_sort_key)
-
 _BARE_NAME_VALUE_FINGERPRINT = "Name(id='ROOT', ctx=Load())"
 
 @dataclass(frozen=True)
@@ -594,8 +565,7 @@ class KeywordBundle:
         by_callee: dict[str, list[BuilderCallShape]] = defaultdict(list)
         for builder in builders:
             if (module_name := module_name_by_file.get(builder.file_path)) is None: continue
-            if (callee_symbol := resolver.symbol_for(module_name=module_name, reference_parts=(builder.callee_name,), allow_unique_unqualified=False)) is not None:
-                by_callee[callee_symbol].append(builder)
+            if (callee_symbol := resolver.symbol_for(module_name=module_name, reference_parts=(builder.callee_name,), allow_unique_unqualified=False)) is not None: by_callee[callee_symbol].append(builder)
         return tuple((_item for _callee, group in sorted(by_callee.items()) for _item in cls._maximal_bundles(group, config)))
     @classmethod
     def _maximal_bundles(cls, group: Sequence[BuilderCallShape], config: DetectorConfig) -> list[KeywordBundle]:
@@ -621,8 +591,7 @@ class RepeatedBuilderCallDetector(CompactClassIndexMultiProjectionDetector, Ssot
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        if not (target_builders := tuple((item for item in scope_context.target_items_by_family.get(RepeatedBuilderCallShapeProjectionFamily, ()) if isinstance(item, BuilderCallShape)))):
-            return {}
+        if not (target_builders := tuple((item for item in scope_context.target_items_by_family.get(RepeatedBuilderCallShapeProjectionFamily, ()) if isinstance(item, BuilderCallShape)))): return {}
         class_projections = scope_context.class_projections
         resolver = CompactClassReferenceResolver.from_index(class_projections, scope_context.class_index)
         module_name_by_file = {proj.file_path: proj.module_name for proj in class_projections}
@@ -660,7 +629,6 @@ class RepeatedBuilderCallDetector(CompactClassIndexMultiProjectionDetector, Ssot
     def _bundle_finding(self, bundle: KeywordBundle) -> RefactorFinding:
         first = bundle.builders[0]
         return self.build_finding(bundle.summary, tuple((builder.source_location for builder in bundle.builders[:6])), capability_gap='single authoritative data-to-record mapping' if bundle.is_whole_mapping else self.finding_spec.capability_gap, projection_evidence=first.source_location, compression_certificate=CompressionCertificate.from_object_family(manual_object_count=len(bundle.builders) * len(bundle.field_names), replacement_shape=ObjectFamilyShape(shared_objects=('authoritative_builder',), per_axis_objects=('field_assignment',)), semantic_axes=bundle.field_names), metrics=ConstructorOwnedMappingMetrics.from_field_names(mapping_site_count=len(bundle.builders), mapping_name=first.callee_name, field_names=bundle.field_names, source_name=first.source_name if bundle.is_whole_mapping else None, identity_field_names=tuple((name for name in first.identity_field_names if name in bundle.field_names))))
-
 ManualRegistrationGroup = declare_record('ManualRegistrationGroup', [('registrations', 'tuple[RegistrationShape, ...]'), ('scope', 'RegistrationOwners')])
 
 class ManualClassRegistrationDetector(RequireAnyTargetProjectionMixin, CompactMultiProjectionCandidateDetector[ManualRegistrationGroup], ManualClassRegistrationFindingRecipeSynthesizer):
@@ -717,7 +685,6 @@ def _target_has_latent_roster(projections_by_family: dict[type[CollectedFamily],
 def _target_has_predicate_selected_root(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
     """Predicate-family evidence is located on its selector root."""
     return any((indexed_class.predicate_selected_methods and '_registered_types' in indexed_class.direct_declared_member_names for projection in projections_by_family.get(CompactModuleClassProjectionFamily, ()) if isinstance(projection, CompactModuleClassProjection) for indexed_class in projection.classes))
-
 _CompactConcreteFamilyContext = declare_record('_CompactConcreteFamilyContext', [('class_index', 'CompactClassFamilyIndex'), ('class_reference_resolver', 'CompactClassReferenceResolver'), ('module_name_by_file_path', 'tuple[tuple[str, str], ...]'), ('manual_subclass_roster_roots', 'tuple[CompactManualSubclassRosterRoot, ...]'), ('latent_rosters', 'tuple[LatentRosterObservation, ...]'), ('parallel_mirrored_leaf_family_builder', 'ParallelMirroredLeafFamilyComponentBuilder'), ('projections', 'tuple[CompactModuleClassProjection, ...]', ())])
 
 def _compact_concrete_family_context(projections: Sequence[CompactModuleClassProjection], config: DetectorConfig, *, class_index: CompactClassFamilyIndex | None=None) -> _CompactConcreteFamilyContext:
@@ -727,7 +694,6 @@ def _compact_concrete_family_context(projections: Sequence[CompactModuleClassPro
 
 def _compact_concrete_family_context_from_repository(context: object | None) -> _CompactConcreteFamilyContext:
     return (repository := CompactClassRepositoryContext.require(context)).cached(_compact_concrete_family_context, lambda: _compact_concrete_family_context(repository.projections, repository.config, class_index=repository.class_index))
-
 CompactConcreteFamilyCandidateT = TypeVar('CompactConcreteFamilyCandidateT')
 _CompactConcreteFamilyDetectorBase = declare_member('_CompactConcreteFamilyDetectorBase', (CompactClassProjectionContextCandidateDetector[_CompactConcreteFamilyContext, CompactConcreteFamilyCandidateT],), _compact_context_from_projections=classmethod(lambda cls, projections, config: _compact_concrete_family_context(projections, config)), _compact_context_from_shared=classmethod(lambda cls, context: _compact_concrete_family_context_from_repository(context)))
 
@@ -749,7 +715,6 @@ class ManualConcreteSubclassRosterDetector(HandRolledRegistrationFindingRecipeSy
         guard_summary = f' guarded by `{roster_candidate.registration_site.guard_summary}`' if roster_candidate.registration_site.guard_summary else ''
         concrete_preview = ', '.join(roster_candidate.concrete_class_names[:3])
         return self.build_finding(f'`{roster_candidate.class_name}` maintains roster `{roster_candidate.registry_name}` for {len(roster_candidate.concrete_class_names)} concrete subclasses ({concrete_preview}){guard_summary} and consumes it via {roster_candidate.consumer_names}.', tuple(evidence[:6]), metrics=RegistrationMetrics.from_class_names(registration_site_count=len(roster_candidate.concrete_class_names), registry_name=roster_candidate.registry_name, class_names=roster_candidate.concrete_class_names))
-
 LatentRosterObservationFamily = declare_member('LatentRosterObservationFamily', (CollectedFamily[LatentRosterObservation],), item_type=LatentRosterObservation, collect=classmethod(lambda cls, parsed_module: list(LatentRosterObservation.from_module(parsed_module))))
 
 class LatentImplementationRosterDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept, _CompactConcreteFamilyDetectorBase[LatentImplementationRosterCandidate]):
@@ -771,8 +736,7 @@ class LatentImplementationRosterDetector(FindingEvidenceActionKeysMixin, Finding
         if target_root_auth_sets:
             all_target_auth_names = frozenset().union(*target_root_auth_sets)
             candidate_modules: tuple[ParsedModule, ...] = tuple((mod for mod in modules.modules if mod.file_path in target_paths or any((name in mod.source for name in all_target_auth_names))))
-        else:
-            candidate_modules = target_modules
+        else: candidate_modules = target_modules
         if (uncached_modules := [mod for mod in candidate_modules if not mod.has_family_batch(CompactModuleClassProjectionFamily)]):
             CollectedFamilyCacheContext.preload_family_batches(uncached_modules, LatentRosterObservationFamily)
         if not (rosters := tuple((roster for mod in candidate_modules for roster in ((item for proj in mod.family_batch(CompactModuleClassProjectionFamily).items for item in proj.latent_rosters) if mod.has_family_batch(CompactModuleClassProjectionFamily) else collect_family_items(mod, LatentRosterObservationFamily))))):
@@ -802,8 +766,7 @@ class LatentImplementationRosterDetector(FindingEvidenceActionKeysMixin, Finding
             proof = LatentRosterDerivationProof.proved(snapshot, roster_loc.file_path, roster_name, roster_loc.line, base_target)
             operation = DeriveLatentImplementationRosterOperation(target=base_target, roster=roster_loc.line_reference, roster_name=roster_name)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 def _compact_class_display_name(indexed_class: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> str: return indexed_class.simple_name if len(class_index.symbols_by_simple_name.get(indexed_class.simple_name, ())) <= 1 else indexed_class.symbol
@@ -828,7 +791,6 @@ def _compact_matched_latent_roster_key_attr(roster: LatentRosterObservation, key
     for key_attr_name, key_values in key_values_by_attr:
         if (match := roster.match(key_values)) is not None: return (key_attr_name, match)
     return None
-
 _LatentRosterBaseline = declare_record('_LatentRosterBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('class_index', 'CompactClassFamilyIndex'), ('candidates_by_root', 'dict[str, tuple[LatentImplementationRosterCandidate, ...]]'), ('root_authority_names', 'dict[str, frozenset[str]]'), ('all_candidates', 'tuple[LatentImplementationRosterCandidate, ...]')])
 
 @ScanCache.cached
@@ -838,10 +800,8 @@ def _latent_rosters_indexed(latent_rosters: tuple[LatentRosterObservation, ...])
     rosters_by_first_member: dict[str, list[tuple[int, LatentRosterObservation]]] = defaultdict(list)
     empty_rosters: list[tuple[int, LatentRosterObservation]] = []
     for roster_idx, roster in LatentRosterObservation.implementation_rosters(latent_rosters):
-        if roster.member_names:
-            rosters_by_first_member[roster.member_names[0]].append((roster_idx, roster))
-        else:
-            empty_rosters.append((roster_idx, roster))
+        if roster.member_names: rosters_by_first_member[roster.member_names[0]].append((roster_idx, roster))
+        else: empty_rosters.append((roster_idx, roster))
     return (rosters_by_first_member, empty_rosters)
 
 def _latent_roster_candidates_for_root(class_index: CompactClassFamilyIndex, indexed_class: CompactIndexedClass, min_descendants: int, rosters_by_first_member: dict[str, list[tuple[int, LatentRosterObservation]]], empty_rosters: list[tuple[int, LatentRosterObservation]]) -> tuple[tuple[LatentImplementationRosterCandidate, ...], frozenset[str] | None]:
@@ -883,72 +843,64 @@ def _compact_latent_implementation_roster_candidates(context: _CompactConcreteFa
     class_index = context.class_index
     min_descendants = config.min_family_cases
     cur_projs = context.projections
-    if ScanCache.active() is not None and cur_projs:
-        slots = _base_latent_roster_slots()
-        if (base := slots.get(min_descendants)) is not None:
-            base_by_path = base.by_path
-            cur_by_path = {p.file_path: p for p in cur_projs}
-            changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
-            removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
-            if not changed and (not removed): return base.all_candidates
-            if len(changed) + len(removed) <= 64:
-                base_index = base.class_index
-                dirty_roots: set[str] = set()
-                changed_simple_names: set[str] = set()
-                def _touch_class(sym: str, simple_name: str) -> None:
+    if (ScanCache.active() is not None and cur_projs) and (base := _base_latent_roster_slots().get(min_descendants)) is not None:
+        base_by_path = base.by_path
+        cur_by_path = {p.file_path: p for p in cur_projs}
+        changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
+        removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
+        if not changed and (not removed): return base.all_candidates
+        if len(changed) + len(removed) <= 64:
+            base_index = base.class_index
+            dirty_roots: set[str] = set()
+            changed_simple_names: set[str] = set()
+            def _touch_class(sym: str, simple_name: str) -> None:
+                dirty_roots.add(sym)
+                dirty_roots.update(base_index.ancestor_symbols(sym))
+                dirty_roots.update(class_index.ancestor_symbols(sym))
+                dirty_roots.update(base_index.descendant_symbols(sym))
+                dirty_roots.update(class_index.descendant_symbols(sym))
+                if (len(base_index.symbols_by_simple_name.get(simple_name, ())) > 1) != (len(class_index.symbols_by_simple_name.get(simple_name, ())) > 1): changed_simple_names.add(simple_name)
+            for p in removed:
+                for c in p.classes: _touch_class(c.symbol, c.simple_name)
+            for p in changed:
+                if (old_p := base_by_path.get(p.file_path)) is not None:
+                    for c in old_p.classes: _touch_class(c.symbol, c.simple_name)
+                for c in p.classes: _touch_class(c.symbol, c.simple_name)
+            for simple_name in changed_simple_names:
+                for sym in (*base_index.symbols_by_simple_name.get(simple_name, ()), *class_index.symbols_by_simple_name.get(simple_name, ())):
                     dirty_roots.add(sym)
                     dirty_roots.update(base_index.ancestor_symbols(sym))
                     dirty_roots.update(class_index.ancestor_symbols(sym))
-                    dirty_roots.update(base_index.descendant_symbols(sym))
-                    dirty_roots.update(class_index.descendant_symbols(sym))
-                    if (len(base_index.symbols_by_simple_name.get(simple_name, ())) > 1) != (len(class_index.symbols_by_simple_name.get(simple_name, ())) > 1):
-                        changed_simple_names.add(simple_name)
-                for p in removed:
-                    for c in p.classes: _touch_class(c.symbol, c.simple_name)
-                for p in changed:
-                    if (old_p := base_by_path.get(p.file_path)) is not None:
-                        for c in old_p.classes: _touch_class(c.symbol, c.simple_name)
-                    for c in p.classes: _touch_class(c.symbol, c.simple_name)
-                for simple_name in changed_simple_names:
-                    for sym in (*base_index.symbols_by_simple_name.get(simple_name, ()), *class_index.symbols_by_simple_name.get(simple_name, ())):
-                        dirty_roots.add(sym)
-                        dirty_roots.update(base_index.ancestor_symbols(sym))
-                        dirty_roots.update(class_index.ancestor_symbols(sym))
-                changed_first_members: set[str] = set()
-                empty_roster_changed = False
-                def _record_rosters(rosters: tuple[LatentRosterObservation, ...]) -> None:
-                    nonlocal empty_roster_changed
-                    for _roster_idx, r in LatentRosterObservation.implementation_rosters(rosters):
-                        if r.member_names:
-                            changed_first_members.add(r.member_names[0])
-                        else:
-                            empty_roster_changed = True
-                for p in removed:
+            changed_first_members: set[str] = set()
+            empty_roster_changed = False
+            def _record_rosters(rosters: tuple[LatentRosterObservation, ...]) -> None:
+                nonlocal empty_roster_changed
+                for _roster_idx, r in LatentRosterObservation.implementation_rosters(rosters):
+                    if r.member_names: changed_first_members.add(r.member_names[0])
+                    else: empty_roster_changed = True
+            for p in removed:
+                if p.latent_rosters: _record_rosters(p.latent_rosters)
+            for p in changed:
+                if (old_p := base_by_path.get(p.file_path)) is None:
                     if p.latent_rosters: _record_rosters(p.latent_rosters)
-                for p in changed:
-                    if (old_p := base_by_path.get(p.file_path)) is None:
-                        if p.latent_rosters: _record_rosters(p.latent_rosters)
-                    elif old_p.latent_rosters != p.latent_rosters:
-                        _record_rosters(old_p.latent_rosters)
-                        _record_rosters(p.latent_rosters)
-                if empty_roster_changed:
-                    dirty_roots.update(base.root_authority_names)
-                elif changed_first_members:
-                    for root_sym, auth_names in base.root_authority_names.items():
-                        if not auth_names.isdisjoint(changed_first_members): dirty_roots.add(root_sym)
-                candidates_by_root = dict(base.candidates_by_root)
-                if dirty_roots:
-                    rosters_by_first_member, empty_rosters = _latent_rosters_indexed(context.latent_rosters)
-                    for sym in dirty_roots:
-                        if (indexed := class_index.class_for(sym)) is None:
-                            candidates_by_root.pop(sym, None)
-                            continue
-                        cands, _auth = _latent_roster_candidates_for_root(class_index, indexed, min_descendants, rosters_by_first_member, empty_rosters)
-                        if cands:
-                            candidates_by_root[sym] = cands
-                        else:
-                            candidates_by_root.pop(sym, None)
-                return _most_specific_latent_roster_candidates(tuple((cand for sym in sorted(candidates_by_root) for cand in candidates_by_root[sym])))
+                elif old_p.latent_rosters != p.latent_rosters:
+                    _record_rosters(old_p.latent_rosters)
+                    _record_rosters(p.latent_rosters)
+            if empty_roster_changed: dirty_roots.update(base.root_authority_names)
+            elif changed_first_members:
+                for root_sym, auth_names in base.root_authority_names.items():
+                    if not auth_names.isdisjoint(changed_first_members): dirty_roots.add(root_sym)
+            candidates_by_root = dict(base.candidates_by_root)
+            if dirty_roots:
+                rosters_by_first_member, empty_rosters = _latent_rosters_indexed(context.latent_rosters)
+                for sym in dirty_roots:
+                    if (indexed := class_index.class_for(sym)) is None:
+                        candidates_by_root.pop(sym, None)
+                        continue
+                    cands, _auth = _latent_roster_candidates_for_root(class_index, indexed, min_descendants, rosters_by_first_member, empty_rosters)
+                    if cands: candidates_by_root[sym] = cands
+                    else: candidates_by_root.pop(sym, None)
+            return _most_specific_latent_roster_candidates(tuple((cand for sym in sorted(candidates_by_root) for cand in candidates_by_root[sym])))
     rosters_by_first_member, empty_rosters = _latent_rosters_indexed(context.latent_rosters)
     candidates_by_root_full: dict[str, tuple[LatentImplementationRosterCandidate, ...]] = {}
     root_authority_names_full: dict[str, frozenset[str]] = {}
@@ -977,8 +929,7 @@ class PredicateSelectedConcreteFamilyDetector(_CompactConcreteFamilyDetectorBase
         class_index = context.class_index
         candidates: list[PredicateSelectedConcreteFamilyCandidate] = []
         for indexed_class in sorted(class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
-            if '_registered_types' not in indexed_class.direct_declared_member_names or len((descendants := _compact_concrete_descendants(class_index, indexed_class))) < config.min_registration_sites:
-                continue
+            if '_registered_types' not in indexed_class.direct_declared_member_names or len((descendants := _compact_concrete_descendants(class_index, indexed_class))) < config.min_registration_sites: continue
             concrete_class_names = sorted_tuple((_compact_class_display_name(descendant, class_index) for descendant in descendants))
             for line, selector_method_name, predicate_method_name, context_param_name in indexed_class.predicate_selected_methods:
                 candidates.append(PredicateSelectedConcreteFamilyCandidate(file_path=indexed_class.file_path, line=line, class_name=_compact_class_display_name(indexed_class, class_index), selector_method_name=selector_method_name, predicate_method_name=predicate_method_name, context_param_name=context_param_name, concrete_class_names=concrete_class_names))
@@ -1063,7 +1014,6 @@ class EnumKeyedDerivedMapFacadeDetector(CompactMultiProjectionCandidateDetector[
         enum_name = component.enum_symbol.rsplit('.', maxsplit=1)[-1]
         return self.build_finding(f"`{component.map_owner_symbol.rsplit('.', maxsplit=1)[-1]}.{component.map_method_name}` is keyed by `{enum_name}` while `{component.reverse_method_name}` and {len(component.consumers)} direct consumer(s) interpret that enum identity outside its declaration.", component.evidence_locations, projection_evidence=component.projection_evidence, authority_evidence=component.authority_evidence)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation: return direct if context is not None and (direct := evaluate_enum_switch_finding(self, finding, context)) is not None else super().evaluate_recipe_for_finding(finding, context)
-
 ConcreteConfigFieldProbeDetector = declare_member('ConcreteConfigFieldProbeDetector', (ConfiguredModuleCollectorCandidateDetector[ConcreteConfigFieldProbeCandidate],), candidate_collector=staticmethod(_concrete_config_field_probe_candidates), finding_spec=high_confidence_spec(PatternId.CONFIG_CONTRACTS, 'Concrete config backend is probing fields outside its declared contract', "The docs say concrete config-backed implementations should rely on declared config fields, not reflective probing of attributes that are absent from the concrete config type. That usually means the backend is borrowing another family's contract instead of owning its own configuration boundary.", 'fail-loud concrete config contract for one backend family', 'one concrete backend probes fields that are not declared by its concrete config type', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.CONFIG_DISPATCH, ObservationTag.CLASS_FAMILY)), _finding_for_candidate=lambda self, probe_candidate: self.build_finding(f"`{probe_candidate.class_name}.{probe_candidate.method_name}` probes undeclared `{probe_candidate.config_type_name}` fields {', '.join(probe_candidate.missing_field_names)} through `{'/'.join(probe_candidate.probe_builtin_names)}` on `{probe_candidate.config_attr_name}`.", (probe_candidate.evidence,)))
 ExactTypeGuardInheritanceRetreatCandidate = declare_record('ExactTypeGuardInheritanceRetreatCandidate', [('guard', 'CompactExactTypeGuard'), ('base_class', 'CompactIndexedClass'), ('descendant_classes', 'tuple[CompactIndexedClass, ...]')], namespace={'evidence': property(lambda self: (SourceLocation(self.guard.file_path, self.guard.line, self.guard.qualname), SourceLocation(self.base_class.file_path, self.base_class.line, self.base_class.simple_name), *(SourceLocation(descendant.file_path, descendant.line, descendant.simple_name) for descendant in self.descendant_classes[:4])))})
 
@@ -1130,8 +1080,7 @@ class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, Literal
         lines = module.source.splitlines()
         findings: list[RefactorFinding] = []
         for node_index, root in index.indexed_nodes_of_type(ast.If):
-            if isinstance((parent := index.parent_node(node_index)), ast.If) and len(parent.orelse) == 1 and (parent.orelse[0] is root) and _source_spelled_elif(lines, root.lineno):
-                continue
+            if isinstance((parent := index.parent_node(node_index)), ast.If) and len(parent.orelse) == 1 and (parent.orelse[0] is root) and _source_spelled_elif(lines, root.lineno): continue
             chain: list[ast.If] = [root]
             current = root
             while len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If):
@@ -1163,7 +1112,6 @@ class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, Literal
             evidence = tuple((SourceLocation(module.file_path, item.lineno, symbol) for item in (*chain, *chain_else, *trailing)))
             findings.append(self.build_finding(f'source-ordered string cases {tuple(literal_cases)} on `{axis_expression}` in {symbol}; unmatched original guards (including root) {tuple(unresolved)}; chain-local else rows {len(chain_else)}, else_nested_if {any((isinstance(item, ast.If) for item in chain_else))} OPEN, trailing sibling rows {len(trailing)} OPEN; binding, effects and domain relation OPEN.', evidence, metrics=DispatchCountMetrics.from_literal_family(axis_expression, tuple(literal_cases))))
         return findings
-
 _OriginalGuardedStringCase = declare_record('_OriginalGuardedStringCase', [('line', 'int'), ('root_line', 'int'), ('axis', 'str'), ('literal_case', 'str'), ('is_guarded', 'bool'), ('source_test', 'str')], namespace={'location': lambda self, module, symbol: SourceLocation(module.file_path, self.line, symbol)})
 
 class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchLeadRecipeSynthesizer):
@@ -1206,7 +1154,6 @@ class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector, LiteralDisp
             original_tests = tuple((entry.source_test for entry in ordered))
             findings.append(self.build_finding(f'selected string cases {cases} on `{ordered[0].axis}` in {symbol}; decision root of each test {roots}, conjunctive guards at tests {guarded_tests}, original whole tests {original_tests}; unselected source tests, short-circuit reachability, effects, priority, binding and domain relation OPEN.', evidence, metrics=DispatchCountMetrics.from_literal_family(ordered[0].axis, cases)))
         return findings
-
 NumericLiteralDispatchDetector = declare_member('NumericLiteralDispatchDetector', (PerModuleIssueDetector, LiteralDispatchFindingRecipeSynthesizer), finding_spec=certified_spec(PatternId.CLOSED_FAMILY_DISPATCH, 'Closed-family dispatch expressed through numeric IDs', 'The docs treat repeated numeric pattern or mode IDs the same way as magic strings: the domain axis is real but undeclared. Replace the literal-ID branches with a nominal family keyed by a stable axis; if the cases select behavior, prefer an auto-registered family over a handwritten lookup table.', 'closed-family dispatch with stable nominal keys and auto-registered type authority for behavioral cases', 'same dispatch role repeated through numeric literal comparisons', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.AUTHORITATIVE_DISPATCH), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW)), _findings_for_module=lambda self, module, config: LITERAL_DISPATCH_FINDING_FACTORY.findings(self, module, config, NumericLiteralDispatchObservationFamily, case_summary_label='numeric cases', relation_case_label='numeric literal cases'))
 MirroredImportFallbackCandidate = declare_record('MirroredImportFallbackCandidate', [('imported_modules', 'tuple[str, ...]'), ('imported_name_count', 'int')], _bases=(LineWitnessCandidate,), namespace={'witness_name': ConstantProperty[str]('mirrored import fallback')})
 
@@ -1237,7 +1184,6 @@ def _mirrored_import_fallback_candidates(module: ParsedModule) -> tuple[Mirrored
                 candidates.append(MirroredImportFallbackCandidate(file_path=module.file_path, line=statement.lineno, imported_modules=tuple((module_name for module_name, _, _ in relative_imports)), imported_name_count=sum((len(names) for _, names, _ in relative_imports))))
                 break
     return tuple(candidates)
-
 MirroredImportFallbackDetector = declare_member('MirroredImportFallbackDetector', (ModuleCollectorCandidateDetector[MirroredImportFallbackCandidate],), candidate_collector=staticmethod(_mirrored_import_fallback_candidates), finding_spec=high_confidence_spec(PatternId.LOCAL_VALUE_AUTHORITY, 'Mirrored import fallback should collapse to one import authority', 'A try/except ImportError block that repeats the same imports once relatively and once absolutely keeps two synchronized import surfaces. Prefer one package bootstrap or import adapter so direct-script and package execution share the same import authority.', 'single import authority for package and direct-script execution', 'relative and absolute import lists are mirrored across an ImportError fallback', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.UNIT_RATE_COHERENCE), (ObservationTag.NORMALIZED_AST, ObservationTag.PARTIAL_VIEW)), _finding_for_candidate=lambda self, import_candidate: self.build_finding(f"{import_candidate.file_path} mirrors {import_candidate.imported_name_count} imported names from {', '.join(import_candidate.imported_modules)} across relative and absolute ImportError branches.", (import_candidate.evidence,), metrics=MappingMetrics(mapping_site_count=2, field_count=import_candidate.imported_name_count, mapping_name='mirrored import fallback', field_names=import_candidate.imported_modules)))
 
 class ScopedShapeWrapperDetector(PerModuleIssueDetector):
@@ -1284,8 +1230,7 @@ class ForeignFamilySiteDetector(CompactModuleProjectionDetectorMixin[ForeignFami
                 for site in projection.sites:
                     key = self.operation_scope(file_path, site)
                     if site.lineno not in lines or key in operations: continue
-                    try:
-                        operations[key] = self.checked_operation(snapshot, file_path, site)
+                    try: operations[key] = self.checked_operation(snapshot, file_path, site)
                     except ValueError as error:
                         refusals.append(str(error))
                         refusal_needs.extend(NeedsInput.needs_of(error))

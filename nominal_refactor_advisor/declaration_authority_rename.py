@@ -42,10 +42,8 @@ def _is_symbol_string_surface(value: str, target_name: str, name_pattern: re.Pat
     """Whether a string literal is a plausible Python symbol, qualname, or type expression naming `target_name` rather than unrelated prose."""
     if not (stripped := value.strip()) or not name_pattern.search(stripped): return False
     if stripped == target_name or (':' in stripped and _QUALIFIED_ENTRY_POINT_RE.fullmatch(stripped)): return True
-    try:
-        ast.parse(stripped, mode='eval')
-    except SyntaxError:
-        return False
+    try: ast.parse(stripped, mode='eval')
+    except SyntaxError: return False
     return True
 
 def _trimmed_surface_excerpt(text: str, *, limit: int=120) -> str: return compact if len((compact := ' '.join(text.split()))) <= limit else f'{compact[:limit - 3]}...'
@@ -116,20 +114,17 @@ class TopLevelBindingRenameTarget:
         if bound_name == target.name: raise ValueError('Declaration redirect requires a distinct name')
         if bound_name not in declaration_index.binding_statements_by_name and (not ModuleNominalBindingAuthority(source_module).snapshot_before().resolves_unshadowed_builtin(bound_name)):
             raise ValueError(f'Redirect name {bound_name!r} needs a binding: the module binds no such name at the top level and it is no unshadowed builtin')
-        if (redirected := cls._exported(source_module, declaration_index, target.name)).declaration.node is not node:
-            raise ValueError('Declaration redirect target is not one exact binding')
+        if (redirected := cls._exported(source_module, declaration_index, target.name)).declaration.node is not node: raise ValueError('Declaration redirect target is not one exact binding')
         return redirected
     @staticmethod
     def _located(parsed_modules: tuple[ParsedModule, ...], source_path: str) -> tuple[ParsedModule, SourceTopLevelDeclarationIndex]:
-        if len((modules_by_path := {module.file_path: module for module in parsed_modules})) != len(parsed_modules):
-            raise ValueError('Declaration rename requires unique source modules')
+        if len((modules_by_path := {module.file_path: module for module in parsed_modules})) != len(parsed_modules): raise ValueError('Declaration rename requires unique source modules')
         if (source_module := modules_by_path.get(source_path)) is None: raise ValueError(f'Source module {source_path!r} is unavailable')
         return (source_module, source_module.fact(SourceTopLevelDeclarationIndex))
     @classmethod
     def _exported(cls, source_module: ParsedModule, declaration_index: SourceTopLevelDeclarationIndex, binding_name: str) -> TopLevelBindingRenameTarget:
         declaration = declaration_index.required_declaration(binding_name)
-        if module_public_export_contract(source_module).exposure_for(binding_name).introduces_uncertainty:
-            raise NeedsInput('Declaration export policy is unresolved', NeededInput.PROOF)
+        if module_public_export_contract(source_module).exposure_for(binding_name).introduces_uncertainty: raise NeedsInput('Declaration export policy is unresolved', NeededInput.PROOF)
         return cls(source_module, declaration)
     @property
     def self_binding_owner(self) -> ast.ClassDef | None: return node if isinstance((node := self.declaration.node), ast.ClassDef) else None
@@ -150,8 +145,7 @@ class DeclarationAuthorityRenameBindingClosure(RepositoryModuleBindingProof):
         renamed_module_names = {self.target.source_module.module_name}
         pending_module_names = deque((self.target.source_module.module_name,))
         while pending_module_names:
-            if not self.contains_module((origin_module_name := pending_module_names.popleft())):
-                raise NeedsInput(f'Declaration rename reaches ambiguous module identity {origin_module_name!r}', NeededInput.PROOF)
+            if not self.contains_module((origin_module_name := pending_module_names.popleft())): raise NeedsInput(f'Declaration rename reaches ambiguous module identity {origin_module_name!r}', NeededInput.PROOF)
             for reference in consumers_by_origin[origin_module_name]:
                 importing_module_name = reference.importing_module.module_name
                 if not reference.changes_local_binding or importing_module_name in renamed_module_names: continue
@@ -215,8 +209,7 @@ def function_imported_read_qualified_names(module: ParsedModule, reference: ast.
         collector = ImportSeparatingScopeBindingCollector()
         collector.visit(function.args)
         for statement in function.body: collector.visit(statement)
-        if not (imports := [statement for statement in collector.imports if root.id in ImportBoundNameProjection(statement).names()]) and root.id not in collector.bound_names:
-            continue
+        if not (imports := [statement for statement in collector.imports if root.id in ImportBoundNameProjection(statement).names()]) and root.id not in collector.bound_names: continue
         return (tuple(('.'.join((qualified, *chain[1:])) for statement in imports for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(module.module_path_identity) if bound == root.id)), len(imports) == 1 and root.id not in collector.bound_names)
     return ((), False)
 
@@ -232,8 +225,7 @@ class DeclarationAuthorityModuleRenameProof:
     qualified_references: tuple[ast.Attribute, ...]
     annotation_references: tuple[StringizedAnnotationSurface, ...]
     def record_consumer_path(self, consumer_paths: set[str]) -> None:
-        if any((self.declaration, self.imports, self.public_exports, self.stable_public_exports, self.direct_references, self.qualified_references, self.annotation_references)):
-            consumer_paths.add(self.module.file_path)
+        if any((self.declaration, self.imports, self.public_exports, self.stable_public_exports, self.direct_references, self.qualified_references, self.annotation_references)): consumer_paths.add(self.module.file_path)
     @classmethod
     def require(cls, module: ParsedModule, new_name: str, binding_closure: DeclarationAuthorityRenameBindingClosure) -> Self:
         target = binding_closure.target
@@ -264,8 +256,7 @@ class DeclarationAuthorityModuleRenameProof:
             if id(node) in module_level_ids: continue
             names, certain = function_imported_read_qualified_names(module, node)
             if not any((name in binding_closure.renamed_symbols for name in names)): continue
-            if not certain:
-                raise ValueError(f'{module.file_path}:{node.lineno} reads {target_name!r} through a name its function binds by an import and rebinds; renaming it needs that name bound once')
+            if not certain: raise ValueError(f'{module.file_path}:{node.lineno} reads {target_name!r} through a name its function binds by an import and rebinds; renaming it needs that name bound once')
             found.append(node)
         return tuple(found)
     @staticmethod
@@ -289,8 +280,7 @@ class DeclarationAuthorityModuleRenameProof:
         if (declaration_index := module.fact(SourceTopLevelDeclarationIndex)).binding_statements_by_name.get(target_name, ()) != tuple(dict.fromkeys((reference.statement for reference in changing_imports))):
             raise ValueError(f'Imported declaration binding {target_name!r} is rebound')
         if new_name in declaration_index.binding_statements_by_name: raise ValueError(f'Replacement name {new_name!r} collides in {module.file_path!r}')
-        if module_public_export_contract(module).exposure_for(target_name).introduces_uncertainty:
-            raise ValueError(f'Imported declaration binding {target_name!r} has unresolved export policy')
+        if module_public_export_contract(module).exposure_for(target_name).introduces_uncertainty: raise ValueError(f'Imported declaration binding {target_name!r} has unresolved export policy')
     def source_replacements(self, *, old_name: str, new_name: str) -> tuple[SourceTextSpanReplacement, ...]:
         geometry = SourceTextGeometry(self.module.source)
         return (*(() if self.declaration is None else (self._declaration_replacement(self.declaration, new_name),)), *tuple((self._import_replacement(geometry, reference, new_name) for reference in self.imports)), *tuple((self._public_export_replacement(geometry, reference, new_name) for reference in self.public_exports)), *tuple((self._name_replacement(geometry.required_node_offsets(reference), new_name) for reference in self.direct_references)), *tuple((self._name_replacement(self._qualified_name_offsets(geometry, reference), new_name) for reference in self.qualified_references)), *tuple((self._annotation_replacement(geometry, reference, old_name=old_name, new_name=new_name) for reference in self.annotation_references)))
@@ -317,8 +307,7 @@ class DeclarationAuthorityModuleRenameProof:
     @staticmethod
     def _qualified_name_offsets(geometry: SourceTextGeometry, reference: ast.Attribute) -> tuple[int, int]:
         _start_offset, end_offset = geometry.required_node_offsets(reference)
-        start_offset = end_offset - len(reference.attr)
-        if geometry.source[start_offset:end_offset] != reference.attr: raise ValueError(f'Cannot resolve qualified declaration name token {reference.attr!r}')
+        if geometry.source[(start_offset := (end_offset - len(reference.attr))):end_offset] != reference.attr: raise ValueError(f'Cannot resolve qualified declaration name token {reference.attr!r}')
         return (start_offset, end_offset)
 
 @dataclass(frozen=True)
@@ -343,8 +332,7 @@ class DeclarationAuthorityModuleRedirectProof(DeclarationAuthorityModuleRenamePr
         if not imports: return
         expected = ModuleNominalBindingAuthority(target.source_module).snapshot_before().binding_for(new_name)
         found = ModuleNominalBindingAuthority(module).snapshot_before().binding_for(new_name)
-        if expected is None or found is None or found.qualified_name != expected.qualified_name:
-            raise ValueError(f'Redirect name {new_name!r} binds another object in {module.file_path!r}')
+        if expected is None or found is None or found.qualified_name != expected.qualified_name: raise ValueError(f'Redirect name {new_name!r} binds another object in {module.file_path!r}')
 
 @dataclass(frozen=True)
 class DeclarationAuthorityModuleBuiltinRedirectProof(DeclarationAuthorityModuleRedirectProof):
@@ -362,8 +350,7 @@ class DeclarationAuthorityModuleBuiltinRedirectProof(DeclarationAuthorityModuleR
             raise ValueError(f'{module.file_path} binds {new_name!r} itself; the redirect needs its reads there to resolve to the builtin')
         index = module.fact(ModuleNodeIndex)
         for reference in (*proof.direct_references, *proof.qualified_references):
-            if index.binding_scope(reference, new_name) is not None:
-                raise ValueError(f'{module.file_path}:{reference.lineno} sits in a scope that binds {new_name!r}; the redirect needs the builtin there')
+            if index.binding_scope(reference, new_name) is not None: raise ValueError(f'{module.file_path}:{reference.lineno} sits in a scope that binds {new_name!r}; the redirect needs the builtin there')
         return replace(proof, redirected_imports_are_removed=module.file_path != binding_closure.target.source_module.file_path)
     def qualified_reference_offsets(self, geometry: SourceTextGeometry, reference: ast.Attribute) -> tuple[int, int]:
         """`module.Deleted` becomes the bare builtin name: the whole read."""
@@ -421,10 +408,8 @@ class DeclarationAuthorityRenameProof:
                 if isinstance(node.value, str) and target_name in node.value and _is_symbol_string_surface(node.value, target_name, name_pattern) and (id(node) not in annotation_literal_ids) and (id(node) not in public_export_literal_ids):
                     excerpt = _trimmed_surface_excerpt(node.value)
                     raise ValueError(f'{parsed_module.file_path}:{node.lineno}: declaration authority {target_name!r} has a string name surface ({excerpt!r}). Update or remove the string mention and re-run.')
-            if target_name in surface.global_nonlocal_names:
-                raise ValueError(f'{parsed_module.file_path}: declaration authority {target_name!r} has an explicit lexical scope declaration')
-            if (comments := surface.comment_text) and target_name in comments and name_pattern.search(comments):
-                raise ValueError(surface.format_comment_surface_error(parsed_module.file_path, target_name, name_pattern))
+            if target_name in surface.global_nonlocal_names: raise ValueError(f'{parsed_module.file_path}: declaration authority {target_name!r} has an explicit lexical scope declaration')
+            if (comments := surface.comment_text) and target_name in comments and name_pattern.search(comments): raise ValueError(surface.format_comment_surface_error(parsed_module.file_path, target_name, name_pattern))
 
 @dataclass(frozen=True)
 class DeclarationRedirectProof(DeclarationAuthorityRenameProof):

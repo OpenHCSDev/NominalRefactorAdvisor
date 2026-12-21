@@ -5,18 +5,17 @@ a repository class; a base whose source cannot be read answers nothing, so no re
 called stale."""
 
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import abc
 import ast
 import builtins
 import enum
 import typing
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
@@ -62,10 +61,8 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
         for item in cached_items:
             if item.simple_name == declaration.simple_name and item.line <= declaration.line <= item.end_line: matched = item
         return matched.names if matched is not None else frozenset()
-    try:
-        module = _installed_module(declaration.file_path)
-    except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-        return frozenset()
+    try: module = _installed_module(declaration.file_path)
+    except (OSError, SyntaxError, UnicodeDecodeError, ValueError): return frozenset()
     finder = _ClassAtLine(declaration.simple_name, declaration.line)
     finder.visit(module)
     return frozenset(_self_attribute_writes(finder.found))
@@ -113,10 +110,8 @@ _PLURAL_COLLECTION_ANNOTATION_NAMES = frozenset({'Collection', 'FrozenSet', 'Ite
 def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
     if node is None: return False
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            node = ast.parse(node.value, mode='eval').body
-        except SyntaxError:
-            return False
+        try: node = ast.parse(node.value, mode='eval').body
+        except SyntaxError: return False
     if isinstance(node, ast.Subscript):
         base = node.value
         base_name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ''
@@ -130,10 +125,8 @@ def external_method_declares_plural_return(qualified_name: str, method_name: str
     seen: set[str] = {qualified_name}
     while pending:
         if method_name in (current := pending.pop()).method_names or method_name in current.abstract_method_names:
-            try:
-                module = _installed_module(current.file_path)
-            except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-                module = None
+            try: module = _installed_module(current.file_path)
+            except (OSError, SyntaxError, UnicodeDecodeError, ValueError): module = None
             if module is not None:
                 finder = _ClassAtLine(current.simple_name, current.line)
                 finder.visit(module)

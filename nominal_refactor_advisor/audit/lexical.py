@@ -56,13 +56,11 @@ class ScopeNames(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
         match node.ctx:
-            case ast.Store() | ast.Del():
-                self.binds[node] = (node.id,)
+            case ast.Store() | ast.Del(): self.binds[node] = (node.id,)
         self.generic_visit(node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         match node.target:
-            case ast.Name():
-                self.declares.add(node.target)
+            case ast.Name(): self.declares.add(node.target)
         self.generic_visit(node)
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         self.binds[node] = (node.name,) if node.name else ()
@@ -156,12 +154,9 @@ class ModuleScope:
         unresolved: list[str] = []
         def owner(name: str) -> str:
             match self.declared.get(name) if name not in enclosing else ():
-                case [ast.alias(name=imported, asname=alias), ast.Import()]:
-                    return imported if alias else imported.split('.')[0]
-                case [ast.alias(name=imported), ast.ImportFrom(module=source, level=level)]:
-                    return '.'.join((*(package[:len(package) - level + 1] if level else ()), *(source.split('.') if source else ()), imported))
-                case [_, ast.ClassDef()]:
-                    return '.'.join((*self.module, name))
+                case [ast.alias(name=imported, asname=alias), ast.Import()]: return imported if alias else imported.split('.')[0]
+                case [ast.alias(name=imported), ast.ImportFrom(module=source, level=level)]: return '.'.join((*(package[:len(package) - level + 1] if level else ()), *(source.split('.') if source else ()), imported))
+                case [_, ast.ClassDef()]: return '.'.join((*self.module, name))
             if name not in bound and name not in enclosing and (name in vars(builtins)): return f'builtins.{name}'
             unresolved.append(name)
             return name
@@ -169,8 +164,7 @@ class ModuleScope:
             def visit_Name(self, node: ast.Name) -> ast.Name: return ast.Name(id=owner(node.id))
             def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
                 match ast.unparse(node).split('.'):
-                    case [root, *attributes] if root.isidentifier() and all(map(str.isidentifier, attributes)):
-                        return ast.Name(id='.'.join((owner(root), *attributes)))
+                    case [root, *attributes] if root.isidentifier() and all(map(str.isidentifier, attributes)): return ast.Name(id='.'.join((owner(root), *attributes)))
                 return self.generic_visit(node)
         owned = Owned().visit(copy.deepcopy(expression))
         return UnprovedIdentity() if unresolved else ProvedIdentity(ast.dump(owned))
@@ -193,10 +187,8 @@ class DecoratorBinding:
         names: set[str] = set()
         for bound, (declaration, statement) in (module.declarations(module.tree, excluding) if excluding else module.declared).items():
             match (statement, declaration):
-                case [ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef(), _] if '.'.join(module.module) == owner and bound == name:
-                    names.add(name)
-                case [ast.Import(), ast.alias(name=imported, asname=alias)] if imported == owner:
-                    names.add(f'{alias or imported}.{name}')
+                case [ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef(), _] if '.'.join(module.module) == owner and bound == name: names.add(name)
+                case [ast.Import(), ast.alias(name=imported, asname=alias)] if imported == owner: names.add(f'{alias or imported}.{name}')
                 case [ast.ImportFrom(module=source, level=level), ast.alias(name=imported)]:
                     base = package[:len(package) - level + 1] if level else ()
                     resolved = '.'.join((*base, source) if source else base)

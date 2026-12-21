@@ -12,12 +12,12 @@ Implements three structural detectors over a single shared per-module projection
 """
 
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from functools import singledispatch
 from enum import Enum, IntEnum, StrEnum
 from typing import Protocol
@@ -26,17 +26,13 @@ from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import NoDataclassDeclaration, CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, path_outside_scope as _path_outside_scope, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.refactors.collapse_mixin import evaluate_collapse_mixin_finding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.collapse_mixin import evaluate_collapse_mixin_finding
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -71,8 +67,7 @@ def _is_str_literal_value_str(_value: str) -> bool: return True
 
 def _is_str_constant_expr(expr: ast.expr) -> bool:
     match expr:
-        case ast.Constant():
-            return _is_str_literal_value(expr.value)
+        case ast.Constant(): return _is_str_literal_value(expr.value)
     return False
 
 @singledispatch
@@ -87,8 +82,7 @@ def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef)
 
 def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
     match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            return _method_has_substantive_body(stmt)
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): return _method_has_substantive_body(stmt)
     return False
 
 def _class_has_substantive_method(cls_node: ast.ClassDef) -> bool: return any((_stmt_is_substantive_method(stmt) for stmt in cls_node.body))
@@ -198,8 +192,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                 for stmt in node.body: self.visit(stmt)
             def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_func(node)
             def visit_Call(self, node: ast.Call) -> None:
-                called = _called_simple_name(node)
-                if (stripped := called.lstrip('_')) and stripped[0].isupper():
+                if (stripped := (called := _called_simple_name(node)).lstrip('_')) and stripped[0].isupper():
                     instantiations.append(ClassInstantiationRecord(called_name=called, location=SourceLocation(parsed_module.file_path, node.lineno, called)))
                 self.generic_visit(node)
             def visit_Name(self, node: ast.Name) -> None:
@@ -242,15 +235,13 @@ class SingleConsumerMixinDetector(_SlopFactoryDetector, ClassTargetFindingRecipe
                 for anc in class_index.ancestor_symbols(sym):
                     if anc in classes_by_symbol: candidate_set.add(anc)
             candidate_syms = sorted(candidate_set)
-        else:
-            candidate_syms = sorted(classes_by_symbol)
+        else: candidate_syms = sorted(classes_by_symbol)
         raw_pairs: list[tuple[CompactIndexedClass, CompactIndexedClass]] = []
         for sym in candidate_syms:
             if is_test_module_path((cls := classes_by_symbol[sym]).file_path): continue
             concrete_descendants = [desc_cls for desc_sym in class_index.descendant_symbols(sym) if (desc_cls := classes_by_symbol.get(desc_sym)) is not None and (not desc_cls.is_abstract) and (not is_test_module_path(desc_cls.file_path))]
             if len(concrete_descendants) != 1: continue
-            sole_child = concrete_descendants[0]
-            if _path_outside_scope((cls.file_path, sole_child.file_path), in_scope_paths): continue
+            if _path_outside_scope((cls.file_path, (sole_child := concrete_descendants[0]).file_path), in_scope_paths): continue
             raw_pairs.append((cls, sole_child))
         if not raw_pairs: return []
         open_ext = frozenset((sym for proj in projections for sym in proj.open_extension_symbols))

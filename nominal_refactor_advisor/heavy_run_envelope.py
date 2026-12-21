@@ -24,7 +24,7 @@ from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord, ProcessIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
-from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
+from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ContextStreamCapture
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
@@ -71,8 +71,7 @@ def _package_source_content_digest(*, excluded_prefixes: tuple[str, ...]=(), inc
     digest = hashlib.sha256()
     for source in sorted(package.rglob('*.py')):
         rel = source.relative_to(package).as_posix()
-        if included_files is not None and rel not in included_files or (included_prefixes and (not rel.startswith(included_prefixes))) or (excluded_prefixes and rel.startswith(excluded_prefixes)):
-            continue
+        if included_files is not None and rel not in included_files or (included_prefixes and (not rel.startswith(included_prefixes))) or (excluded_prefixes and rel.startswith(excluded_prefixes)): continue
         digest.update(rel.encode('utf-8'))
         digest.update(b'\x00')
         digest.update(source.read_bytes())
@@ -98,10 +97,8 @@ AdmittedInLane = declare_member('AdmittedInLane', admission_lane=property(lambda
 
 def _env_positive_float(name: str) -> float | None:
     if not (raw := os.environ.get(name, '').strip()): return None
-    try:
-        value = float(raw)
-    except ValueError:
-        return None
+    try: value = float(raw)
+    except ValueError: return None
     return value if value > 0.0 else None
 
 @dataclass(frozen=True)
@@ -165,12 +162,9 @@ class HeavyAnswer:
     def capture(cls, run: Callable[[], int]) -> HeavyAnswer:
         """Capture the real CLI outcome once, in either a resident thread or forked worker."""
         with ContextStreamCapture.capture() as (out, err):
-            try:
-                code = run()
-            except ExecutionCancelled as error:
-                return cls.cancelled(error)
-            except SystemExit as exit:
-                code = ExitStatus.of(exit)
+            try: code = run()
+            except ExecutionCancelled as error: return cls.cancelled(error)
+            except SystemExit as exit: code = ExitStatus.of(exit)
             except Exception:
                 traceback.print_exc()
                 code = 1
@@ -188,8 +182,7 @@ class HeavyAnswer:
     @classmethod
     def of(cls, record: ExecutionRecord) -> HeavyAnswer:
         """The answer a completed record carries: `finalize_execution_record` puts it there."""
-        if (summary := record.results_summary) is None:
-            raise RuntimeError(f"Execution {record.execution_id} ended as {record.status} without a captured NRA exit{(f': {record.error}' if record.error else '')}")
+        if (summary := record.results_summary) is None: raise RuntimeError(f"Execution {record.execution_id} ended as {record.status} without a captured NRA exit{(f': {record.error}' if record.error else '')}")
         return cls(**summary)
     def replay(self) -> int:
         """Print the answer as the run would have, and return its exit code."""

@@ -17,9 +17,8 @@ from nominal_refactor_advisor.exact_method_authority import ExactLeafMethodAnces
 from nominal_refactor_advisor.semantic_match import Maybe, attribute_call_match
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from dataclasses import dataclass
 from typing import Generic, TypeVar
-from nominal_refactor_advisor.ast_tools import _walk_nodes, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items, statements_without_docstring
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, ScanCache, collect_family_items, statements_without_docstring
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding, RegistrationMetrics, RepeatedMethodMetrics, SentinelSimulationMetrics
 from nominal_refactor_advisor.patterns import PatternId
@@ -86,12 +85,9 @@ class _CompactExactLeafMethodAncestorPromotionDetectorBase(FindingEvidenceAction
     """Compose closed-leaf detection with its executable promotion refactor."""
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None: return self.rejected_evaluation('closed-family method promotion requires source context', (NeededInput.PROOF,))
-        if (authority_location := finding.authority_evidence) is None:
-            return self.rejected_evaluation('closed-family method promotion lacks authority evidence', (NeededInput.PROOF,))
-        try:
-            authority_target = context.required_class_target_for_authority_evidence(authority_location)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        if (authority_location := finding.authority_evidence) is None: return self.rejected_evaluation('closed-family method promotion lacks authority evidence', (NeededInput.PROOF,))
+        try: authority_target = context.required_class_target_for_authority_evidence(authority_location)
+        except ValueError as error: return self.stopped_evaluation(error)
         operation = PromoteExactLeafMethodsToAncestorOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale='')
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-promote-exact-leaf-methods', reason='Move the complete exact method set to its proved existing nominal authority.').with_authority_claim(ast_target_authority_claim_from_target(authority_target)).with_operation(operation))
 

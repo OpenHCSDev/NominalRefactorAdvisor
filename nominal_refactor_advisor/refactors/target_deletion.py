@@ -53,7 +53,6 @@ class NamedScopeAssignmentDeletionOperationABC(AssignmentDeletionOperationABC):
         _identifier, target, node = self.target_node_from_context(snapshot)
         if not self.scope_kind.accepts(node): raise ValueError(f'Target {target.qualname!r} is not a {self.scope_kind.value} definition')
         return AssignmentDeletionSource(source=snapshot.sources_by_file_path[target.file_path], node=node, file_path=target.file_path)
-
 DeleteClassAssignmentsOperation = declare_record('DeleteClassAssignmentsOperation', _bases=(NamedScopeAssignmentDeletionOperationABC,), kw_only=True, namespace={'scope_kind': AstTargetNodeKind.CLASS})
 DeleteFunctionAssignmentsOperation = declare_record('DeleteFunctionAssignmentsOperation', _bases=(NamedScopeAssignmentDeletionOperationABC,), kw_only=True, namespace={'scope_kind': AstTargetNodeKind.FUNCTION})
 
@@ -64,13 +63,11 @@ class DeleteInheritedAutoRegisterConfigurationOperation(RepositorySourceReproved
         _target_id, target, node = self.target_node_from_context(snapshot)
         if not isinstance(node, ast.ClassDef): raise ValueError('Inherited AutoRegister configuration requires a class')
         class_index = CompactClassFamilyIndex.from_modules(snapshot.parsed_modules)
-        class_symbol = class_index.symbol_for(file_path=target.file_path, qualname=target.qualname)
-        if (indexed_class := (None if class_symbol is None else class_index.class_for(class_symbol))) is None or not indexed_class.declares_autoregister_meta:
+        if (indexed_class := (None if (class_symbol := class_index.symbol_for(file_path=target.file_path, qualname=target.qualname)) is None else class_index.class_for(class_symbol))) is None or not indexed_class.declares_autoregister_meta:
             raise ValueError('Target no longer declares an AutoRegisterMeta family authority')
         if not (repeated_names := class_index.assignments_repeated_from_ancestors(indexed_class.symbol, INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES)):
             raise ValueError('Target has no AutoRegister configuration repeated from an ancestor')
         return DeleteClassAssignmentsOperation(target=SourceRewriteTarget(target_id=target.target_id), assignment_names=repeated_names, rationale=self.rationale).source_edits(snapshot)
-
 DeleteModuleAssignmentsOperation = declare_record('DeleteModuleAssignmentsOperation', _bases=(AssignmentDeletionOperationABC,), kw_only=True, namespace={'source_authority': lambda self, snapshot: AssignmentDeletionSource(source=snapshot.sources_by_file_path[(source_path := self.required_source_path(snapshot, 'delete_module_assignments'))], node=snapshot.module_nodes_by_file_path[source_path], file_path=source_path)})
 
 def deleted_targets_with_their_imports(context: CodemodSelectorContext, target_ids: Sequence[str], *, rationale: str) -> tuple[NominalSourceEdit, ...]:
@@ -92,7 +89,6 @@ class TargetDeletionOperationABC(RefactorRecipeOperation):
     def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
         """Return the residual-use policy owned by the concrete deletion."""
         raise NotImplementedError
-
 DeleteTargetOperation = declare_record('DeleteTargetOperation', _bases=(TargetDeletionOperationABC,), kw_only=True, namespace={'deletion_guard_rules': lambda self, context: ()})
 _SAFE_DECLARATION_DECORATORS = frozenset({'dataclass', 'final', 'runtime_checkable', 'total_ordering', 'unique', 'verify', 'lru_cache', 'cache', 'overload', 'deprecated', 'override'})
 _SAFE_CLASS_METACLASSES = frozenset({'ABCMeta', 'type'})
@@ -152,8 +148,7 @@ def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_
             case ast.Attribute():
                 if _node.attr == _symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}: lines.append(_node.lineno)
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return lines
 
@@ -183,8 +178,7 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
     if unsafe_metaclasses:
         meta_list = ', '.join(dict.fromkeys(unsafe_metaclasses))
         raise NeedsInput(f'`{target_qualname}` declares custom metaclass `{meta_list}` which may have registration side effects', NeededInput.PROOF)
-    overlap_index = snapshot.overlap_class_index
-    if (target_indexed := overlap_index.classes_by_symbol.get(target_symbol)) is None: return
+    if (target_indexed := (overlap_index := snapshot.overlap_class_index).classes_by_symbol.get(target_symbol)) is None: return
     visited: set[str] = set()
     frontier = list(target_indexed.resolved_base_symbols)
     while frontier:
@@ -202,8 +196,7 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
 def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
     """Collect `file:line` references to `target_symbol` across the repository snapshot."""
     refs: list[str] = []
-    parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
-    if (target_parsed := parsed_by_path.get(target_file)) is not None:
+    if (target_parsed := (parsed_by_path := {mod.file_path: mod for mod in snapshot.parsed_modules}).get(target_file)) is not None:
         same_visitor = _SameModuleSymbolRefVisitor(target_qualname, target_node)
         same_visitor.visit(target_parsed.module)
         for line in sorted(set(same_visitor.lines)): refs.append(f'{target_file}:{line}')
@@ -214,8 +207,8 @@ def _find_declaration_references(target_node: ast.AST, target_file: str, target_
         if file_path == target_file or target_qualname not in (other_mod := parsed_by_path[file_path]).source: continue
         for line in sorted(set(_cross_module_symbol_ref_visitor(other_mod.module, target_module, target_qualname))): refs.append(f'{file_path}:{line}')
     return tuple(dict.fromkeys(refs))
-
 _SAFE_PURE_BINDING_CALLS = frozenset({'frozenset', 'tuple', 'set', 'list', 'dict', 'slice', 'complex', 'bytes', 'range', 'TypeVar', 'ParamSpec', 'TypeVarTuple', 'NewType', 're.compile'})
+
 def _call_dotted_name(func: ast.expr) -> str: return dotted if (dotted := ast.unparse(func)) and all((part.isidentifier() for part in dotted.split('.'))) else ''
 
 class _ModuleBindingPurityVisitor(ast.NodeVisitor):
@@ -231,8 +224,6 @@ class _ModuleBindingPurityVisitor(ast.NodeVisitor):
             label = callee or ast.unparse(node.func)
             raise NeedsInput(f'`{self._qualname}` initializer calls `{label}(...)` which may have import-time side effects', NeededInput.PROOF)
         self.generic_visit(node)
-
-def _check_module_binding_purity(value_expr: ast.expr, qualname: str) -> None: _ModuleBindingPurityVisitor(qualname).visit(value_expr)
 
 def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qualname: str):
     _target_file = target_file
@@ -253,8 +244,7 @@ def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qu
 
 def _find_module_binding_statement(module_body: Sequence[ast.stmt], target_file: str, qualname: str) -> tuple[ast.stmt, ast.expr | None] | None:
     if not (collector := _top_level_binding_collector(module_body, target_file, qualname)): return None
-    if len(collector) > 1:
-        raise NeedsInput(f'`{qualname}` has {len(collector)} top-level bindings in {target_file}; delete_unused_declaration requires a single unambiguous binding', NeededInput.PROOF)
+    if len(collector) > 1: raise NeedsInput(f'`{qualname}` has {len(collector)} top-level bindings in {target_file}; delete_unused_declaration requires a single unambiguous binding', NeededInput.PROOF)
     return collector[0]
 
 @dataclass(frozen=True, kw_only=True)
@@ -262,8 +252,7 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
     """Delete an unreferenced top-level declaration (class, function, constant, or type alias) after checking indexed refs and side effects."""
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.REPOSITORY
     def _delete_module_level_binding(self, context: CodemodSelectorContext, target_file: str, qualname: str) -> tuple[NominalSourceEdit, ...]:
-        if '.' in qualname:
-            raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
+        if '.' in qualname: raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
         snapshot = context.execution_snapshot()
         parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
         resolved_path = str(Path(target_file).resolve())
@@ -272,7 +261,7 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
         if (binding := _find_module_binding_statement(target_parsed.module.body, target_parsed.file_path, qualname)) is None:
             raise ValueError(f'Source rewrite target {qualname!r} in {target_parsed.file_path!r} did not resolve to a top-level class, function, constant, or type alias')
         stmt, value_expr = binding
-        if value_expr is not None: _check_module_binding_purity(value_expr, qualname)
+        if value_expr is not None: _ModuleBindingPurityVisitor(qualname).visit(value_expr)
         if (references := _find_declaration_references(stmt, target_parsed.file_path, target_parsed.module_name, qualname, f'{target_parsed.module_name}.{qualname}', snapshot)):
             sample = ', '.join(references[:5])
             suffix = f' (+{len(references) - 5} more)' if len(references) > 5 else ''
@@ -284,8 +273,7 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
             qualname = self.target.qualname
             if target_file is not None and qualname is not None: return self._delete_module_level_binding(context, target_file, qualname)
         target_identifier, digest = self.target_digest(context)
-        if '.' in digest.qualname:
-            raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
+        if '.' in digest.qualname: raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
         target_node = context.ast_target_nodes_by_id[target_identifier]
         snapshot = context.execution_snapshot()
         target_parsed = {mod.file_path: mod for mod in snapshot.parsed_modules}.get(digest.file_path)
@@ -318,7 +306,6 @@ class SelectedTargetsOperation(RefactorRecipeOperation):
         target_ids = self.selector.target_ids(context)
         self.selection_count.require_actual_count(len(target_ids))
         return target_ids
-
 DeleteSelectedTargetsOperation = declare_record('DeleteSelectedTargetsOperation', _bases=(SelectedTargetsOperation,), kw_only=True, namespace={'source_edits': lambda self, context: deleted_targets_with_their_imports(context, self.selected_target_ids(context), rationale=self.rationale)})
 
 class _PrivateHelperReferenceProbe(ast.NodeVisitor):

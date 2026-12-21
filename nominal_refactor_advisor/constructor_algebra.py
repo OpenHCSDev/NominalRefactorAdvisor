@@ -1,7 +1,8 @@
 """Reusable constructor-variant derivation machinery."""
 from __future__ import annotations
+from collections.abc import Callable, Mapping
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 ConstructorValueT = TypeVar('ConstructorValueT')
@@ -20,24 +21,8 @@ class ConstructorParameterField:
             if parameter_name not in value_references: continue
             return cls(field_name, parameter_name)
         return None
-
 ConstructorDerivedField = declare_record('ConstructorDerivedField', [('field_name', 'str'), ('resolver', 'Callable[[Mapping[str, ConstructorValueT]], ConstructorValueT]')], _bases=(Generic[ConstructorValueT],))
 ConstructorConstant = declare_record('ConstructorConstant', [('field_name', 'str'), ('value', 'ConstructorValueT')], _bases=(Generic[ConstructorValueT],))
-
-def _bind_constructor_parameters(method_name: str, parameter_names: Sequence[str], args: tuple[ConstructorValueT, ...], kwargs: Mapping[str, ConstructorValueT]) -> dict[str, ConstructorValueT]:
-    if len(args) > len(parameter_names): raise TypeError(f'{method_name} received too many positional arguments')
-    bound: dict[str, ConstructorValueT] = dict(zip(parameter_names, args, strict=False))
-    if (unexpected := (set(kwargs) - set(parameter_names))):
-        names = ', '.join(sorted(unexpected))
-        raise TypeError(f'{method_name} received unexpected arguments: {names}')
-    if (duplicate := (set(bound) & set(kwargs))):
-        names = ', '.join(sorted(duplicate))
-        raise TypeError(f'{method_name} received duplicate arguments: {names}')
-    bound.update(kwargs)
-    if (missing := tuple((name for name in parameter_names if name not in bound))):
-        names = ', '.join(missing)
-        raise TypeError(f'{method_name} missing required arguments: {names}')
-    return bound
 
 @dataclass(frozen=True)
 class ConstructorVariantSpec(Generic[ConstructorValueT]):
@@ -52,7 +37,20 @@ class ConstructorVariantSpec(Generic[ConstructorValueT]):
         return tuple((ConstructorParameterField(field) if isinstance(field, str) else field for field in raw_fields))
     def derived_method(self) -> classmethod:
         def method(cls: type[ConstructedRecordT], *args: ConstructorValueT, **kwargs: ConstructorValueT) -> ConstructedRecordT:
-            bound = _bind_constructor_parameters(self.method_name, self.parameters, args, kwargs)
+            method_name, parameter_names = (self.method_name, self.parameters)
+            if len(args) > len(parameter_names): raise TypeError(f'{method_name} received too many positional arguments')
+            bound: dict[str, ConstructorValueT] = dict(zip(parameter_names, args, strict=False))
+            if (unexpected := (set(kwargs) - set(parameter_names))):
+                names = ', '.join(sorted(unexpected))
+                raise TypeError(f'{method_name} received unexpected arguments: {names}')
+            if (duplicate := (set(bound) & set(kwargs))):
+                names = ', '.join(sorted(duplicate))
+                raise TypeError(f'{method_name} received duplicate arguments: {names}')
+            bound.update(kwargs)
+            if (missing := tuple((name for name in parameter_names if name not in bound))):
+                names = ', '.join(missing)
+                raise TypeError(f'{method_name} missing required arguments: {names}')
+            bound = bound
             field_values = {field.field_name: bound[field.source_name] for field in self.projected_parameter_fields}
             field_values.update({field.field_name: field.resolver(bound) for field in self.derived_fields})
             field_values.update({constant.field_name: constant.value for constant in self.constants})
@@ -60,5 +58,4 @@ class ConstructorVariantSpec(Generic[ConstructorValueT]):
         method.__name__ = self.method_name
         method.__qualname__ = self.method_name
         return classmethod(method)
-
 ConstructorVariantCatalog = declare_record('ConstructorVariantCatalog', [('variants', 'tuple[ConstructorVariantSpec[ConstructorValueT], ...]')], _bases=(Generic[ConstructorValueT],), namespace={'derived_methods': lambda self: tuple((variant.derived_method() for variant in self.variants))})

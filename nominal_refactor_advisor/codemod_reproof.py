@@ -1,11 +1,12 @@
 """Current-source reproof contracts for semantic codemod operations."""
 from __future__ import annotations
+from nominal_refactor_advisor.captured_reference import CapturedReferenceViolation
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, TypeVar
-from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection, CapturedReferenceViolation
+from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
@@ -47,17 +48,13 @@ class SourceReprovedOperation(RefactorRecipeOperation):
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         """Edits derived on the current source holding the files this operation creates: a recipe's rewrite context already holds them, and a probe of the operation alone gets them here."""
         snapshot = context.execution_snapshot()
-        if (uncreated := tuple((creation for creation in self.source_file_creations(context) if creation.file_path not in snapshot.sources_by_file_path))):
-            snapshot = snapshot.with_source_file_creations(uncreated)
+        if (uncreated := tuple((creation for creation in self.source_file_creations(context) if creation.file_path not in snapshot.sources_by_file_path))): snapshot = snapshot.with_source_file_creations(uncreated)
         return snapshot.retained_operation_derivation((self, SourceReprovedOperation.source_edits), lambda: self.required_reproof(lambda: self.source_edits_from_snapshot(snapshot)))
     def required_reproof(self, derivation: Callable[[], SourceReproofValueT]) -> SourceReproofValueT:
         """Evaluate one current-source derivation through the shared failure contract."""
-        try:
-            return derivation()
-        except CodemodOperationPreflightError:
-            raise
-        except ValueError as error:
-            raise self.failed_preflight(error) from error
+        try: return derivation()
+        except CodemodOperationPreflightError: raise
+        except ValueError as error: raise self.failed_preflight(error) from error
     def simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]: return self.required_reproof(lambda: self.reproved_simulation_reports(simulation))
     def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
         """Inspect declared relations against the rendered document under reproof."""
@@ -73,10 +70,8 @@ class SourceReprovedOperation(RefactorRecipeOperation):
     preflight_passed_message: ClassVar[str] = ''
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         if not (message := type(self).preflight_passed_message): return super().preflight_reports(context)
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
+        try: self.source_edits(context)
+        except CodemodOperationPreflightError as error: return (error.report,)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message=message, detail=SourceReproofDiagnostic(self.target, ())),)
     def failed_preflight(self, error: ValueError) -> CodemodOperationPreflightError:
         detail = SourceReproofDiagnostic.from_error(self.target, error)

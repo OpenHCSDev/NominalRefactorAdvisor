@@ -16,7 +16,6 @@ every module that reads it.
     [tool.nominal-refactor-advisor]
     composition-roots = ["package.module:Root", ...]
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -33,7 +32,7 @@ from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
 from nominal_refactor_advisor.owner_candidates import ModuleImportGraph
 SERVICE_ACCESSORS = frozenset(('cached_property', 'property'))
-"""Decorators of a zero-argument accessor the root builds a service in."""
+'Decorators of a zero-argument accessor the root builds a service in.'
 
 class CompactClassReference(ABC):
     """A module-scoped reference to a class: either `Name` or `bound.Name`."""
@@ -44,12 +43,9 @@ class CompactClassReference(ABC):
         while isinstance(expression, ast.Subscript):
             expression = expression.value
         match expression:
-            case ast.Name(id=name):
-                return NameClassReference(bound=name)
-            case ast.Attribute(value=ast.Name(id=bound), attr=name):
-                return QualifiedClassReference(bound=bound, attr=name)
+            case ast.Name(id=name): return NameClassReference(bound=name)
+            case ast.Attribute(value=ast.Name(id=bound), attr=name): return QualifiedClassReference(bound=bound, attr=name)
         return None
-
 NameClassReference = declare_record('NameClassReference', [('bound', 'str')], _bases=(CompactClassReference,), namespace={'owner': lambda self, bindings, module: bindings.owner(module, self.bound)})
 QualifiedClassReference = declare_record('QualifiedClassReference', [('bound', 'str'), ('attr', 'str')], _bases=(CompactClassReference,), namespace={'owner': lambda self, bindings, module: None if (target := bindings.imported.get(module, {}).get(self.bound)) is None or target[1] is not None else bindings.owner(target[0], self.attr)})
 
@@ -67,7 +63,6 @@ class CompactCallSpec:
         owner = function.value if isinstance(function, ast.Attribute) else function
         refs = tuple((ref for candidate in (owner, function) if (ref := CompactClassReference.from_expr(candidate)) is not None))
         return cls(self_method=self_method, target_refs=refs, takes=tuple(dict.fromkeys((node.attr for argument in (*value.args, *(keyword.value for keyword in value.keywords)) for node in ast.walk(argument) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == 'self')))))
-
 CompactInitAssignment = declare_record('CompactInitAssignment', [('attr', 'str'), ('call', 'CompactCallSpec')])
 
 def _walk_function_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
@@ -76,8 +71,7 @@ def _walk_function_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
     while stack:
         for stmt in stack.pop():
             yield stmt
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith)):
-                stack.append(stmt.body)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith)): stack.append(stmt.body)
             elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                 stack.append(stmt.body)
                 if stmt.orelse: stack.append(stmt.orelse)
@@ -109,7 +103,6 @@ class CompactMethodSpec:
         returned_call = CompactCallSpec.from_expr(returns[0]) if len(returns) == 1 else None
         return cls(name=statement.name, is_accessor=is_accessor, init_assignments=tuple(init_assignments), returned_call=returned_call)
     def returned(self, module, methods, pending, owner): return None if self.returned_call is None else owner.built(module, self.returned_call, methods, pending)
-
 CompactServiceClass = declare_record('CompactServiceClass', [('name', 'str'), ('bases', 'tuple[CompactClassReference, ...]'), ('methods', 'tuple[CompactMethodSpec, ...]')], namespace={'from_class': classmethod(lambda cls, node: cls(name=node.name, bases=tuple((ref for base in node.bases if (ref := CompactClassReference.from_expr(base)) is not None)), methods=tuple((CompactMethodSpec.from_function(statement) for statement in node.body if isinstance(statement, ast.FunctionDef)))))})
 CompactImportReadSite = declare_record('CompactImportReadSite', [('lineno', 'int'), ('is_local', 'bool'), ('symbol', 'str'), ('bindings', 'tuple[ImportedBinding, ...]'), ('candidate_targets', 'tuple[str, ...]'), ('attribute_reads', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 CompositionLayeringModuleFacts = declare_record('CompositionLayeringModuleFacts', [('file_path', 'str'), ('module_name', 'str'), ('top_level_import_targets', 'tuple[str, ...]'), ('declared', 'tuple[tuple[str, int], ...]'), ('imported', 'tuple[tuple[str, str, str | None], ...]'), ('classes', 'tuple[CompactServiceClass, ...]'), ('read_sites', 'tuple[CompactImportReadSite, ...]')])
@@ -121,8 +114,7 @@ def _pure_attribute_reads(scope: ast.AST, aliases: frozenset[str]) -> dict[str, 
     attr_counts: dict[str, int] = defaultdict(int)
     attrs_by_alias: dict[str, set[str]] = defaultdict(set)
     for node in ast.walk(scope):
-        if isinstance(node, ast.Name) and node.id in aliases:
-            name_counts[node.id] += 1
+        if isinstance(node, ast.Name) and node.id in aliases: name_counts[node.id] += 1
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id in aliases):
             alias = node.value.id
             attr_counts[alias] += 1
@@ -147,10 +139,8 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
             match statement:
                 case ast.ClassDef(name=bound) | ast.FunctionDef(name=bound) | ast.AsyncFunctionDef(name=bound):
                     declared_lines[bound] = statement.lineno
-                    if isinstance(statement, ast.ClassDef):
-                        class_nodes[bound] = statement
-                    else:
-                        class_nodes.pop(bound, None)
+                    if isinstance(statement, ast.ClassDef): class_nodes[bound] = statement
+                    else: class_nodes.pop(bound, None)
                 case ast.Assign(targets=targets):
                     for target in targets:
                         if isinstance(target, ast.Name):
@@ -186,7 +176,6 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
             scoped_reads = func_attr_reads[id(local.function)]
             read_sites.append(CompactImportReadSite(lineno=local.statement.lineno, is_local=True, symbol=local.symbol, bindings=bindings, candidate_targets=candidate_targets, attribute_reads=tuple(((alias, scoped_reads[alias]) for alias in sorted({b.bound for b in bindings}) if alias in scoped_reads))))
         return [CompositionLayeringModuleFacts(file_path=parsed_module.file_path, module_name=parsed_module.module_name, top_level_import_targets=tuple(top_level_import_targets), declared=tuple(sorted(declared_lines.items())), imported=tuple(sorted(((bound, target[0], target[1]) for bound, target in imported_bindings.items()))), classes=tuple((CompactServiceClass.from_class(class_nodes[name]) for name in sorted(class_nodes))), read_sites=tuple(read_sites))]
-
 ComposedService = declare_record('ComposedService', [('name', 'str'), ('module', 'str'), ('qualname', 'str'), ('takes', 'tuple[str, ...]'), ('position', 'int')])
 LayerRead = declare_record('LayerRead', [('file_path', 'str'), ('lineno', 'int'), ('reader', 'str'), ('symbol', 'str'), ('loaded', 'str'), ('declaration', 'tuple[str, str | None]'), ('lower', 'str'), ('higher', 'str')], _bases=(LinenoSymbolObservationMixin,), namespace={'location': property(lambda self: f'{self.file_path}:{self.lineno}')})
 
@@ -215,8 +204,7 @@ class ModuleBindings:
     def of(cls, modules: ParsedModuleSet) -> ModuleBindings: return cls.from_module_facts(tuple((fact for module in modules for fact in module.family_batch(CompositionLayeringModuleFamily).items)))
     def owner(self, module: str, name: str) -> tuple[str, str | None]:
         """The declaration `module.name` names: its declaring module and name, or the module itself when `name` is a submodule or unresolved."""
-        key = (module, name)
-        if (cached := self._owner_cache.get(key)) is not None: return cached
+        if (cached := self._owner_cache.get((key := (module, name)))) is not None: return cached
         cur_module, cur_name = (module, name)
         seen: set[tuple[str, str]] = set()
         result: tuple[str, str | None] | None = None
@@ -264,8 +252,7 @@ class CompositionRoot:
     def placement(self, reader: str, loaded: str) -> tuple[str, str] | None:
         """(lower, higher) when code `reader` belongs to reads `loaded` above its layer."""
         for service in self.layers:
-            if reader in (closure := self.closures[service.name]) and loaded not in closure and ((higher := self.higher(service.name, loaded)) is not None):
-                return (service.name, higher)
+            if reader in (closure := self.closures[service.name]) and loaded not in closure and ((higher := self.higher(service.name, loaded)) is not None): return (service.name, higher)
         return None
     @cached_property
     def services_by_module(self) -> dict[str, tuple[ComposedService, ...]]:
@@ -302,8 +289,7 @@ class CompositionRootLayering(ParsedModuleSetFact):
     bindings: ModuleBindings
     @classmethod
     def from_module_facts(cls, projections: Sequence[CompositionLayeringModuleFacts]) -> CompositionRootLayering:
-        ordered = tuple(projections)
-        if not (declared := (DeclaredRoot.composition_roots_for(Path(ordered[0].file_path)) if ordered else frozenset())): return cls((), (), ModuleBindings({}, {}, {}, {}))
+        if not (declared := (DeclaredRoot.composition_roots_for(Path(ordered[0].file_path)) if (ordered := tuple(projections)) else frozenset())): return cls((), (), ModuleBindings({}, {}, {}, {}))
         known = frozenset((projection.module_name for projection in ordered))
         imports = ModuleImportGraph({projection.module_name: known_import_targets(projection.top_level_import_targets, known) for projection in ordered})
         bindings = ModuleBindings.from_module_facts(ordered)
@@ -314,8 +300,7 @@ class CompositionRootLayering(ParsedModuleSetFact):
     @staticmethod
     def root(qualified: str, bindings: ModuleBindings, imports: ModuleImportGraph) -> CompositionRoot | None:
         if (module := imports.module_of(qualified)) is None: return None
-        qualname = qualified[len(module) + 1:]
-        if (service_class := bindings.service_class((module, qualname))) is None: return None
+        if (service_class := bindings.service_class((module, (qualname := qualified[len(module) + 1:])))) is None: return None
         return CompositionRoot(module, qualname, (services := tuple(ServiceReading(bindings, module, service_class).services())), {service.name: imports.reachable(service.module) for service in services})
     @staticmethod
     def reads_of(root: CompositionRoot, projections: tuple[CompositionLayeringModuleFacts, ...], known: frozenset[str], bindings: ModuleBindings) -> Iterator[LayerRead]:
@@ -324,8 +309,7 @@ class CompositionRootLayering(ParsedModuleSetFact):
                 if site.is_local and (not known_import_targets(site.candidate_targets, known) - {projection.module_name}): continue
                 attr_reads = dict(site.attribute_reads)
                 for loaded, declaration in import_reads(site.bindings, bindings, known, attr_reads):
-                    if (placement := ((root.placement(projection.module_name, loaded) if site.is_local else None) or root.co_declared(projection.module_name, declaration))) is None:
-                        continue
+                    if (placement := ((root.placement(projection.module_name, loaded) if site.is_local else None) or root.co_declared(projection.module_name, declaration))) is None: continue
                     yield LayerRead(file_path=projection.file_path, lineno=site.lineno, reader=projection.module_name, symbol=site.symbol, loaded=loaded, declaration=declaration, lower=placement[0], higher=placement[1])
     @cached_property
     def by_declaration(self) -> dict[tuple[str, str | None], tuple[LayerRead, ...]]:
@@ -354,8 +338,7 @@ def import_reads(imported: tuple[ImportedBinding, ...], bindings: ModuleBindings
             modules.add(binding.module)
             yield (binding.module, (binding.module, None))
         if binding.member is None:
-            if '.' not in binding.module or binding.bound != binding.module.partition('.')[0]:
-                yield from attribute_reads(binding.bound, binding.module, bindings, known, scoped_attribute_reads)
+            if '.' not in binding.module or binding.bound != binding.module.partition('.')[0]: yield from attribute_reads(binding.bound, binding.module, bindings, known, scoped_attribute_reads)
             continue
         if (submodule := f'{binding.module}.{binding.member}') in known:
             if submodule not in modules:
@@ -363,8 +346,7 @@ def import_reads(imported: tuple[ImportedBinding, ...], bindings: ModuleBindings
                 yield (submodule, (submodule, None))
             yield from attribute_reads(binding.bound, submodule, bindings, known, scoped_attribute_reads)
             continue
-        if (owner := bindings.owner(binding.module, binding.member))[0] != binding.module and owner[0] in known:
-            yield (owner[0], owner)
+        if (owner := bindings.owner(binding.module, binding.member))[0] != binding.module and owner[0] in known: yield (owner[0], owner)
         elif owner[1] is not None: yield (binding.module, owner)
 
 def attribute_reads(alias: str, module: str, bindings: ModuleBindings, known: frozenset[str], scoped_attribute_reads: Mapping[str, tuple[str, ...]]) -> Iterator[tuple[str, tuple[str, str | None]]]:
@@ -420,5 +402,4 @@ class ServiceReading:
         resolved = next((found for reference in call.target_refs if (found := self.resolve(module, reference)) is not None), None)
         return None if resolved is None else (resolved[0], resolved[1].name, call.takes)
     def returned(self, module: str, method: CompactMethodSpec, methods: Mapping[str, tuple[str, CompactMethodSpec]], pending: frozenset[str]) -> tuple[str, str, tuple[str, ...]] | None: return method.returned(module, methods, pending, self)
-
 __all__ = ('CompactCallSpec', 'CompactClassReference', 'CompactImportReadSite', 'CompactInitAssignment', 'CompactMethodSpec', 'CompactServiceClass', 'ComposedService', 'CompositionLayeringModuleFacts', 'CompositionLayeringModuleFamily', 'CompositionRoot', 'CompositionRootLayering', 'LayerRead', 'ModuleBindings', 'NameClassReference', 'QualifiedClassReference')

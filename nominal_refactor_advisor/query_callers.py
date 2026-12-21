@@ -86,8 +86,7 @@ class ConstructorEdge(CallerEdgeKind):
         for cls_rec in index.classes_by_fqn.values():
             src_path = index.module_source_path(cls_rec.owner_module)
             for member in cls._CONSTRUCTION_MEMBERS:
-                if (target_scope := index._declaring_method(cls_rec.fqn, member)):
-                    yield (target_scope, cls_rec.fqn, src_path, cls_rec.start_line, f'{cls_rec.short_name}(...) runs {member}')
+                if (target_scope := index._declaring_method(cls_rec.fqn, member)): yield (target_scope, cls_rec.fqn, src_path, cls_rec.start_line, f'{cls_rec.short_name}(...) runs {member}')
 
 class CallableInstanceEdge(CallerEdgeKind):
     label = 'callable-instance'
@@ -176,8 +175,7 @@ class EnclosingDefEdge(CallerEdgeKind):
             first_lines: dict[str, int] = {}
             for _leaf, _dotted, line, scope, _loop, _expr in sites: first_lines.setdefault(scope, line)
             for scope, line in first_lines.items():
-                if (parent := scope.rpartition('.')[0]) in callable_scopes and scope not in callable_scopes:
-                    yield (scope, parent, src_path, line, f"nested def {scope.rsplit('.', 1)[-1]}")
+                if (parent := scope.rpartition('.')[0]) in callable_scopes and scope not in callable_scopes: yield (scope, parent, src_path, line, f"nested def {scope.rsplit('.', 1)[-1]}")
 
 @dataclass(frozen=True)
 class StaticCallers:

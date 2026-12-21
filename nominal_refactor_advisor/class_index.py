@@ -7,6 +7,7 @@ reliably from the local AST.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_creation_store import CreationCallee, FunctionNode
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -65,7 +66,7 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.read_sources import EmbeddedSource, EmbeddedSources
 from nominal_refactor_advisor.product_flow import SourceProductFlowProjection, source_product_flow_projection
-from nominal_refactor_advisor.class_creation_store import AUTO_REGISTER_META, MODELLED_BINDINGS, MODELLED_METACLASSES, NO_BINDINGS, CreatedClassStore, CreationBindings, CreationCallee, FunctionNode, _functions, module_callees
+from nominal_refactor_advisor.class_creation_store import AUTO_REGISTER_META, MODELLED_BINDINGS, MODELLED_METACLASSES, NO_BINDINGS, CreatedClassStore, CreationBindings, _functions, module_callees
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_execution import SourceModuleExecution
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
@@ -158,8 +159,7 @@ class ClassRegistryFacts(NamedTuple):
         creation = CreatedClassStore.of_module_callees(node, parsed_module.fact(ModuleTopLevelCallees).callees)
         return cls(metaclass_references=tuple((module_binding_snapshot.reference_for(parts) for keyword in node.keywords if keyword.arg == 'metaclass' if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(keyword.value)).attribute_chain) is not None)), base_references=_compact_base_references(node, module_binding_snapshot), stores_created_class=creation.stores_created_class(), stores_subclass=creation.stores_subclass(), keeps_bases=creation.keeps_bases(), metaclass_bindings=creation.metaclass_bindings(), subclass_hook_bindings=creation.subclass_hook_bindings(), module_stores_bases=bool(parsed_module.fact(ModuleBasesStores).lines), walk_root=registry_config_walk_root(parsed_module, node))
 
-class NotStandardDataclass(ValueError):
-    """A class that is not a standard `dataclasses.dataclass` declaration."""
+class NotStandardDataclass(ValueError): """A class that is not a standard `dataclasses.dataclass` declaration."""
 
 class DataclassFrozenness(StrEnum):
     """What a class's dataclass decorator declares about frozen instances.
@@ -286,8 +286,7 @@ class ForeignBase:
     def may_declare(self, name: str) -> bool:
         module_name, _, attribute = self.spelled.split('[', 1)[0].rpartition('.')
         for candidate in (module_name,) if module_name else self.STANDARD_MODULES:
-            module = sys.modules.get(candidate)
-            if isinstance((base := (None if module is None else getattr(module, attribute, None))), type) or hasattr(base, '__mro_entries__'):
+            if isinstance((base := (None if (module := sys.modules.get(candidate)) is None else getattr(module, attribute, None))), type) or hasattr(base, '__mro_entries__'):
                 return hasattr(base, name) and getattr(base, name) is not getattr(object, name, None)
         return True
 
@@ -390,13 +389,11 @@ class BoundNominalReference(CompactNominalReference):
     def followed_past_reexports(self, import_aliases_by_module_name: Mapping[str, Mapping[str, str]], followed_cache: dict[str, str] | None=None) -> Self:
         current = self.qualified_name
         if followed_cache is not None:
-            if (cached := followed_cache.get(current)) is not None:
-                followed = cached
+            if (cached := followed_cache.get(current)) is not None: followed = cached
             else:
                 followed = followed_reexports(current, import_aliases_by_module_name)
                 followed_cache[current] = followed
-        else:
-            followed = followed_reexports(current, import_aliases_by_module_name)
+        else: followed = followed_reexports(current, import_aliases_by_module_name)
         return self if followed == current else type(self)(self.source_parts, self.root_binding, followed)
 
 UnboundNominalReference = declare_record('UnboundNominalReference', [('source_parts', 'tuple[str, ...]')], _bases=(CompactNominalReference,), slots=True, namespace={'resolved_parts': AliasProperty[tuple[str, ...]]('source_parts'), 'sort_into': lambda self, bound, unbound: (unbound.append(self), None)[1], 'settled_qualified_name': lambda self, authority, module_name: authority.star_settled_name(self, module_name), 'shares_binding_with': lambda self, other: False, 'has_bound_name': lambda self, qualified_name: False, 'names_builtin': lambda self, expected_parts: False, 'builtin_qualified_name': property(lambda self: f'{builtins.__name__}.{parts[0]}' if len((parts := self.source_parts)) == 1 and hasattr(builtins, parts[0]) else self.qualified_name), 'known_symbol_beyond': lambda self, candidate, module_name, known_symbols, unique_symbols_by_suffix: module_local if (module_local := '.'.join((module_name, *self.source_parts))) in known_symbols else None, 'followed_past_reexports': lambda self, import_aliases_by_module_name, followed_cache=None: self})
@@ -1009,28 +1006,19 @@ class CompactModuleClassProjection(CompactClassSyntaxFacets, CompactModuleClassH
                 n_parts = len(parts)
                 entry = (scope_name, reference)
                 if n_parts == 1:
-                    p0 = parts[0]
-                    if (bucket := filed.get(p0)) is None:
-                        filed[p0] = [entry]
-                    else:
-                        bucket.append(entry)
+                    if (bucket := filed.get((p0 := parts[0]))) is None: filed[p0] = [entry]
+                    else: bucket.append(entry)
                 elif n_parts == 2:
                     p0, p1 = parts
-                    if (bucket := filed.get(p0)) is None:
-                        filed[p0] = [entry]
-                    else:
-                        bucket.append(entry)
+                    if (bucket := filed.get(p0)) is None: filed[p0] = [entry]
+                    else: bucket.append(entry)
                     if p1 != p0:
-                        if (bucket := filed.get(p1)) is None:
-                            filed[p1] = [entry]
-                        else:
-                            bucket.append(entry)
+                        if (bucket := filed.get(p1)) is None: filed[p1] = [entry]
+                        else: bucket.append(entry)
                 else:
                     for name in dict.fromkeys(parts):
-                        if (bucket := filed.get(name)) is None:
-                            filed[name] = [entry]
-                        else:
-                            bucket.append(entry)
+                        if (bucket := filed.get(name)) is None: filed[name] = [entry]
+                        else: bucket.append(entry)
         return {name: tuple(entries) for name, entries in filed.items()}
     def header_core(self) -> CompactModuleClassProjection:
         """Project only the class declarations required by the family index."""
@@ -1046,12 +1034,9 @@ class CompactModuleClassProjection(CompactClassSyntaxFacets, CompactModuleClassH
         values: dict[str, Any] = {}
         for dataclass_field in dataclass_fields(declaration_type):
             if dataclass_field.name in preserved_names or not dataclass_field.init: continue
-            if dataclass_field.default is not MISSING:
-                values[dataclass_field.name] = dataclass_field.default
-            elif dataclass_field.default_factory is not MISSING:
-                values[dataclass_field.name] = dataclass_field.default_factory()
-            else:
-                raise TypeError(f'{declaration_type.__name__}.{dataclass_field.name} has no default')
+            if dataclass_field.default is not MISSING: values[dataclass_field.name] = dataclass_field.default
+            elif dataclass_field.default_factory is not MISSING: values[dataclass_field.name] = dataclass_field.default_factory()
+            else: raise TypeError(f'{declaration_type.__name__}.{dataclass_field.name} has no default')
         return values
 
 class ClassMethodPromotionSafeDecorator(AttributedStrEnum):
@@ -1103,8 +1088,7 @@ class LatentRosterObservation:
         return () if not isinstance(statement, ast.Assign | ast.AnnAssign) else tuple((observation for target in single_name_targets(statement) for observation in StatementValue.of(statement).answer(LatentRosterValue(parsed_module, statement, f'{roster_prefix}.{target.id}' if roster_prefix is not None else target.id))))
     @classmethod
     def from_mutation_statement(cls, parsed_module: ParsedModule, statement: ast.stmt) -> tuple[LatentRosterObservation, ...]:
-        if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute) and (statement.value.func.attr in cls.mutation_methods)):
-            return ()
+        if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute) and (statement.value.func.attr in cls.mutation_methods)): return ()
         call = statement.value
         return tuple((observation.for_mutation(call.func.attr) for argument in call.args for observation in cls.from_value(parsed_module, statement, roster_name=ast.unparse(call.func.value), value=argument)))
     @classmethod
@@ -1119,10 +1103,8 @@ class LatentRosterObservation:
     def names_from(node: ast.AST) -> tuple[str, ...]:
         if isinstance(node, ast.Call):
             match node:
-                case ast.Call(func=ast.Name(id='frozenset' | 'set' | 'tuple' | 'list'), args=[inner], keywords=[]):
-                    node = inner
-                case _:
-                    return ()
+                case ast.Call(func=ast.Name(id='frozenset' | 'set' | 'tuple' | 'list'), args=[inner], keywords=[]): node = inner
+                case _: return ()
         if not isinstance(node, (ast.Tuple, ast.List, ast.Set)) or not node.elts: return ()
         member_names: set[str] = set()
         for element in node.elts:
@@ -1132,8 +1114,7 @@ class LatentRosterObservation:
             if isinstance(element, ast.Call):
                 if element.args or element.keywords: return ()
                 reference: ast.AST = element.func
-            else:
-                reference = element
+            else: reference = element
             if (member_name := _terminal_reference_name(reference)) is None: return ()
             member_names.add(member_name)
         return sorted_tuple(member_names)
@@ -1265,10 +1246,8 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
             declaration. None when the class is not a standard dataclass, or when a base
             outside the scan may itself be a dataclass, so its fields cannot be read."""
         if (owner := self.class_for(class_symbol)) is None: return None
-        try:
-            owner.dataclass_declaration.require_standard('a mapping schema is a standard dataclass')
-        except NotStandardDataclass:
-            return None
+        try: owner.dataclass_declaration.require_standard('a mapping schema is a standard dataclass')
+        except NotStandardDataclass: return None
         order: list[str] = []
         visited: set[str] = set()
         def collect(symbol: str) -> None:
@@ -1283,10 +1262,8 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
         fields: dict[str, tuple[str, CompactDataclassFieldDeclaration]] = {}
         for symbol, record in zip(order, records):
             if record is None: continue
-            try:
-                declaration = record.dataclass_declaration.require_standard('a mapping schema is a standard dataclass')
-            except NotStandardDataclass:
-                continue
+            try: declaration = record.dataclass_declaration.require_standard('a mapping schema is a standard dataclass')
+            except NotStandardDataclass: continue
             for record_field in declaration.fields:
                 if record_field.role.contributes_semantic_field: fields[record_field.name] = (symbol, record_field)
         return tuple(((name, symbol, record_field) for name, (symbol, record_field) in fields.items()))
@@ -1307,8 +1284,7 @@ class _ProductLineageComposer:
         direct_base_count = indexed_class.direct_base_count
         if not indexed_class.base_references_are_complete or not indexed_class.product_base_bindings_are_exact or len(indexed_class.resolved_base_symbols) != direct_base_count:
             failures = (*failures, self.failure(indexed_class, CompactProductAuthorityViolation.INCOMPLETE_BASE_RESOLUTION))
-        elif direct_base_count > 1:
-            failures = (*failures, self.failure(indexed_class, CompactProductAuthorityViolation.MULTIPLE_PRODUCT_BASES))
+        elif direct_base_count > 1: failures = (*failures, self.failure(indexed_class, CompactProductAuthorityViolation.MULTIPLE_PRODUCT_BASES))
         elif direct_base_count == 1:
             base_symbol = indexed_class.resolved_base_symbols[0]
             base_lineage = self.classes_by_symbol[base_symbol].dataclass_declaration.base_lineage_in(self, base_symbol, indexed_class, pending_symbols)
@@ -1378,15 +1354,11 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
     def standard_dataclass_fields(self, class_symbol: str) -> tuple[tuple[str, str, CompactDataclassFieldDeclaration], ...] | None:
         """Each semantic field of a standard dataclass, in `dataclasses` order, resolving both scanned and installed external bases via `declared_mro_authority`."""
         if (mro := self.declared_mro_type(class_symbol)) is None: return None
-        try:
-            mro.declaration.dataclass_declaration.require_standard('a mapping schema is a standard dataclass')
-        except NotStandardDataclass:
-            return None
+        try: mro.declaration.dataclass_declaration.require_standard('a mapping schema is a standard dataclass')
+        except NotStandardDataclass: return None
         if any((self._opaque_entry_blocks_dataclass_fields(entry) for entry in mro.__mro__)): return None
-        try:
-            entries = self._dataclass_fields_with_owners(mro)
-        except (NotStandardDataclass, ValueError):
-            return None
+        try: entries = self._dataclass_fields_with_owners(mro)
+        except (NotStandardDataclass, ValueError): return None
         return tuple(((name, owner_symbol, record_field) for name, (owner_symbol, record_field) in entries.items() if record_field.role.contributes_semantic_field))
     @cached_property
     def _effective_abstract_cache(self) -> dict[str, bool]: return {}
@@ -1439,12 +1411,9 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             assigned = tuple((declaration for declaration in current.direct_member_declarations if declaration.name == member_name))
             defined = tuple((declaration for declaration in current.callable_member_declarations if declaration.name == member_name))
             match (assigned, defined):
-                case [[], []]:
-                    continue
-                case [[declaration], []]:
-                    return AssignedClassMember(current, declaration)
-                case [[], [declaration]]:
-                    return CallableClassMember(current, declaration)
+                case [[], []]: continue
+                case [[declaration], []]: return AssignedClassMember(current, declaration)
+                case [[], [declaration]]: return CallableClassMember(current, declaration)
             return AmbiguousClassMember()
         return OpenClassMember() if not self._binds_member(owner, member_name) and (self._reaches_opaque_base(owner_symbol, authority, member_name) or self._creation_may_bind(owner_symbol, authority, member_name)) else MissingClassMember()
     def _creation_may_bind(self, owner_symbol: str, authority: ClassMroAuthority, member_name: str) -> bool:
@@ -1454,8 +1423,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         """Read only the spelled base's own ancestry outside the scan: an unscanned base counts when its installed source binds `member`, when its own creation hooks may bind it, or when its source cannot be read. Sibling bases never taint it."""
         if (owner := self.classes_by_symbol.get(class_symbol)) is None: return True
         bare_spelled = spelled.split('[', 1)[0]
-        if len((matched := tuple((ref for ref in owner.base_references if '.'.join(ref.source_parts) == bare_spelled or ref.qualified_name == bare_spelled)))) != 1:
-            return ForeignBase(spelled).may_declare(member)
+        if len((matched := tuple((ref for ref in owner.base_references if '.'.join(ref.source_parts) == bare_spelled or ref.qualified_name == bare_spelled)))) != 1: return ForeignBase(spelled).may_declare(member)
         authority = self.declared_mro_authority
         entry = authority.bases.foreign_base(matched[0].builtin_qualified_name)
         return True if entry is None or authority.bases.stops_lookup(entry, member) else any((authority.bases.stops_lookup(ancestor, member) for ancestor in entry.__mro__)) or self.creation.bindings(entry.declarations).may_bind(member) or any((self._binds_member(decl, member) for decl in entry.declarations)) if isinstance(entry, DeclarationMroType) else False
@@ -1496,8 +1464,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             return built
         if (field_index := (FieldDeclarationIndex.of_projections(proj_tuple) if any((projection.has_unsettled_field_declarations for projection in changed_projs)) else None)) is not None:
             settled_changed: tuple[CompactModuleClassHeader, ...] = tuple((projection if not projection.has_unsettled_field_declarations else replace(projection, classes=tuple((indexed_class.with_settled_field_declarations(field_index) for indexed_class in projection.classes))) for projection in changed_projs))
-        else:
-            settled_changed = changed_projs
+        else: settled_changed = changed_projs
         if any((indexed_class.registry_facts.stores_created_class or any((reference.resolved_parts[-1] == 'type' for reference in indexed_class.base_references)) for projection in (*settled_changed, *old_changed, *removed_projs) for indexed_class in projection.classes)):
             built = CompactClassFamilyIndexBuilder(proj_tuple).build()
             _remember_compact_class_family_index(proj_tuple, built)
@@ -1612,8 +1579,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         """Require a direct value or proved absence throughout the native MRO."""
         if (direct := self.classes_by_symbol[class_symbol].direct_value_writes_by_name.get(member_name)) is not None: return direct
         mro_type = self.mro_authority.resolve(class_symbol).require_mro_type()
-        if any((member_name in ancestor.direct_value_writes_by_name for ancestor in mro_type.declarations[1:])):
-            raise ValueError('Class value is inherited rather than directly declared')
+        if any((member_name in ancestor.direct_value_writes_by_name for ancestor in mro_type.declarations[1:])): raise ValueError('Class value is inherited rather than directly declared')
         return None
     @cached_property
     def product_authority_resolutions_by_symbol(self) -> dict[str, CompactProductAuthorityResolution]:
@@ -1627,19 +1593,18 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         return {class_symbol: authority for class_symbol, indexed_class in self.classes_by_symbol.items() if isinstance((declaration := indexed_class.dataclass_declaration), CompactDataclassDeclaration) if not declaration.failures if not (direct_base_count := indexed_class.direct_base_count) > 1 if indexed_class.base_references_are_complete if indexed_class.product_base_bindings_are_exact if len(indexed_class.resolved_base_symbols) == direct_base_count if not (direct_base_count == 0 and len(declaration.fields) < 2) if (authority := composer.resolve(class_symbol, indexed_class, declaration).authority) is not None and len(authority.field_names) >= 2}
     def construction_parameters(self, symbol: str) -> tuple[str, ...]:
         """The positional parameters a call `symbol(...)` binds, in order: those
-                of the `__init__` the first dataclass along its declared MRO generates.
+                    of the `__init__` the first dataclass along its declared MRO generates.
 
-                The caller proves first that creating the class keeps what its
-                declarations bind (`ClassCreationProof.require_construction_kept`).
-                Then only `__init__` and `__new__` decide: an `__init__` met first
-                replaces the generated one, and a `__new__` anywhere along the MRO sees
-                the arguments as passed. Every other hook (`__post_init__`,
-                `__setattr__`, `__slots__`, ...) runs after the parameters are bound,
-                and any number of parents is fine once Python orders them. Raises,
-                naming the reason, when the parameters are unknown.
-                """
-        authority = self.declared_mro_authority
-        if (mro := authority.resolve(symbol).mro_type) is None: raise NeedsInput(f"`{symbol}`'s bases admit no MRO", NeededInput.PROOF)
+                    The caller proves first that creating the class keeps what its
+                    declarations bind (`ClassCreationProof.require_construction_kept`).
+                    Then only `__init__` and `__new__` decide: an `__init__` met first
+                    replaces the generated one, and a `__new__` anywhere along the MRO sees
+                    the arguments as passed. Every other hook (`__post_init__`,
+                    `__setattr__`, `__slots__`, ...) runs after the parameters are bound,
+                    and any number of parents is fine once Python orders them. Raises,
+                    naming the reason, when the parameters are unknown.
+                    """
+        if (mro := (authority := self.declared_mro_authority).resolve(symbol).mro_type) is None: raise NeedsInput(f"`{symbol}`'s bases admit no MRO", NeededInput.PROOF)
         if (outside := [entry.__name__ for entry in mro.__mro__ if authority.bases.is_opaque(entry)]):
             raise NeedsInput(f"`{symbol}`'s MRO reaches {outside} outside the scan, which may define `__init__`", NeededInput.PROOF)
         for declaration in mro.declarations:
@@ -1719,13 +1684,11 @@ class ModuleNominalBindingSnapshot(DecoratorBindings):
     star_import_ambiguity: bool = False
     star_import_excluded_names: frozenset[str] = frozenset()
     def __post_init__(self) -> None:
-        if (overlap := (self.bindings_by_name.keys() & self.unresolved_bound_names)):
-            raise ValueError(f'module binding names cannot be both resolved and unresolved: {tuple(sorted(overlap))!r}')
+        if (overlap := (self.bindings_by_name.keys() & self.unresolved_bound_names)): raise ValueError(f'module binding names cannot be both resolved and unresolved: {tuple(sorted(overlap))!r}')
     def binding_for(self, name: str) -> CompactNominalBinding | None: return self.bindings_by_name.get(name)
     def reference_for(self, parts: tuple[str, ...]) -> CompactNominalReference:
         """Project a name path through its exact module or builtin binding."""
-        if (binding := self.binding_for(parts[0])) is None and self.resolves_unshadowed_builtin(parts[0]):
-            binding = CompactNominalBinding(qualified_name=f'builtins.{parts[0]}', kind=CompactNominalBindingKind.BUILTIN)
+        if (binding := self.binding_for(parts[0])) is None and self.resolves_unshadowed_builtin(parts[0]): binding = CompactNominalBinding(qualified_name=f'builtins.{parts[0]}', kind=CompactNominalBindingKind.BUILTIN)
         return CompactNominalReference.bound_as(parts, binding)
     def decorator_references(self, node: DecoratedDefinition) -> tuple[CompactNominalReference, ...]:
         """What each decorator of the definition names through these bindings, in order; a decorator that is no name path (`@registry[key]`) is unbound."""
@@ -1736,8 +1699,7 @@ class ModuleNominalBindingSnapshot(DecoratorBindings):
         return any((reference.has_bound_name(identity) for reference in self.decorator_references(node) for identity in identities))
     def _decorator_reference(self, decorator: ast.expr) -> CompactNominalReference:
         match ExpressionReference.decoded((callee := (decorator.func if isinstance(decorator, ast.Call) else decorator))).attribute_chain:
-            case [str(), *_] as parts:
-                return self.reference_for(parts)
+            case [str(), *_] as parts: return self.reference_for(parts)
         return UnboundNominalReference((ast.unparse(decorator),))
     def resolves_unshadowed_builtin(self, name: str, *, preceding_class_bound_names: frozenset[str]=frozenset()) -> bool:
         """Prove that one bare name still resolves through Python builtins."""
@@ -1793,8 +1755,7 @@ class ModuleNominalBindingAuthority:
         """One represented class in a declared tuple, not guessed iterable flow."""
         if (envelope := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(annotation)) is None or not self._annotation_factory_is(envelope.value, ('builtins.tuple', 'typing.Tuple'), line=line, class_bound_names=class_bound_names):
             return None
-        if len((items := (envelope.slice.elts if isinstance(envelope.slice, ast.Tuple) else [envelope.slice]))) == 2 and isinstance(items[-1], ast.Constant) and (items[-1].value is Ellipsis):
-            items = items[:1]
+        if len((items := (envelope.slice.elts if isinstance(envelope.slice, ast.Tuple) else [envelope.slice]))) == 2 and isinstance(items[-1], ast.Constant) and (items[-1].value is Ellipsis): items = items[:1]
         return next(iter(types)) if len((types := {self.class_annotation_name_at(item, line=line, class_bound_names=class_bound_names) for item in items})) == 1 else None
     @staticmethod
     def _direct_nominal_bindings(statement: ast.stmt, preceding_bindings: dict[str, CompactNominalBinding], namespace: PythonImportNamespace, declared_assignment_authority_names: frozenset[str]=frozenset()) -> dict[str, CompactNominalBinding]:
@@ -1807,8 +1768,7 @@ class ModuleNominalBindingAuthority:
         local_name = _single_assignment_target_name(statement)
         value = statement.value
         if local_name is None or value is None: return {}
-        if local_name in declared_assignment_authority_names:
-            return {local_name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{local_name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
+        if local_name in declared_assignment_authority_names: return {local_name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{local_name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
         parts = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(value)).attribute_chain
         return {} if parts is None or (root_binding := preceding_bindings.get(parts[0])) is None else {local_name: CompactNominalBinding(qualified_name='.'.join((root_binding.qualified_name, *parts[1:])), kind=root_binding.kind)}
 
@@ -1836,8 +1796,7 @@ class ModuleNominalBindingView(ABC):
     def native_reference_environment(self, module: ParsedModule) -> NativeReferenceEnvironment:
         """Admit execution over this proof's existing original observations."""
         if (environment := self._native_executions.get(id(module))) is None:
-            source = self.source_projection(module)
-            if (entry := self.source_entry(source)).source is not source: raise ValueError('Source entry belongs to a different canonical projection')
+            if (entry := self.source_entry((source := self.source_projection(module)))).source is not source: raise ValueError('Source entry belongs to a different canonical projection')
             environment = SourceModuleExecution(entry)
             self._native_executions[id(module)] = environment
         return environment
@@ -1848,8 +1807,7 @@ class ModuleNominalBindingView(ABC):
         return self.unshadowed_builtin_witness(module, reference.id, line=line, preceding_class_bound_names=preceding_class_bound_names) if (witness := self.reference_witness_at(module, reference, line=line)) is None and isinstance(reference, ast.Name) else witness
     def require_native_type_in_class(self, module: ParsedModule, owner: ast.ClassDef, declaration: type) -> None:
         """Prove the native type emitted into a class resolves to its declaration."""
-        if (name := declaration.__name__) in (class_names := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body)):
-            raise ValueError(f'Class namespace shadows native type {name!r}')
+        if (name := declaration.__name__) in (class_names := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body)): raise ValueError(f'Class namespace shadows native type {name!r}')
         witness = self.reference_or_builtin_witness_at(module, ast.Name(id=name, ctx=ast.Load()), line=owner.lineno, preceding_class_bound_names=class_names)
         qualified_name = NativeDeclaration(declaration).qualified_name
         if witness is None or witness.qualified_name != qualified_name: raise ValueError(f'Class creation does not prove native type binding {qualified_name!r}')
@@ -1999,8 +1957,7 @@ def reads_class_cell_or_private_name(statement: ast.stmt) -> bool:
             if _is_private_name(node.name): return True
         elif isinstance(node, ast.arg) and _is_private_name(node.arg): return True
         for field_name in node._fields:
-            if isinstance((child := getattr(node, field_name, None)), ast.AST):
-                stack.append(child)
+            if isinstance((child := getattr(node, field_name, None)), ast.AST): stack.append(child)
             elif isinstance(child, list):
                 for item in child:
                     if isinstance(item, ast.AST): stack.append(item)
@@ -2054,8 +2011,7 @@ class ClassBodyNormalForm:
         class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         declarations: list[ClassBodyNormalForm] = []
         for statement in node.body:
-            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                declarations.append(cls.of_method(statement, scope, class_bound_names))
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)): declarations.append(cls.of_method(statement, scope, class_bound_names))
             elif isinstance(statement, (ast.AnnAssign, ast.Assign)): declarations.extend(cls.of_assignment(statement, scope, class_bound_names))
         return tuple((declaration for declaration in declarations if declaration.name not in PER_CLASS_NAMES))
     @classmethod
@@ -2103,14 +2059,11 @@ class ClassBodyNormalForm:
             if free_name in class_bound_names:
                 class_scope_names.append(free_name)
                 if not kind.is_method: continue
-            if (witness := scope.witness_for(free_name)) is not None:
-                global_bindings.append(witness)
+            if (witness := scope.witness_for(free_name)) is not None: global_bindings.append(witness)
             else:
                 if free_name in class_bound_names: continue
-                if (deferred := scope.deferred_for(free_name)) is not None:
-                    deferred_names.append(deferred)
-                else:
-                    unresolved_names.append(free_name)
+                if (deferred := scope.deferred_for(free_name)) is not None: deferred_names.append(deferred)
+                else: unresolved_names.append(free_name)
         syntax = fast_ast_dump(normalized)
         may_read_class = bool(class_scope_names) or (('__' in syntax or 'super' in syntax) and reads_class_cell_or_private_name(statement))
         return cls(kind=kind, name=name, line=statement.lineno, syntax=syntax, global_bindings=tuple(global_bindings), class_scope_names=tuple(class_scope_names), deferred_names=tuple(deferred_names), unresolved_names=tuple(unresolved_names), reads_its_class=may_read_class)
@@ -2134,10 +2087,8 @@ class ClassBodyNormalForm:
         for var_arg in variadic_parameters(args):
             stripped = copy.copy(var_arg)
             stripped.annotation = None
-            if var_arg is args.vararg:
-                args.vararg = stripped
-            else:
-                args.kwarg = stripped
+            if var_arg is args.vararg: args.vararg = stripped
+            else: args.kwarg = stripped
         method.args = args
         method.returns = None
         return method
@@ -2147,8 +2098,7 @@ class ClassBodyNormalForm:
         if not (trimmed := _trim_leading_docstring(list(method.body))) or (len(trimmed) == 1 and isinstance(trimmed[0], ast.Expr) and isinstance(trimmed[0].value, ast.Constant) and (trimmed[0].value.value is Ellipsis)):
             trimmed = [ast.Pass()]
         normalized.body = trimmed
-        positional = (*normalized.args.posonlyargs, *normalized.args.args)
-        if (receiver_name := (positional[0].arg if positional else None)) is None or len(normalized.body) != 2: return normalized
+        if (receiver_name := (positional[0].arg if (positional := (*normalized.args.posonlyargs, *normalized.args.args)) else None)) is None or len(normalized.body) != 2: return normalized
         alias_declaration, remaining_statement = normalized.body
         if not (isinstance(alias_declaration, ast.AnnAssign) and alias_declaration.simple == 1 and isinstance(alias_declaration.target, ast.Name) and isinstance(alias_declaration.value, ast.Name) and (alias_declaration.value.id == receiver_name) and (alias_declaration.target.id != receiver_name)):
             return normalized
@@ -2198,8 +2148,7 @@ def _module_nominal_binding_snapshots(authority: ModuleNominalBindingAuthority, 
         deleted_names = bound_names if isinstance(current, ast.Delete) else frozenset()
         for bound_name in bound_names:
             bindings.pop(bound_name, None)
-            if bound_name in deleted_names:
-                unresolved_bound_names.discard(bound_name)
+            if bound_name in deleted_names: unresolved_bound_names.discard(bound_name)
             elif bound_name not in direct_bindings: unresolved_bound_names.add(bound_name)
         for bound_name in direct_bindings: unresolved_bound_names.discard(bound_name)
         bindings.update(direct_bindings)
@@ -2225,10 +2174,8 @@ class ModuleBasesStores(ParsedModuleFact):
         found = []
         for node in ast.walk(parsed_module.module):
             match node:
-                case ast.Attribute(attr='__bases__', ctx=ast.Store() | ast.Del()):
-                    found.append(node.lineno)
-                case ast.Call(func=ast.Name(id='setattr' | 'delattr'), args=[_, ast.Constant(value='__bases__'), *_]):
-                    found.append(node.lineno)
+                case ast.Attribute(attr='__bases__', ctx=ast.Store() | ast.Del()): found.append(node.lineno)
+                case ast.Call(func=ast.Name(id='setattr' | 'delattr'), args=[_, ast.Constant(value='__bases__'), *_]): found.append(node.lineno)
         return cls(tuple(found))
 
 @dataclass(frozen=True)
@@ -2376,8 +2323,7 @@ def _native_class_header_module(source_module: SourceModule, syntax_index: Nativ
     if has_public_export_syntax or has_star_import or has_dynamic_class_factory: return source_module.parse()
     body: list[ast.stmt] = []
     for child in syntax_index.tree.root_node.named_children:
-        if (class_node := _native_definition_child(child, 'class_definition')) is not None:
-            body.append(_native_sparse_class_header(syntax_index, class_node))
+        if (class_node := _native_definition_child(child, 'class_definition')) is not None: body.append(_native_sparse_class_header(syntax_index, class_node))
         elif child.type in {'future_import_statement', 'import_statement', 'import_from_statement'}: body.append(copy.deepcopy(syntax_index.statement_for(child)))
     return source_module.parsed_module(ast.Module(body=body, type_ignores=[]))
 
@@ -2394,10 +2340,8 @@ def _compact_class_binding_facets(node: ast.ClassDef, module_binding_snapshot: M
     if include_body_facets:
         try:
             enum_declaration: PythonEnumDeclarationFacet = PYTHON_ENUM_BASE_AUTHORITY.declaration_from_node(node, identity=f'{module_name}.{qualname}', qualified_reference=lambda reference, shadowed_names: _class_scope_qualified_import_name(module_binding_snapshot, {}, reference, shadowed_names))
-        except ValueError:
-            enum_declaration = NoEnumDeclaration()
-    else:
-        enum_declaration = NoEnumDeclaration()
+        except ValueError: enum_declaration = NoEnumDeclaration()
+    else: enum_declaration = NoEnumDeclaration()
     base_references = _compact_base_references(node, module_binding_snapshot)
     return CompactClassBindingFacets(base_references=base_references, base_references_are_complete=len(base_references) == len(node.bases), class_decorators_are_promotion_safe=all((ClassMethodPromotionSafeDecorator.for_qualified_name(_class_scope_qualified_import_name(module_binding_snapshot, {}, decorator.func if isinstance(decorator, ast.Call) else decorator, frozenset())) is not None for decorator in node.decorator_list)), dataclass_declaration=_dataclass_declaration(module_binding_snapshot, module_name, qualname, node, type_checking_import_aliases=type_checking_import_aliases, module_type_variable_names=module_type_variable_names, module_literal_constants=module_literal_constants) if include_body_facets else NoDataclassDeclaration(), enum_declaration=enum_declaration)
 
@@ -2443,10 +2387,7 @@ def _binding_snapshot_slice_key(snapshot: ModuleNominalBindingSnapshot, names: t
 
 def _cached_class_body_digests_for_node(source_lines: tuple[str, ...], node: ast.ClassDef, scope: ClassBodyModuleScope, cache: dict[tuple[str, str, tuple[object, ...]], tuple[int, tuple[ClassBodyDeclarationDigest, ...]]]) -> tuple[ClassBodyDeclarationDigest, ...]:
     for end_line in end_line_numbers(node):
-        class_src = ''.join(source_lines[node.lineno - 1:end_line])
-        scope_key = scope.digest_scope_key(tuple(sorted(set(_CLASS_BODY_IDENT_RE.findall(class_src)))))
-        key = (scope.module_name, class_src, scope_key)
-        if (cached := cache.get(key)) is not None:
+        if (cached := cache.get((key := (scope.module_name, (class_src := ''.join(source_lines[node.lineno - 1:end_line])), scope.digest_scope_key(tuple(sorted(set(_CLASS_BODY_IDENT_RE.findall(class_src))))))))) is not None:
             cached_lineno, cached_digests = cached
             return cached_digests if (delta := (node.lineno - cached_lineno)) == 0 else tuple((digest._replace(line=digest.line + delta) for digest in cached_digests))
         digests = tuple((declaration.compact() for declaration in ClassBodyNormalForm.of_class(node, scope)))
@@ -2457,8 +2398,7 @@ def _cached_class_body_digests_for_node(source_lines: tuple[str, ...], node: ast
 def _compact_indexed_classes(parsed_module: ParsedModule, indexed_class_nodes: tuple[tuple[str, ast.ClassDef], ...], binding_snapshots: Mapping[int | None, ModuleNominalBindingSnapshot], *, include_body_facets: bool) -> tuple[CompactIndexedClass, ...]:
     file_path = parsed_module.file_path
     source_lines = parsed_module.source_segments.lines
-    if (body_cache := (_cached_class_body_digests() if include_body_facets and ScanCache.active() is not None else None)) is not None:
-        _seed_class_body_digests_from_baseline(file_path, body_cache)
+    if (body_cache := (_cached_class_body_digests() if include_body_facets and ScanCache.active() is not None else None)) is not None: _seed_class_body_digests_from_baseline(file_path, body_cache)
     star_snapshots = _module_nominal_binding_snapshots(ModuleNominalBindingAuthority(parsed_module), tuple((node.lineno for _qualname, node in indexed_class_nodes)), include_final=False, star_import_excluded_names=_class_nominal_reference_root_names(parsed_module)) if module_star_import_origins(parsed_module) else None
     type_checking_aliases = _module_type_checking_import_aliases(parsed_module) if include_body_facets else {}
     module_type_vars = frozenset(_module_type_variable_names(parsed_module)) | frozenset((alias_name for alias_name, alias_rhs in _module_type_aliases(parsed_module) if not any((marker in alias_rhs for marker in ('ClassVar', 'InitVar', 'KW_ONLY'))))) if include_body_facets else frozenset()
@@ -2480,8 +2420,7 @@ def star_resolved_projections(projections: tuple[ClassProjectionT, ...]) -> tupl
             result.append(projection)
             continue
         resolved_classes = tuple((indexed_class.resolved_past_star_imports(exposure) for indexed_class in projection.classes))
-        if all((resolved is original for resolved, original in zip(resolved_classes, projection.classes))):
-            result.append(projection)
+        if all((resolved is original for resolved, original in zip(resolved_classes, projection.classes))): result.append(projection)
         else:
             changed_any = True
             result.append(replace(projection, classes=resolved_classes))
@@ -2489,8 +2428,7 @@ def star_resolved_projections(projections: tuple[ClassProjectionT, ...]) -> tupl
 
 def reexport_resolved_projections(projections: tuple[ClassProjectionT, ...]) -> tuple[ClassProjectionT, ...]:
     """Follow repository-wide import re-exports across every class's base and metaclass references so re-exported scanned bases resolve to their true class."""
-    if not (import_aliases_by_module_name := {projection.module_name: dict(projection.import_aliases) for projection in projections if projection.import_aliases}):
-        return projections
+    if not (import_aliases_by_module_name := {projection.module_name: dict(projection.import_aliases) for projection in projections if projection.import_aliases}): return projections
     followed_cache: dict[str, str] = {}
     result: list[ClassProjectionT] = []
     changed_any = False
@@ -2499,8 +2437,7 @@ def reexport_resolved_projections(projections: tuple[ClassProjectionT, ...]) -> 
             result.append(projection)
             continue
         resolved_classes = tuple((indexed_class.resolved_past_reexports(import_aliases_by_module_name, followed_cache) for indexed_class in projection.classes))
-        if all((resolved is original for resolved, original in zip(resolved_classes, projection.classes))):
-            result.append(projection)
+        if all((resolved is original for resolved, original in zip(resolved_classes, projection.classes))): result.append(projection)
         else:
             changed_any = True
             result.append(replace(projection, classes=resolved_classes))
@@ -2514,9 +2451,7 @@ def _settled_projections_by_raw_ids() -> dict[tuple[int, ...], tuple[tuple[Compa
 def repository_settled_projections(projections: tuple[ClassProjectionT, ...]) -> tuple[ClassProjectionT, ...]:
     """Settle every module fact the repository decides: names a star import may rebind, explicit re-exports of scanned bases, then the role of each field whose value calls a function."""
     if ScanCache.active() is not None:
-        cache = _settled_projections_by_raw_ids()
-        key = tuple((id(projection) for projection in projections))
-        if (cached := cache.get(key)) is not None: return cast(tuple[ClassProjectionT, ...], cached[1])
+        if (cached := (cache := _settled_projections_by_raw_ids()).get((key := tuple((id(projection) for projection in projections))))) is not None: return cast(tuple[ClassProjectionT, ...], cached[1])
         settled = field_declaration_settled_projections(reexport_resolved_projections(star_resolved_projections(projections)))
         cache[key] = (projections, settled)
         return settled
@@ -2574,8 +2509,7 @@ def _try_incremental_field_declaration_settlement(projections: tuple[ClassProjec
             result.append(projection)
             continue
         settled_classes = tuple((indexed_class.with_settled_field_declarations(base_index) for indexed_class in projection.classes))
-        if all((settled is original for settled, original in zip(settled_classes, projection.classes))):
-            result.append(projection)
+        if all((settled is original for settled, original in zip(settled_classes, projection.classes))): result.append(projection)
         else:
             changed_any = True
             result.append(replace(projection, classes=settled_classes))
@@ -2600,8 +2534,7 @@ def field_declaration_settled_projections(projections: tuple[ClassProjectionT, .
                 result.append(settled_proj)
                 continue
         settled_classes = tuple((indexed_class.with_settled_field_declarations(index) for indexed_class in projection.classes))
-        if all((settled is original for settled, original in zip(settled_classes, projection.classes))):
-            settled_proj = projection
+        if all((settled is original for settled, original in zip(settled_classes, projection.classes))): settled_proj = projection
         else:
             changed_any = True
             settled_proj = replace(projection, classes=settled_classes)
@@ -2953,8 +2886,7 @@ def _compact_class_references(
                 elif root_type is ast.Subscript:
                     root = root.value
                     root_type = type(root)
-                else:
-                    break
+                else: break
             if root_type is not ast.Name or root.id not in module_bound_names: continue
             scope_id = scope_ids[node_index]
             shadowed = scope_locals[scope_id]
@@ -2962,8 +2894,7 @@ def _compact_class_references(
             rev_attrs.append(root.id)
             rev_attrs.reverse()
             parts = tuple(rev_attrs)
-        else:
-            continue
+        else: continue
         record_reference(
             node_index, node, parent_index, parent, scopes[scope_id], shadowed, parts  # type: ignore[arg-type]
         )
@@ -2978,8 +2909,7 @@ def _compact_script_scope(source: EmbeddedSource) -> CompactScriptScope: return 
 
 def _is_none_constant_node(node: ast.AST) -> bool:
     match node:
-        case ast.Constant(value=None):
-            return True
+        case ast.Constant(value=None): return True
     return False
 
 def _is_abstract_class(node: ast.ClassDef, module_binding_snapshot: ModuleNominalBindingSnapshot) -> bool:
@@ -3118,8 +3048,7 @@ class _FieldDeclarationFold:
     @test.register
     def _compare(self, test: ast.Compare) -> bool | None:
         match test:
-            case ast.Compare(left=ast.Name(id=name), ops=[op], comparators=[right]) if name in self.absent and self.qualified(right) == _MISSING_QUALIFIED_NAME:
-                return self.absence(op)
+            case ast.Compare(left=ast.Name(id=name), ops=[op], comparators=[right]) if name in self.absent and self.qualified(right) == _MISSING_QUALIFIED_NAME: return self.absence(op)
         return None
     @singledispatchmethod
     def absence(self, op: ast.cmpop) -> bool | None:
@@ -3194,16 +3123,11 @@ def _constant_expr_references(value: ast.expr, module_binding_snapshot: ModuleNo
     refs: list[str] = []
     def walk(node: ast.expr) -> bool:
         match node:
-            case ast.Constant() | ast.Lambda() | ast.JoinedStr():
-                return True
-            case ast.UnaryOp(operand=operand):
-                return walk(operand)
-            case ast.BinOp(left=left, right=right):
-                return walk(left) and walk(right)
-            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
-                return all((walk(item) for item in elts))
-            case ast.Dict(keys=keys, values=values):
-                return all((key is not None and walk(key) and walk(val) for key, val in zip(keys, values, strict=True)))
+            case ast.Constant() | ast.Lambda() | ast.JoinedStr(): return True
+            case ast.UnaryOp(operand=operand): return walk(operand)
+            case ast.BinOp(left=left, right=right): return walk(left) and walk(right)
+            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts): return all((walk(item) for item in elts))
+            case ast.Dict(keys=keys, values=values): return all((key is not None and walk(key) and walk(val) for key, val in zip(keys, values, strict=True)))
             case ast.Call(func=func, args=args, keywords=keywords):
                 callee = _class_scope_qualified_import_name(module_binding_snapshot, class_aliases, func, preceding_class_bound_names)
                 is_math_call = callee is not None and callee.startswith('math.')
@@ -3211,12 +3135,10 @@ def _constant_expr_references(value: ast.expr, module_binding_snapshot: ModuleNo
                 if not (is_math_call or is_builtin_type): return False
                 return not (parsed_keywords := CallKeywords.of(keywords)).splats and all((not isinstance(arg, ast.Starred) and walk(arg) for arg in args)) and all((walk(kw.value) for kw in parsed_keywords.named))
             case ast.Name() | ast.Attribute():
-                if (qualified := _class_scope_qualified_reference_or_local_name(module_binding_snapshot, class_aliases, node, preceding_class_bound_names, module_name)) is None:
-                    return False
+                if (qualified := _class_scope_qualified_reference_or_local_name(module_binding_snapshot, class_aliases, node, preceding_class_bound_names, module_name)) is None: return False
                 if not qualified.startswith('math.'): refs.append(qualified)
                 return True
-            case _:
-                return False
+            case _: return False
     return None if not walk(value) else tuple(dict.fromkeys(refs))
 
 def _collect_module_field_declaration_constants(parsed_module: ParsedModule, snapshot: ModuleNominalBindingSnapshot) -> tuple[tuple[CompactFieldDeclarationConstant, ...], frozenset[str]]:
@@ -3234,12 +3156,9 @@ def _collect_module_field_declaration_constants(parsed_module: ParsedModule, sna
                 constants.append(CompactFieldDeclarationConstant(qualified_name=f'{parsed_module.module_name}.{name}', value_call=None))
             continue
         match statement:
-            case ast.Assign(targets=[ast.Name(id=name)], value=value):
-                pass
-            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value):
-                pass
-            case _:
-                continue
+            case ast.Assign(targets=[ast.Name(id=name)], value=value): pass
+            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value): pass
+            case _: continue
         if name in global_names or len(collector.binding_nodes.get(name, ())) != 1: continue
         if _is_literal_default(value) or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda)) or _is_constant_expr_default(value, frozenset(known_literals)) or (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and snapshot.resolves_unshadowed_builtin(value.func.id) and isinstance(vars(builtins).get(value.func.id), type)):
             known_literals.add(name)
@@ -3375,8 +3294,7 @@ class FieldDeclarationIndex:
         self.field_roles[call] = role
         return role
     def _compute_field_role(self, call: CompactFieldDeclarationCall) -> CompactDataclassFieldRole:
-        if call.constant_refs:
-            return CompactDataclassFieldRole.STORED_INIT if all((self._is_non_field_reference(ref) for ref in call.constant_refs)) else CompactDataclassFieldRole.UNRESOLVED
+        if call.constant_refs: return CompactDataclassFieldRole.STORED_INIT if all((self._is_non_field_reference(ref) for ref in call.constant_refs)) else CompactDataclassFieldRole.UNRESOLVED
         if call.called and (signature := self.signatures.get(call.callee)) is not None:
             return CompactDataclassFieldRole.UNRESOLVED if signature.supplied(call) is None or self.supplies(call, 'init') else CompactDataclassFieldRole.STORED_INIT
         if (named := self.named_class(call.callee)) is not None and (not call.called or self.builds_own_instance(named)): return CompactDataclassFieldRole.STORED_INIT
@@ -3388,40 +3306,29 @@ class FieldDeclarationIndex:
     def _resolve_module_expr_ref(self, module_name: str, node: ast.expr) -> str | None:
         aliases = self.import_aliases_by_module.get(module_name, _EMPTY_STR_MAPPING)
         match node:
-            case ast.Name(id=name):
-                return aliases.get(name, f'{module_name}.{name}')
-            case ast.Attribute(value=ast.Name(id=root), attr=attr):
-                return f"{aliases.get(root, f'{module_name}.{root}')}.{attr}"
-            case _:
-                return None
+            case ast.Name(id=name): return aliases.get(name, f'{module_name}.{name}')
+            case ast.Attribute(value=ast.Name(id=root), attr=attr): return f"{aliases.get(root, f'{module_name}.{root}')}.{attr}"
+            case _: return None
     def _expr_is_non_field_in_module(self, module_name: str, expr: ast.expr, pending: frozenset[str]) -> bool:
         match expr:
-            case ast.Constant() | ast.Lambda() | ast.JoinedStr():
-                return True
-            case ast.UnaryOp(operand=operand):
-                return self._expr_is_non_field_in_module(module_name, operand, pending)
-            case ast.BinOp(left=left, right=right):
-                return self._expr_is_non_field_in_module(module_name, left, pending) and self._expr_is_non_field_in_module(module_name, right, pending)
-            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
-                return all((self._expr_is_non_field_in_module(module_name, item, pending) for item in elts))
+            case ast.Constant() | ast.Lambda() | ast.JoinedStr(): return True
+            case ast.UnaryOp(operand=operand): return self._expr_is_non_field_in_module(module_name, operand, pending)
+            case ast.BinOp(left=left, right=right): return self._expr_is_non_field_in_module(module_name, left, pending) and self._expr_is_non_field_in_module(module_name, right, pending)
+            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts): return all((self._expr_is_non_field_in_module(module_name, item, pending) for item in elts))
             case ast.Dict(keys=keys, values=values):
                 return all((key is not None and self._expr_is_non_field_in_module(module_name, key, pending) and self._expr_is_non_field_in_module(module_name, val, pending) for key, val in zip(keys, values, strict=True)))
             case ast.Call(func=func, args=args, keywords=keywords):
                 if (callee := self._resolve_module_expr_ref(module_name, func)) is None or not callee.startswith('math.'): return False
                 parsed_keywords = CallKeywords.of(keywords)
                 return not parsed_keywords.splats and all((not isinstance(arg, ast.Starred) and self._expr_is_non_field_in_module(module_name, arg, pending) for arg in args)) and all((self._expr_is_non_field_in_module(module_name, kw.value, pending) for kw in parsed_keywords.named))
-            case ast.Name() | ast.Attribute():
-                return (ref := self._resolve_module_expr_ref(module_name, expr)) is not None and self._is_non_field_reference(ref, pending)
-            case _:
-                return False
+            case ast.Name() | ast.Attribute(): return (ref := self._resolve_module_expr_ref(module_name, expr)) is not None and self._is_non_field_reference(ref, pending)
+            case _: return False
     def _class_attribute_is_non_field(self, owner: CompactIndexedClass, attr_name: str, pending: frozenset[str]=frozenset()) -> bool:
         """An enum member or a uniquely declared non-Field class attribute is never a `Field`."""
         if attr_name in owner.direct_enum_member_names: return True
         if len((matching := tuple((decl for decl in owner.direct_member_declarations if decl.name == attr_name)))) != 1 or not matching[0].expression: return False
-        try:
-            expr = ast.parse(matching[0].expression, mode='eval').body
-        except SyntaxError:
-            return False
+        try: expr = ast.parse(matching[0].expression, mode='eval').body
+        except SyntaxError: return False
         return _is_literal_default(expr) or isinstance(expr, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda)) or self._expr_is_non_field_in_module(owner.module_name, expr, pending)
     def supplies(self, call: CompactFieldDeclarationCall, parameter: str) -> bool:
         """Whether the call, or a declaration it reaches, names this parameter."""
@@ -3445,10 +3352,8 @@ def _is_literal_default(value: ast.expr) -> bool:
 def _dataclass_plain_annotation_is_resolved(module_binding_snapshot: ModuleNominalBindingSnapshot, class_aliases: dict[str, str], annotation: ast.expr, preceding_class_bound_names: frozenset[str], *, type_parameter_names: frozenset[str]=frozenset(), type_checking_import_aliases: Mapping[str, str]=_EMPTY_STR_MAPPING) -> bool:
     """Prove every evaluated root in a non-role annotation expression."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        try:
-            annotation = ast.parse(annotation.value, mode='eval').body
-        except SyntaxError:
-            return False
+        try: annotation = ast.parse(annotation.value, mode='eval').body
+        except SyntaxError: return False
     root_names = frozenset((node.id for node in ast.walk(annotation) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
     return all((root_name in class_aliases or (root_name not in preceding_class_bound_names and (root_name in type_parameter_names or ((tc_target := type_checking_import_aliases.get(root_name)) is not None and CompactDataclassFieldRole.for_qualified_annotation(tc_target) is None))) or module_binding_snapshot.binding_for(root_name) is not None or module_binding_snapshot.resolves_unshadowed_builtin(root_name, preceding_class_bound_names=preceding_class_bound_names) for root_name in root_names))
 
@@ -3496,8 +3401,7 @@ class _DynamicSchemaVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         if isinstance(child.ctx, ast.Store | ast.Del) and isinstance(child.value, ast.Name) and (child.value.id == '__annotations__'): self._lines.add(child.lineno)
         self.generic_visit(child)
     def visit_Call(self, child: ast.Call) -> None:
-        if (called_parts := ExpressionReference.decoded(child.func).attribute_chain) == ('exec',) or called_parts in self._ANNOTATION_MUTATORS:
-            self._lines.add(child.lineno)
+        if (called_parts := ExpressionReference.decoded(child.func).attribute_chain) == ('exec',) or called_parts in self._ANNOTATION_MUTATORS: self._lines.add(child.lineno)
         elif len(called_parts or ()) == 2 and called_parts[-1] in {'setdefault', 'update'} and isinstance(child.func, ast.Attribute) and isinstance(child.func.value, ast.Call) and (ExpressionReference.decoded(child.func.value.func).attribute_chain in {('locals',), ('vars',)}):
             self._lines.add(child.lineno)
         self.generic_visit(child)
@@ -3508,8 +3412,7 @@ def _dynamic_dataclass_schema_lines(node: ast.ClassDef) -> tuple[int, ...]:
     visitor: _DynamicSchemaVisitor | None = None
     for statement in node.body:
         match statement:
-            case ast.AnnAssign() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Pass() | ast.Expr(value=ast.Constant()):
-                continue
+            case ast.AnnAssign() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Pass() | ast.Expr(value=ast.Constant()): continue
         if visitor is None: visitor = _DynamicSchemaVisitor(lines)
         visitor.visit(statement)
     return tuple(sorted(lines))
@@ -3544,44 +3447,36 @@ def _is_type_union_expression(node: ast.expr) -> bool:
     """Whether `node` is a `|` union of type-name/attribute/subscript/`None` expressions."""
     def _is_type_atom(expr: ast.expr) -> bool:
         match expr:
-            case ast.Name() | ast.Attribute() | ast.Subscript() | ast.Constant(value=None):
-                return True
-            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
-                return _is_type_atom(left) and _is_type_atom(right)
+            case ast.Name() | ast.Attribute() | ast.Subscript() | ast.Constant(value=None): return True
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right): return _is_type_atom(left) and _is_type_atom(right)
         return False
     match node:
-        case ast.BinOp(left=left, op=ast.BitOr(), right=right):
-            return _is_type_atom(left) and _is_type_atom(right)
+        case ast.BinOp(left=left, op=ast.BitOr(), right=right): return _is_type_atom(left) and _is_type_atom(right)
     return False
 
 _MODULE_TYPE_ALIAS_LINE_RE = re.compile('^(?:type[ \\t]+[A-Za-z_]\\w*[ \\t]*=|[A-Za-z_]\\w*[ \\t]*=[^\\n]*(?:\\||\\(\\s*(?:#[^\\n]*)?$|\\\\\\s*$))', re.MULTILINE)
 
 def _module_type_aliases(parsed_module: ParsedModule) -> tuple[tuple[str, str], ...]:
     """Module-level type alias declarations `(name, expression_source)`."""
-    source = parsed_module.source
-    if not (has_type_alias_import := ('TypeAlias' in source)) and _MODULE_TYPE_ALIAS_LINE_RE.search(source) is None: return ()
+    if not (has_type_alias_import := ('TypeAlias' in (source := parsed_module.source))) and _MODULE_TYPE_ALIAS_LINE_RE.search(source) is None: return ()
     aliases: Mapping[str, str] | None = None
     assigned_counts: dict[str, int] = {}
     for statement in parsed_module.module.body:
         match statement:
-            case ast.TypeAlias(name=ast.Name(id=name)):
-                assigned_counts[name] = assigned_counts.get(name, 0) + 1
-            case ast.AnnAssign(target=ast.Name(id=name)):
-                assigned_counts[name] = assigned_counts.get(name, 0) + 1
+            case ast.TypeAlias(name=ast.Name(id=name)): assigned_counts[name] = assigned_counts.get(name, 0) + 1
+            case ast.AnnAssign(target=ast.Name(id=name)): assigned_counts[name] = assigned_counts.get(name, 0) + 1
             case ast.Assign(targets=targets):
                 for target in targets:
                     if isinstance(target, ast.Name): assigned_counts[target.id] = assigned_counts.get(target.id, 0) + 1
     found: list[tuple[str, str]] = []
     for statement in parsed_module.module.body:
         match statement:
-            case ast.TypeAlias(name=ast.Name(id=name), type_params=[], value=value) if assigned_counts[name] == 1:
-                found.append((name, ast.unparse(value)))
+            case ast.TypeAlias(name=ast.Name(id=name), type_params=[], value=value) if assigned_counts[name] == 1: found.append((name, ast.unparse(value)))
             case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=ast.expr() as value) if assigned_counts[name] == 1 and has_type_alias_import:
                 if (parts := ExpressionReference.decoded(annotation).attribute_chain):
                     if aliases is None: aliases = module_import_aliases(parsed_module)
                     if parts[0] in aliases and '.'.join((aliases[parts[0]], *parts[1:])) in TYPE_ALIAS_ANNOTATIONS: found.append((name, ast.unparse(value)))
-            case ast.Assign(targets=[ast.Name(id=name)], value=value) if assigned_counts[name] == 1 and _is_type_union_expression(value):
-                found.append((name, ast.unparse(value)))
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if assigned_counts[name] == 1 and _is_type_union_expression(value): found.append((name, ast.unparse(value)))
     return tuple(found)
 
 def _module_type_variable_names(parsed_module: ParsedModule) -> tuple[str, ...]:
@@ -3607,13 +3502,11 @@ def _compact_callable_member_declarations(node: ast.ClassDef, module_binding_sna
         if reads_as_property:
             property_names.add(statement.name)
             binding_kind = 'property'
-        elif module_binding_snapshot.decorated_by(statement, (CLASS_METHOD_DECORATOR,)):
-            binding_kind = 'classmethod'
+        elif module_binding_snapshot.decorated_by(statement, (CLASS_METHOD_DECORATOR,)): binding_kind = 'classmethod'
         elif module_binding_snapshot.decorated_by(statement, (STATIC_METHOD_DECORATOR,)):
             is_staticmethod = True
             binding_kind = 'staticmethod'
-        else:
-            binding_kind = 'instance'
+        else: binding_kind = 'instance'
         is_async = isinstance(statement, ast.AsyncFunctionDef)
         pos_args = (*statement.args.posonlyargs, *statement.args.args)
         all_params = (*pos_args, *statement.args.kwonlyargs)
@@ -3627,8 +3520,7 @@ def _compact_callable_member_declarations(node: ast.ClassDef, module_binding_sna
 def _compact_init_attribute_annotations(node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
     """Unambiguous `self.<attr>: T` annotations declared inside `__init__`."""
     if len((init_defs := [statement for statement in FunctionDefinition.within(node.body) if statement.name == '__init__'])) != 1: return ()
-    init_def = init_defs[0]
-    if not (positional := (*init_def.args.posonlyargs, *init_def.args.args)): return ()
+    if not (positional := (*(init_def := init_defs[0]).args.posonlyargs, *init_def.args.args)): return ()
     self_name = positional[0].arg
     annotations: dict[str, str] = {}
     ambiguous: set[str] = set()
@@ -3637,35 +3529,27 @@ def _compact_init_attribute_annotations(node: ast.ClassDef) -> tuple[tuple[str, 
             match stmt:
                 case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id=receiver), attr=attr), annotation=annotation) if receiver == self_name:
                     source = ast.unparse(annotation)
-                    if (previous := annotations.get(attr)) is not None and previous != source:
-                        ambiguous.add(attr)
-                    else:
-                        annotations[attr] = source
-                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                    continue
+                    if (previous := annotations.get(attr)) is not None and previous != source: ambiguous.add(attr)
+                    else: annotations[attr] = source
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
                 case _:
                     for field_value in ast.iter_child_nodes(stmt):
                         match field_value:
-                            case ast.stmt():
-                                walk((field_value,))
-                            case ast.ExceptHandler(body=body) | ast.match_case(body=body):
-                                walk(body)
+                            case ast.stmt(): walk((field_value,))
+                            case ast.ExceptHandler(body=body) | ast.match_case(body=body): walk(body)
     walk(init_def.body)
     return tuple(((name, source) for name, source in annotations.items() if name not in ambiguous))
 
 def _dotted_name_parts(expr: ast.expr) -> tuple[str, ...]:
     match expr:
-        case ast.Name(id=name):
-            return (name,)
-        case ast.Attribute(value=value, attr=attr):
-            return (*prefix, attr) if (prefix := _dotted_name_parts(value)) else ()
+        case ast.Name(id=name): return (name,)
+        case ast.Attribute(value=value, attr=attr): return (*prefix, attr) if (prefix := _dotted_name_parts(value)) else ()
     return ()
 
 def _compact_init_attribute_calls(node: ast.ClassDef) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Unambiguous `self.<attr> = SomeClass(...)` assignments inside `__init__`, excluding any attribute also annotated, reassigned to another expression, or calling a local parameter/variable shadowing a module symbol."""
     if len((init_defs := [statement for statement in FunctionDefinition.within(node.body) if statement.name == '__init__'])) != 1: return ()
-    init_def = init_defs[0]
-    if not (positional := (*init_def.args.posonlyargs, *init_def.args.args)): return ()
+    if not (positional := (*(init_def := init_defs[0]).args.posonlyargs, *init_def.args.args)): return ()
     self_name = positional[0].arg
     init_locals: set[str] = {arg.arg for arg in (*positional, *init_def.args.kwonlyargs, *variadic_parameters(init_def.args))}
     def collect_locals(statements: Sequence[ast.stmt]) -> None:
@@ -3681,17 +3565,13 @@ def _compact_init_attribute_calls(node: ast.ClassDef) -> tuple[tuple[str, tuple[
                 case _:
                     for child in ast.iter_child_nodes(stmt):
                         match child:
-                            case ast.Name(id=name, ctx=ast.Store()):
-                                init_locals.add(name)
-                            case ast.stmt():
-                                collect_locals((child,))
+                            case ast.Name(id=name, ctx=ast.Store()): init_locals.add(name)
+                            case ast.stmt(): collect_locals((child,))
                             case ast.ExceptHandler(name=str() as handler_name, body=body):
                                 init_locals.add(handler_name)
                                 collect_locals(body)
-                            case ast.ExceptHandler(body=body):
-                                collect_locals(body)
-                            case ast.match_case(body=body):
-                                collect_locals(body)
+                            case ast.ExceptHandler(body=body): collect_locals(body)
+                            case ast.match_case(body=body): collect_locals(body)
     collect_locals(init_def.body)
     calls: dict[str, tuple[str, ...]] = {}
     ambiguous: set[str] = set()
@@ -3704,30 +3584,21 @@ def _compact_init_attribute_calls(node: ast.ClassDef) -> tuple[tuple[str, tuple[
                         match target:
                             case ast.Attribute(value=ast.Name(id=receiver), attr=attr) if receiver == self_name:
                                 if callee_parts and callee_parts[0] not in init_locals:
-                                    if (previous := calls.get(attr)) is not None and previous != callee_parts:
-                                        ambiguous.add(attr)
-                                    else:
-                                        calls[attr] = callee_parts
-                                else:
-                                    ambiguous.add(attr)
-                case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id=receiver), attr=attr)) if receiver == self_name:
-                    ambiguous.add(attr)
-                case ast.AugAssign(target=ast.Attribute(value=ast.Name(id=receiver), attr=attr)) if receiver == self_name:
-                    ambiguous.add(attr)
+                                    if (previous := calls.get(attr)) is not None and previous != callee_parts: ambiguous.add(attr)
+                                    else: calls[attr] = callee_parts
+                                else: ambiguous.add(attr)
+                case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id=receiver), attr=attr)) if receiver == self_name: ambiguous.add(attr)
+                case ast.AugAssign(target=ast.Attribute(value=ast.Name(id=receiver), attr=attr)) if receiver == self_name: ambiguous.add(attr)
                 case ast.Delete(targets=targets):
                     for target in targets:
                         match target:
-                            case ast.Attribute(value=ast.Name(id=receiver), attr=attr) if receiver == self_name:
-                                ambiguous.add(attr)
-                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                    continue
+                            case ast.Attribute(value=ast.Name(id=receiver), attr=attr) if receiver == self_name: ambiguous.add(attr)
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
                 case _:
                     for field_value in ast.iter_child_nodes(stmt):
                         match field_value:
-                            case ast.stmt():
-                                walk((field_value,))
-                            case ast.ExceptHandler(body=body) | ast.match_case(body=body):
-                                walk(body)
+                            case ast.stmt(): walk((field_value,))
+                            case ast.ExceptHandler(body=body) | ast.match_case(body=body): walk(body)
     walk(init_def.body)
     return tuple(((name, parts) for name, parts in calls.items() if name not in ambiguous))
 
@@ -3799,8 +3670,7 @@ def _assigns_sys_modules_self(module: ast.Module) -> bool:
         if not isinstance(node, ast.Assign): continue
         for target in node.targets:
             match target:
-                case ast.Subscript(value=ast.Attribute(value=ast.Name(id='sys'), attr='modules'), slice=ast.Name(id='__name__')):
-                    return True
+                case ast.Subscript(value=ast.Attribute(value=ast.Name(id='sys'), attr='modules'), slice=ast.Name(id='__name__')): return True
     return False
 
 def _has_lazy_module_exports(module: ast.Module) -> bool: return any((isinstance(statement, ast.FunctionDef) and statement.name == '__getattr__' for statement in module.body)) or _assigns_sys_modules_self(module)
@@ -3888,8 +3758,7 @@ def _declaration(qualified_name: str, scan: CompactRepositoryPublicExposureIndex
         scan_lookup = scan.module_declaration_lookup(module_name)
         star_origins: tuple[CompactModuleStarImportOrigin, ...] = ()
         non_class_constants: frozenset[str] = frozenset()
-        if scan_lookup is not None:
-            classes_by_symbol, aliases = scan_lookup
+        if scan_lookup is not None: classes_by_symbol, aliases = scan_lookup
         else:
             repo_root = scan.enclosing_repo_root or InstalledModule.current_repo_root()
             if (installed := (_module_lookup(module_name, repo_root) if module_name else None)) is None: return None
@@ -3902,8 +3771,7 @@ def _declaration(qualified_name: str, scan: CompactRepositoryPublicExposureIndex
             if (next_hops := (remaining_hops - hop - 1)) > 0:
                 frozen_seen = frozenset(seen)
                 for origin in reversed(star_origins):
-                    if (origin_module := origin.resolved_module_name) is None or (scan.module_declaration_lookup(origin_module) is None and (not _installed_source_may_provide(origin_module, name, repo_root))):
-                        continue
+                    if (origin_module := origin.resolved_module_name) is None or (scan.module_declaration_lookup(origin_module) is None and (not _installed_source_may_provide(origin_module, name, repo_root))): continue
                     if (found := _declaration(f'{origin_module}.{name}', scan, remaining_hops=next_hops, visited=frozen_seen)) is not None: return found
             return None
         if target is None or target == current: return None
@@ -3959,12 +3827,11 @@ class RegisteringMetaclassAuthority(Generic[ClassDeclarationT]):
     def inherits_registering(self, declaration: ClassDeclaration) -> bool:
         """Whether a class it inherits from is created by a registering metaclass.
 
-            Python creates a subclass with its bases' metaclass, so a class whose
-            ancestor's metaclass registers is registered too, whatever it declares
-            itself.
-            """
-        symbol = declaration.symbol
-        if (cached := self._inherits_cache.get(symbol)) is not None: return cached
+                Python creates a subclass with its bases' metaclass, so a class whose
+                ancestor's metaclass registers is registered too, whatever it declares
+                itself.
+                """
+        if (cached := self._inherits_cache.get((symbol := declaration.symbol))) is not None: return cached
         answer = self._inherits_registering_recursive(declaration, {symbol}, 0)
         self._inherits_cache[symbol] = answer
         return answer
@@ -3984,8 +3851,7 @@ class RegisteringMetaclassAuthority(Generic[ClassDeclarationT]):
         return False
     def stores_subclasses(self, declaration: ClassDeclaration) -> bool:
         """Whether its own `__init_subclass__`, or one it inherits, stores each subclass."""
-        symbol = declaration.symbol
-        if (cached := self._stores_cache.get(symbol)) is not None: return cached
+        if (cached := self._stores_cache.get((symbol := declaration.symbol))) is not None: return cached
         answer = declaration.registry_facts.stores_subclass or self._stores_subclasses_recursive(declaration, {symbol}, 0)
         self._stores_cache[symbol] = answer
         return answer
@@ -4082,10 +3948,8 @@ class ClassCreationOrderProof:
     stores_bases: bool
     MAX_METACLASS_ANCESTORS: ClassVar[int] = 64
     def keeps_order(self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]) -> bool:
-        try:
-            self.require_order(ancestry)
-        except NeedsInput:
-            return False
+        try: self.require_order(ancestry)
+        except NeedsInput: return False
         return True
     def require_order(self, ancestry: tuple[CompactIndexedClass, ...]) -> None:
         """Refuses, naming why, unless creating a class with this ancestry keeps the order C3 gives its declared bases."""
@@ -4093,10 +3957,8 @@ class ClassCreationOrderProof:
         self._walk(ancestry)
     def bindings(self, ancestry: tuple[CompactIndexedClass, ...]) -> CreationBindings:
         """Every name creating a class with this ancestry may bind on it."""
-        try:
-            walked = self._walk(ancestry)
-        except NeedsInput:
-            return CreationBindings(computed=True)
+        try: walked = self._walk(ancestry)
+        except NeedsInput: return CreationBindings(computed=True)
         hooks = NO_BINDINGS
         for indexed in ancestry:
             hooks |= indexed.registry_facts.subclass_hook_bindings
@@ -4127,8 +3989,7 @@ class ClassCreationOrderProof:
             if metaclass.symbol in MODELLED_METACLASSES:
                 modelled |= metaclass.symbol == AUTO_REGISTER_META
                 continue
-            if not metaclass.registry_facts.keeps_bases:
-                raise NeedsInput(f'metaclass `{metaclass.symbol}` may change the bases it hands `type.__new__`, or defines `mro`', NeededInput.PROOF)
+            if not metaclass.registry_facts.keeps_bases: raise NeedsInput(f'metaclass `{metaclass.symbol}` may change the bases it hands `type.__new__`, or defines `mro`', NeededInput.PROOF)
             found_bindings |= metaclass.registry_facts.metaclass_bindings
             pending.extend(((base, metaclass.module_name) for base in metaclass.registry_facts.base_references))
         else:
@@ -4177,9 +4038,7 @@ class CompactClassFamilyIndexBuilder:
 def _compact_class_family_index_by_module_ids() -> dict[tuple[int, ...], tuple[tuple[ParsedModule, ...], CompactClassFamilyIndex]]: return {}
 
 def _compact_class_family_index_from_modules(modules: tuple[ParsedModule, ...]) -> CompactClassFamilyIndex:
-    mod_cache = _compact_class_family_index_by_module_ids()
-    mod_key = tuple((id(m) for m in modules))
-    if (cached_mod := mod_cache.get(mod_key)) is not None and cached_mod[0] == modules: return cached_mod[1]
+    if (cached_mod := (mod_cache := _compact_class_family_index_by_module_ids()).get((mod_key := tuple((id(m) for m in modules))))) is not None and cached_mod[0] == modules: return cached_mod[1]
     cache_dir = ParsedModule.first_family_cache_dir(modules)
     cache_ctx = nullcontext() if cache_dir is None else InstalledModule.cached_if_unset(cache_dir)
     with suspend_cyclic_gc(), cache_ctx: built = build_compact_class_family_index(CompactModuleClassHeader.from_modules(modules))
@@ -4224,8 +4083,7 @@ def build_compact_class_family_index(projections: Sequence[CompactModuleClassHea
             return res_index
         base_candidates: list[tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex]] = list(cache.values()) if cache else []
         if resident:
-            for item in ResidentRepoStore.iter_class_family_indexes():
-                base_candidates.append((cast(tuple[CompactModuleClassHeader, ...], item[0]), item[1], cast(CompactClassFamilyIndex, item[2])))
+            for item in ResidentRepoStore.iter_class_family_indexes(): base_candidates.append((cast(tuple[CompactModuleClassHeader, ...], item[0]), item[1], cast(CompactClassFamilyIndex, item[2])))
         if (best_entry := (_best_base_class_family_index(key, base_candidates) if base_candidates else None)) is not None:
             base_projs, base_index = best_entry
             return base_index.projected(base_projs, projections if isinstance(projections, tuple) else tuple(projections))
@@ -4247,14 +4105,13 @@ class CompactClassMappingKeyAuthority(MappingKeyResolverABC[CompactIndexedClass]
     def class_reference_resolver(self) -> CompactClassReferenceResolver: return CompactClassReferenceResolver.from_index(self.projections, self.class_index)
     def _lexical_mapping_key(self, reference: LexicalValueReference, context: CompactIndexedClass) -> Hashable:
         if len(reference.attribute_path) != 1: raise ValueError('Mapping key reference requires one declaration member')
-        symbol = self.class_reference_resolver.symbol_for(module_name=context.module_name, reference_parts=(reference.root_name,), allow_unique_unqualified=False)
-        if (declaration := (None if symbol is None else self.class_index.class_for(symbol))) is None: raise ValueError('Mapping key declaration semantics remain unproved')
+        if (declaration := (None if (symbol := self.class_reference_resolver.symbol_for(module_name=context.module_name, reference_parts=(reference.root_name,), allow_unique_unqualified=False)) is None else self.class_index.class_for(symbol))) is None:
+            raise ValueError('Mapping key declaration semantics remain unproved')
         return declaration.enum_declaration.require_mapping_key(reference.attribute_path[0])
 
 def _single_assignment_target_name(node: ast.Assign | ast.AnnAssign) -> str | None:
     if isinstance(node, ast.Assign):
         if len(node.targets) != 1: return None
         target = node.targets[0]
-    else:
-        target = node.target
+    else: target = node.target
     return target.id if isinstance(target, ast.Name) else None

@@ -21,10 +21,8 @@ class PythonImportNamespace(ABC):
     def resolve_import_from_module(self, *, imported_module: str | None, level: int) -> str | None:
         """Use Python's package-boundary rules without importing analysed modules."""
         if level == 0: return imported_module
-        try:
-            return resolve_name('.' * level + (imported_module or ''), self.package_name)
-        except ImportError:
-            return None
+        try: return resolve_name('.' * level + (imported_module or ''), self.package_name)
+        except ImportError: return None
 
 @dataclass(frozen=True)
 class PythonModulePathIdentity(StoredDataclassState, PythonImportNamespace, SourceFileIdentity):
@@ -109,10 +107,8 @@ def _directory_import_root(package_directory: Path, analysis_root: Path) -> Path
         import_root = cursor.parent
         cursor = cursor.parent
     if import_root is not None: return _namespace_package_import_root(import_root)
-    try:
-        parts = Path(abspath(package_directory)).relative_to(Path(abspath(analysis_root))).parts
-    except ValueError:
-        return analysis_root
+    try: parts = Path(abspath(package_directory)).relative_to(Path(abspath(analysis_root))).parts
+    except ValueError: return analysis_root
     return analysis_root.joinpath(*parts[:unnameable[-1] + 1]) if (unnameable := [index for index, part in enumerate(parts) if not python_module_name_is_importable(part)]) else _namespace_package_import_root(analysis_root)
 
 def _is_project_root(directory: Path) -> bool: return any(((directory / marker).exists() for marker in _PROJECT_ROOT_MARKERS))
@@ -121,10 +117,8 @@ def _is_project_root(directory: Path) -> bool: return any(((directory / marker).
 def _declared_package_container_roots(project_root: Path) -> frozenset[Path]:
     """Non-namespace source containers declared by `project_root/pyproject.toml` (for example `src/` or `scripts/` from `[tool.setuptools.package-dir]` or `[tool.setuptools.packages.find].where`)."""
     if not (pyproject_path := (project_root / 'pyproject.toml')).is_file(): return frozenset()
-    try:
-        data = tomllib.loads(pyproject_path.read_text(encoding='utf-8'))
-    except (OSError, tomllib.TOMLDecodeError):
-        return frozenset()
+    try: data = tomllib.loads(pyproject_path.read_text(encoding='utf-8'))
+    except (OSError, tomllib.TOMLDecodeError): return frozenset()
     roots: set[Path] = set()
     match data:
         case {'tool': {'setuptools': {**setuptools_cfg}}}:
@@ -132,16 +126,14 @@ def _declared_package_container_roots(project_root: Path) -> frozenset[Path]:
                 case {'find': {'where': [*where_entries]}}:
                     for entry in where_entries:
                         match entry:
-                            case str() if entry:
-                                roots.add((project_root / entry).resolve())
+                            case str() if entry: roots.add((project_root / entry).resolve())
             match setuptools_cfg.get('package-dir'):
                 case {**package_dir}:
                     for pkg_name, rel_dir in package_dir.items():
                         match rel_dir:
                             case str() if rel_dir:
                                 target = (project_root / rel_dir).resolve()
-                                if pkg_name == '':
-                                    roots.add(target)
+                                if pkg_name == '': roots.add(target)
                                 elif target != project_root: roots.add(target.parent)
     return frozenset(roots)
 

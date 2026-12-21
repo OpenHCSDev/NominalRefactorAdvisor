@@ -24,10 +24,8 @@ def _collect_import_statements(statements: list[ast.stmt], imports: list[ast.Imp
         elif isinstance(statement, ast.Import):
             imports.append(statement)
             if in_inner_scope: inner_imports.append(statement)
-        elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=True)
-        elif isinstance(statement, (ast.With, ast.AsyncWith)):
-            _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
+        elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=True)
+        elif isinstance(statement, (ast.With, ast.AsyncWith)): _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
         elif isinstance(statement, (ast.If, ast.For, ast.AsyncFor, ast.While)):
             _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
             if statement.orelse: _collect_import_statements(statement.orelse, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
@@ -115,10 +113,8 @@ class ModuleNodeIndex(ParsedModuleFact):
                 case ast.Import(names=aliases):
                     imports.append(node)
                     for alias in aliases:
-                        if alias.asname is None:
-                            package_heads.add(alias.name.split('.')[0])
-                        else:
-                            bound[alias.asname] += 1
+                        if alias.asname is None: package_heads.add(alias.name.split('.')[0])
+                        else: bound[alias.asname] += 1
                         sites.setdefault(ImportBoundNameProjection(node).alias_bound_name(alias), []).append(node)
                 case ast.ImportFrom(names=aliases):
                     imports.append(node)
@@ -133,24 +129,19 @@ class ModuleNodeIndex(ParsedModuleFact):
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                     bound[name] += 1
                     sites.setdefault(name, []).append(node)
-                case ast.ExceptHandler(name=str() as name):
-                    sites.setdefault(name, []).append(node)
-                case ast.Constant(value=str()):
-                    strings.append(node)
-                case ast.Call():
-                    calls.append(node)
+                case ast.ExceptHandler(name=str() as name): sites.setdefault(name, []).append(node)
+                case ast.Constant(value=str()): strings.append(node)
+                case ast.Call(): calls.append(node)
                 case ast.Name(id=name, ctx=context):
                     names.setdefault(name, []).append(node)
-                    if isinstance(context, ast.Load):
-                        loads[name] += 1
+                    if isinstance(context, ast.Load): loads[name] += 1
                     else:
                         bound[name] += 1
                         sites.setdefault(name, []).append(node)
                 case ast.Attribute(attr=attr_name, value=ast.Name(id=name)):
                     attribute_bases.add(name)
                     attributes_by_attr.setdefault(attr_name, []).append(node)
-                case ast.Attribute(attr=attr_name) if not isinstance(node.value, ast.Name):
-                    attributes_by_attr.setdefault(attr_name, []).append(node)
+                case ast.Attribute(attr=attr_name) if not isinstance(node.value, ast.Name): attributes_by_attr.setdefault(attr_name, []).append(node)
         bound.update(package_heads)
         return cls(module=parsed_module.module, imports=tuple(imports), string_constants=tuple(strings), calls=tuple(calls), names_by_id={name: tuple(nodes) for name, nodes in names.items()}, parents=parsed_module.syntax_index.parent_index, loads=loads, attribute_bases=frozenset(attribute_bases), attributes_by_attr={name: tuple(nodes) for name, nodes in attributes_by_attr.items()}, bound_name_counts=bound, binding_sites={name: tuple(nodes) for name, nodes in sites.items()}, identifier_text=parsed_module.source if parsed_module.source.isascii() else unicodedata.normalize('NFKC', parsed_module.source))
     def import_froms(self) -> tuple[ast.ImportFrom, ...]: return tuple((node for node in self.imports if isinstance(node, ast.ImportFrom)))
@@ -211,12 +202,9 @@ class ModuleNodeIndex(ParsedModuleFact):
         for scope in self.parents.values():
             if scope in declarations: continue
             match scope:
-                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
-                    declarations[scope] = FunctionBindingProjection.from_function(scope)
-                case ast.ClassDef():
-                    declarations[scope] = ScopeBindingProjection.from_nodes(scope.body, node=scope)
-                case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
-                    declarations[scope] = FunctionBindingProjection.from_comprehension(scope)
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda(): declarations[scope] = FunctionBindingProjection.from_function(scope)
+                case ast.ClassDef(): declarations[scope] = ScopeBindingProjection.from_nodes(scope.body, node=scope)
+                case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp(): declarations[scope] = FunctionBindingProjection.from_comprehension(scope)
         return declarations
     def scope_of(self, node: ast.AST) -> ast.AST | None:
         """The innermost class, function, lambda or comprehension whose variables `node` belongs to, or `None` for the module's. A function's decorators, defaults and annotations, and a comprehension's first iterable, are evaluated in the enclosing scope; its parameters belong to it."""

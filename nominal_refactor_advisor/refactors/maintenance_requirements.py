@@ -30,10 +30,8 @@ class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
         return ()
     def required_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport: return snapshot.retained_operation_derivation((self, MaintenanceRequirementOperation.required_resolution), lambda: self.requirement_resolution(snapshot))
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            resolution = self.required_reproof(lambda: self.required_resolution(context.execution_snapshot()))
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
+        try: resolution = self.required_reproof(lambda: self.required_resolution(context.execution_snapshot()))
+        except CodemodOperationPreflightError as error: return (error.report,)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message='Positive maintenance requirement proved', detail=resolution),)
     @abstractmethod
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport: ...
@@ -53,10 +51,8 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
     def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> AbsentDeclarationRequirementResolution:
         _scope_id, scope = self.target_digest(snapshot)
         if not scope.node_kind.is_module: raise ValueError('Absent-declaration scope must be a module')
-        if (target := self.forbidden.optional_target_id(snapshot.source_index)) is not None:
-            raise ValueError(f'Competing declaration still exists: {snapshot.source_index.target_by_id[target].qualname!r}')
-        if self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index)):
-            raise ValueError('Competing declaration target is ambiguous')
+        if (target := self.forbidden.optional_target_id(snapshot.source_index)) is not None: raise ValueError(f'Competing declaration still exists: {snapshot.source_index.target_by_id[target].qualname!r}')
+        if self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index)): raise ValueError('Competing declaration target is ambiguous')
         return AbsentDeclarationRequirementResolution(scope=scope.file_path, absent_qualname=self.forbidden.qualname or '')
 
 @dataclass(frozen=True, kw_only=True)
@@ -104,10 +100,8 @@ class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceReq
         while parent is not None:
             if isinstance(parent, ast.For | ast.AsyncFor):
                 if child is not parent.iter: repeated.append(parent)
-            elif isinstance(parent, ast.While):
-                repeated.append(parent)
-            elif isinstance(parent, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) and node is not (outer_iter := parent.generators[0].iter) and (node not in ast.walk(outer_iter)):
-                repeated.append(parent)
+            elif isinstance(parent, ast.While): repeated.append(parent)
+            elif isinstance(parent, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) and node is not (outer_iter := parent.generators[0].iter) and (node not in ast.walk(outer_iter)): repeated.append(parent)
             child = parent
             parent = parents.get(parent)
         return tuple(repeated)

@@ -25,7 +25,7 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.observation_shapes import BuilderCallShape, DynamicMethodInjectionObservation, FieldObservation, ClassIdentityTestShape, DeclaredNameTestShape, ForeignSubject, BinaryOperandSubject, ForeignUnionSubject, ForeignObjectProducerSubject, NoBranchSubject, OwnClassBoundaryCoercerSubject, SubjectReading, TypeTestModule, TypeTestShape, LiteralDispatchObservation, LiteralKind, ModuleExpressionShape, RegistrationShape, SentinelTypeObservation
 from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority
 from nominal_refactor_advisor.class_index import CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
-from nominal_refactor_advisor.ast_tools import AstNameFamily, AssignObservationSpec, AutoRegisterMeta, AutoRegisteredModuleShapeSpec, ClassAstObservation, CLASS_OBSERVATION_PROJECTION, CollectedFamily, ContextHelperShapeSpec, FunctionObservationSpec, ParsedModule, RegisteredSpecCollectedFamily, ScopedAstObservation, SharedRegistryRootBase, ShapeEmission, SingleSpecCollectedFamily, SourceModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY, _builder_call_shape, _class_body_field_observation, _class_name_from_expr, _dynamic_method_injection_observations, root_agnostic_expression_fingerprint, _init_field_observations, _inline_literal_dispatch_observations_for_kind, _iter_attribute_family_calls, _iter_class_decorator_family_calls, _known_class_family, _literal_dispatch_observations_for_kind, _registration_key_fingerprint, _sentinel_type_observation, _sentinel_type_usage_observations
+from nominal_refactor_advisor.ast_tools import AstNameFamily, AssignObservationSpec, AutoRegisteredModuleShapeSpec, ClassAstObservation, CLASS_OBSERVATION_PROJECTION, CollectedFamily, ContextHelperShapeSpec, FunctionObservationSpec, ParsedModule, RegisteredSpecCollectedFamily, ScopedAstObservation, SharedRegistryRootBase, ShapeEmission, SingleSpecCollectedFamily, SourceModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY, _builder_call_shape, _class_body_field_observation, _class_name_from_expr, _dynamic_method_injection_observations, root_agnostic_expression_fingerprint, _init_field_observations, _inline_literal_dispatch_observations_for_kind, _iter_attribute_family_calls, _iter_class_decorator_family_calls, _known_class_family, _literal_dispatch_observations_for_kind, _registration_key_fingerprint, _sentinel_type_observation, _sentinel_type_usage_observations
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 FamilyItemT = TypeVar('FamilyItemT')
 ObservationFamily = declare_member('ObservationFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
@@ -189,8 +189,7 @@ def _native_registration_shapes(
             ),
         )
         return [*assignments, *calls, *decorators, *factory_shapes]
-    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
-        return None
+    except (SyntaxError, UnicodeDecodeError, ValueError, TypeError): return None
 
 StringLiteralDispatchObservationSpec = declare_member('StringLiteralDispatchObservationSpec', (LiteralDispatchObservationSpec,), literal_kind=LiteralKind.STRING)
 NumericLiteralDispatchObservationSpec = declare_member('NumericLiteralDispatchObservationSpec', (LiteralDispatchObservationSpec,), literal_kind=LiteralKind.NUMERIC)
@@ -210,8 +209,7 @@ class CallRegistrationShapeSpec(KnownClassFamilyShapeSpec):
         for observation in _iter_attribute_family_calls(parsed_module, REGISTRATION_CALL_FAMILY):
             node = observation.call
             assert isinstance(node.func, ast.Attribute)
-            if (registry_name := ExpressionReference.decoded(node.func.value).terminal_name) is None or not node.args or (class_name := _class_name_from_expr(node.args[0], known_class_family)) is None:
-                continue
+            if (registry_name := ExpressionReference.decoded(node.func.value).terminal_name) is None or not node.args or (class_name := _class_name_from_expr(node.args[0], known_class_family)) is None: continue
             shapes.append(RegistrationShape.from_registration_call(parsed_module, node, registry_name, class_name, root_agnostic_expression_fingerprint(node.args[1] if len(node.args) >= 2 else node.args[0])))
         return shapes
 
@@ -232,8 +230,7 @@ class RegistryMutatingDecoratorFactory:
         if (nested_function := next((candidate for candidate in nested_functions if candidate.name in returned_factory_names), None)) is None or not (registered_parameters := (*nested_function.args.posonlyargs, *nested_function.args.args)):
             return None
         registered_parameter_name = registered_parameters[0].arg
-        if not any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body)):
-            return None
+        if not any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body)): return None
         for statement in nested_function.body:
             if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name)):
                 continue
@@ -251,12 +248,9 @@ def _factory_decorator_registration_shapes(parsed_module: ParsedModule | SourceM
 
 def _empty_registry_declaration_name(statement: ast.stmt) -> str | None:
     match statement:
-        case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict(keys=[])):
-            return name
-        case ast.AnnAssign(target=ast.Name(id=name), value=ast.Dict(keys=[])):
-            return name
-        case _:
-            return None
+        case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict(keys=[])): return name
+        case ast.AnnAssign(target=ast.Name(id=name), value=ast.Dict(keys=[])): return name
+        case _: return None
 
 FactoryDecoratorRegistrationShapeSpec = declare_member('FactoryDecoratorRegistrationShapeSpec', (RegistrationShapeSpec,), collect=lambda self, parsed_module: list(_factory_decorator_registration_shapes(parsed_module, parsed_module.module.body)))
 FieldObservationSpec = declare_member('FieldObservationSpec', (AutoRegisteredModuleShapeSpec[FieldObservation],), _registry_root=True)
@@ -278,28 +272,19 @@ InlineStringLiteralDispatchObservationFamily = declare_member('InlineStringLiter
 def _reads_only_modules(node: ast.AST, module_names: frozenset[str]) -> bool:
     """Whether an expression is computed from imported modules and constants only."""
     match node:
-        case ast.Constant():
-            return True
-        case ast.Name(id=name, ctx=ast.Load()):
-            return name in module_names
-        case ast.Attribute(value=value, ctx=ast.Load()):
-            return _reads_only_modules(value, module_names)
-        case ast.Subscript(value=value, slice=index, ctx=ast.Load()):
-            return _reads_only_modules(value, module_names) and _is_constant_index(index)
-        case ast.Tuple(elts=elements, ctx=ast.Load()):
-            return all((_reads_only_modules(item, module_names) for item in elements))
-        case ast.Compare(left=left, comparators=comparators):
-            return all((_reads_only_modules(item, module_names) for item in (left, *comparators)))
+        case ast.Constant(): return True
+        case ast.Name(id=name, ctx=ast.Load()): return name in module_names
+        case ast.Attribute(value=value, ctx=ast.Load()): return _reads_only_modules(value, module_names)
+        case ast.Subscript(value=value, slice=index, ctx=ast.Load()): return _reads_only_modules(value, module_names) and _is_constant_index(index)
+        case ast.Tuple(elts=elements, ctx=ast.Load()): return all((_reads_only_modules(item, module_names) for item in elements))
+        case ast.Compare(left=left, comparators=comparators): return all((_reads_only_modules(item, module_names) for item in (left, *comparators)))
     return False
 
 def _is_constant_index(index: ast.AST) -> bool:
     match index:
-        case ast.Constant():
-            return True
-        case ast.Slice(lower=lower, upper=upper, step=step):
-            return all((bound is None or isinstance(bound, ast.Constant) for bound in (lower, upper, step)))
-        case ast.Tuple(elts=elements):
-            return all((isinstance(item, ast.Constant) for item in elements))
+        case ast.Constant(): return True
+        case ast.Slice(lower=lower, upper=upper, step=step): return all((bound is None or isinstance(bound, ast.Constant) for bound in (lower, upper, step)))
+        case ast.Tuple(elts=elements): return all((isinstance(item, ast.Constant) for item in elements))
     return False
 
 _RUNTIME_PROCESS_STATE_MODULE_ATTRS: frozenset[tuple[str, str]] = frozenset({('sys', 'argv'), ('os', 'environ'), ('os', 'environb')})
@@ -313,8 +298,7 @@ def _is_runtime_platform_compare(node: ast.Compare, module_targets: Mapping[str,
 def _is_runtime_process_state_subscript(node: ast.AST, module_targets: Mapping[str, str]) -> bool:
     """Whether `node` indexes live process CLI arguments or environment mappings."""
     match node:
-        case ast.Subscript(value=ast.Attribute(value=ast.Name(id=local_name), attr=attr)):
-            return (target := module_targets.get(local_name)) is not None and (target, attr) in _RUNTIME_PROCESS_STATE_MODULE_ATTRS
+        case ast.Subscript(value=ast.Attribute(value=ast.Name(id=local_name), attr=attr)): return (target := module_targets.get(local_name)) is not None and (target, attr) in _RUNTIME_PROCESS_STATE_MODULE_ATTRS
     return False
 
 def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpressionShape]:
@@ -335,13 +319,10 @@ def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpress
     index = parsed_module.syntax_index
     shapes: list[ModuleExpressionShape] = []
     for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Tuple), *((sub_index, sub_node) for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript) if not _is_runtime_process_state_subscript(sub_node, module_targets)), *((cmp_index, cmp_node) for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare) if not _is_runtime_platform_compare(cmp_node, module_targets)))):
-        if node_index in index.type_expression_node_indices or sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1 or (not _reads_only_modules(node, module_names)):
-            continue
+        if node_index in index.type_expression_node_indices or sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1 or (not _reads_only_modules(node, module_names)): continue
         match (parent := index.parent_node(node_index)):
-            case ast.Call(func=callee) if callee is node:
-                continue
-            case ast.Subscript(slice=argument) if argument is node:
-                continue
+            case ast.Call(func=callee) if callee is node: continue
+            case ast.Subscript(slice=argument) if argument is node: continue
         if parent is not None and _reads_only_modules(parent, module_names): continue
         shapes.append(ModuleExpressionShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), expression_key=ast.dump(node, include_attributes=False), expression_text=ast.unparse(node)))
     return shapes
@@ -379,8 +360,7 @@ class TypeArgumentResolver:
                     later annotation is not evidence for the earlier value.
                     """
         if not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(read, ancestors) or not (functions := tuple(FunctionDefinition.within(ancestors))): return None
-        function = functions[-1]
-        if read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function): return None
+        if read.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names((function := functions[-1])): return None
         bindings = self.subject_bindings(function).binding_nodes.get(read.id, ())
         return None if len((preceding := tuple((node for node in bindings if LEXICAL_SCOPE_BINDING_AUTHORITY.reaches(node, read, ()))))) != 1 else self.simple_assignment_for(preceding[0])
     def simple_assignment_for(self, binding: ast.AST) -> AssignmentStatement | None:
@@ -403,38 +383,29 @@ class TypeArgumentResolver:
     @staticmethod
     def _assigned(statement: ast.stmt) -> tuple[ast.expr, ast.expr] | None:
         match statement:
-            case ast.Assign(targets=[target], value=value):
-                return (target, value)
-            case ast.AnnAssign(target=target, value=ast.expr() as value):
-                return (target, value)
+            case ast.Assign(targets=[target], value=value): return (target, value)
+            case ast.AnnAssign(target=target, value=ast.expr() as value): return (target, value)
         return None
     @classmethod
     def _alias_value(cls, node: ast.expr) -> ast.expr | None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            try:
-                node = ast.parse(node.value, mode='eval').body
-            except SyntaxError:
-                return None
+            try: node = ast.parse(node.value, mode='eval').body
+            except SyntaxError: return None
         return node if cls._is_member_collection(node) else None
     @staticmethod
     def _is_member_collection(node: ast.AST) -> bool:
         match node:
-            case ast.Tuple() | ast.BinOp(op=ast.BitOr()):
-                return True
-            case ast.Subscript(value=ast.Name(id='Union' | 'Optional') | ast.Attribute(attr='Union' | 'Optional')):
-                return True
+            case ast.Tuple() | ast.BinOp(op=ast.BitOr()): return True
+            case ast.Subscript(value=ast.Name(id='Union' | 'Optional') | ast.Attribute(attr='Union' | 'Optional')): return True
         return False
     def members(self, node: ast.expr, scope: EnclosingScope, expanding: frozenset[str]=frozenset()) -> tuple[ast.expr, ...]:
         match node:
-            case ast.Tuple(elts=elements):
-                return tuple((member for element in elements for member in self.members(element, scope, expanding)))
-            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
-                return (*self.members(left, scope, expanding), *self.members(right, scope, expanding))
+            case ast.Tuple(elts=elements): return tuple((member for element in elements for member in self.members(element, scope, expanding)))
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right): return (*self.members(left, scope, expanding), *self.members(right, scope, expanding))
             case ast.Subscript(slice=argument) if self._is_member_collection(node):
                 elements = argument.elts if isinstance(argument, ast.Tuple) else (argument,)
                 return tuple((member for element in elements for member in self.members(element, scope, expanding)))
-            case ast.Name(id=name) if name in self.aliases and (not scope.hides(name)) and (name not in expanding):
-                return self.members(self.aliases[name], scope, expanding | {name})
+            case ast.Name(id=name) if name in self.aliases and (not scope.hides(name)) and (name not in expanding): return self.members(self.aliases[name], scope, expanding | {name})
         return (node,)
     def qualified_name(self, member: ast.expr, scope: EnclosingScope) -> str | None:
         parts = ExpressionReference.decoded(member).attribute_chain
@@ -482,13 +453,11 @@ class EnclosingScope:
         imports: dict[str, list[str | None]] = defaultdict(list)
         for function in functions:
             if function_cache is not None:
-                fn_key = id(function)
-                if (cached := function_cache.get(fn_key)) is None:
+                if (cached := function_cache.get((fn_key := id(function)))) is None:
                     cached = cls._function_bindings(function, module_identity)
                     function_cache[fn_key] = cached
                 fn_shadowed, fn_imports = cached
-            else:
-                fn_shadowed, fn_imports = cls._function_bindings(function, module_identity)
+            else: fn_shadowed, fn_imports = cls._function_bindings(function, module_identity)
             shadowed |= fn_shadowed
             for name, origins in fn_imports.items(): imports[name].extend(origins)
         resolved = {name: qualified for name, (qualified, *rest) in imports.items() if not rest and qualified is not None and (name not in shadowed)}
@@ -509,28 +478,22 @@ def _matched_subject_and_reading(ancestors: Sequence[ast.AST], resolver: TypeArg
     parts: list[str] = []
     for index in range(len(ancestors) - 1, -1, -1):
         match (ancestor := ancestors[index]):
-            case ast.MatchClass() | ast.MatchSequence() | ast.MatchMapping():
-                parts.append(f'{ancestor.lineno}:{ancestor.col_offset}')
-            case ast.Match(subject=subject):
-                return (ast.dump(subject) + ''.join((f'@{part}' for part in parts)), SubjectReading() if parts else _subject_reading(subject, ancestors[:index + 1], resolver))
+            case ast.MatchClass() | ast.MatchSequence() | ast.MatchMapping(): parts.append(f'{ancestor.lineno}:{ancestor.col_offset}')
+            case ast.Match(subject=subject): return (ast.dump(subject) + ''.join((f'@{part}' for part in parts)), SubjectReading() if parts else _subject_reading(subject, ancestors[:index + 1], resolver))
     return ('@'.join(parts), SubjectReading())
 
 def _unwrap_union_alternatives(annotation: ast.expr, is_union_form: Callable[[ast.expr], bool], expand_alias: Callable[[str], ast.expr | None]) -> tuple[ast.expr, ...]:
     """Flatten `A | B`, `Union[A, B]`, `Optional[A]`, quoted forms, and alias expansions."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        try:
-            annotation = ast.parse(annotation.value, mode='eval').body
-        except SyntaxError:
-            return ()
+        try: annotation = ast.parse(annotation.value, mode='eval').body
+        except SyntaxError: return ()
     def alternatives(node: ast.expr) -> tuple[ast.expr, ...]:
         match node:
-            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
-                return (*alternatives(left), *alternatives(right))
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right): return (*alternatives(left), *alternatives(right))
             case ast.Subscript(value=form, slice=argument) if is_union_form(form):
                 members = argument.elts if isinstance(argument, ast.Tuple) else (argument,)
                 return tuple((alternative for member in members for alternative in alternatives(member)))
-            case ast.Constant(value=None):
-                return ()
+            case ast.Constant(value=None): return ()
             case ast.Name(id=name):
                 if (expanded := expand_alias(name)) is not None: return alternatives(expanded)
         return (node,)
@@ -609,8 +572,7 @@ def _resolve_declared_union_type_aliases_from_tables(alias_sources: dict[str, tu
         if symbol in resolved_cache: return resolved_cache[symbol]
         if symbol in seen or symbol not in alias_sources: return None
         module_name, expr_source = alias_sources[symbol]
-        try:
-            parsed_expr = ast.parse(expr_source, mode='eval').body
+        try: parsed_expr = ast.parse(expr_source, mode='eval').body
         except SyntaxError:
             resolved_cache[symbol] = None
             return None
@@ -623,11 +585,8 @@ def _resolve_declared_union_type_aliases_from_tables(alias_sources: dict[str, tu
             if (qualified := resolve_expr_in_module(module_name, node)) is None:
                 resolved_cache[symbol] = None
                 return None
-            target = resolve_reexport(qualified)
-            if (nested := (expand_symbol(target, next_seen) if target in alias_sources else None)) is not None:
-                expanded.extend(nested)
-            else:
-                expanded.append(target)
+            if (nested := (expand_symbol(target, next_seen) if (target := resolve_reexport(qualified)) in alias_sources else None)) is not None: expanded.extend(nested)
+            else: expanded.append(target)
         unique = tuple(sorted(set(expanded)))
         result = unique if len(unique) >= 2 else None
         resolved_cache[symbol] = result
@@ -679,29 +638,22 @@ def _local_object_bindings_visitor(_roots, target_name: str):
         match _node:
             case ast.Assign() as node:
                 if len(node.targets) == 1 and _record_target_name(node.targets[0]):
-                    if (call := _ForeignObjectAstProbe().extract_call(node.value)) is not None and call is node.value:
-                        call_assign_values.append(call)
-                    else:
-                        other_binding_count += 1
+                    if (call := _ForeignObjectAstProbe().extract_call(node.value)) is not None and call is node.value: call_assign_values.append(call)
+                    else: other_binding_count += 1
                 else:
                     for target in node.targets: _visit(target)
                 _visit(node.value)
             case ast.AnnAssign() as node:
-                if _record_target_name(node.target):
-                    other_binding_count += 1
-                else:
-                    _visit(node.target)
+                if _record_target_name(node.target): other_binding_count += 1
+                else: _visit(node.target)
                 for assigned_value in optional_values(node): _visit(assigned_value)
             case ast.AugAssign() as node:
-                if _record_target_name(node.target):
-                    other_binding_count += 1
-                else:
-                    _visit(node.target)
+                if _record_target_name(node.target): other_binding_count += 1
+                else: _visit(node.target)
                 _visit(node.value)
             case ast.Name() as node:
                 if node.id == _target_name and (not isinstance(node.ctx, ast.Load)): other_binding_count += 1
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
     return (other_binding_count, call_assign_values)
 
@@ -807,8 +759,7 @@ def _element_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: 
     whose elements are annotated as a union with a foreign member."""
     probe = _ForeignObjectAstProbe(subject.id)
     for position in range(len(ancestors) - 2, -1, -1):
-        if (iterable := probe.extract_bound_iter(ancestors[position], ancestors[position + 1])) is not None and _is_get_args_iterable(iterable, resolver, ancestors[:position + 1]):
-            return ForeignSubject()
+        if (iterable := probe.extract_bound_iter(ancestors[position], ancestors[position + 1])) is not None and _is_get_args_iterable(iterable, resolver, ancestors[:position + 1]): return ForeignSubject()
     if (loop_at := next((position for position in range(len(ancestors) - 1, -1, -1) if isinstance(ancestors[position], ast.For | ast.AsyncFor) and isinstance(ancestors[position].target, ast.Name) and (ancestors[position].target.id == subject.id) and any((statement is ancestors[position + 1] for statement in ancestors[position].body))), None)) is None or not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(subject, ancestors):
         return SubjectReading()
     if not isinstance((loop := ancestors[loop_at]).iter, ast.Name): return SubjectReading()
@@ -823,17 +774,13 @@ def _element_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: 
 def _iterated_element(annotation: ast.expr | None, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> ast.expr | None:
     """The element type an iterable annotation declares: `Iterable[T]`, `list[T]`, `tuple[T, ...]`; None for any other shape."""
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        try:
-            annotation = ast.parse(annotation.value, mode='eval').body
-        except SyntaxError:
-            return None
+        try: annotation = ast.parse(annotation.value, mode='eval').body
+        except SyntaxError: return None
     match annotation:
         case ast.Subscript(value=form, slice=argument) if resolver.qualified_name(form, resolver.scope_at(ancestors)) in ForeignSubject.ITERABLE_FORMS:
             match argument:
-                case ast.Tuple(elts=[element, ast.Constant(value=rest)]) if rest is Ellipsis:
-                    return element
-                case ast.Tuple():
-                    return None
+                case ast.Tuple(elts=[element, ast.Constant(value=rest)]) if rest is Ellipsis: return element
+                case ast.Tuple(): return None
             return argument
     return None
 
@@ -854,8 +801,7 @@ class _CoercerBoundaryProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         scope = resolver.scope_at(outside)
         value_start = next((_COERCER_DECORATOR_VALUE_STARTS[qualified] for decorator in self.function_node.decorator_list if (qualified := resolver.qualified_name(decorator, scope)) in _COERCER_DECORATOR_VALUE_STARTS), None)
         if value_start is None: return _binary_operand_reading(function, subject, outside, resolver)
-        positional = [argument.arg for argument in (*self.function_node.args.posonlyargs, *self.function_node.args.args)]
-        if subject.id not in {*positional[value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}:
+        if subject.id not in {*[argument.arg for argument in (*self.function_node.args.posonlyargs, *self.function_node.args.args)][value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}:
             return _binary_operand_reading(function, subject, outside, resolver)
         if (annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(self.function_node, subject.id)) is not None:
             if (parsed_annotation := NominalAnnotationSourceAuthority.expression_or_none(annotation)) is None: return _binary_operand_reading(function, subject, outside, resolver)
@@ -879,10 +825,8 @@ def _binary_operand_reading(function: ast.FunctionDef | ast.AsyncFunctionDef | a
     if not isinstance(owner, ast.ClassDef) or subject.id not in positional[1:]: return SubjectReading()
     scope = resolver.scope_at(outside)
     if isinstance((annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)), ast.Constant) and isinstance(annotation.value, str):
-        try:
-            annotation = ast.parse(annotation.value, mode='eval').body
-        except SyntaxError:
-            return SubjectReading()
+        try: annotation = ast.parse(annotation.value, mode='eval').body
+        except SyntaxError: return SubjectReading()
     declared = None if annotation is None else resolver.qualified_name(annotation, scope)
     own = resolver.qualified_name(ast.Name(id=owner.name), resolver.scope_at(outside[:1]))
     bases = tuple((resolver.qualified_name(base, scope) for base in owner.bases))
@@ -893,27 +837,22 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
     index = parsed_module.syntax_index
     resolver = TypeArgumentResolver(parsed_module)
     for node_index, pattern in index.indexed_nodes_of_type(ast.MatchClass):
-        ancestors = index.ancestor_nodes(node_index)
-        if (name := resolver.qualified_class_at(pattern.cls, ancestors)) is not None and name.rpartition('.')[0]:
+        if (name := resolver.qualified_class_at(pattern.cls, (ancestors := index.ancestor_nodes(node_index)))) is not None and name.rpartition('.')[0]:
             group, reading = _matched_subject_and_reading(ancestors, resolver)
             yield TypeTestShape(file_path=parsed_module.file_path, lineno=pattern.lineno, symbol=index.lexical_symbol(node_index), group=group, detail=(name,), reading=reading)
     for node_index, comparison in index.indexed_nodes_of_type(ast.Compare):
         match comparison:
             case ast.Compare(left=ast.Call(func=func, args=[subject], keywords=[]), comparators=[kind]) if BuiltinCallName.TYPE.is_callee(func):
                 shape_type: type[TypeTestShape] = TypeTestShape
-            case ast.Compare(left=subject, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Name() | ast.Attribute() as kind]):
-                shape_type = ClassIdentityTestShape
-            case ast.Compare(left=subject, ops=[ast.Eq() | ast.NotEq()], comparators=[ast.Attribute(attr=spelling, value=kind)]) if spelling == DECLARED_NAME:
-                shape_type = DeclaredNameTestShape
-            case ast.Compare(left=ast.Attribute(attr=spelling, value=kind), ops=[ast.Eq() | ast.NotEq()], comparators=[subject]) if spelling == DECLARED_NAME:
-                shape_type = DeclaredNameTestShape
+            case ast.Compare(left=subject, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Name() | ast.Attribute() as kind]): shape_type = ClassIdentityTestShape
+            case ast.Compare(left=subject, ops=[ast.Eq() | ast.NotEq()], comparators=[ast.Attribute(attr=spelling, value=kind)]) if spelling == DECLARED_NAME: shape_type = DeclaredNameTestShape
+            case ast.Compare(left=ast.Attribute(attr=spelling, value=kind), ops=[ast.Eq() | ast.NotEq()], comparators=[subject]) if spelling == DECLARED_NAME: shape_type = DeclaredNameTestShape
             case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn()], comparators=[ast.Tuple(elts=[_, *_] as members)]) if all((isinstance(member, ast.Attribute) and member.attr == DECLARED_NAME for member in members)):
                 kind = ast.Tuple(elts=[member.value for member in members], ctx=ast.Load())
                 shape_type = DeclaredNameTestShape
             case ast.Compare(left=subject, ops=[ast.In() | ast.NotIn()], comparators=[ast.Tuple(elts=[_, *_] as members) as kind]) if all((isinstance(member, ast.Name | ast.Attribute) for member in members)):
                 shape_type = ClassIdentityTestShape
-            case _:
-                continue
+            case _: continue
         if (names := resolver.qualified_names(kind, resolver.scope_at(index.ancestor_nodes(node_index)))) is not None:
             yield shape_type(file_path=parsed_module.file_path, lineno=comparison.lineno, symbol=index.lexical_symbol(node_index), group=ast.dump(subject), detail=names, reading=_subject_reading(subject, (*index.ancestor_nodes(node_index), comparison), resolver))
     for node_index, node in index.indexed_nodes_of_type(ast.Call):

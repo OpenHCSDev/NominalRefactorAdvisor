@@ -1,10 +1,7 @@
 """A nominal family kept by hand: one string key selecting behaviour at several sites."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
 from nominal_refactor_advisor.detectors._base import CompactMultiModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
@@ -84,8 +81,7 @@ class StringKeyedFamilyDetector(
         merged = f'; {len(family.merges)} member(s) are spelled more than one way' if family.merges else ''
         boundary = f'; {sum((site.boundary for site in family.sites))} of the sites decode a foreign value and keep their strings' if family.boundary_share else ''
         declared_at = tuple(dict.fromkeys((location for _base, group in extended for _value, location in group)))
-        if not extended:
-            owner = 'Declare the family base with one method per site, one member per literal group overriding each'
+        if not extended: owner = 'Declare the family base with one method per site, one member per literal group overriding each'
         else:
             missing = ', '.join((repr(literal) for literal in family.literals if literal not in spelled))
             owner = f"The family is declared below {', '.join((f'`{base}`' for base in sorted({base for base, _group in extended})[:LISTED]))}, whose `{family.key}` spells some of the literals; add a member for each of {missing}, declare one method per site on the base, override it in each member"

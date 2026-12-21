@@ -5,7 +5,6 @@ import ast
 import re
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
 from functools import singledispatch
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
@@ -23,8 +22,7 @@ _ProducerSite = tuple[str, str, SourceLocation]
 
 def _str_literal_value(node: ast.AST) -> str | None:
     match node:
-        case ast.Constant():
-            return _extract_str_value(node.value)
+        case ast.Constant(): return _extract_str_value(node.value)
     return None
 
 @singledispatch
@@ -37,8 +35,7 @@ def _name_id(_node: ast.AST) -> str | None: return name_id(_node)
 
 def _self_attr_name(node: ast.AST) -> str | None:
     match node:
-        case ast.Attribute():
-            return node.attr if _name_id(node.value) == 'self' else None
+        case ast.Attribute(): return node.attr if _name_id(node.value) == 'self' else None
     return None
 
 def _attr_name(_node: ast.AST) -> str | None: return attribute_name(_node)
@@ -62,8 +59,7 @@ def _collect_store_assign(node: ast.AST, param_indices: dict[str, int], out: lis
 
 def _nested_self_attr(node: ast.AST) -> str | None:
     match node:
-        case ast.Attribute():
-            return _self_attr_name(node.value)
+        case ast.Attribute(): return _self_attr_name(node.value)
     return None
 
 def _dict_values_attr_and_line(node: ast.AST) -> tuple[str, int] | None:
@@ -75,8 +71,7 @@ def _dict_values_attr_and_line(node: ast.AST) -> tuple[str, int] | None:
 
 def _collect_loop_target_names(node: ast.AST, out: set[str]) -> None:
     match node:
-        case ast.Name():
-            out.add(node.id)
+        case ast.Name(): out.add(node.id)
         case ast.Tuple():
             for elt in node.elts: _collect_loop_target_names(elt, out)
 
@@ -110,8 +105,7 @@ def _method_param_indices(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[
 def _collect_class_method_drains(stmt: ast.AST, class_name: str, file_path: str, drains: list[_DrainSite]) -> None:
     match stmt:
         case ast.FunctionDef() | ast.AsyncFunctionDef():
-            for dict_attr, drain_line in _method_drains_dict_attr(stmt):
-                drains.append((dict_attr, SourceLocation(file_path=file_path, line=drain_line, symbol=f'{class_name}.{stmt.name}')))
+            for dict_attr, drain_line in _method_drains_dict_attr(stmt): drains.append((dict_attr, SourceLocation(file_path=file_path, line=drain_line, symbol=f'{class_name}.{stmt.name}')))
 
 def _collect_class_method_stores(stmt: ast.AST, stores: list[_StoreSpec]) -> None:
     match stmt:

@@ -1,12 +1,12 @@
 """Source-address index for compact, evidence-grounded agent targeting."""
 from __future__ import annotations
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import gc
 import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Generic, TypeAlias, TypeVar
@@ -14,7 +14,6 @@ from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, Co
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_location import SourceLocation, stable_source_location_id
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 SourceTargetIdentityValueT = TypeVar('SourceTargetIdentityValueT', str, str | None)
@@ -48,7 +47,6 @@ class AstTargetNodeKind(AttributedStrEnum):
     def is_method(self) -> bool: return self is AstTargetNodeKind.METHOD
     @property
     def is_function_like(self) -> bool: return self.is_function or self.is_method
-
 SourceFileDigest = declare_record('SourceFileDigest', [('file_id', 'str'), ('module_path_identity', 'PythonModulePathIdentity', json_report_field(included=False))], _bases=(DataclassJsonReport,), slots=True, namespace={'from_module': classmethod(lambda cls, module: cls(file_id=STABLE_ID_AUTHORITY.file_id(module.file_path), module_path_identity=module.module_path_identity)), 'file_path': json_report_property()(lambda self: self.module_path_identity.file_path), 'module_name': json_report_property()(lambda self: self.module_path_identity.import_name), 'is_package_init': json_report_property()(lambda self: self.module_path_identity.is_package_init)})
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +73,6 @@ class AstTargetDigest(DataclassJsonReport):
     def lookup_symbols(self) -> tuple[str, ...]:
         """Exact declaration names accepted by source-target lookup."""
         return tuple(dict.fromkeys((self.qualname, self.name)))
-
 EvidenceDigest = declare_record('EvidenceDigest', [('evidence_id', 'str'), ('file_id', 'str | None'), ('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('finding_ids', 'tuple[str, ...]'), ('target_ids', 'tuple[str, ...]', ())], _bases=(DataclassJsonReport,), slots=True)
 SourceTargetKey = declare_record('SourceTargetKey', [('target_id', 'str'), ('label', 'str')])
 
@@ -220,7 +217,6 @@ class SourceIndex(DataclassJsonReport):
                 target = self.target_by_id[target_id]
                 if target_id not in keys_by_target_id: keys_by_target_id[target_id] = SourceTargetKey(target_id=target_id, label=f'{target.file_path}:{target.qualname}')
         return tuple((keys_by_target_id[target_id] for target_id in sorted(keys_by_target_id)))
-
 IndexedSourceAuthority = declare_record('IndexedSourceAuthority', [('source_index', 'SourceIndex'), ('sources_by_file_path', 'Mapping[str, str]')])
 CodemodSourceIndexReport = declare_record('CodemodSourceIndexReport', [('source_index', 'SourceIndex', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'target_count': json_report_property()(lambda self: len(self.source_index.ast_targets)), 'file_count': json_report_property()(lambda self: len(self.source_index.files)), 'evidence_count': json_report_property()(lambda self: len(self.source_index.evidence)), 'files': json_report_property()(lambda self: self.source_index.files), 'ast_targets': json_report_property(field_name='targets')(lambda self: self.source_index.ast_targets), 'evidence': json_report_property()(lambda self: self.source_index.evidence), 'target_ids_by_finding_id': json_report_property()(lambda self: self.source_index.target_ids_by_finding_id), 'finding_ids_by_target_id': json_report_property()(lambda self: self.source_index.finding_ids_by_target_id)})
 
@@ -245,7 +241,6 @@ class AstTargetNodeIndex:
         return cls.from_modules(source_index, (source_index.module_path_authority.source_module(Path(file_path), source).parse() for file_path, source in sorted(sources_by_file_path.items())))
     @property
     def function_nodes_by_target_id(self) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]: return {target_id: node for target_id, node in self.nodes_by_target_id.items() if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
 AstTargetBuildArtifacts = declare_record('AstTargetBuildArtifacts', [('targets', 'tuple[AstTargetDigest, ...]'), ('node_index', 'AstTargetNodeIndex')])
 
 @dataclass(frozen=True)
@@ -281,19 +276,16 @@ class SourceIndexBuildArtifacts:
                     for target in unchanged_targets:
                         if (existing_node := existing_nodes.get(target.target_id)) is not None: projected_nodes[target.target_id] = existing_node
         return type(self)(source_index=SourceIndex(files=tuple(projected_files), ast_targets=tuple(projected_targets)), node_index=AstTargetNodeIndex(projected_nodes))
-
 _COMPOUND_TOP_LEVEL_STATEMENTS = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match)
 
 def iter_statement_definition_nodes(statements: Iterable[ast.stmt]) -> Iterable[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
     """Yield nested class/function statements without visiting expression trees."""
     for statement in statements:
-        if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield statement
+        if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): yield statement
         elif isinstance(statement, (ast.If, ast.For, ast.AsyncFor, ast.While)):
             yield from iter_statement_definition_nodes(statement.body)
             if statement.orelse: yield from iter_statement_definition_nodes(statement.orelse)
-        elif isinstance(statement, (ast.With, ast.AsyncWith)):
-            yield from iter_statement_definition_nodes(statement.body)
+        elif isinstance(statement, (ast.With, ast.AsyncWith)): yield from iter_statement_definition_nodes(statement.body)
         elif isinstance(statement, (ast.Try, ast.TryStar)):
             yield from iter_statement_definition_nodes(statement.body)
             if statement.orelse: yield from iter_statement_definition_nodes(statement.orelse)
@@ -308,8 +300,7 @@ class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
         self.target_node_index = UniqueIdentityIndexAuthority[str, AstTargetDigest, AstTargetNode]()
     def visit_Module(self, node: ast.Module) -> None:
         for statement in node.body:
-            if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.visit(statement)
+            if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): self.visit(statement)
             elif isinstance(statement, _COMPOUND_TOP_LEVEL_STATEMENTS): self.generic_visit(statement)
     def traverse_statements(self, body: list[ast.stmt]) -> None:
         for node in iter_statement_definition_nodes(body): self.visit(node)
@@ -342,16 +333,13 @@ class SurfaceNameProjection:
     def project(self, nodes: Iterable[ast.expr], *, expand_calls: bool=False, expand_subscripts: bool=False) -> tuple[str, ...]:
         names = []
         for node in nodes:
-            if isinstance(node, ast.Name):
-                names.append(node.id)
-            elif isinstance(node, ast.Attribute):
-                names.append(node.attr)
-            elif expand_calls and isinstance(node, ast.Call):
-                names.extend(self.project((node.func,), expand_calls=expand_calls))
+            if isinstance(node, ast.Name): names.append(node.id)
+            elif isinstance(node, ast.Attribute): names.append(node.attr)
+            elif expand_calls and isinstance(node, ast.Call): names.extend(self.project((node.func,), expand_calls=expand_calls))
             elif expand_subscripts and isinstance(node, ast.Subscript): names.extend(self.project((node.value,), expand_subscripts=expand_subscripts))
         return tuple(names)
-
 SURFACE_NAME_PROJECTION = SurfaceNameProjection()
+
 def _decorator_names(decorators: Iterable[ast.expr]) -> tuple[str, ...]: return SURFACE_NAME_PROJECTION.project(decorators, expand_calls=True)
 
 def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetBuildArtifacts:
@@ -363,7 +351,6 @@ def ast_target_digests_authority_module_target_digest(module: ParsedModule, file
     node_kind = AstTargetNodeKind.MODULE
     end_line = max(1, len(module.source.splitlines()))
     return AstTargetDigest(target_id=STABLE_ID_AUTHORITY.ast_target_id(file_path=file_digest.file_path, node_kind=node_kind, qualname=module.module_name, line=1, end_line=end_line), file_id=file_digest.file_id, file_path=file_digest.file_path, node_kind=node_kind, name=module.module_name, qualname=module.module_name, line=1, end_line=end_line)
-
 ModuleAstTargetArtifacts = declare_record('ModuleAstTargetArtifacts', [('artifacts', 'AstTargetBuildArtifacts')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(ast_target_digests_authority_artifacts(parsed_module, SourceFileDigest.from_module(parsed_module))))})
 AstTargetDigestFamily = declare_member('AstTargetDigestFamily', (CollectedFamily[AstTargetDigest],), item_type=AstTargetDigest, collect=classmethod(lambda cls, parsed_module: list(parsed_module.fact(ModuleAstTargetArtifacts).artifacts.targets)))
 
@@ -382,10 +369,8 @@ class EvidenceTargetResolver:
             if not target.contains_line(evidence.line): continue
             line_matches.append(target)
             if target.matches_symbol(symbol): symbol_matches.append(target)
-            if target.node_kind.is_module:
-                module_matches.append(target)
-            else:
-                non_module_matches.append(target)
+            if target.node_kind.is_module: module_matches.append(target)
+            else: non_module_matches.append(target)
         return self._target_ids(symbol_matches) if symbol_matches else self._target_ids(non_module_matches) if non_module_matches else self._target_ids(module_matches) if module_matches else self._target_ids(line_matches)
     @staticmethod
     def _target_ids(targets: Iterable[AstTargetDigest]) -> tuple[str, ...]: return tuple((target.target_id for target in targets))
@@ -404,7 +389,14 @@ class SourceIndexBuildAuthority:
     def build(self) -> SourceIndex: return self.build_artifacts().source_index
     def build_artifacts(self) -> SourceIndexBuildArtifacts:
         files = self._file_digests()
-        target_artifacts = self._target_artifacts()
+        targets: list[AstTargetDigest] = []
+        target_node_index = UniqueIdentityIndexAuthority[str, AstTargetDigest, AstTargetNode]()
+        for module in self.modules:
+            artifacts = module.fact(ModuleAstTargetArtifacts).artifacts
+            targets.extend(artifacts.targets)
+            targets_by_id = UniqueIdentityIndexAuthority.declarations_by_handle(artifacts.targets, lambda target: target.target_id)
+            for target_id, node in artifacts.node_index.nodes_by_target_id.items(): target_node_index.add(target_id, targets_by_id[target_id], node)
+        target_artifacts = AstTargetBuildArtifacts(targets=tuple(targets), node_index=AstTargetNodeIndex(target_node_index.values_by_handle()))
         source_index = SourceIndex(files=files, ast_targets=target_artifacts.targets).with_findings(self.findings)
         self._warm_lookup_indexes(source_index)
         return SourceIndexBuildArtifacts(source_index=source_index, node_index=target_artifacts.node_index)
@@ -434,8 +426,7 @@ class SourceIndexBuildAuthority:
                         file_id = file_digest.file_id
                         file_path = file_digest.file_path
                         targets.extend((AstTargetDigest(target_id=STABLE_ID_AUTHORITY.ast_target_id(file_path=file_path, node_kind=item.node_kind, qualname=item.qualname, line=item.line, end_line=item.end_line), file_id=file_id, file_path=file_path, node_kind=item.node_kind, name=item.name, qualname=item.qualname, line=item.line, end_line=item.end_line, parameters=item.parameters, decorators=item.decorators, base_names=item.base_names) for item in cached))
-                    else:
-                        targets.extend(cached)
+                    else: targets.extend(cached)
                 if cold_parsed > 0:
                     flush_family_sqlite_stores()
                     gc.collect()
@@ -444,16 +435,6 @@ class SourceIndexBuildAuthority:
         self._warm_lookup_indexes(source_index)
         return SourceIndexBuildArtifacts(source_index=source_index, node_index=AstTargetNodeIndex({}))
     def _file_digests(self) -> tuple[SourceFileDigest, ...]: return tuple((SourceFileDigest.from_module(module) for module in self.modules))
-    def _target_artifacts(self) -> AstTargetBuildArtifacts:
-        """Every module's target rows, each read from its parse's fact."""
-        targets: list[AstTargetDigest] = []
-        target_node_index = UniqueIdentityIndexAuthority[str, AstTargetDigest, AstTargetNode]()
-        for module in self.modules:
-            artifacts = module.fact(ModuleAstTargetArtifacts).artifacts
-            targets.extend(artifacts.targets)
-            targets_by_id = UniqueIdentityIndexAuthority.declarations_by_handle(artifacts.targets, lambda target: target.target_id)
-            for target_id, node in artifacts.node_index.nodes_by_target_id.items(): target_node_index.add(target_id, targets_by_id[target_id], node)
-        return AstTargetBuildArtifacts(targets=tuple(targets), node_index=AstTargetNodeIndex(target_node_index.values_by_handle()))
     @staticmethod
     def _file_ids_by_path(files: Iterable[SourceFileDigest]) -> dict[str, str]:
         index = UniqueIdentityIndexAuthority[str, SourceFileDigest, str]()

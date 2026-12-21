@@ -60,8 +60,7 @@ class EmbeddedSource(ReadSource):
     positions: tuple[int, ...]
     file_path = AliasProperty[str]('holder.file_path')
     def file_offset(self, offset: int) -> int:
-        if not self.positions:
-            raise NeedsInput(f'{self.file_path}:{self.literal.lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
+        if not self.positions: raise NeedsInput(f'{self.file_path}:{self.literal.lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
         return self.positions[offset]
     def line_at(self, offset: int) -> int:
         """The holding file's line a character of this parse's text sits on."""
@@ -95,10 +94,8 @@ class EmbeddedSources(ParsedModuleFact):
     def parsed(holder: ParsedModule, literal: ast.Constant) -> Iterator[EmbeddedSource]:
         value = cast(str, literal.value)
         for text in dict.fromkeys((value, textwrap.dedent(value))):
-            try:
-                module = ast.parse(text)
-            except SyntaxError:
-                continue
+            try: module = ast.parse(text)
+            except SyntaxError: continue
             if not any((isinstance(node, (ast.Import, ast.ImportFrom)) for node in ast.walk(module))): return
             layout = SourceTextLayout.of(holder.source)
             span = SourceByteSpan.require_node(literal).character_offsets(layout.lines, layout.line_offsets)
@@ -115,15 +112,12 @@ def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[
     positions: list[int] = []
     segment = source[start:end]
     line_starts = [0, *(index + 1 for index, character in enumerate(segment) if character == '\n')]
-    try:
-        tokens = tuple(tokenize.generate_tokens(io.StringIO(segment).readline))
-    except (tokenize.TokenError, SyntaxError):
-        return ()
+    try: tokens = tuple(tokenize.generate_tokens(io.StringIO(segment).readline))
+    except (tokenize.TokenError, SyntaxError): return ()
     body_end = start
     for token in tokens:
         if token.type != tokenize.STRING: continue
-        text = token.string
-        if 'b' in (prefix := text[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()) or 'f' in prefix: return ()
+        if 'b' in (prefix := (text := token.string)[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()) or 'f' in prefix: return ()
         opening = text[len(prefix):len(prefix) + 3]
         quote = opening if opening in ('"""', "'''") else text[len(prefix)]
         body = text[len(prefix) + len(quote):len(text) - len(quote)]
@@ -137,8 +131,7 @@ def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[
                 decoded.append(character)
                 positions.append(body_start + index)
                 index += 1
-            elif following == '\n':
-                index += 2
+            elif following == '\n': index += 2
             elif following in _SIMPLE_ESCAPES:
                 decoded.append(_SIMPLE_ESCAPES[following])
                 positions.append(body_start + index)

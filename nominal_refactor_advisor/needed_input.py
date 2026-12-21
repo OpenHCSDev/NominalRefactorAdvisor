@@ -53,10 +53,8 @@ class NeedsInput(ValueError):
         """Run each independent check and refuse once, naming every check that refused: one scan then shows all a step still needs, not its first."""
         refused: list[ValueError] = []
         for check in checks:
-            try:
-                check()
-            except ValueError as error:
-                refused.append(error)
+            try: check()
+            except ValueError as error: refused.append(error)
         cls.refuse_all(refused)
     @classmethod
     def refuse_all(cls, refused: Sequence[ValueError]) -> None:

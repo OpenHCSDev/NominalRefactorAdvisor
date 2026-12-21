@@ -18,8 +18,8 @@ pm-nra-zero 29819, personal-model #3011, which `--diff-base` reported as NEW 0:
 
 Each site counts as this diff's when its line's text is absent from the base copy of its file.
 """
-
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -27,9 +27,7 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import ClassVar
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
@@ -42,14 +40,8 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import ValueExpressionShapeABC
 from nominal_refactor_advisor.semantic_match import as_ast
 DECLARED_NAME_ATTRIBUTES = frozenset({'declared_name', 'family_name'})
-"""Attributes that answer a declaration's own identity name."""
+"Attributes that answer a declaration's own identity name."
 _BUILTIN_NAMES = frozenset(dir(builtins))
-
-def _call_root_name(expr: ast.expr) -> str | None:
-    current: ast.expr = expr
-    while isinstance(current, ast.Attribute):
-        current = current.value
-    return current.id if isinstance(current, ast.Name) else None
 
 def _module_import_bindings(module: ParsedModule) -> tuple[frozenset[str], dict[str, set[str]], frozenset[str]]:
     """Return `(defined_top_level_names, alias_to_imported_modules, all_imported_aliases)`."""
@@ -58,8 +50,7 @@ def _module_import_bindings(module: ParsedModule) -> tuple[frozenset[str], dict[
     pkg_parts = module.module_name.split('.')
     base_parts = pkg_parts if module.file_path.endswith('__init__.py') else pkg_parts[:-1]
     for node in ast.walk(module.module):
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            defined.add(node.name)
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)): defined.add(node.name)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 bound = alias.asname or alias.name.split('.', 1)[0]
@@ -69,8 +60,7 @@ def _module_import_bindings(module: ParsedModule) -> tuple[frozenset[str], dict[
                 up = node.level - 1
                 prefix = base_parts[:len(base_parts) - up] if up <= len(base_parts) else []
                 mod_target = '.'.join((*prefix, node.module)) if node.module else '.'.join(prefix)
-            else:
-                mod_target = node.module or ''
+            else: mod_target = node.module or ''
             for alias in node.names:
                 if alias.name == '*': continue
                 bound = alias.asname or alias.name
@@ -78,7 +68,6 @@ def _module_import_bindings(module: ParsedModule) -> tuple[frozenset[str], dict[
                     by_alias[bound].add(mod_target)
                     by_alias[bound].add(f'{mod_target}.{alias.name}')
     return (frozenset(defined), by_alias, frozenset(by_alias))
-
 TextSite = declare_record('TextSite', [('path', 'str'), ('line', 'int'), ('text', 'str')], namespace={'location': lambda self, symbol: SourceLocation(self.path, self.line, symbol)})
 
 class ReturnedKeyProjection(ABC):
@@ -89,7 +78,6 @@ class ReturnedKeyProjection(ABC):
     @classmethod
     @abstractmethod
     def permits_source(cls, flow: CompactFunctionFlow, name: str, mutation: CompactMutation, position: CompactFlowPosition) -> bool: ...
-
 PairKeyProjection = declare_member('PairKeyProjection', (ReturnedKeyProjection,), permits_source=classmethod(lambda cls, flow, name, mutation, position: mutation.kind is CompactMutationKind.ASSIGNMENT), keys=classmethod(lambda cls, value: frozenset() if (key := value.pair_key) is None else frozenset((key,))))
 IteratedKeyProjection = declare_member('IteratedKeyProjection', (ReturnedKeyProjection,), permits_source=classmethod(lambda cls, flow, name, mutation, position: flow.iteration_source_for(name, position) is mutation))
 IteratedPairKeyProjection = declare_member('IteratedPairKeyProjection', (IteratedKeyProjection,), keys=classmethod(lambda cls, value: value.iterated_pair_keys))
@@ -110,7 +98,6 @@ class _FlattenedName(ast.NodeVisitor):
     def joins_declared_name(self) -> bool:
         """A declared name beside literal text: a composite key, not the name alone."""
         return bool(self.names) and self.literal_text
-
 KeyedValueSite = declare_record('KeyedValueSite', [('key', 'str'), ('site', 'TextSite'), ('span', 'SourceByteSpan'), ('call_root', 'str | None', None)])
 NominalKeyedValue = declare_record('NominalKeyedValue', [('value', 'KeyedValueSite'), ('value_class', 'str')])
 
@@ -132,7 +119,11 @@ class StringIdentitySites(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) == 1: self.record_key_binding(node.targets[0], node.value, PairKeyProjection)
         if isinstance(node.value, ast.Call):
-            root = _call_root_name(node.value.func)
+            expr = node.value.func
+            current: ast.expr = expr
+            while isinstance(current, ast.Attribute):
+                current = current.value
+            root = current.id if isinstance(current, ast.Name) else None
             for target in node.targets:
                 for key in _subscript_key_probe(target): self.keyed.append(KeyedValueSite(key, self.site(node), SourceByteSpan.require_node(node.value), root))
         self.generic_visit(node)
@@ -148,8 +139,7 @@ class StringIdentitySites(ast.NodeVisitor):
         for context in repository.source_projection(module).compact.flow_contexts:
             for call in context.flow.calls:
                 if (values := by_span.get(call.source_span)) is None: continue
-                if (value_class := call.target_use.resolve(repository, context).declared_result_class_symbol(repository, context, call)) is not None:
-                    yield from (NominalKeyedValue(value, value_class) for value in values)
+                if (value_class := call.target_use.resolve(repository, context).declared_result_class_symbol(repository, context, call)) is not None: yield from (NominalKeyedValue(value, value_class) for value in values)
     def record_key_binding(self, target: ast.expr, value: ast.expr, projection: type[ReturnedKeyProjection]) -> None:
         if (first := AssignmentTargetNameProjection(target).pair_first_target) is not None: self.record_key_source(first, value, projection)
     def record_key_source(self, target: ast.Name, value: ast.expr, projection: type[ReturnedKeyProjection]) -> None: self.key_bindings.setdefault(target.id, []).append(ReturnedKeyBinding(target.id, target.lineno, SourceByteSpan.require_node(value), projection))
@@ -163,8 +153,7 @@ class StringIdentitySites(ast.NodeVisitor):
                 if not _equality_operator((operator,)): continue
                 for literal_operand, value_operand in ((left, right), (right, left)):
                     if (name := AssignmentTargetNameProjection(value_operand).direct_name) is not None:
-                        for literal in _constant_str_values(literal_operand):
-                            self.compared.append(ComparedKeySite(literal, self.site(node), name, SourceByteSpan.require_node(value_operand)))
+                        for literal in _constant_str_values(literal_operand): self.compared.append(ComparedKeySite(literal, self.site(node), name, SourceByteSpan.require_node(value_operand)))
             self.flattened_into(node.left, *node.comparators)
         self.generic_visit(node)
     def returned_key_comparisons(self, module: ParsedModule, repository: SourceProductFlowRepository, comparisons: Iterable[ComparedKeySite]) -> Iterator[ComparesReturnedKey]:
@@ -193,8 +182,7 @@ class StringIdentitySites(ast.NodeVisitor):
                 target = call.target_use.resolve(repository, context)
                 for symbol in target.possible_symbols:
                     if not target.declares_symbol(symbol): continue
-                    key = (symbol, binding.projection)
-                    if (keys := returned.get(key)) is None:
+                    if (keys := returned.get((key := (symbol, binding.projection)))) is None:
                         producer = repository.flow_context_for_symbol(symbol)
                         keys = frozenset((literal for result in (() if producer is None else producer.flow.evaluated_results) if result.destination.use is CompactValueDestinationKind.RETURNED if (value_use := result.value_use) is not None for literal in binding.projection.keys(value_use.value)))
                         returned[key] = keys
@@ -215,18 +203,16 @@ class StringIdentitySites(ast.NodeVisitor):
         self.generic_visit(node)
 
 def _joined_string_probe(node: ast.AST) -> tuple[ast.JoinedStr, ...]: return () if (node := as_ast(node, ast.JoinedStr)) is None else (node,)
+
 def _subscript_key_probe(node: ast.AST) -> tuple[str, ...]: return () if (node := as_ast(node, ast.Subscript)) is None else _constant_str_values(node.slice)
 
 def _equality_operator(operators: Iterable[ast.cmpop]) -> bool:
     equality = False
     for _node in operators:
         match _node:
-            case ast.Eq():
-                equality = True
-            case ast.NotEq():
-                equality = True
+            case ast.Eq(): equality = True
+            case ast.NotEq(): equality = True
     return equality
-
 TextSiteFinding = declare_member('TextSiteFinding', (DiffGateFinding,), _annotations={'detector_id': 'ClassVar[str]', 'site': 'TextSite'}, capability_tags=(CapabilityTag.FAIL_LOUD_CONTRACTS,), observation_tags=(ObservationTag.PARTIAL_VIEW,), evidence=property(lambda self: (self.site.location(self.detector_id),)))
 DeclaredNameFlattenedToText = declare_record('DeclaredNameFlattenedToText', [('site', 'TextSite'), ('name', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.DECLARED_NAME_FLATTENED_TO_TEXT, 'detector_id': 'declared_name_flattened_to_text', 'title': "Diff writes a declared member's identity into composite text", 'why': "A class's own name joined with other text is a key every consumer must split to recover the class (BOUND-8; Paper1 Thm 3.2).", 'capability_gap': 'carry the member itself (or a record holding it) instead of its name in a string', 'summary': property(lambda self: f'`{self.name}` is written into a string with other text: `{self.site.text}`. Every reader recovers the member by parsing the string; carry the member or a typed record.')})
 LiteralKeyedFamily = declare_record('LiteralKeyedFamily', [('site', 'TextSite'), ('value_class', 'str'), ('key', 'str'), ('keys', 'tuple[str, ...]'), ('modules', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LITERAL_KEYED_FAMILY, 'detector_id': 'literal_keyed_family', 'title': 'Diff adds a literal key to a family spelled as dict keys across modules', 'why': 'One kind of value stored under literal keys in several modules is a family no class declares: each module spells its members, and nothing lists them (MEMB-4; Paper1 Thm 3.2).', 'capability_gap': 'declare the family (one class per key) and let each member build its value', 'summary': property(lambda self: f'''`["{self.key}"]` holds declared `{self.value_class}` instances: {len(self.keys)} literal keys in {len(self.modules)} modules ({', '.join((f'`{key}`' for key in self.keys[:6]))}). Declare the family.''')})
@@ -291,8 +277,7 @@ def string_identity_written(modules: Iterable[tuple[str, ParsedModule]], changed
         for module, sites, written_values in written_keyed_by_changed:
             resolvable, seed_mods = _filter_resolvable_keyed(module, written_values, scanned_by_name)
             if not resolvable: continue
-            scoped_repo = _scoped_repository(seed_mods, scanned_by_name)
-            if (resolved := tuple(sites.nominal_keyed_values(module, scoped_repo, resolvable))):
+            if (resolved := tuple(sites.nominal_keyed_values(module, _scoped_repository(seed_mods, scanned_by_name), resolvable))):
                 changed_keyed_by_path[sites.path] = resolved
                 target_classes.update((kv.value_class for kv in resolved))
         if target_classes:
@@ -319,6 +304,5 @@ def string_identity_written(modules: Iterable[tuple[str, ParsedModule]], changed
                         findings.append(LiteralKeyedFamily(keyed.value.site, keyed.value_class, keyed.value.key, tuple(sorted(family)), tuple(spread)))
     scanned_by_name = {module.module_name: module for _, module in all_modules}
     for module, sites, comparisons in written_compared_by_changed:
-        if (candidates := [item for item in comparisons if item.name in sites.key_bindings]):
-            findings.extend(sites.returned_key_comparisons(module, _scoped_repository((module,), scanned_by_name), candidates))
+        if (candidates := [item for item in comparisons if item.name in sites.key_bindings]): findings.extend(sites.returned_key_comparisons(module, _scoped_repository((module,), scanned_by_name), candidates))
     return tuple(findings)

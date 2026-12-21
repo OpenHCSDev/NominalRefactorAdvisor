@@ -6,9 +6,9 @@ about which command answers which question.
 """
 
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Iterable
-from dataclasses import dataclass
 AgentTask = declare_record('AgentTask', [('question', 'str'), ('command', 'str')], namespace={'line': lambda self, width: f'  {self.question:<{width}}  {self.command}'})
 AgentTaskSection = declare_record('AgentTaskSection', [('heading', 'str'), ('tasks', 'tuple[AgentTask, ...]')], namespace={'render': lambda self, width: '\n'.join((self.heading, *(task.line(width) for task in self.tasks)))})
 FILE_CONTEXT = AgentTask('Before editing a file', 'nra query file-context path/to/file.py')

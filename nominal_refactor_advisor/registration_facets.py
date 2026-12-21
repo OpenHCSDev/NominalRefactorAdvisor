@@ -34,15 +34,13 @@ class SelectionGuardKind(StrEnum):
         operator = node.ops[0]
         comparator = node.comparators[0].value
         return cls.NOT_EXACTLY_ONE if isinstance(operator, ast.NotEq) and comparator == 1 else cls.AMBIGUOUS if isinstance(operator, ast.Gt) and comparator == 1 else cls.EMPTY if isinstance(operator, ast.Eq) and comparator == 0 else None
-
 CompactManualSelectorAxis = declare_record('CompactManualSelectorAxis', [('family_name', 'str'), ('selector_method_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
 
 def _compact_predicate_selected_methods(node: ast.ClassDef) -> tuple[tuple[int, str, str, str], ...]:
     """Project exact registered-types selector shapes without retaining method ASTs."""
     methods: list[tuple[int, str, str, str]] = []
     for statement in FunctionDefinition.within(node.body):
-        if not any((_terminal_reference_name(decorator) == 'classmethod' for decorator in statement.decorator_list)) or (shape := _compact_registered_type_match_shape(statement)) is None:
-            continue
+        if not any((_terminal_reference_name(decorator) == 'classmethod' for decorator in statement.decorator_list)) or (shape := _compact_registered_type_match_shape(statement)) is None: continue
         match_name, predicate_name, context_name = shape
         if not SelectionGuardKind.proves_exact_selection({SelectionGuardKind.from_node(candidate.test, match_name) for candidate in _trim_leading_docstring(list(statement.body)) if isinstance(candidate, ast.If)}) or not any((isinstance(candidate, ast.Subscript) and isinstance(candidate.value, ast.Name) and (candidate.value.id == match_name) and isinstance(candidate.slice, ast.Constant) and (candidate.slice.value == 0) for candidate in ast.walk(statement))):
             continue
@@ -74,8 +72,7 @@ def _compact_manual_subclass_roster_roots(parsed_module: ParsedModule) -> tuple[
                     consumers.append((registry_name, method.lineno, f'{node.name}.{method.name}', file_path))
             for function_qualname, function in parsed_module.syntax_index.named_functions:
                 if '.' in function_qualname: continue
-                if _compact_uses_named_registry(function, registry_name=registry_name, owner_names=frozenset({node.name})):
-                    consumers.append((registry_name, function.lineno, function_qualname, file_path))
+                if _compact_uses_named_registry(function, registry_name=registry_name, owner_names=frozenset({node.name})): consumers.append((registry_name, function.lineno, function_qualname, file_path))
         roots.append(CompactManualSubclassRosterRoot(class_symbol=f'{parsed_module.module_name}.{qualname}', init_subclass_line=init_subclass.lineno, registration_sites=sites, consumer_locations=sorted_tuple(set(consumers), key=lambda item: (item[1], item[2], item[0]))))
     return tuple(roots)
 
@@ -127,8 +124,7 @@ def _compact_manual_selector_axes(parsed_module: ParsedModule) -> tuple[CompactM
                 continue
             mapping_name: str | None = None
             for subnode in ast.walk(method):
-                if not (isinstance(subnode, ast.Subscript) and isinstance(subnode.value, ast.Name) and (subnode.value.id in known_mapping_names) and (ast.unparse(subnode.slice) in parameter_names)):
-                    continue
+                if not (isinstance(subnode, ast.Subscript) and isinstance(subnode.value, ast.Name) and (subnode.value.id in known_mapping_names) and (ast.unparse(subnode.slice) in parameter_names)): continue
                 mapping_name = subnode.value.id
                 break
             if mapping_name is None: continue
@@ -191,7 +187,6 @@ class FamilyWalkRoot(ABC):
     def registers_file_without_import(self, file_path: str) -> bool:
         """Whether a member declared in `file_path` registers through this walk alone."""
         return False
-
 NoWalkRoot = declare_record('NoWalkRoot', _bases=(FamilyWalkRoot, SingletonValue), slots=True, namespace={'leaving_reason': lambda self, source, destination: None})
 
 @dataclass(frozen=True, slots=True)
@@ -211,43 +206,32 @@ class PackageWalkRoot(FamilyWalkRoot):
     def leaving_reason(self, source: str, destination: str) -> str | None: return None if not self.walks(source) or self.walks(destination) else f"it walks {self.package}'s {('tree' if self.recursive else 'direct modules (the walk is flat)')}, and {destination} is outside it"
     def collect_walk_references(self, enumerated): enumerated.add(self)
     def registers_file_without_import(self, file_path: str) -> bool: return self.walks_file_path(file_path)
-
 UnresolvedWalkRoot = declare_record('UnresolvedWalkRoot', [('expression', 'str')], _bases=(FamilyWalkRoot,), namespace={'leaving_reason': lambda self, source, destination: f'it walks the package `{self.expression}`, which is not a static value'})
 
 def static_module_name(node: ast.AST | None, parsed_module: ParsedModule) -> str | None:
     """A string the module spells statically: a literal, `__package__`, `__name__`, or an f-string or `+` of those."""
     identity = parsed_module.module_path_identity
     match node:
-        case ast.Constant(value=str(value)):
-            return value
-        case ast.Name(id='__package__'):
-            return identity.package_name
-        case ast.Name(id='__name__'):
-            return identity.import_name
-        case ast.FormattedValue(value=value, conversion=-1, format_spec=None):
-            return static_module_name(value, parsed_module)
-        case ast.JoinedStr(values=values):
-            return None if None in (parts := [static_module_name(value, parsed_module) for value in values]) else ''.join((part for part in parts if part is not None))
-        case ast.BinOp(left=left, op=ast.Add(), right=right):
-            return None if None in (pair := (static_module_name(left, parsed_module), static_module_name(right, parsed_module))) else f'{pair[0]}{pair[1]}'
+        case ast.Constant(value=str(value)): return value
+        case ast.Name(id='__package__'): return identity.package_name
+        case ast.Name(id='__name__'): return identity.import_name
+        case ast.FormattedValue(value=value, conversion=-1, format_spec=None): return static_module_name(value, parsed_module)
+        case ast.JoinedStr(values=values): return None if None in (parts := [static_module_name(value, parsed_module) for value in values]) else ''.join((part for part in parts if part is not None))
+        case ast.BinOp(left=left, op=ast.Add(), right=right): return None if None in (pair := (static_module_name(left, parsed_module), static_module_name(right, parsed_module))) else f'{pair[0]}{pair[1]}'
     return None
 
 def registry_config_walk_root(parsed_module: ParsedModule, node: ast.ClassDef) -> FamilyWalkRoot:
     """The walk a class's `__registry_config__ = RegistryConfig(discovery_package=...)` declares; flat unless `discovery_recursive=True`."""
-    config = _direct_class_assignments(node).get('__registry_config__')
-    if (package := _registry_config_keyword(config, 'discovery_package')) is None: return NoWalkRoot()
+    if (package := _registry_config_keyword((config := _direct_class_assignments(node).get('__registry_config__')), 'discovery_package')) is None: return NoWalkRoot()
     recursive = _registry_config_keyword(config, 'discovery_recursive')
     name = static_module_name(package, parsed_module)
     match recursive:
-        case None | ast.Constant(value=bool()) if name is not None:
-            return PackageWalkRoot(package=name, recursive=isinstance(recursive, ast.Constant) and recursive.value is True)
+        case None | ast.Constant(value=bool()) if name is not None: return PackageWalkRoot(package=name, recursive=isinstance(recursive, ast.Constant) and recursive.value is True)
     return UnresolvedWalkRoot(ast.unparse(package if name is None else recursive))
 
 def _autoregister_registry_key_attr_name(parsed_module: ParsedModule, node: ast.ClassDef) -> str | None:
-    assignments = _direct_class_assignments(node)
-    if (explicit_key := _autoregister_constant_name(assignments.get('__registry_key__'), parsed_module)) is not None: return explicit_key
-    if (configured_key := _autoregister_constant_name(_registry_config_keyword(assignments.get('__registry_config__'), 'key_attribute'), parsed_module)) is not None:
-        return configured_key
+    if (explicit_key := _autoregister_constant_name((assignments := _direct_class_assignments(node)).get('__registry_key__'), parsed_module)) is not None: return explicit_key
+    if (configured_key := _autoregister_constant_name(_registry_config_keyword(assignments.get('__registry_config__'), 'key_attribute'), parsed_module)) is not None: return configured_key
     if isinstance((stable_key_axis := assignments.get('stable_key_axis')), ast.Name) and stable_key_axis.id == '__registry_key__': return stable_key_axis.id
     return stable_key_name if (stable_key_name := _autoregister_constant_name(stable_key_axis, parsed_module)) is not None else _registry_family_key_attr_name(assignments.get('__registry_family__'))
 

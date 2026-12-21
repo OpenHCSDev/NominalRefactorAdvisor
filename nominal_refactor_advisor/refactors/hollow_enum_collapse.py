@@ -8,7 +8,6 @@ methods, rewrites every leaf reference (`Sub()`, `Sub`, `Sub.attr`, `isinstance(
 `type[Base]`, annotations, imports, `__all__`) across the repository, and deletes all
 hollow leaf classes with zero compatibility shims.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -25,12 +24,11 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _CollapseAstProbe, _declared_member_names, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _TopLevelBindingsCollector
-from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _has_dataclass_decorator, _import_from_remaining_line
+from nominal_refactor_advisor.refactors.collapse_protocol import _has_dataclass_decorator
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, _active_targets_in_module, _coalesce_line_span_edits, _find_declared_family_usage_hit, _module_calls_subclasses_on_names, _node_accesses_subclasses_dunder, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _TextSpanEdit
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
@@ -256,10 +254,8 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     def _visit_annotation(self, ann: ast.expr) -> None:
         prev = self._in_annotation
         self._in_annotation = True
-        try:
-            self.visit(ann)
-        finally:
-            self._in_annotation = prev
+        try: self.visit(ann)
+        finally: self._in_annotation = prev
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if self._in_annotation:
             outer = self._probe.name_id(node.value)
@@ -316,7 +312,6 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._record_span(node, f'{self._base_name}.{self._member_by_leaf[node.id]}')
         self.rewritten_leaves.add(node.id)
         self.used_bare_class_ref = True
-
 _HollowEnumLeafSpec = declare_record('_HollowEnumLeafSpec', [('cls_obj', 'OverlapClass'), ('module_name', 'str'), ('simple_name', 'str'), ('member_name', 'str'), ('attr_values', 'Mapping[str, str]'), ('attr_is_tuple', 'Mapping[str, bool]')], slots=True)
 
 def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:
@@ -325,8 +320,7 @@ def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:
 
 def _class_keyword_refusal_reason(cls_node: ast.ClassDef, *, allow_standard_metaclass: bool, allow_declared_name: bool=False) -> str:
     """Return a refusal reason if `cls_node` carries registration keywords or a custom metaclass."""
-    kw_by_name = {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}
-    if (reg_kws := sorted(set(kw_by_name) & (_REGISTRY_CLASS_KEYWORDS - {'declared_name'} if allow_declared_name else _REGISTRY_CLASS_KEYWORDS))):
+    if (reg_kws := sorted(set((kw_by_name := {kw.arg: kw.value for kw in cls_node.keywords if kw.arg})) & (_REGISTRY_CLASS_KEYWORDS - {'declared_name'} if allow_declared_name else _REGISTRY_CLASS_KEYWORDS))):
         return f'passes registration keyword `{reg_kws[0]}=...`'
     if (meta_node := kw_by_name.get('metaclass')) is not None:
         meta_name = _CollapseAstProbe().name_id(meta_node) or ''
@@ -354,23 +348,19 @@ def _validate_hollow_enum_family(snapshot: CodemodSourceSnapshot, base: OverlapC
         if reason: raise NeedsInput(reason, NeededInput.SOURCE_CHANGE)
     uses_declared_family = False
     lineage: list[str] = [base.symbol]
-    try:
-        lineage.extend((sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol))
-    except (ValueError, NeedsInput) as error:
-        raise NeedsInput(f'`{base.qualname}` has no proved MRO: {error}', NeededInput.PROOF) from error
+    try: lineage.extend((sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol))
+    except (ValueError, NeedsInput) as error: raise NeedsInput(f'`{base.qualname}` has no proved MRO: {error}', NeededInput.PROOF) from error
     uses_declared_family = any((sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__ or ((anc_f := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None and any((raw_b.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for raw_b in anc_f.declared_base_names))) for sym in lineage))
     lineage_names: set[str] = {base.facts.simple_name}
     for sym in lineage:
         if sym in _STANDARD_SKIP_PROVIDERS: continue
         if (leaf := sym.rsplit('.', 1)[-1]) in _ENUM_BASE_NAMES: raise NeedsInput(f'`{base.qualname}` is already an `Enum` (`{leaf}`).', NeededInput.SOURCE_CHANGE)
         if leaf in _EXCEPTION_BASE_NAMES: raise NeedsInput(f'`{base.qualname}` is an exception hierarchy (`{leaf}`).', NeededInput.SOURCE_CHANGE)
-        if sym != base.symbol:
-            raise NeedsInput(f'`{base.qualname}` inherits nominal provider `{sym}`; replacing its bases with `Enum` would erase that ancestry and its inherited contract.', NeededInput.SOURCE_CHANGE)
+        if sym != base.symbol: raise NeedsInput(f'`{base.qualname}` inherits nominal provider `{sym}`; replacing its bases with `Enum` would erase that ancestry and its inherited contract.', NeededInput.SOURCE_CHANGE)
         if leaf == DeclaredFamily.__name__:
             uses_declared_family = True
             continue
-        if leaf in _NON_DECLARED_FAMILY_REGISTERING_BASES:
-            raise NeedsInput(f'`{base.qualname}` inherits registering family `{leaf}`; cannot collapse to `Enum`.', NeededInput.PROOF)
+        if leaf in _NON_DECLARED_FAMILY_REGISTERING_BASES: raise NeedsInput(f'`{base.qualname}` inherits registering family `{leaf}`; cannot collapse to `Enum`.', NeededInput.PROOF)
         if (facts := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None:
             lineage_names.add(facts.simple_name)
             if (facts.declares_autoregister_meta or facts.is_registration_authority) and (not any((b.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in facts.declared_base_names))):
@@ -378,27 +368,22 @@ def _validate_hollow_enum_family(snapshot: CodemodSourceSnapshot, base: OverlapC
             for raw_base in facts.declared_base_names:
                 if (bleaf := raw_base.rsplit('.', 1)[-1]) in _ENUM_BASE_NAMES: raise NeedsInput(f'`{base.qualname}` is already an `Enum`.', NeededInput.SOURCE_CHANGE)
                 if bleaf in _EXCEPTION_BASE_NAMES: raise NeedsInput(f'`{base.qualname}` is an exception hierarchy.', NeededInput.SOURCE_CHANGE)
-                if bleaf == DeclaredFamily.__name__:
-                    uses_declared_family = True
+                if bleaf == DeclaredFamily.__name__: uses_declared_family = True
                 elif bleaf in _NON_DECLARED_FAMILY_REGISTERING_BASES: raise NeedsInput(f'`{facts.qualname}` inherits registering family `{bleaf}`.', NeededInput.PROOF)
-            if '__init_subclass__' in facts.method_names and (not uses_declared_family):
-                raise NeedsInput(f'`{facts.qualname}` defines `__init_subclass__`; cannot collapse to `Enum`.', NeededInput.PROOF)
+            if '__init_subclass__' in facts.method_names and (not uses_declared_family): raise NeedsInput(f'`{facts.qualname}` defines `__init_subclass__`; cannot collapse to `Enum`.', NeededInput.PROOF)
         if sym in index.classes_by_symbol:
-            anc_obj = OverlapClass.for_symbol(snapshot, sym)
-            if '__init_subclass__' in (anc_members := _declared_member_names(anc_obj.node)):
+            if '__init_subclass__' in (anc_members := _declared_member_names((anc_obj := OverlapClass.for_symbol(snapshot, sym)).node)):
                 raise NeedsInput(f'`{anc_obj.qualname}` defines `__init_subclass__`.', NeededInput.PROOF)
             if (reg_members := sorted(anc_members & _REGISTRATION_MEMBER_NAMES)): raise NeedsInput(f'`{anc_obj.qualname}` declares `{reg_members[0]}`.', NeededInput.PROOF)
             if (kw_refusal := _class_keyword_refusal_reason(anc_obj.node, allow_standard_metaclass=True, allow_declared_name=uses_declared_family)):
                 raise NeedsInput(f'`{anc_obj.qualname}` {kw_refusal}.', NeededInput.PROOF)
             if _node_accesses_subclasses_dunder(anc_obj.node): raise NeedsInput(f'`{anc_obj.qualname}` uses `.__subclasses__()`.', NeededInput.PROOF)
     base_parsed = parsed_by_path[base.file_path]
-    if _has_dataclass_decorator(base.node):
-        raise NeedsInput(f'`{base.qualname}` is a dataclass with instance construction; use `collapse-hollow-subclasses` instead.', NeededInput.SOURCE_CHANGE)
+    if _has_dataclass_decorator(base.node): raise NeedsInput(f'`{base.qualname}` is a dataclass with instance construction; use `collapse-hollow-subclasses` instead.', NeededInput.SOURCE_CHANGE)
     base_body = _ClassBodyAttrExtractor(base_parsed.source)
     base_body.inspect_class(base.node)
     if base_body.unsupported_reason: raise NeedsInput(f'base `{base.qualname}` {base_body.unsupported_reason}.', NeededInput.SOURCE_CHANGE)
-    if (method_refusal := _ClassmethodOrInitCheck().check_methods(base_body.methods)):
-        raise NeedsInput(f'base `{base.qualname}` cannot collapse to `Enum`: {method_refusal}.', NeededInput.SOURCE_CHANGE)
+    if (method_refusal := _ClassmethodOrInitCheck().check_methods(base_body.methods)): raise NeedsInput(f'base `{base.qualname}` cannot collapse to `Enum`: {method_refusal}.', NeededInput.SOURCE_CHANGE)
     if len((direct_children := index.children_by_symbol.get(base.symbol, ()))) < 2:
         raise NeedsInput(f'`{base.qualname}` needs at least 2 direct concrete leaf subclasses to collapse to `Enum`.', NeededInput.SOURCE_CHANGE)
     leaf_objs: list[OverlapClass] = []
@@ -407,15 +392,13 @@ def _validate_hollow_enum_family(snapshot: CodemodSourceSnapshot, base: OverlapC
     schema_annotations: dict[str, str] = dict(base_body.attr_annotations)
     for child_sym in sorted(direct_children, key=lambda s: (index.classes_by_symbol[s].file_path, index.classes_by_symbol[s].line)):
         if (child_facts := index.classes_by_symbol.get(child_sym)) is None: continue
-        if index.children_by_symbol.get(child_sym):
-            raise NeedsInput(f'subclass `{child_facts.qualname}` has its own subclasses; cannot flatten to `Enum`.', NeededInput.SOURCE_CHANGE)
+        if index.children_by_symbol.get(child_sym): raise NeedsInput(f'subclass `{child_facts.qualname}` has its own subclasses; cannot flatten to `Enum`.', NeededInput.SOURCE_CHANGE)
         if child_facts.is_abstract: raise NeedsInput(f'subclass `{child_facts.qualname}` is abstract.', NeededInput.SOURCE_CHANGE)
         child_obj = OverlapClass.for_symbol(snapshot, child_sym)
         for reason in (_registered_family_refusal_reason(snapshot, child_obj), _open_extension_ancestor_refusal_reason(snapshot, child_obj)):
             if reason: raise NeedsInput(reason, NeededInput.SOURCE_CHANGE)
         disallowed_leaf_kws = [kw for kw in child_obj.node.keywords if not (uses_declared_family and kw.arg == 'declared_name')]
-        if len(child_obj.node.bases) != 1 or disallowed_leaf_kws:
-            raise NeedsInput(f'subclass `{child_obj.qualname}` has multiple bases or class keywords.', NeededInput.SOURCE_CHANGE)
+        if len(child_obj.node.bases) != 1 or disallowed_leaf_kws: raise NeedsInput(f'subclass `{child_obj.qualname}` has multiple bases or class keywords.', NeededInput.SOURCE_CHANGE)
         if child_obj.node.decorator_list: raise NeedsInput(f'subclass `{child_obj.qualname}` carries decorators.', NeededInput.SOURCE_CHANGE)
         body = _ClassBodyAttrExtractor(parsed_by_path[child_obj.file_path].source)
         body.inspect_class(child_obj.node)
@@ -430,8 +413,7 @@ def _validate_hollow_enum_family(snapshot: CodemodSourceSnapshot, base: OverlapC
     for attr in schema_order:
         if attr in vars(Enum) or re.fullmatch('_[^_](?:.*[^_])?_', attr):
             raise NeedsInput(f"`{base.qualname}` requires attribute `{attr}` in Enum's reserved namespace; the generated initializer cannot preserve that attribute contract.", NeededInput.SOURCE_CHANGE)
-        if attr in base_body.attr_values and (not base_body.attr_is_pure.get(attr, False)):
-            raise NeedsInput(f'base `{base.qualname}` default for `{attr}` is not a pure constant.', NeededInput.PROOF)
+        if attr in base_body.attr_values and (not base_body.attr_is_pure.get(attr, False)): raise NeedsInput(f'base `{base.qualname}` default for `{attr}` is not a pure constant.', NeededInput.PROOF)
     affix = _extract_affix_keyword(base.node)
     if not (member_names := _derive_member_names([obj.facts.simple_name for obj in leaf_objs], base.facts.simple_name, affix)):
         raise NeedsInput(f'could not derive unique `Enum` member names for subclasses of `{base.qualname}`.', NeededInput.OPERATION)
@@ -446,8 +428,7 @@ def _validate_hollow_enum_family(snapshot: CodemodSourceSnapshot, base: OverlapC
             elif attr in base_body.attr_values:
                 resolved_vals[attr] = base_body.attr_values[attr]
                 resolved_is_tuple[attr] = base_body.attr_is_tuple.get(attr, False)
-            else:
-                raise NeedsInput(f'subclass `{child_obj.qualname}` omits required attribute `{attr}` with no base default.', NeededInput.SOURCE_CHANGE)
+            else: raise NeedsInput(f'subclass `{child_obj.qualname}` omits required attribute `{attr}` with no base default.', NeededInput.SOURCE_CHANGE)
         specs.append(_HollowEnumLeafSpec(cls_obj=child_obj, module_name=parsed_by_path[child_obj.file_path].module_name, simple_name=child_obj.facts.simple_name, member_name=member_names[child_obj.facts.simple_name], attr_values=resolved_vals, attr_is_tuple=resolved_is_tuple))
     all_tracked_names = frozenset(lineage_names | {s.simple_name for s in specs})
     for parsed in snapshot.parsed_modules:
@@ -472,13 +453,11 @@ def _render_enum_class_lines(*, base: OverlapClass, base_source: str, specs: Seq
         single_non_tuple = len(schema_order) == 1 and all_distinct and (not any((spec.attr_is_tuple.get(schema_order[0], False) for spec in specs)))
         needs_key_prefix = not all_distinct
         for spec in specs:
-            if single_non_tuple:
-                rhs = spec.attr_values[schema_order[0]]
+            if single_non_tuple: rhs = spec.attr_values[schema_order[0]]
             elif needs_key_prefix:
                 vals = ', '.join((spec.attr_values[attr] for attr in schema_order))
                 rhs = f'({spec.member_name.lower()!r}, {vals})'
-            elif len(schema_order) == 1:
-                rhs = f'({spec.attr_values[schema_order[0]]},)'
+            elif len(schema_order) == 1: rhs = f'({spec.attr_values[schema_order[0]]},)'
             else:
                 vals = ', '.join((spec.attr_values[attr] for attr in schema_order))
                 rhs = f'({vals})'
@@ -492,10 +471,8 @@ def _render_enum_class_lines(*, base: OverlapClass, base_source: str, specs: Seq
         lines.append(f"{_INDENT}def __init__({', '.join(init_params)}) -> None:")
         if needs_key_prefix: lines.append(f'{_INDENT}{_INDENT}del _key')
         for attr in schema_order:
-            if (ann := schema_annotations.get(attr, '')):
-                lines.append(f'{_INDENT}{_INDENT}self.{attr}: {ann} = {attr}')
-            else:
-                lines.append(f'{_INDENT}{_INDENT}self.{attr} = {attr}')
+            if (ann := schema_annotations.get(attr, '')): lines.append(f'{_INDENT}{_INDENT}self.{attr}: {ann} = {attr}')
+            else: lines.append(f'{_INDENT}{_INDENT}self.{attr} = {attr}')
     base_src_lines = base_source.splitlines()
     for method_node in base_body.methods:
         m_start = statement_start_line(method_node)
@@ -523,8 +500,7 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
             del_start, del_end = _class_line_bounds(spec.cls_obj.node)
             deleted_lines_by_file[spec.cls_obj.file_path].update(range(del_start, del_end + 1))
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=spec.cls_obj.file_path, start_line=del_start, end_line=del_end, replacement_lines=(), rationale=rationale))
-        frozen_dropped_by_mod = {mod: frozenset(names) for mod, names in dropped_by_module.items()}
-        if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, frozen_dropped_by_mod, {spec.simple_name: spec.cls_obj.file_path for spec in specs})):
+        if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, (frozen_dropped_by_mod := {mod: frozenset(names) for mod, names in dropped_by_module.items()}), {spec.simple_name: spec.cls_obj.file_path for spec in specs})):
             raise NeedsInput(non_direct_reason, NeededInput.PROOF)
         base_start, base_end = _class_line_bounds(base.node)
         deleted_lines_by_file[base.file_path].update(range(base_start, base_end + 1))
@@ -589,16 +565,13 @@ class HorizontalSubclassExplosionFindingRecipeSynthesizer(PrimaryEvidenceActionK
     """Synthesize proved `P158` recipes: stateless hollow -> `Enum`, else parameterized base."""
     target_detector_names = ('horizontal_subclass_explosion',)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation('horizontal_subclass_explosion synthesis requires source context and base evidence', (NeededInput.PROOF,))
+        if context is None or not finding.evidence: return self.rejected_evaluation('horizontal_subclass_explosion synthesis requires source context and base evidence', (NeededInput.PROOF,))
         primary = finding.evidence[0]
         base_target = SourceRewriteTarget.for_symbol(primary.file_path, primary.symbol)
         enum_op = CollapseHollowHierarchyToEnumOperation(target=base_target)
         try:
             return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{enum_op.operation_key()}', reason=f'Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).').with_proved_operation(enum_op, context))
-        except (NeedsInput, ValueError):
-            pass
+        except (NeedsInput, ValueError): pass
         param_op = CollapseHollowSubclassesOperation(target=base_target)
         return self.prove_operation_for_finding(finding, context, param_op, f'Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).', recipe_id=f'{finding.stable_id}-{param_op.operation_key()}')
-
 __all__ = ('CollapseHollowHierarchyToEnumOperation', 'HorizontalSubclassExplosionFindingRecipeSynthesizer', 'collapse_hollow_hierarchy_to_enum_operation', 'is_stateless_hollow_enum_candidate_ast')

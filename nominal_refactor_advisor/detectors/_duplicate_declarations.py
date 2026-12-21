@@ -6,7 +6,6 @@ of the two is meant (paper1 Theorem 4.7: an independently edited copy drifts).
 Definitions in different `if`/`try` branches are alternatives, not copies, and
 are left alone: only the direct statements of a module or class body count.
 """
-
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
@@ -15,7 +14,7 @@ from nominal_refactor_advisor.detectors._relocation_escapes import is_test_modul
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 def _rebound_classes(body: Sequence[ast.stmt], scope: str) -> Iterator[tuple[str, ast.ClassDef, ast.ClassDef]]:
@@ -28,7 +27,6 @@ def _rebound_classes(body: Sequence[ast.stmt], scope: str) -> Iterator[tuple[str
 
 class DuplicateClassDeclarationSiteFamily(RestatingSiteFamily):
     """Collect class statements that rebind a class name in the same body."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path): return

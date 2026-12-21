@@ -8,6 +8,7 @@ _TYPE_AND_NAME_DETECTORS: frozenset[str] = frozenset({'new_type_error_written', 
 _MYPY_MISSING_NAME_RE = re.compile('Name "([^"]+)" is not defined')
 _RUFF_UNDEFINED_NAME_RE = re.compile('Undefined name `([^`]+)`')
 _MYPY_OVERRIDE_RE = re.compile('of "([^"]+)" (?:is )?incompatible with (?:return type .*? in )?supertype "([^"]+)"')
+
 def _finding_loc(finding: RefactorFinding) -> tuple[str, int, str]: return ('', 0, '') if (primary := finding.primary_evidence) is None else (primary.file_path, primary.line, primary.symbol)
 
 @dataclass(frozen=True, slots=True)
@@ -35,16 +36,13 @@ def partition_new_findings(findings: Sequence[RefactorFinding]) -> tuple[tuple[R
     structural: list[RefactorFinding] = []
     type_and_name: list[RefactorFinding] = []
     for finding in findings:
-        if is_type_or_name_cascade(finding):
-            type_and_name.append(finding)
-        else:
-            structural.append(finding)
+        if is_type_or_name_cascade(finding): type_and_name.append(finding)
+        else: structural.append(finding)
     return (tuple(structural), tuple(type_and_name))
 
 def _extract_root_cause_key(finding: RefactorFinding) -> tuple[str, str, str]:
     file_path, line, symbol = _finding_loc(finding)
-    text = f'{finding.summary} {symbol}'
-    if (missing_match := (_MYPY_MISSING_NAME_RE.search(text) or _RUFF_UNDEFINED_NAME_RE.search(text))) is not None:
+    if (missing_match := (_MYPY_MISSING_NAME_RE.search((text := f'{finding.summary} {symbol}')) or _RUFF_UNDEFINED_NAME_RE.search(text))) is not None:
         name = missing_match.group(1)
         return ('missing_name', f'{file_path}::{name}', f'Missing/undefined name `{name}` in `{file_path}`')
     if (override_match := _MYPY_OVERRIDE_RE.search(text)) is not None:
@@ -57,10 +55,8 @@ def group_type_and_name_cascades(findings: Sequence[RefactorFinding]) -> tuple[R
     buckets: dict[tuple[str, str], tuple[str, list[RefactorFinding]]] = {}
     for finding in findings:
         kind, key, label = _extract_root_cause_key(finding)
-        if (bucket_key := (kind, key)) not in buckets:
-            buckets[bucket_key] = (label, [finding])
-        else:
-            buckets[bucket_key][1].append(finding)
+        if (bucket_key := (kind, key)) not in buckets: buckets[bucket_key] = (label, [finding])
+        else: buckets[bucket_key][1].append(finding)
     return tuple((RootCauseErrorGroup(kind=kind, root_label=label, findings=tuple(items)) for (kind, _key), (label, items) in buckets.items()))
 
 def format_grouped_type_errors(findings: Sequence[RefactorFinding]) -> tuple[str, ...]:

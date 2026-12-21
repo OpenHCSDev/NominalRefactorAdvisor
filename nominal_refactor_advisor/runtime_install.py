@@ -54,8 +54,7 @@ class RuntimeBuild(RuntimeBuildSettings):
     source: str = field(kw_only=True)
     def build(self) -> RuntimeRef:
         self.layout.runtimes.mkdir(parents=True, exist_ok=True)
-        if (free := shutil.disk_usage(self.layout.runtimes).free) < self.minimum_free_bytes:
-            raise OSError(f'Runtime build needs {self.minimum_free_bytes} free bytes; {free} available')
+        if (free := shutil.disk_usage(self.layout.runtimes).free) < self.minimum_free_bytes: raise OSError(f'Runtime build needs {self.minimum_free_bytes} free bytes; {free} available')
         root = self.layout.runtimes / uuid4().hex
         root.mkdir()
         ref = RuntimeRef(root)
@@ -104,8 +103,7 @@ class RuntimePublication:
         self.settings.run([self.ref.python, '-I', '-m', script_checker.name], cwd=self.ref.root)
         for arguments in (('--help',), ('query', '--help'), ('runtime',)): self.settings.run([self.ref.script('nra'), *arguments], cwd=self.ref.root)
     def check_skills(self) -> None:
-        if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True):
-            raise ValueError(f'{self.ref.root}: skill route does not point to its installed bundle')
+        if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True): raise ValueError(f'{self.ref.root}: skill route does not point to its installed bundle')
     @staticmethod
     def link(destination: Path, target: Path) -> None:
         temporary = destination.with_name(f'.{destination.name}-{uuid4().hex}')
@@ -164,8 +162,7 @@ def run_publish_skills_argv(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
     settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
-    with layout.writing() as writer:
-        RuntimePublication(layout, layout.current_ref(), settings).publish_skills(tuple((directory.expanduser().absolute() for directory in args.directories)), writer)
+    with layout.writing() as writer: RuntimePublication(layout, layout.current_ref(), settings).publish_skills(tuple((directory.expanduser().absolute() for directory in args.directories)), writer)
     return 0
 
 def run_bootstrap_argv(argv: Sequence[str]) -> int:

@@ -129,10 +129,8 @@ def _hydrate_overlap_verdicts(modules: ParsedModuleSet, seed_symbols: frozenset[
         if modules_needing_refs: CollectedFamilyCacheContext.preload_family_batches(modules_needing_refs, ModuleClassOverlapProjectionFamily)
         hydrated: list[CompactModuleClassProjection] = []
         for module, light_proj, needs_refs in zip(modules, light_projections, needs_refs_flags):
-            if needs_refs:
-                hydrated.append(module.family_batch(ModuleClassOverlapProjectionFamily).items[0])
-            else:
-                hydrated.append(light_proj)
+            if needs_refs: hydrated.append(module.family_batch(ModuleClassOverlapProjectionFamily).items[0])
+            else: hydrated.append(light_proj)
         verdicts = ClassOverlapVerdicts(tuple(hydrated), class_index)
         verdicts.__dict__['bodies'] = bodies
         return verdicts
@@ -164,8 +162,7 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
             symbols.add(shared.second_owner.symbol)
         def _record_existing(sub_ov: ClassBodyOverlap, min_decl: int) -> None:
             sub_first = light_verdicts.resolved(sub_ov.first)
-            if (sub_second := light_verdicts.resolved(sub_ov.second)).symbol in class_index.ancestor_symbols(sub_first.symbol) or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol):
-                return
+            if (sub_second := light_verdicts.resolved(sub_ov.second)).symbol in class_index.ancestor_symbols(sub_first.symbol) or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol): return
             members = frozenset((*sub_first.direct_enum_member_names, *sub_second.direct_enum_member_names))
             axis = light_verdicts.family_axis_names(sub_first, sub_second, sub_ov)
             if len((extractable := tuple((shared for shared in sub_ov.shared if shared.name not in members and shared.name not in axis)))) >= min_decl and (existing := light_verdicts.existing_owner(sub_first, sub_second, extractable)) is not None:
@@ -218,7 +215,6 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
     if 'candidates' not in (verdicts := _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))).__dict__ and target_symbols not in (touching := verdicts.__dict__.setdefault('_candidates_touching', {})):
         touching[target_symbols] = verdicts.judged(surviving_overlaps, frozenset(surviving_inheriting_pairs))
     return verdicts.reportable_candidates_touching(target_symbols)
-
 _OverlapCandidateT = TypeVar('_OverlapCandidateT')
 
 class FocusedClassOverlapDetectorBase(CompactClassRepositoryCandidateDetector[_OverlapCandidateT]):
@@ -257,8 +253,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
         if (inherited := tuple((name for name in candidate.shared_names if name in candidate.inherited_names))):
             owned = candidate.owned_shared_names
             declarations_summary = f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` ({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})" if owned else f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` ({', '.join(inherited)})"
-        else:
-            declarations_summary = f"{len(candidate.overlap.shared)} declaration(s) of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
+        else: declarations_summary = f"{len(candidate.overlap.shared)} declaration(s) of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
         return self.build_finding(f'{restating} restate {declarations_summary}; concept score {candidate.confidence:.2f} (uncalibrated) from: {concept}. Move {candidate.move.value}: ' + (f'codemod-only block: {refusals} (not a design veto — trace callers; internal signatures can change or be removed).' if refusals else 'permitted.') + (' Owner to pick, confidence uncalibrated (see metrics.owner_candidates): ' + '; '.join((f'{owner.confidence:.2f} {owner.describe()}' + ('' if owner.permitted else (' (codemod keyword-cure: ' if owner.keyword_cure else ' (codemod-only block: ') + ', '.join(dict.fromkeys((receipt.kind.value for receipt in owner.refusals))) + ')') for owner in candidate.owner_candidates)) + '.' if candidate.owner_candidates else ''), candidate.evidence, metrics=ClassOverlapMetrics.of(candidate))
     @staticmethod
     def preferred_operations(metrics: ClassOverlapMetrics, context: CodemodSelectorContext) -> Iterator[RepositorySourceReprovedOperation]:
@@ -277,12 +272,10 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
     def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:
         if isinstance((metrics := finding.metrics), ClassOverlapMetrics) and metrics.permitted:
             if metrics.move is ComposeExisting:
-                if snapshot is not None:
-                    class_index = snapshot.class_overlap_verdicts.class_index
-                    if (owner := class_index.class_for(metrics.owner_symbol)) is not None:
-                        graph = snapshot.module_import_graph
-                        if any(((composer := class_index.class_for(symbol)) is not None and graph.import_would_create_cycle(importing_file_path=composer.file_path, imported_file_path=owner.file_path) for symbol in metrics.restating_symbols)):
-                            return 3
+                if snapshot is not None and (owner := (class_index := snapshot.class_overlap_verdicts.class_index).class_for(metrics.owner_symbol)) is not None:
+                    graph = snapshot.module_import_graph
+                    if any(((composer := class_index.class_for(symbol)) is not None and graph.import_would_create_cycle(importing_file_path=composer.file_path, imported_file_path=owner.file_path) for symbol in metrics.restating_symbols)):
+                        return 3
                 return 2
             return 1
         return 0
@@ -298,8 +291,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
                         verdict covered by a pick on another finding adds nothing itself.
                         """
         if (pick := metrics.owner_pick) is None:
-            if (auto_pick := _auto_pick_existing_owner(metrics.owner_candidates)) is not None:
-                pick = auto_pick
+            if (auto_pick := _auto_pick_existing_owner(metrics.owner_candidates)) is not None: pick = auto_pick
             else:
                 if not any((owner.permitted or owner.keyword_cure for owner in metrics.owner_candidates)):
                     blocking = tuple((receipt for owner in metrics.owner_candidates for receipt in owner.refusals))
@@ -316,8 +308,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
                 base = verdicts.class_index.class_for(owner.base)
                 restater = verdicts.class_index.class_for(owner.restater)
                 if base is None or restater is None: raise NeedsInput('the hoisting base left the source', NeededInput.OWNER_PICK)
-                if pick.hoisted_name is None or pick.hoisted_judgement is None:
-                    raise NeedsInput("a hoist needs the pick's hoisted_name and hoisted_judgement", NeededInput.OWNER_PICK)
+                if pick.hoisted_name is None or pick.hoisted_judgement is None: raise NeedsInput("a hoist needs the pick's hoisted_name and hoisted_judgement", NeededInput.OWNER_PICK)
                 hoist = CreateMixinOperation(target=source_rewrite_target(base), member_names=owner.hoisted, mixin_name=pick.hoisted_name, docstring=pick.hoisted_judgement[:1].upper() + pick.hoisted_judgement[1:].rstrip('.') + '.', composers=tuple((source_rewrite_target(composer) for symbol in owner.hoist_composers if (composer := verdicts.class_index.class_for(symbol)) is not None)), home_module=owner.hoist_module_name)
                 return (CreateMixinsInOrderOperation(target=hoist.target, steps=(hoist, *ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts))),)
             case NewMixinOwner():
@@ -355,8 +346,7 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
         pair = frozenset(owner.composers[:2])
         verdict_match = next((v for v in verdicts.candidates_touching(pair) if v.move is ExtractMixin and frozenset((v.owner.symbol, *v.restating_symbols)) == pair and (frozenset(owner.block) <= frozenset(v.shared_names))), None)
         inherited = verdict_match.inherited_names if verdict_match else frozenset()
-        if not (block := tuple((name for name in owner.block if name not in inherited))):
-            raise NeedsInput('every shared declaration is inherited; nothing to extract', NeededInput.OWNER_PICK)
+        if not (block := tuple((name for name in owner.block if name not in inherited))): raise NeedsInput('every shared declaration is inherited; nothing to extract', NeededInput.OWNER_PICK)
         return (CreateMixinOperation(target=source_rewrite_target(anchor), member_names=block, mixin_name=pick.name, docstring=pick.judgement[:1].upper() + pick.judgement[1:].rstrip('.') + '.', composers=tuple((source_rewrite_target(indexed_class) for indexed_class in composers)), home_module=home_module, partial=len(composers) >= 3),)
     @staticmethod
     def owner_home(snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass, composers: tuple[CompactIndexedClass, ...]) -> str | None:
@@ -366,12 +356,10 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
                 imports none of them; failing that, a new module of their lowest common
                 package named for the owner. Refuses, naming why, when there is neither."""
         graph = snapshot.module_import_graph
-        if not (closing := tuple((composer.module_name for composer in composers if graph.import_would_create_cycle(importing_file_path=composer.file_path, imported_file_path=owner.file_path)))):
-            return None
+        if not (closing := tuple((composer.module_name for composer in composers if graph.import_would_create_cycle(importing_file_path=composer.file_path, imported_file_path=owner.file_path)))): return None
         users = tuple(dict.fromkeys((owner.module_name, *(c.module_name for c in composers))))
         imports = ModuleImportGraph(graph.import_edges_by_module)
-        closure = MovedClosure.of(snapshot, source_rewrite_target(owner))
-        if (lower := imports.shared_lower_module(users, closure.reads, homes_among_users=users[1:], modes=annotation_modes(snapshot), source=owner.module_name)) is not None:
+        if (lower := imports.shared_lower_module(users, (closure := MovedClosure.of(snapshot, source_rewrite_target(owner))).reads, homes_among_users=users[1:], modes=annotation_modes(snapshot), source=owner.module_name)) is not None:
             return lower.module
         if (pinned := imports.pinning_reads(users, closure.reads)):
             raise NeedsInput(f'`{owner.module_name}` already imports, directly or not, ' + ', '.join((f'`{module}`' for module in closing)) + f', so `{owner.qualname}` moves first; but ' + ' and '.join((f'`{name}`' for name in closure.qualnames)) + ' read names from ' + ', '.join((f'`{module}`' for module in pinned)) + ', which no module below ' + ', '.join((f'`{module}`' for module in users)) + ' can import without a cycle', NeededInput.SOURCE_CHANGE)
@@ -383,20 +371,15 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
     @staticmethod
     def keywordings(symbols: tuple[str, ...], verdicts: ClassOverlapVerdicts) -> tuple[RepositorySourceReprovedOperation, ...]:
         """The stage that clears a positional-construction guard: every construction of these classes bound by keyword. The move itself is proved at the next stage, on the source this one leaves, where the guard no longer fires."""
-        if None in (classes := tuple((verdicts.class_index.class_for(symbol) for symbol in symbols))):
-            raise NeedsInput('a class built by position left the source', NeededInput.SOURCE_CHANGE)
+        if None in (classes := tuple((verdicts.class_index.class_for(symbol) for symbol in symbols))): raise NeedsInput('a class built by position left the source', NeededInput.SOURCE_CHANGE)
         return tuple((KeywordizeConstructionOperation(target=source_rewrite_target(indexed_class)) for indexed_class in classes if indexed_class is not None))
     def keywording_evaluation(self, finding: RefactorFinding, symbols: tuple[str, ...], verdicts: ClassOverlapVerdicts, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
-        try:
-            operations = self.keywordings(symbols, verdicts)
-        except NeedsInput as missing:
-            return self.stopped_evaluation(missing)
+        try: operations = self.keywordings(symbols, verdicts)
+        except NeedsInput as missing: return self.stopped_evaluation(missing)
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-keywordize', reason='Build the classes this move reorders by keyword, so the move can prove.')
         for operation in operations:
-            try:
-                recipe = recipe.with_proved_operation(operation, context)
-            except CodemodOperationPreflightError as error:
-                return self.stopped_evaluation(error)
+            try: recipe = recipe.with_proved_operation(operation, context)
+            except CodemodOperationPreflightError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         metrics = finding.metrics
@@ -411,10 +394,8 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
             restating = tuple((verdicts.class_index.class_for(symbol) for symbol in metrics.restating_symbols))
             if owner is None or None in restating: return self.rejected_evaluation("the overlap's classes left the source", (NeededInput.PROOF,))
             composers = tuple((indexed_class for indexed_class in restating if indexed_class is not None))
-            try:
-                home_module = self.owner_home(snapshot, owner, composers)
-            except NeedsInput as missing:
-                return self.stopped_evaluation(missing)
+            try: home_module = self.owner_home(snapshot, owner, composers)
+            except NeedsInput as missing: return self.stopped_evaluation(missing)
             operations: tuple[RepositorySourceReprovedOperation, ...] = tuple((ComposeExistingClassOperation(target=source_rewrite_target(indexed_class), owner=source_rewrite_target(owner)) for indexed_class in composers)) if home_module is None else (ComposeMovedOwnerOperation(target=source_rewrite_target(composers[0]), owner=source_rewrite_target(owner), home_module=home_module, composers=tuple((source_rewrite_target(item) for item in composers[1:]))),)
         elif metrics.move is PromoteToSharedBase:
             first, second = (verdicts.class_index.class_for(symbol) for symbol in (metrics.owner_symbol, *metrics.restating_symbols))
@@ -422,23 +403,17 @@ class ClassOverlapDetectorABC(FocusedClassOverlapDetectorBase[ClassOverlapCandid
                 return self.rejected_evaluation('the two classes share no sole base', (NeededInput.SOURCE_CHANGE,))
             operations = (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=metrics.shared_declaration_names),)
         elif metrics.move is ExtractMixin:
-            if (pick := metrics.owner_pick) is not None and pick.finding != finding.stable_id:
-                return self.covered_evaluation(f'the owner pick on {pick.finding}', covering_finding_id=pick.finding)
-            try:
-                operations = self.picked_operations(finding, metrics, snapshot)
-            except NeedsInput as missing:
-                return self.stopped_evaluation(missing)
-        else:
-            return self.rejected_evaluation(f'`{metrics.move.value}` changes a class identity; it stays a finding', (NeededInput.SOURCE_CHANGE,))
+            if (pick := metrics.owner_pick) is not None and pick.finding != finding.stable_id: return self.covered_evaluation(f'the owner pick on {pick.finding}', covering_finding_id=pick.finding)
+            try: operations = self.picked_operations(finding, metrics, snapshot)
+            except NeedsInput as missing: return self.stopped_evaluation(missing)
+        else: return self.rejected_evaluation(f'`{metrics.move.value}` changes a class identity; it stays a finding', (NeededInput.SOURCE_CHANGE,))
         return self.proved_evaluation(finding, operations, context)
     def proved_evaluation(self, finding: RefactorFinding, operations: Sequence[RepositorySourceReprovedOperation], context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         """The overlap's recipe: each operation proved on the source the ones before it leave."""
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-class-overlap', reason=finding.summary)
         for operation in operations:
-            try:
-                recipe = recipe.with_proved_operation(operation, context)
-            except CodemodOperationPreflightError as error:
-                return self.stopped_evaluation(error)
+            try: recipe = recipe.with_proved_operation(operation, context)
+            except CodemodOperationPreflightError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 class DuplicateClassDetector(ClassOverlapDetectorABC):
@@ -457,9 +432,7 @@ class DuplicateClassDetector(ClassOverlapDetectorABC):
             try:
                 operation = MergeTwinClassesOperation.between(snapshot, first.file_path, first.qualname, second.qualname)
                 operation.source_edits(context)
-            except NeedsInput:
-                continue
+            except NeedsInput: continue
             yield operation
-
 MissingMixinDetector = declare_member('MissingMixinDetector', (ClassOverlapDetectorABC,), shape=ClassOverlapShape.MISSING_MIXIN, finding_spec=finding_spec_template(PatternId.MISSING_MIXIN, 'Two classes declare the same block', 'Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.', 'one mixin or shared base declaring the block, composed by both classes', 'three or more identical declarations shared by two classes that each keep differences', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST)))
 __all__ = ('ClassOverlapDetectorABC', 'DuplicateClassDetector', 'FocusedClassOverlapDetectorBase', 'MissingMixinDetector')

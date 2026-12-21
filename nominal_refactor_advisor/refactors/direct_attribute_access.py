@@ -12,6 +12,7 @@ stop naming the boundary contract needed.
 """
 
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import itertools
@@ -20,14 +21,13 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import ProvedUnbound, CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.dataclass_projection import DataclassPayloadAuthorityTarget
@@ -67,8 +67,7 @@ def _class_stores_attr_on_self(class_node: ast.ClassDef, attr_name: str) -> bool
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and (target.attr == attr_name): return True
-        elif isinstance(node, ast.AnnAssign) and isinstance((target := node.target), ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and (target.attr == attr_name):
-            return True
+        elif isinstance(node, ast.AnnAssign) and isinstance((target := node.target), ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and (target.attr == attr_name): return True
     return False
 
 def _class_guarantees_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
@@ -87,29 +86,24 @@ def _class_provably_lacks_attribute(snapshot: CodemodSourceSnapshot, class_index
     for member in (attr_name, *_LOOKUP_HOOKS):
         if not class_index.member_in_mro(symbol, member).answer(ProvedUnbound()): return False
     for declaration in mro.declarations:
-        if (indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None or _class_stores_attr_on_self(class_node, attr_name):
-            return False
+        if (indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None or _class_stores_attr_on_self(class_node, attr_name): return False
     return True
 
 def _class_has_slots_without_dict(class_node: ast.ClassDef) -> bool:
     for stmt in class_node.body:
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=target_id)], value=value) if target_id == _SLOTS_ATTR:
-                return True if (slot_names := _extract_literal_strings(value)) is None else _DICT_SLOT not in slot_names
+            case ast.Assign(targets=[ast.Name(id=target_id)], value=value) if target_id == _SLOTS_ATTR: return True if (slot_names := _extract_literal_strings(value)) is None else _DICT_SLOT not in slot_names
     return False
 
 def _extract_literal_strings(expr: ast.expr) -> frozenset[str] | None:
     match expr:
-        case ast.Constant(value=str() as item):
-            return frozenset({item})
+        case ast.Constant(value=str() as item): return frozenset({item})
         case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
             items: list[str] = []
             for elt in elts:
                 match elt:
-                    case ast.Constant(value=str() as item):
-                        items.append(item)
-                    case _:
-                        return None
+                    case ast.Constant(value=str() as item): items.append(item)
+                    case _: return None
             return frozenset(items)
     return None
 
@@ -121,10 +115,8 @@ def _init_unconditionally_stores_attr(class_node: ast.ClassDef, attr_name: str) 
                 case ast.Assign(targets=targets):
                     for target in targets:
                         match target:
-                            case ast.Attribute(value=ast.Name(id='self'), attr=attr) if attr == attr_name:
-                                return True
-                case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id='self'), attr=attr), value=val) if attr == attr_name and val is not None:
-                    return True
+                            case ast.Attribute(value=ast.Name(id='self'), attr=attr) if attr == attr_name: return True
+                case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id='self'), attr=attr), value=val) if attr == attr_name and val is not None: return True
     return False
 
 def _class_body_guarantees_instance_dict_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:
@@ -233,8 +225,7 @@ class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
     @property
     def shadow_checked_builtin(self) -> str | None: return _VARS_BUILTIN if self.uses_vars_builtin else None
     def validate_direct_access(self, receiver_source: str) -> None:
-        if len(self.call_node.args) not in (1, 2):
-            raise NeedsInput(f'`{self.builtin_name}` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
+        if len(self.call_node.args) not in (1, 2): raise NeedsInput(f'`{self.builtin_name}` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
     def default_arg(self) -> ast.expr | None: return self.call_node.args[1] if len(self.call_node.args) == 2 else ast.Constant(value=None)
 
 def _match_attribute_call(node: ast.Call, receiver_source: str) -> _ResolvedAttributeCall | None:

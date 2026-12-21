@@ -9,7 +9,6 @@ A receiver no declaration types waits for the type checker's answer
 (`UndeclaredProbeOwner`, then `TypeCheckerProbeOwner`); `UnresolvedProbeOwner`
 says which step failed.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -33,8 +32,7 @@ class ScannedClasses:
     def _by_file_qualname(self) -> dict[tuple[str, str], str]: return {(indexed.file_path, indexed.qualname): symbol for symbol, indexed in self.by_symbol.items()}
     def enclosing_class_symbol(self, file_path: str, symbol: str) -> str | None:
         """The innermost scanned class enclosing a method or nested function `symbol`."""
-        by_file_qualname = self._by_file_qualname
-        if (file_path, symbol) in by_file_qualname: return None
+        if (file_path, symbol) in (by_file_qualname := self._by_file_qualname): return None
         candidate = symbol.rpartition('.')[0]
         while candidate:
             if (found := by_file_qualname.get((file_path, candidate))) is not None: return found
@@ -68,7 +66,6 @@ class EnclosingClassScope(ABC):
     """Whether a scanned class symbol belongs to the probe site's enclosing class family."""
     @abstractmethod
     def owns(self, symbol: str) -> bool: raise NotImplementedError
-
 NoEnclosingClassScope = declare_member('NoEnclosingClassScope', (EnclosingClassScope,), owns=lambda self, symbol: False)
 ScannedEnclosingClassScope = declare_record('ScannedEnclosingClassScope', [('classes', 'ScannedClasses'), ('enclosing_symbol', 'str')], _bases=(EnclosingClassScope,), namespace={'owns': lambda self, symbol: self.classes.is_ancestor_or_self(self.enclosing_symbol, symbol)})
 _NO_ENCLOSING_CLASS_SCOPE = NoEnclosingClassScope()
@@ -96,7 +93,6 @@ class ProbeOwner(ABC):
     def is_foreign_scanned_owner(self, classes: ScannedClasses, scope: EnclosingClassScope, *, external_decoded: Callable[[str], bool]=lambda _: False) -> bool:
         """Whether probing this owner restates state of a scanned class outside `scope` (or an unresolved/top-type/decoded-external receiver)."""
         return True
-
 ResolvedProbeOwner = declare_record('ResolvedProbeOwner', [('qualified_name', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: context.classes.describe_field(self.qualified_name, field_name), 'class_symbols': lambda self: (self.qualified_name,), 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: True if self.qualified_name == 'builtins.object' else external_decoded(self.qualified_name) if self.qualified_name not in classes.by_symbol else not scope.owns(self.qualified_name)})
 TypeCheckerProbeOwner = declare_record('TypeCheckerProbeOwner', [('qualified_name', 'str'), ('inferred', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: f'{context.classes.describe_field(self.qualified_name, field_name)} (the type checker infers `{self.inferred}`)', 'class_symbols': lambda self: (self.qualified_name,), 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: not scope.owns(self.qualified_name)})
 ExternalProbeOwner = declare_record('ExternalProbeOwner', [('qualified_names', 'tuple[str, ...]'), ('inferred', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: f'owner external: the type checker infers `{self.inferred}`, which is not a scanned class', 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: any((external_decoded(name) for name in self.qualified_names))})
@@ -152,12 +148,9 @@ class InferredReceiverType(ReceiverType):
         if any((sees(family) for family in self.families)): raise NeedsInput(f'{read}; the type checker infers `{self.spelled}`, whose values can be that class', NeededInput.PROOF)
     def owner(self, classes: ScannedClasses) -> ProbeOwner:
         match self.classes:
-            case [symbol] if symbol in classes.by_symbol:
-                return TypeCheckerProbeOwner(symbol, self.spelled)
-            case symbols if symbols and self.instances and all((symbol != 'builtins.object' and symbol not in classes.by_symbol for symbol in symbols)):
-                return ExternalProbeOwner(symbols, self.spelled)
-            case [_]:
-                return UnresolvedProbeOwner(f'the type checker infers `{self.spelled}`, which is not a scanned class')
+            case [symbol] if symbol in classes.by_symbol: return TypeCheckerProbeOwner(symbol, self.spelled)
+            case symbols if symbols and self.instances and all((symbol != 'builtins.object' and symbol not in classes.by_symbol for symbol in symbols)): return ExternalProbeOwner(symbols, self.spelled)
+            case [_]: return UnresolvedProbeOwner(f'the type checker infers `{self.spelled}`, which is not a scanned class')
         return UnresolvedProbeOwner(f'the type checker infers `{self.spelled}`, not one class')
     def record_single_inferred_class(self, candidate_symbols):
         if len(self.classes) == 1: candidate_symbols.add(self.classes[0])
@@ -185,7 +178,6 @@ class DeclaredFamilyProbeOwner(ProbeOwner):
     def is_foreign_scanned_owner(self, classes: ScannedClasses, scope: EnclosingClassScope, *, external_decoded: Callable[[str], bool]=lambda _: False) -> bool:
         if not self.qualified_names or any((name == 'builtins.object' for name in self.qualified_names)): return True
         return any((external_decoded(name) for name in self.qualified_names)) if not (scanned := tuple((name for name in self.qualified_names if name in classes.by_symbol))) else not all((scope.owns(symbol) for symbol in scanned))
-
 UndeclaredProbeOwner = declare_record('UndeclaredProbeOwner', [('reason', 'str'), ('span', 'ReceiverSpan')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: context.typed[self.span].describe(field_name, context), 'resolved_in': lambda self, context: context.typed.get(self.span, self), 'type_checker_spans': lambda self: (self.span,)})
 
 @dataclass(frozen=True)
@@ -195,21 +187,16 @@ class DeclaredPathProbeOwner(ProbeOwner):
     span: ReceiverSpan
     def resolved(self, typing: DeclaredReceiverTyping) -> ProbeOwner:
         match (declared := self.path.declared(typing)).class_symbols():
-            case ['builtins.object']:
-                return UndeclaredProbeOwner('declared as `object`', self.span)
-            case [symbol]:
-                return ResolvedProbeOwner(symbol)
-            case []:
-                return UndeclaredProbeOwner(declared.why_no_class(), self.span)
-            case symbols:
-                return DeclaredFamilyProbeOwner(symbols)
+            case ['builtins.object']: return UndeclaredProbeOwner('declared as `object`', self.span)
+            case [symbol]: return ResolvedProbeOwner(symbol)
+            case []: return UndeclaredProbeOwner(declared.why_no_class(), self.span)
+            case symbols: return DeclaredFamilyProbeOwner(symbols)
     def describe(self, field_name: str, context: ProbeOwnerContext) -> str: return self.resolved(context.typing).describe(field_name, context)
     def resolved_in(self, context: ProbeOwnerContext) -> ProbeOwner: return self.resolved(context.typing).resolved_in(context)
     def instance_class_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]: return self.path.declared(typing).instance_symbols()
     def outside_family_symbols(self, typing: DeclaredReceiverTyping, family: frozenset[str]) -> tuple[str, ...]:
         """Declared scanned instance symbols of this expression that lie outside `family`."""
         return tuple((symbol for symbol in self.path.declared(typing).instance_symbols() if symbol not in family))
-
 ProbeOwnerResolver = declare_record('ProbeOwnerResolver', [('file_path', 'str'), ('builder', 'ReceiverPathBuilder')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(parsed_module.file_path, ReceiverPathBuilder(parsed_module.module_name, parsed_module.module, module_import_aliases(parsed_module), parsed_module.syntax_index.parent_index))), 'of': classmethod(lambda cls, parsed_module: parsed_module.fact(cls)), 'owner': lambda self, receiver: DeclaredPathProbeOwner(self.builder.path_of(receiver), ReceiverSpan.of(self.file_path, receiver))})
 _EMPTY_EXPOSURE_INDEX = CompactRepositoryPublicExposureIndex(())
 _PROTOCOL_BASES = frozenset(('typing.Protocol', 'typing_extensions.Protocol'))
@@ -250,8 +237,7 @@ class MethodOwnerReceiverProof:
     def _is_nominal_class(self, qualified_name: str) -> bool:
         if self._nominal_cache is None: self._nominal_cache = {}
         if (cached := self._nominal_cache.get(qualified_name)) is not None: return cached
-        if qualified_name in {'builtins.object', 'typing.Any', 'typing_extensions.Any'}:
-            result = False
+        if qualified_name in {'builtins.object', 'typing.Any', 'typing_extensions.Any'}: result = False
         elif qualified_name in self.class_index.classes_by_symbol:
             ancestors: set[str] = set()
             if (mro := self.class_index.declared_mro_authority.resolve(qualified_name).mro_type) is not None:
@@ -303,10 +289,8 @@ class MethodOwnerReceiverProof:
     def _is_disjoint_super_receiver(self, parsed_module: ParsedModule, receiver_expr: ast.expr) -> bool:
         """True when `receiver_expr` is an unshadowed zero-arg `super()` inside a scanned class whose own and descendant MROs are completely disjoint from `reaching_symbols`."""
         match receiver_expr:
-            case ast.Call(func=ast.Name(id='super'), args=[], keywords=[]):
-                pass
-            case _:
-                return False
+            case ast.Call(func=ast.Name(id='super'), args=[], keywords=[]): pass
+            case _: return False
         module_collector = ScopeBindingCollector()
         for statement in parsed_module.module.body: module_collector.visit(statement)
         if 'super' in module_collector.binding_nodes or self._name_shadowed_in_enclosing_scopes(parsed_module, receiver_expr, 'super'): return False
@@ -323,15 +307,11 @@ class MethodOwnerReceiverProof:
         """True when `receiver_expr.<method_name>` is directly compared with `<`, `<=`, `>`, or `>=` (never called) while every reaching declaration of `method_name` is a plain method (Python bound methods do not support ordering comparisons)."""
         parents = parsed_module.syntax_index.parent_index
         match (parent := parents.get(receiver_expr)):
-            case ast.Attribute(value=value, attr=attr) if value is receiver_expr and attr == method_name:
-                pass
-            case _:
-                return False
+            case ast.Attribute(value=value, attr=attr) if value is receiver_expr and attr == method_name: pass
+            case _: return False
         match (grandparent := parents.get(parent)):
-            case ast.Compare(ops=ops) if any((isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in ops)):
-                pass
-            case _:
-                return False
+            case ast.Compare(ops=ops) if any((isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in ops)): pass
+            case _: return False
         found_method = False
         checked: set[str] = set()
         for symbol in self.reaching_symbols:
@@ -355,5 +335,4 @@ class MethodOwnerReceiverProof:
         except NeedsInput:
             if (verdict := self.declared_verdict(parsed_module, receiver_expr, method_name=method_name)) is not None: return verdict
             raise
-
 __all__ = ('DeclaredFamilyProbeOwner', 'DeclaredPathProbeOwner', 'EnclosingClassScope', 'ExternalProbeOwner', 'FailedReceiverType', 'InferredReceiverType', 'MethodOwnerReceiverProof', 'NoEnclosingClassScope', 'ProbeOwner', 'ProbeOwnerContext', 'ProbeOwnerResolver', 'ReceiverType', 'ResolvedProbeOwner', 'ScannedClasses', 'ScannedEnclosingClassScope', 'TypeCheckerProbeOwner', 'UndeclaredProbeOwner', 'UnresolvedProbeOwner')

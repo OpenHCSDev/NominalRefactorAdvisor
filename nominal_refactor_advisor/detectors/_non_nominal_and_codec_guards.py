@@ -11,14 +11,13 @@ All three detectors share one cached single-pass AST projection (`NonNominalAndC
 3. `FreeFunctionReceiverClusterDetector` (P170): flags non-test modules declaring `>= 4`
    top-level functions taking the same module-declared nominal class as parameter 1.
 """
-
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
@@ -70,10 +69,8 @@ def _annotation_names_collector(_root):
     (names): list[str] = []
     def _visit(_node):
         match _node:
-            case ast.Name() as node:
-                names.append(node.id)
-            case ast.Attribute() as node:
-                names.append(node.attr)
+            case ast.Name() as node: names.append(node.id)
+            case ast.Attribute() as node: names.append(node.attr)
             case ast.Subscript() as node:
                 if (base := _leaf_name(node.value)) in _SKIPPED_ANNOTATION_SUBSCRIPTS: return
                 if base in _FIRST_ARG_ANNOTATION_SUBSCRIPTS:
@@ -84,13 +81,10 @@ def _annotation_names_collector(_root):
             case ast.Constant() as node:
                 if (unparsed := ast.unparse(node))[:1] not in _QUOTE_PREFIXES: return
                 raw = ast.literal_eval(unparsed)
-                try:
-                    parsed = ast.parse(raw, mode='eval').body
-                except SyntaxError:
-                    return
+                try: parsed = ast.parse(raw, mode='eval').body
+                except SyntaxError: return
                 _visit(parsed)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return names
 
@@ -104,12 +98,9 @@ def _constant_false_probe(node: ast.AST): return False if (node := as_ast(node, 
 
 def _excluded_receiver_annotation_probe(node: ast.AST):
     match node:
-        case ast.BinOp():
-            return True
-        case ast.Subscript():
-            return True if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS else False
-        case _:
-            return False
+        case ast.BinOp(): return True
+        case ast.Subscript(): return True if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS else False
+        case _: return False
 
 class _NameLoadProbe(AstNodeVisitor):
     """Check whether a specific identifier is loaded inside a function body."""
@@ -118,15 +109,6 @@ class _NameLoadProbe(AstNodeVisitor):
         self.found = False
     def visit_Name(self, node: ast.Name) -> None:
         if node.id == self._target and LoadContextProbe.is_load_context(node.ctx): self.found = True
-
-def _class_body_field_collector(_roots: Iterable[ast.AST]):
-    fields: list[tuple[str, int, ast.expr]] = []
-    for _node in _roots:
-        match _node:
-            case ast.AnnAssign():
-                if _is_classvar_annotation(_node.annotation): continue
-                if (field_name := ExpressionReference.decoded(_node.target).identifier): fields.append((field_name, _node.lineno, _node.annotation))
-    return fields
 
 class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
     """Resolve `**expr` to any typed variable or function return type name."""
@@ -137,8 +119,7 @@ class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in self._local_var_types: self._out.add(self._local_var_types[node.id])
     def visit_Call(self, node: ast.Call) -> None:
-        if (callee := _leaf_name(node.func)) in self._func_return_types:
-            self._out.add(self._func_return_types[callee])
+        if (callee := _leaf_name(node.func)) in self._func_return_types: self._out.add(self._func_return_types[callee])
         elif callee and callee[0].isupper(): self._out.add(callee)
 
 def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
@@ -146,18 +127,15 @@ def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
         case ast.Call():
             _result = ctor_name if (ctor_name := _leaf_name(node.func)) and ctor_name[0].isupper() else ''
             return _result
-        case ast.Name():
-            return local_var_types[node.id] if node.id in local_var_types else ''
-        case _:
-            return ''
+        case ast.Name(): return local_var_types[node.id] if node.id in local_var_types else ''
+        case _: return ''
 
 def _codec_call_func_probe_fn(_target: ast.AST):
     codec_method = ''
     boundary_callee = ''
     match _target:
         case ast.Attribute() as node:
-            if _leaf_name(node.value) in _CODEC_OWNER_NAMES:
-                codec_method = node.attr
+            if _leaf_name(node.value) in _CODEC_OWNER_NAMES: codec_method = node.attr
             elif node.attr in _CODEC_BOUNDARY_CALLS: boundary_callee = node.attr
         case ast.Name() as node:
             if node.id in _CODEC_BOUNDARY_CALLS: boundary_callee = node.id
@@ -173,21 +151,15 @@ def _top_level_index_probe(_roots: Iterable[ast.AST]):
             case ast.ClassDef():
                 bases = _class_base_names(_node)
                 if not any((b in _EXCLUDED_RECEIVER_BASES for b in bases)): same_module_nominal_classes.add(_node.name)
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                _record_function_return(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): _record_function_return(_node)
     return (func_return_types, same_module_nominal_classes)
 
-def _top_level_decl_inspector(_roots, collector: _ModuleNonNominalCodecCollector):
-    _collector = collector
-    def _inspect_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: _collector.inspect_top_level_function(node)
-    for _node in _roots:
-        match _node:
-            case ast.ClassDef() as node:
-                _collector.inspect_top_level_class(node)
-
 def _leaf_name(expr: ast.expr) -> str: return terminal if (terminal := ExpressionReference.decoded(expr).terminal_name) else _string_constant_name_probe(expr)
+
 def _decorator_name(expr: ast.expr) -> str: return ExpressionReference.decoded(expr).called_name
+
 def _collect_annotation_type_names(expr: ast.expr) -> tuple[str, ...]: return tuple(dict.fromkeys(_annotation_names_collector(expr)))
+
 def _class_base_names(node: ast.ClassDef) -> tuple[str, ...]: return tuple((name for base in node.bases if (name := _leaf_name(base))))
 
 class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
@@ -206,7 +178,12 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         self._same_module_nominal_classes = _index_probe_same_module_nominal_classes
         self._func_return_types = _index_probe_func_return_types
     def collect(self, module: ast.Module) -> None:
-        _top_level_decl_inspector(module.body, self)
+        _roots, collector = (module.body, self)
+        _collector = collector
+        def _inspect_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: _collector.inspect_top_level_function(node)
+        for _node in _roots:
+            match _node:
+                case ast.ClassDef() as node: _collector.inspect_top_level_class(node)
         self.visit(module)
     def inspect_top_level_class(self, node: ast.ClassDef) -> None:
         bases = _class_base_names(node)
@@ -214,11 +191,17 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         is_td = 'TypedDict' in bases
         is_nt = 'NamedTuple' in bases
         if not (is_dc or is_td or is_nt): return
-        body_fields = _class_body_field_collector(node.body)
+        _roots = node.body
+        fields: list[tuple[str, int, ast.expr]] = []
+        for _node in _roots:
+            match _node:
+                case ast.AnnAssign():
+                    if _is_classvar_annotation(_node.annotation): continue
+                    if (_field_name := ExpressionReference.decoded(_node.target).identifier): fields.append((_field_name, _node.lineno, _node.annotation))
+        body_fields = fields
         if is_dc:
             for field_name, field_line, ann in body_fields:
-                if (refs := _collect_annotation_type_names(ann)):
-                    self.field_type_refs.append(DataclassFieldTypeRef(class_name=node.name, field_name=field_name, line=field_line, referenced_names=refs))
+                if (refs := _collect_annotation_type_names(ann)): self.field_type_refs.append(DataclassFieldTypeRef(class_name=node.name, field_name=field_name, line=field_line, referenced_names=refs))
         if (field_count := len(body_fields)) == 0: return
         if is_td:
             self.dict_records.append(StructuralDictRecord(class_name=node.name, line=node.lineno, field_count=field_count, is_total_false=any((kw.arg in _TOTAL_KEYWORD_NAMES and _constant_false_probe(kw.value) for kw in node.keywords))))
@@ -228,11 +211,8 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     def inspect_top_level_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             if _decorator_name(dec) in _NUMBA_DECORATOR_NAMES: self.uses_numba = True
-        if node.name.startswith('test_') or any((_decorator_name(dec) in _EXCLUDED_FREE_FUNC_DECORATORS for dec in node.decorator_list)) or (not (positional := (*node.args.posonlyargs, *node.args.args))):
-            return
-        first = positional[0]
-        if not (first_ann := first.annotation) or _excluded_receiver_annotation_probe(first_ann) or (ann_name := _leaf_name(first_ann)) not in self._same_module_nominal_classes:
-            return
+        if node.name.startswith('test_') or any((_decorator_name(dec) in _EXCLUDED_FREE_FUNC_DECORATORS for dec in node.decorator_list)) or (not (positional := (*node.args.posonlyargs, *node.args.args))): return
+        if not (first_ann := (first := positional[0]).annotation) or _excluded_receiver_annotation_probe(first_ann) or (ann_name := _leaf_name(first_ann)) not in self._same_module_nominal_classes: return
         load_probe = _NameLoadProbe(first.arg)
         for stmt in node.body:
             load_probe.visit(stmt)
@@ -255,11 +235,10 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         if (var_name := ExpressionReference.decoded(node.target).identifier) and (ann_name := _leaf_name(node.annotation)): self._local_var_types[var_name] = ann_name
         self.generic_visit(node)
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_arg_types(node.args)
-        self.generic_visit(node)
-    def _record_arg_types(self, args: ast.arguments) -> None:
+        args = node.args
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
             if (ann := arg.annotation) and (ann_name := _leaf_name(ann)): self._local_var_types[arg.arg] = ann_name
+        self.generic_visit(node)
     def visit_Call(self, node: ast.Call) -> None:
         unpack_probe = _KwargsUnpackExprProbe(self._local_var_types, self._func_return_types, self.kwargs_unpacked_types)
         for kw in node.keywords:
@@ -306,7 +285,6 @@ def _class_ancestor_simple_names(class_index: CompactClassFamilyIndex, symbol: s
             for anc_base in anc_cls.base_references:
                 if anc_base.source_parts: names.add(anc_base.source_parts[-1])
     return frozenset(names)
-
 _NonNominalAndCodecDetector = declare_member('_NonNominalAndCodecDetector', (SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],), primary_projection_family=NonNominalAndCodecModuleFamily)
 
 class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
@@ -328,8 +306,7 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
         field_edges: dict[str, list[tuple[str, SourceLocation]]] = defaultdict(list)
         for proj in projections:
             if proj.is_test_module: continue
-            for target_ref in proj.codec_targets:
-                codec_root_witness.setdefault(target_ref.target_name, SourceLocation(proj.file_path, target_ref.line, f'{target_ref.label}({target_ref.target_name})'))
+            for target_ref in proj.codec_targets: codec_root_witness.setdefault(target_ref.target_name, SourceLocation(proj.file_path, target_ref.line, f'{target_ref.label}({target_ref.target_name})'))
             for field_ref in proj.field_type_refs:
                 loc = SourceLocation(proj.file_path, field_ref.line, f'{field_ref.class_name}.{field_ref.field_name}')
                 for ref_name in field_ref.referenced_names: field_edges[field_ref.class_name].append((ref_name, loc))
@@ -387,5 +364,4 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
                 extra = f' (+{len(funcs) - 5} more)' if len(funcs) > 5 else ''
                 matches.append((f"`{proj.module_name}` defines {len(funcs)} top-level functions taking same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving them onto `{receiver_cls}` is guaranteed acyclic and brings them into `{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6).", tuple((SourceLocation(proj.file_path, f.line, f'{proj.module_name}.{f.func_name}') for f in funcs[:6]))))
         return matches
-
 __all__ = ('FreeFunctionReceiverClusterDetector', 'MappingDataclassCodecLandmineDetector', 'NonNominalAndCodecModuleFamily', 'NonNominalAndCodecModuleProjection', 'NonNominalRecordDeclarationDetector')

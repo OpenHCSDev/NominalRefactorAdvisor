@@ -9,7 +9,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from collections import defaultdict
-from dataclasses import dataclass
 from typing import Sequence
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -61,8 +60,7 @@ class StructuralObservationProjectionDetector(CandidateFindingDetector[Structura
     finding_spec = high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Repeated property projection builders should share one projection substrate', 'Several classes repeat the same property-backed constructor projection schema with only role hooks varying. The docs prefer one authoritative projection template.', 'single authoritative projection builder with role hooks', 'same property-backed constructor schema is manually rebuilt across many classes', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE))
     def _candidate_items(self, module: ParsedModule, config: DetectorConfig) -> Sequence[StructuralObservationProjectionGroup]:
         grouped: dict[tuple[str, str, tuple[str, ...]], list[StructuralObservationPropertyCandidate]] = defaultdict(list)
-        for candidate in _structural_observation_property_candidates(module):
-            grouped[candidate.property_name, candidate.constructor_name, candidate.keyword_names].append(candidate)
+        for candidate in _structural_observation_property_candidates(module): grouped[candidate.property_name, candidate.constructor_name, candidate.keyword_names].append(candidate)
         return tuple((StructuralObservationProjectionGroup(property_name=group_key[0], constructor_name=group_key[1], keyword_names=group_key[2], candidates=tuple(candidates)) for group_key, candidates in grouped.items() if len(candidates) >= 3))
     def _finding_for_candidate(self, candidate: StructuralObservationProjectionGroup) -> RefactorFinding:
         grouped_candidates = candidate.candidates

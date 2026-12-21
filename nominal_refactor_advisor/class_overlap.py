@@ -43,7 +43,6 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
-from itertools import combinations
 from typing import ClassVar, NamedTuple, Self
 from enum import StrEnum
 from functools import cached_property
@@ -53,7 +52,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.class_body import ClassBodyDeclaration, ClassBodyDeclarationIdentity, ResolvedClassBodyDeclaration, SharedClassBodyDeclaration, ClassBodyIndex, ClassBodyOverlap
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.field_order_reads import FieldOrderReads
-from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, ClassCreationOrderProof, CompactClassFamilyIndex, CompactDataclassDeclaration, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactRepositoryPublicExposureIndex, DataclassFrozenness, installed_class_declarations_declaration
+from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, ClassCreationOrderProof, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactRepositoryPublicExposureIndex, DataclassFrozenness, installed_class_declarations_declaration
 from nominal_refactor_advisor.class_symbols import followed_reexports
 from nominal_refactor_advisor.class_mro import NativeMroBase, namespace_read_native
 from nominal_refactor_advisor.declared_c3 import DeclaredC3
@@ -61,7 +60,7 @@ from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.class_references import ClassReferenceRole, CompactClassReference
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ScoredByReceipts
-from nominal_refactor_advisor.owner_candidates import COMPATIBLE_BASE_REGIME, MINIMUM_SHARED_WEIGHT, BaseRegimeCompatibility, BlockOwnerQuestion, IncompatibleBaseRegime, ModuleImportGraph, OwnerCandidate, PickedOwner
+from nominal_refactor_advisor.owner_candidates import COMPATIBLE_BASE_REGIME, MINIMUM_SHARED_WEIGHT, BlockOwnerQuestion, IncompatibleBaseRegime, ModuleImportGraph, OwnerCandidate, PickedOwner
 from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.source_location import SourceLocation
 ClassReceiverBound = declare_record('ClassReceiverBound', [('dataclass_only', 'bool', False), ('explicit_classes', 'frozenset[str]', frozenset()), ('families', 'frozenset[str]', frozenset())], namespace={'union': lambda self, other: ClassReceiverBound(dataclass_only=self.dataclass_only or other.dataclass_only, explicit_classes=self.explicit_classes | other.explicit_classes, families=self.families | other.families)})
@@ -251,43 +250,39 @@ class ClassUseIndex:
     @classmethod
     def from_projections(cls, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> ClassUseIndex:
         proj_tuple = projections if isinstance(projections, tuple) else tuple(projections)
-        if ScanCache.active() is not None:
-            slot = _base_class_use_index_slot()
-            if (base_entry := slot[0]) is not None:
-                base_projs, base_index, base_reexport_modules = base_entry
-                base_by_path = {p.file_path: p for p in base_projs}
-                cur_by_path = {p.file_path: p for p in proj_tuple}
-                changed = tuple((p for p in proj_tuple if base_by_path.get(p.file_path) is not p))
-                removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
-                if len(changed) + len(removed) <= 64:
-                    old_changed = tuple((base_by_path[p.file_path] for p in changed if p.file_path in base_by_path))
-                    aliases_identical = all(((old_p := base_by_path.get(p.file_path)) is not None and old_p.import_aliases == p.import_aliases and (old_p.script_scopes == p.script_scopes) for p in changed)) and (not removed)
-                    if aliases_identical:
-                        resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix)
-                        built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
-                        if (projected_parts := cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)) is not None:
-                            built_inc._projections_by_part_slot[0] = projected_parts
-                        return built_inc
-                    def _has_renamed_alias(p: CompactModuleClassProjection) -> bool:
-                        for local_name, target in p.import_aliases:
+        if ScanCache.active() is not None and (base_entry := _base_class_use_index_slot()[0]) is not None:
+            base_projs, base_index, base_reexport_modules = base_entry
+            base_by_path = {p.file_path: p for p in base_projs}
+            cur_by_path = {p.file_path: p for p in proj_tuple}
+            changed = tuple((p for p in proj_tuple if base_by_path.get(p.file_path) is not p))
+            removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
+            if len(changed) + len(removed) <= 64:
+                old_changed = tuple((base_by_path[p.file_path] for p in changed if p.file_path in base_by_path))
+                aliases_identical = all(((old_p := base_by_path.get(p.file_path)) is not None and old_p.import_aliases == p.import_aliases and (old_p.script_scopes == p.script_scopes) for p in changed)) and (not removed)
+                if aliases_identical:
+                    resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix)
+                    built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
+                    if (projected_parts := cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)) is not None: built_inc._projections_by_part_slot[0] = projected_parts
+                    return built_inc
+                def _has_renamed_alias(p: CompactModuleClassProjection) -> bool:
+                    for local_name, target in p.import_aliases:
+                        if local_name != target.rpartition('.')[2]: return True
+                    for script in p.script_scopes:
+                        for local_name, target in script.import_aliases:
                             if local_name != target.rpartition('.')[2]: return True
-                        for script in p.script_scopes:
-                            for local_name, target in script.import_aliases:
-                                if local_name != target.rpartition('.')[2]: return True
-                        return False
-                    if {p.module_name for p in (*changed, *old_changed, *removed)}.isdisjoint(base_reexport_modules) and (not any((_has_renamed_alias(p) for p in (*changed, *old_changed, *removed)))):
-                        updated_aliases = dict(base_index.resolver.import_aliases_by_module_name)
-                        for p in (*old_changed, *removed):
-                            updated_aliases.pop(p.module_name, None)
-                            for script in p.script_scopes: updated_aliases.pop(script.module_name, None)
-                        for p in changed:
-                            updated_aliases[p.module_name] = dict(p.import_aliases)
-                            for script in p.script_scopes: updated_aliases[script.module_name] = dict(script.import_aliases)
-                        resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix, import_aliases_by_module_name=updated_aliases)
-                        built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
-                        if (projected_parts := cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)) is not None:
-                            built_inc._projections_by_part_slot[0] = projected_parts
-                        return built_inc
+                    return False
+                if {p.module_name for p in (*changed, *old_changed, *removed)}.isdisjoint(base_reexport_modules) and (not any((_has_renamed_alias(p) for p in (*changed, *old_changed, *removed)))):
+                    updated_aliases = dict(base_index.resolver.import_aliases_by_module_name)
+                    for p in (*old_changed, *removed):
+                        updated_aliases.pop(p.module_name, None)
+                        for script in p.script_scopes: updated_aliases.pop(script.module_name, None)
+                    for p in changed:
+                        updated_aliases[p.module_name] = dict(p.import_aliases)
+                        for script in p.script_scopes: updated_aliases[script.module_name] = dict(script.import_aliases)
+                    resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix, import_aliases_by_module_name=updated_aliases)
+                    built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
+                    if (projected_parts := cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)) is not None: built_inc._projections_by_part_slot[0] = projected_parts
+                    return built_inc
         scoped = CompactClassReferenceResolver.from_index(proj_tuple, class_index)
         script_aliases = {script.module_name: dict(script.import_aliases) for projection in proj_tuple for script in projection.script_scopes}
         resolver = replace(scoped, import_aliases_by_module_name={**scoped.import_aliases_by_module_name, **script_aliases}) if script_aliases else scoped
@@ -316,10 +311,8 @@ class ClassUseIndex:
         for projection in self.projections:
             if not projection.class_references and (not projection.script_scopes): continue
             for part in projection.references_by_part:
-                if (bucket := by_part.get(part)) is None:
-                    by_part[part] = [projection]
-                else:
-                    bucket.append(projection)
+                if (bucket := by_part.get(part)) is None: by_part[part] = [projection]
+                else: bucket.append(projection)
         built = {part: tuple(projs) for part, projs in by_part.items()}
         self._projections_by_part_slot[0] = built
         return built
@@ -341,8 +334,7 @@ class ClassUseIndex:
             if cur_list:
                 cur_list.sort(key=lambda p: order_by_path[p.file_path])
                 updated[part] = tuple(cur_list)
-            else:
-                updated.pop(part, None)
+            else: updated.pop(part, None)
         return updated
     def _candidate_references(self, terminal_name: str) -> Iterator[tuple[str, str, CompactClassReference]]:
         extra_names = self.extra_part_names_by_tail.get(terminal_name, ())
@@ -358,8 +350,7 @@ class ClassUseIndex:
         if len(candidate_projs) > 1:
             order_by_id = {id(p): i for i, p in enumerate(self.projections)}
             ordered_projs = sorted(candidate_projs.values(), key=lambda p: order_by_id[id(p)])
-        else:
-            ordered_projs = list(candidate_projs.values())
+        else: ordered_projs = list(candidate_projs.values())
         for projection in ordered_projs:
             by_part = projection.references_by_part
             matched: list[tuple[str, CompactClassReference]] = []
@@ -633,10 +624,8 @@ class ClassOverlapVerdicts(DeclaredC3):
         any_crossed_limit = False
         for ident, bucket in touched_idents.items():
             if (len(base_holders.get(ident, ())) <= limit) != (len(bucket) <= limit): any_crossed_limit = True
-            if bucket:
-                holders_dict[ident] = tuple(sorted(bucket))
-            else:
-                holders_dict.pop(ident, None)
+            if bucket: holders_dict[ident] = tuple(sorted(bucket))
+            else: holders_dict.pop(ident, None)
         index.__dict__['holders'] = holders_dict
         delta = (changed_projs, old_changed, removed_projs, set(touched_idents), any_crossed_limit)
         self.__dict__['_projected_holders_delta'] = delta
@@ -661,9 +650,7 @@ class ClassOverlapVerdicts(DeclaredC3):
     def candidates(self) -> tuple[ClassOverlapCandidate, ...]:
         """A verdict per pair of classes: on their own declarations, or, when those are too few, on the declarations they have through their MROs."""
         if ScanCache.active() is not None:
-            slots = _base_class_overlap_verdicts_slots()
-            settled_key = self._is_settled_projections
-            if (base_entry := slots.get(settled_key)) is None:
+            if (base_entry := (slots := _base_class_overlap_verdicts_slots()).get((settled_key := self._is_settled_projections))) is None:
                 candidates, pairs, by_pair = self._judged_with_pairs(self.bodies.overlaps, self._inheriting_pairs_of(self.bodies.classes_by_symbol))
                 slots[settled_key] = (self, pairs, by_pair)
                 return candidates
@@ -783,10 +770,8 @@ class ClassOverlapVerdicts(DeclaredC3):
         direct_changed: set[str] = set()
         line_only_changed: set[str] = set()
         for sym in old_symbols | new_symbols:
-            if sym not in old_symbols or sym not in new_symbols:
-                direct_changed.add(sym)
-            elif not _class_semantics_equal(sym):
-                direct_changed.add(sym)
+            if sym not in old_symbols or sym not in new_symbols: direct_changed.add(sym)
+            elif not _class_semantics_equal(sym): direct_changed.add(sym)
             elif base_index.class_for(sym) != cur_index.class_for(sym): line_only_changed.add(sym)
         mro_changed: set[str] = set(direct_changed)
         for sym in direct_changed:
@@ -1146,8 +1131,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                         for ident in first_decls[name].identities
                     ):
                         direct_pairs.add(pair)
-            else:
-                inh_pairs.add(pair)
+            else: inh_pairs.add(pair)
         def _can_reuse_cached(
             first: str,
             second: str,
@@ -1312,8 +1296,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             the scan's indexes, so a pair judged alone is judged as it is among all
             of them; a move proving one composition asks this instead of judging
             every overlap in the scan on each virtual source."""
-        if 'candidates' in self.__dict__:
-            found = self.candidates
+        if 'candidates' in self.__dict__: found = self.candidates
         else:
             if symbols not in (touching := self.__dict__.setdefault('_candidates_touching', {})):
                 touching[symbols] = self.judged(self.bodies.overlaps_sharing_with(symbols), self._inheriting_pairs_of(self._inheritors_pairing_with(symbols)))
@@ -1337,8 +1320,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         candidates: list[ClassOverlapCandidate] = []
         judged: set[tuple[str, str]] = set()
         for overlap in overlaps:
-            if (pair_key := (overlap.first.symbol, overlap.second.symbol)) in direct_cache:
-                cached_rungs = direct_cache[pair_key]
+            if (pair_key := (overlap.first.symbol, overlap.second.symbol)) in direct_cache: cached_rungs = direct_cache[pair_key]
             else:
                 candidate = self.verdict(overlap)
                 cached_rungs = candidate.rungs if candidate is not None else None
@@ -1348,8 +1330,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 judged.add(pair_key)
         floor_declarations = REPORTED.declarations
         for first, second in sorted(inheriting_pairs - judged):
-            pair_key = (first, second)
-            if (cached_inh := inh_cache.get(pair_key)) is not None:
+            if (cached_inh := inh_cache.get((pair_key := (first, second)))) is not None:
                 if cached_inh: candidates.extend(cached_inh)
                 continue
             first_resolved = self.resolved_declarations(first)
@@ -1377,8 +1358,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 inh_rungs = candidate.rungs
                 inh_cache[pair_key] = inh_rungs
                 candidates.extend(inh_rungs)
-            else:
-                inh_cache[pair_key] = ()
+            else: inh_cache[pair_key] = ()
         return tuple(candidates)
     def resolved_declarations(self, symbol: str) -> Mapping[str, ResolvedClassBodyDeclaration]:
         """A scanned class's declarations through the known prefix of its MRO; nothing for a class outside the scan."""
@@ -1409,8 +1389,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         for name in block:
             if (found := resolved.get(name)) is None or not found.declaration.kind.is_field: continue
             owner_dc = found.owner.dataclass_declaration
-            if (field_decl := next((item for item in owner_dc.fields if item.name == name), None)) is not None and (not field_decl.role.contributes_semantic_field) and field_decl.role.has_known_field_position:
-                continue
+            if (field_decl := next((item for item in owner_dc.fields if item.name == name), None)) is not None and (not field_decl.role.contributes_semantic_field) and field_decl.role.has_known_field_position: continue
             field_names.add(name)
         return frozenset(field_names)
     def block_fields(self, symbol: str, block: Iterable[str]) -> frozenset[str]:
@@ -1428,10 +1407,8 @@ class ClassOverlapVerdicts(DeclaredC3):
         pairs: set[tuple[str, str]] = set()
         missing: list[str] = []
         for symbol in symbols:
-            if (hit := cached_by_symbol.get(symbol)) is not None:
-                pairs.update(hit)
-            else:
-                missing.append(symbol)
+            if (hit := cached_by_symbol.get(symbol)) is not None: pairs.update(hit)
+            else: missing.append(symbol)
         if not missing: return frozenset(pairs)
         class_index = self.class_index
         holder_limit = self.bodies.holder_limit
@@ -1450,10 +1427,8 @@ class ClassOverlapVerdicts(DeclaredC3):
                     inherited_entries.append((name, identities))
                     wanted_names.add(name)
                     wanted_identities.update(identities)
-            if inherited_entries:
-                symbol_items.append((symbol, family, inherited_entries))
-            else:
-                cached_by_symbol[symbol] = ()
+            if inherited_entries: symbol_items.append((symbol, family, inherited_entries))
+            else: cached_by_symbol[symbol] = ()
         if not symbol_items: return frozenset(pairs)
         holders_map = self.bodies.holders_for_identities(frozenset(wanted_names), frozenset(wanted_identities))
         for symbol, family, inherited_entries in symbol_items:
@@ -1475,8 +1450,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         holders_map = self.bodies.holders_for_identities(frozenset(wanted_names), frozenset(wanted_identities))
         for identity in wanted_identities:
             if len((holders := holders_map.get(identity, ()))) > self.bodies.holder_limit: continue
-            for owner in holders:
-                found.update(dict.fromkeys((descendant for descendant in self.class_index.descendant_symbols(owner) if descendant in self.bodies.classes_by_symbol)))
+            for owner in holders: found.update(dict.fromkeys((descendant for descendant in self.class_index.descendant_symbols(owner) if descendant in self.bodies.classes_by_symbol)))
         return tuple(found)
     def resolved(self, indexed_class: CompactIndexedClass) -> CompactIndexedClass:
         """The class as the family index resolved it: its bases are symbols there."""
@@ -1534,8 +1508,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 owner, restating = self._ordered_by_dependency(first, second)
                 co_restating = None
                 move = PromoteToSharedBase if self.sole_shared_base(first, second, tuple((shared.name for shared in extractable))) is not None else ExtractMixin
-        else:
-            return None
+        else: return None
         judged = self._candidate(overlap, shape, floor.judged_repair(PairRepair(move, owner, restating, co_restating), first, second), extractable, members, shared_receipts, (*axis_receipts, *differing_receipts))
         return judged if judged.permitted or judged.keyword_cure else judged.move.finish_ladder_candidate(judged, overlap, shape, extractable, members, shared_receipts, self, first, second, axis_receipts, differing_receipts)
     def _candidate(self, overlap: ClassBodyOverlap, shape: ClassOverlapShape, repair: PairRepair, extractable: tuple[SharedClassBodyDeclaration, ...], members: frozenset[str], shared_receipts: tuple[Receipt, ...], difference_receipts: tuple[Receipt, ...]) -> ClassOverlapCandidate:
@@ -1637,12 +1610,12 @@ class ClassOverlapVerdicts(DeclaredC3):
         return peers - drop
     def family_axis_names(self, first: CompactIndexedClass, second: CompactIndexedClass, overlap: ClassBodyOverlap) -> Mapping[str, str]:
         """Shared names a third sibling or cousin in the same scanned family declares
-            differently, with that peer.
+                differently, with that peer.
 
-            Checks both peers under shared scanned ancestors of ``(first, second)``
-            (so inserting an intermediate base between a family root and a pair of
-            siblings preserves family-axis detection) and peers of the declaring
-            owners of each shared member."""
+                Checks both peers under shared scanned ancestors of ``(first, second)``
+                (so inserting an intermediate base between a family root and a pair of
+                siblings preserves family-axis detection) and peers of the declaring
+                owners of each shared member."""
         axis: dict[str, str] = {}
         family_peers = self._family_peers(first, second)
         first_declarations = self.bodies.declarations_of(first.symbol)
@@ -1653,9 +1626,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                     axis[name] = sibling.rsplit('.', 1)[-1]
         for shared in overlap.shared:
             if shared.name in axis: continue
-            first_owner = self.resolved(shared.first_owner)
-            second_owner = self.resolved(shared.second_owner)
-            if (first_owner.symbol, second_owner.symbol) == (first.symbol, second.symbol): continue
+            if ((first_owner := self.resolved(shared.first_owner)).symbol, (second_owner := self.resolved(shared.second_owner)).symbol) == (first.symbol, second.symbol): continue
             owner_siblings = self._family_peers(first_owner, second_owner, excluded=frozenset((first.symbol, second.symbol)))
             if (owner_decl := self.bodies.declarations_of(first_owner.symbol).get(shared.name)) is None: continue
             for sibling in sorted(owner_siblings):
@@ -1781,8 +1752,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         if incompatible_regime: differences.append(f'base-class regime ({self._incompatible_base_regime_detail(checked_classes)})')
         if first.dataclass_declaration.runtime_declaration != second.dataclass_declaration.runtime_declaration and (not plain_base):
             differences.append(f'dataclass declaration (`{first.qualname}` has {first.dataclass_declaration.declared_by}, `{second.qualname}` has {second.dataclass_declaration.declared_by})')
-        if not frozenness_ok:
-            differences.append('dataclass frozenness (' + ', '.join((f'`{indexed.qualname}` is {indexed.dataclass_declaration.frozenness}' for indexed in checked_classes)) + ')')
+        if not frozenness_ok: differences.append('dataclass frozenness (' + ', '.join((f'`{indexed.qualname}` is {indexed.dataclass_declaration.frozenness}' for indexed in checked_classes)) + ')')
         if first.metaclass_names != second.metaclass_names: differences.append(f'metaclass ({first.metaclass_names!r} vs {second.metaclass_names!r})')
         if first.class_keyword_names != second.class_keyword_names: differences.append(f'class keywords ({first.class_keyword_names!r} vs {second.class_keyword_names!r})')
         if first.class_decorators_are_promotion_safe != second.class_decorators_are_promotion_safe:
@@ -1813,8 +1783,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         for sym in (symbol, *self.class_index.ancestor_symbols(symbol)):
             if (indexed := self.class_index.class_for(sym)) is None: continue
             for ref in indexed.base_references:
-                if (qname := '.'.join(ref.resolved_parts)) not in self.bodies.classes_by_symbol and NativeMroBase.for_qualified_name(qname) is None and (namespace_read_native(qname) is None):
-                    return True
+                if (qname := '.'.join(ref.resolved_parts)) not in self.bodies.classes_by_symbol and NativeMroBase.for_qualified_name(qname) is None and (namespace_read_native(qname) is None): return True
         return False
     def _append_external_supplied_member_receipt(self, owner: CompactIndexedClass, receiver: CompactIndexedClass, receipts: list[Receipt]) -> None:
         """Append an `UNWANTED_SUPPLY` receipt when an installed ancestor of `owner` outside `receiver`'s MRO would hand members to `receiver` (newly gained or shadowing `receiver`'s inherited declaration from a different external base)."""
@@ -1822,8 +1791,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         try:
             owner_mro = self.linearized(owner.symbol)
             recv_mro = self.linearized(receiver.symbol)
-        except NeedsInput:
-            return
+        except NeedsInput: return
         recv_mro_set = frozenset(recv_mro)
         if not (gained_external := tuple((sym for sym in owner_mro[1:] if sym not in recv_mro_set and sym not in self.bodies.classes_by_symbol and (NativeMroBase.for_qualified_name(sym) is None) and (namespace_read_native(sym) is None)))):
             return
@@ -1901,8 +1869,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             answers = move.changed_answers(indexed_class, restating, self.class_index)
             if (identity_uses := tuple((use for use in self.uses.uses_of(indexed_class) if use.role.distinguishes_identity and answers.changes(use.tested_subclass)))):
                 receipts.append(Receipt(OverlapReceiptKind.IDENTITY_USED, f"`{indexed_class.qualname}` is told apart by type in {len(identity_uses)} place(s) ({', '.join(sorted({use.role.value for use in identity_uses}))})", tuple((use.location for use in identity_uses[:4]))))
-            if (reasons := indexed_class.declared_identity_reasons):
-                receipts.append(Receipt(OverlapReceiptKind.IDENTITY_DECLARED, f"`{indexed_class.qualname}`: {'; '.join(reasons)}", (_location(indexed_class),)))
+            if (reasons := indexed_class.declared_identity_reasons): receipts.append(Receipt(OverlapReceiptKind.IDENTITY_DECLARED, f"`{indexed_class.qualname}`: {'; '.join(reasons)}", (_location(indexed_class),)))
             for name, line, tag in _literal_tags(indexed_class, self.import_aliases_by_module[indexed_class.module_name]):
                 receipts.append(Receipt(OverlapReceiptKind.IDENTITY_DECLARED, f'`{indexed_class.qualname}.{name}` is the literal tag {tag!r}, a wire identity of this class', (_location(indexed_class, line, name),)))
         if move is ComposeExisting:

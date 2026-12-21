@@ -3,7 +3,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Sequence
-from dataclasses import dataclass
 from functools import singledispatch
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
@@ -13,6 +12,7 @@ from nominal_refactor_advisor.taxonomy import ObservationTag
 from nominal_refactor_advisor.semantic_match import is_ast
 _MAX_TRIVIAL_LITERAL_LEN = 4
 _IndexHit = declare_record('_IndexHit', [('line', 'int'), ('receiver_expr', 'str'), ('arg_expr', 'str'), ('loop_vars', 'tuple[str, ...]')])
+
 def _is_load_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Load)
 
 @singledispatch
@@ -21,20 +21,18 @@ def _is_str_value(_value: object) -> bool: return False
 @_is_str_value.register(str)
 def _is_str_value_str(_value: str) -> bool: return True
 
-def _collect_loaded_name(node: ast.AST, out: set[str]) -> None:
-    match node:
-        case ast.Name():
-            if _is_load_ctx(node.ctx): out.add(node.id)
-
 def _loaded_names(node: ast.AST) -> set[str]:
     names: set[str] = set()
-    for child in ast.walk(node): _collect_loaded_name(child, names)
+    for child in ast.walk(node):
+        _node, out = (child, names)
+        match _node:
+            case ast.Name():
+                if _is_load_ctx(_node.ctx): out.add(_node.id)
     return names
 
 def _collect_target_name(node: ast.AST, out: set[str]) -> None:
     match node:
-        case ast.Name():
-            out.add(node.id)
+        case ast.Name(): out.add(node.id)
 
 def _target_names(node: ast.AST) -> set[str]:
     names: set[str] = set()
@@ -43,16 +41,13 @@ def _target_names(node: ast.AST) -> set[str]:
 
 def _is_trivial_literal_receiver(node: ast.expr) -> bool:
     match node:
-        case ast.Tuple() | ast.List() | ast.Set():
-            return len(node.elts) <= _MAX_TRIVIAL_LITERAL_LEN
-        case ast.Constant():
-            return _is_str_value(node.value)
+        case ast.Tuple() | ast.List() | ast.Set(): return len(node.elts) <= _MAX_TRIVIAL_LITERAL_LEN
+        case ast.Constant(): return _is_str_value(node.value)
     return False
 
 def _attr_owner_text(expr: ast.expr) -> str | None:
     match expr:
-        case ast.Attribute():
-            return ast.unparse(expr)
+        case ast.Attribute(): return ast.unparse(expr)
     return None
 
 def _record_attr_owner(expr: ast.expr, owners: list[str], seen: set[str]) -> None:
@@ -71,22 +66,13 @@ def _record_map_owner_node(node: ast.AST, owners: list[str], seen: set[str]) -> 
             if len(node.ops) != 1 or len(node.comparators) != 1: return
             if is_ast(node.ops[0], (ast.In, ast.NotIn)): _record_attr_owner(node.comparators[0], owners, seen)
 
-def _nearby_map_owners(scope: ast.AST) -> tuple[str, ...]:
-    """Find dict/map owners already indexed or queried with `.get(...)` or `in` in the same scope."""
-    owners: list[str] = []
-    seen: set[str] = set()
-    for node in ast.walk(scope): _record_map_owner_node(node, owners, seen)
-    return tuple(owners)
-
 def _named_attr_receiver(expr: ast.expr, attr: str) -> ast.expr | None:
     match expr:
-        case ast.Attribute():
-            return expr.value if expr.attr == attr else None
+        case ast.Attribute(): return expr.value if expr.attr == attr else None
     return None
 
 def _extract_index_hit(node: ast.Call, active_loop_vars: frozenset[str]) -> _IndexHit | None:
-    if not active_loop_vars or not node.args or (receiver := _named_attr_receiver(node.func, 'index')) is None or _is_trivial_literal_receiver(receiver) or _loaded_names(receiver) & active_loop_vars:
-        return None
+    if not active_loop_vars or not node.args or (receiver := _named_attr_receiver(node.func, 'index')) is None or _is_trivial_literal_receiver(receiver) or _loaded_names(receiver) & active_loop_vars: return None
     return None if not (matched := sorted(_loaded_names(node.args[0]) & active_loop_vars)) else _IndexHit(line=node.lineno, receiver_expr=ast.unparse(receiver), arg_expr=ast.unparse(node.args[0]), loop_vars=tuple(matched))
 
 def _walk_generators(generators: Sequence[ast.comprehension], active_loop_vars: frozenset[str], out: list[_IndexHit]) -> frozenset[str]:
@@ -124,8 +110,7 @@ def _collect_function_scopes(node: ast.AST, class_prefix: str, out: list[tuple[s
         case ast.ClassDef():
             next_prefix = f'{class_prefix}.{node.name}' if class_prefix else node.name
             for stmt in node.body: _collect_function_scopes(stmt, next_prefix, out)
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            out.append((f'{class_prefix}.{node.name}' if class_prefix else node.name, node))
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append((f'{class_prefix}.{node.name}' if class_prefix else node.name, node))
 
 class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
     """P175: Repeated `<outer_seq>.index(<loop_var>)` linear scan inside a loop or comprehension."""
@@ -146,6 +131,10 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
                 hits: list[_IndexHit] = []
                 for stmt in func_node.body: _collect_loop_index_hits(stmt, frozenset(), hits)
                 if not hits: continue
-                nearby_maps = _nearby_map_owners(func_node)
+                scope = func_node
+                owners: list[str] = []
+                seen: set[str] = set()
+                for node in ast.walk(scope): _record_map_owner_node(node, owners, seen)
+                nearby_maps = tuple(owners)
                 for hit in hits: findings.append(self._build_hit_finding(str(module.path), qualname, hit, nearby_maps))
         return findings

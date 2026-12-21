@@ -26,8 +26,7 @@ class ClassMethodBehaviorAuthority:
         if (safety_profile := ClassMethodPromotionSafetyProfile.from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)).hazards:
             raise ValueError(f'Method {context.owner.qualname}.{method.name} has ownership-sensitive behavior: {tuple((hazard.value for hazard in safety_profile.hazards))!r}')
         cls._require_flat_lexical_scope(method)
-        normal_form = ClassBodyNormalForm.of_method(method, context.scope, context.class_bound_names)
-        if (unbound := (*normal_form.unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
+        if (unbound := (*(normal_form := ClassBodyNormalForm.of_method(method, context.scope, context.class_bound_names)).unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
             raise ValueError(f'Method {context.owner.qualname}.{method.name} has unresolved global binding {unbound[0]!r}')
         return cls(normal_form.digest, normal_form)
     @staticmethod
@@ -36,7 +35,6 @@ class ClassMethodBehaviorAuthority:
             if node is method: continue
             if isinstance(node, _NESTED_METHOD_SCOPES): raise ValueError(f'Method {method.name!r} has a nested lexical scope')
             if isinstance(node, (ast.Global, ast.Import, ast.ImportFrom, ast.Nonlocal)): raise ValueError(f'Method {method.name!r} mutates its lexical binding surface')
-
 ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [('module_name', 'str'), ('imported_name', 'str')])
 
 @dataclass(frozen=True)
@@ -48,14 +46,10 @@ class ClassBaseBehaviorAuthority:
     def from_declaration(cls, context: ClassBehaviorProofContext) -> tuple[ClassBaseBehaviorAuthority, ...]:
         authorities: list[ClassBaseBehaviorAuthority] = []
         for base in context.owner.node.bases:
-            if (parts := ExpressionReference.decoded(base).attribute_chain) is None:
-                raise ValueError(f'Class authority {context.owner.qualname!r} has parameterized or computed base mechanics')
-            if (binding := context.binding_snapshot.binding_for(parts[0])) is not None:
-                qualified_name = '.'.join((binding.qualified_name, *parts[1:]))
-            elif context.binding_snapshot.resolves_unshadowed_builtin(parts[0]):
-                qualified_name = '.'.join((f'{builtins.__name__}.{parts[0]}', *parts[1:]))
-            else:
-                raise ValueError(f'Class authority {context.owner.qualname!r} has unresolved base binding {parts[0]!r}')
+            if (parts := ExpressionReference.decoded(base).attribute_chain) is None: raise ValueError(f'Class authority {context.owner.qualname!r} has parameterized or computed base mechanics')
+            if (binding := context.binding_snapshot.binding_for(parts[0])) is not None: qualified_name = '.'.join((binding.qualified_name, *parts[1:]))
+            elif context.binding_snapshot.resolves_unshadowed_builtin(parts[0]): qualified_name = '.'.join((f'{builtins.__name__}.{parts[0]}', *parts[1:]))
+            else: raise ValueError(f'Class authority {context.owner.qualname!r} has unresolved base binding {parts[0]!r}')
             authorities.append(cls(syntax=ast.dump(base, include_attributes=False), qualified_name=qualified_name))
         return tuple(authorities)
 
@@ -73,8 +67,7 @@ class ClassAuthorityCollapseProofContext:
         replacement = cls.required_class(class_index, replacement_symbol)
         if displaced_symbol == replacement_symbol: raise ValueError('Class-authority collapse requires distinct classes')
         if '.' in displaced.qualname or '.' in replacement.qualname: raise ValueError('Class-authority collapse requires top-level classes')
-        if len((modules_by_path := {module.file_path: module for module in parsed_modules})) != len(parsed_modules):
-            raise ValueError('Class-authority proof requires unique source modules')
+        if len((modules_by_path := {module.file_path: module for module in parsed_modules})) != len(parsed_modules): raise ValueError('Class-authority proof requires unique source modules')
         if not (direct_children := tuple((cls.required_class(class_index, child_symbol) for child_symbol in class_index.children_by_symbol.get(displaced_symbol, ())))):
             raise ValueError('Displaced class authority has no direct children')
         context = cls(modules_by_path=modules_by_path, class_index=class_index, displaced=displaced, replacement=replacement, direct_children=direct_children)
@@ -112,16 +105,14 @@ class ClassAuthorityCollapseProofContext:
             resolver = resolvers_by_path[parsed_module.file_path]
             if any((resolver.symbol_for_reference(ast.Name(id=local_name, ctx=ast.Load())) == displaced.symbol for local_name in resolver.import_aliases)):
                 raise ValueError(f'Class authority {displaced.qualname!r} has an imported repository reference')
-            if any((origin.module_name == displaced.module_name for origin in module_star_import_origins(parsed_module))):
-                raise ValueError(f'Class authority {displaced.qualname!r} has an open star-import boundary')
+            if any((origin.module_name == displaced.module_name for origin in module_star_import_origins(parsed_module))): raise ValueError(f'Class authority {displaced.qualname!r} has an open star-import boundary')
             source = parsed_module.source
             if not any((token in source for token in candidate_token_tuple)) and (not resolver.reference_resolution.has_inner_scope_imports) and ('\\x' not in source) and ('\\u' not in source) and ('\\N{' not in source):
                 continue
             for node in ast.walk(parsed_module.module):
                 if isinstance(node, (ast.Attribute, ast.Call, ast.Name, ast.Subscript)) and resolver.symbol_for_reference(node) == displaced.symbol and (id(node) not in allowed_reference_node_ids):
                     raise ValueError(f'Class authority {displaced.qualname!r} has a non-base repository reference')
-                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in target_strings):
-                    raise ValueError(f'Class authority {displaced.qualname!r} has a string repository reference')
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in target_strings): raise ValueError(f'Class authority {displaced.qualname!r} has a string repository reference')
     def obsolete_imports(self) -> tuple[ObsoleteClassAuthorityImport, ...]:
         parsed_module = self.required_module(self.displaced)
         displaced_nodes = tuple(ast.walk(self.displaced.node))
@@ -161,14 +152,12 @@ class RedundantClassAuthorityCollapseProof:
         cls._require_standalone_authority(replacement)
         displaced_context = ClassBehaviorProofContext.from_declaration(displaced_module, displaced)
         replacement_context = ClassBehaviorProofContext.from_declaration(replacement_module, replacement)
-        if ClassBaseBehaviorAuthority.from_declaration(displaced_context) != ClassBaseBehaviorAuthority.from_declaration(replacement_context):
-            raise ValueError('Class authorities do not have equivalent base mechanics')
+        if ClassBaseBehaviorAuthority.from_declaration(displaced_context) != ClassBaseBehaviorAuthority.from_declaration(replacement_context): raise ValueError('Class authorities do not have equivalent base mechanics')
         cls._require_equivalent_methods(displaced_context, replacement_context)
         return cls(obsolete_imports=context.obsolete_imports())
     @staticmethod
     def _require_standalone_authority(indexed_class: IndexedClass) -> None:
-        node = indexed_class.node
-        if len(indexed_class.declared_base_names) != len(node.bases) or any((ClassSymbolResolutionAuthority.establishes_nominal_family(base_name) for base_name in indexed_class.declared_base_names)):
+        if len(indexed_class.declared_base_names) != len((node := indexed_class.node).bases) or any((ClassSymbolResolutionAuthority.establishes_nominal_family(base_name) for base_name in indexed_class.declared_base_names)):
             raise ValueError(f'Class authority {indexed_class.qualname!r} is not standalone')
         if node.decorator_list or node.keywords: raise ValueError(f'Class authority {indexed_class.qualname!r} has class-creation semantics')
         if tuple((statement for statement in node.body if not isinstance(statement, (ast.AsyncFunctionDef, ast.Expr, ast.FunctionDef, ast.Pass)) or (isinstance(statement, ast.Expr) and (not (isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)))))):
@@ -193,8 +182,8 @@ class IntermediateClassAuthorityCollapseProof:
     obsolete_imports: tuple[ObsoleteClassAuthorityImport, ...]
     @classmethod
     def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> IntermediateClassAuthorityCollapseProof:
-        context = ClassAuthorityCollapseProofContext.require(parsed_modules, class_index, displaced_symbol=displaced_symbol, replacement_symbol=replacement_symbol)
-        if (displaced := context.displaced).file_path != context.replacement.file_path: raise ValueError('Intermediate class-authority collapse requires one source module')
+        if (displaced := (context := ClassAuthorityCollapseProofContext.require(parsed_modules, class_index, displaced_symbol=displaced_symbol, replacement_symbol=replacement_symbol)).displaced).file_path != context.replacement.file_path:
+            raise ValueError('Intermediate class-authority collapse requires one source module')
         if replacement_symbol not in displaced.resolved_base_symbols: raise ValueError('Intermediate class-authority replacement must be a direct ancestor')
         if tuple(displaced.resolved_base_symbols) != (replacement_symbol,): raise ValueError('Intermediate class authority has additional nominal base mechanics')
         if displaced.node.decorator_list or displaced.node.keywords: raise ValueError(f'Intermediate class authority {displaced.qualname!r} has class-creation semantics')

@@ -3,7 +3,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cached_property
 from typing import Self, cast
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
@@ -83,7 +82,6 @@ class ClassFamilyCollectionMembershipProjection(AttributedStrEnum):
         return single_item(tuple((projection for projection in cls if projection._authority_matcher(declares_autoregister_meta, covers_complete_family, all_members_are_direct))))
     def value_source(self, authority_name: str) -> str: return self._value_source_builder(authority_name)
     def member_symbols(self, class_index: ClassFamilyIndex, authority_symbol: str) -> tuple[str, ...]: return self._member_symbol_projector(class_index, authority_symbol)
-
 ClassFamilyCollectionProjection = declare_record('ClassFamilyCollectionProjection', [('factory', 'ClassFamilyCollectionFactory'), ('element_projection', 'ClassFamilyCollectionElementProjection'), ('projected_symbols', 'tuple[str, ...]')], namespace={'from_value': classmethod(lambda cls, value, unavailable_builtin_names, resolver, family_symbols: tuple((cls(factory=factory, element_projection=element_projection, projected_symbols=projected_symbols) for factory in ClassFamilyCollectionFactory if (elements := factory.elements(value, unavailable_builtin_names)) is not None for element_projection in ClassFamilyCollectionElementProjection if (projected_symbols := element_projection.projected_symbols(elements, resolver, family_symbols)) is not None))), 'value_source': lambda self, authority_name, membership_projection: self.element_projection.value_source(self.factory, membership_projection.value_source(authority_name))})
 ClassFamilyCollectionCandidate = declare_record('ClassFamilyCollectionCandidate', [('statement', 'ast.Assign | ast.AnnAssign'), ('collection', 'ClassFamilyCollectionProjection'), ('membership', 'ClassFamilyCollectionMembershipProjection')], namespace={'assignment_name': property(lambda self: SingleAssignmentAndValueNameProjection(self.statement).required_name)})
 
@@ -155,15 +153,13 @@ class ClassFamilyCollectionSite:
         projection_id = projection_reference.required_target_id(context.source_index)
         projection_module = context.source_index.target_by_id[projection_id]
         holder_node = context.ast_target_nodes_by_id.get(projection_id)
-        if projection_module.node_kind.is_module:
-            holder_node = None
+        if projection_module.node_kind.is_module: holder_node = None
         elif not (projection_module.node_kind.is_class and '.' not in projection_module.qualname and isinstance(holder_node, ast.ClassDef)):
             raise ValueError('Class-family collection projection must target a module or a top-level class')
         authority = ResolvedClassTarget.from_digest(authority_digest, authority_node)
         class_index = context.required_class_family_index
-        reference_proof = ClassAuthorityReferenceProof.from_context(context, authority, projection_module.file_path)
-        authority_symbol = reference_proof.authority_symbol
-        if (authority_declaration := class_index.class_for(authority_symbol)) is None: raise ValueError('Class-family authority declaration is unavailable')
+        if (authority_declaration := class_index.class_for((authority_symbol := (reference_proof := ClassAuthorityReferenceProof.from_context(context, authority, projection_module.file_path)).authority_symbol))) is None:
+            raise ValueError('Class-family authority declaration is unavailable')
         if not (descendant_symbols := class_index.descendant_symbols(authority_symbol)): raise ValueError('Class-family authority has no indexed descendants')
         return cls(authority=authority, projection_module=projection_module, proof=ClassFamilyCollectionAuthorityProof(reference=reference_proof, class_index=class_index, authority_symbol=authority_symbol, authority_declaration=authority_declaration, descendant_symbols=descendant_symbols, holder_symbol=None if holder_node is None else reference_proof.resolver.symbol_for_reference(ast.Name(id=holder_node.name, ctx=ast.Load()))), holder_node=cast(ast.ClassDef | None, holder_node))
     @property
@@ -182,8 +178,7 @@ class ClassFamilyCollectionDerivation(SemanticMirrorOperationTargets):
         statements = site.statements
         candidates = tuple((candidate for statement in statements if (candidate := proof.candidate_for_statement(statement)) is not None))
         if not candidates:
-            if (miss := ClassFamilyCollectionMiss.nearest(tuple((miss for statement in statements for miss in proof.misses_for_statement(statement))))) is not None:
-                raise miss.refusal()
+            if (miss := ClassFamilyCollectionMiss.nearest(tuple((miss for statement in statements for miss in proof.misses_for_statement(statement))))) is not None: raise miss.refusal()
             raise ValueError(f"`{projection_module.qualname or projection_module.file_path}` holds no builtin tuple, list, set or frozenset literal of `{proof.authority_name}` classes: a constructed value or text it mirrors is each element's own fact")
         if len(candidates) != 1: raise ValueError(f'Class-family authority and projection module must expose exactly one complete literal collection; found {len(candidates)}')
         require_none(context, candidates[0])
@@ -195,8 +190,7 @@ class ClassFamilyCollectionDerivation(SemanticMirrorOperationTargets):
         return f'{indentation}{candidate.assignment_name}: {ast.unparse(candidate.statement.annotation)} = {value_source}' if isinstance(candidate.statement, ast.AnnAssign) else f'{indentation}{candidate.assignment_name} = {value_source}'
     def append_authority_import_edits(self, edits, owner):
         """Append the class-family authority import edits when an import is required."""
-        if self.import_source is not None:
-            edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the class-family authority.'))
+        if self.import_source is not None: edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the class-family authority.'))
 
 def require_none(context: CodemodSelectorContext, candidate: ClassFamilyCollectionCandidate) -> None:
     name = candidate.assignment_name
@@ -246,10 +240,8 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(RegistrationSemanticMirro
     @cached_property
     def proven_operation(self) -> DeriveClassFamilyCollectionOperation | None:
         if (operation := self.candidate_operation) is None: return None
-        try:
-            operation.required_derivation(self)
-        except ValueError:
-            return None
+        try: operation.required_derivation(self)
+        except ValueError: return None
         return operation
     def recipe(self) -> RefactorRecipe | None:
         operation = self.proven_operation
@@ -257,10 +249,8 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(RegistrationSemanticMirro
     @cached_property
     def refusal(self) -> ValueError | None:
         if (operation := self.candidate_operation) is None: return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
-        try:
-            operation.required_derivation(self)
-        except ValueError as error:
-            return error
+        try: operation.required_derivation(self)
+        except ValueError as error: return error
         return None
     def rejection_reason(self) -> str: return 'class-family collection derivation is available' if self.refusal is None else str(self.refusal)
     def rejection_needs(self) -> tuple[NeededInput, ...]: return self.refusal.needs if isinstance(self.refusal, NeedsInput) else ()

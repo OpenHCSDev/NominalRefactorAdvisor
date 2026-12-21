@@ -68,7 +68,6 @@ def build_refactor_search(root: Path, *, config: DetectorConfig, cache_dir: Path
     search = RefactorSearch((root,), config, budget, introspection)
     with ScanCache.scope():
         return RefactorPlanFrontier.from_scan((scan := CodemodWorkflowScan.parsed((root,), config, cache_dir=cache_dir, use_parse_cache=use_parse_cache, analysis_workers=analysis_workers)), root, lookahead=(search.turn(scan, search.score(scan), budget.depth),))
-
 FRONTIER_ACTION_PREVIEW_LIMIT = 5
 
 @dataclass(frozen=True)
@@ -138,7 +137,6 @@ class RefactorPlanSlice(SemanticRecord, HeadlineReport):
         lead = self.plans[0]
         extra = f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else ''
         return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {lead.momentum_headline()}{extra}"
-
 HorizontalUnificationCandidate = declare_record('HorizontalUnificationCandidate', [('kind', 'str'), ('title', 'str'), ('estimated_removable_loc', 'int'), ('member_count', 'int'), ('command', 'str'), ('detail', 'str')], _bases=(SemanticRecord, HeadlineReport), namespace={'is_executable_preview': lambda self: self.command.lstrip().startswith('nra codemod '), 'headline': lambda self: f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'})
 
 def _callers_digest_for_scopes(index: RepositoryQueryIndex, scopes: frozenset[str]) -> str:
@@ -174,8 +172,7 @@ def _cached_unification_stage(stage: str, root_text: str, code: str, subtrees_ke
                 restored = _rewrite_stage_entries_root(tuple(saved_entries), _UNIFICATION_ROOT_TOKEN, root_text)
                 if resident: ResidentRepoStore.put_unification_stage(stage, root_text, code, subtrees_key, input_digest, restored)
                 return restored
-        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
-            pass
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): pass
     computed = compute()
     if resident: ResidentRepoStore.put_unification_stage(stage, root_text, code, subtrees_key, input_digest, computed)
     if disk_path is not None:
@@ -183,8 +180,7 @@ def _cached_unification_stage(stage: str, root_text: str, code: str, subtrees_ke
         try:
             disk_path.parent.mkdir(parents=True, exist_ok=True)
             _replace_atomically(disk_path, pickle.dumps(((stage, code, subtrees_key, input_digest), normalized), protocol=pickle.HIGHEST_PROTOCOL))
-        except OSError:
-            pass
+        except OSError: pass
     return computed
 
 def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, subtrees: Sequence[str]=(), limit: int=5, analysis_cache_dir: Path | None=None) -> tuple[HorizontalUnificationCandidate, ...]:
@@ -236,32 +232,27 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
                     saved_scopes, saved_callers_digest, saved_entries = saved_payload
                     restored_entries = _rewrite_stage_entries_root(tuple(saved_entries), _UNIFICATION_ROOT_TOKEN, root_text)
                     cached_motif = (frozenset(saved_scopes), str(saved_callers_digest), restored_entries)
-            except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
-                cached_motif = None
+            except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): cached_motif = None
         if cached_motif is not None and _callers_digest_for_scopes(index, cached_motif[0]) == cached_motif[1]:
             motif_stage_entries = cached_motif[2]
             if resident: ResidentRepoStore.put_unification_stage('parallel_motif_v2', root_text, code, subtrees_key, motif_input_digest, cached_motif)
         else:
             clustered_scopes, motif_stage_entries = _motif_entries_with_scopes()
             callers_digest = _callers_digest_for_scopes(index, clustered_scopes)
-            if resident:
-                ResidentRepoStore.put_unification_stage('parallel_motif_v2', root_text, code, subtrees_key, motif_input_digest, (clustered_scopes, callers_digest, motif_stage_entries))
+            if resident: ResidentRepoStore.put_unification_stage('parallel_motif_v2', root_text, code, subtrees_key, motif_input_digest, (clustered_scopes, callers_digest, motif_stage_entries))
             if motif_disk_path is not None:
                 normalized_motif = _rewrite_stage_entries_root(motif_stage_entries, root_text, _UNIFICATION_ROOT_TOKEN)
                 try:
                     motif_disk_path.parent.mkdir(parents=True, exist_ok=True)
                     _replace_atomically(motif_disk_path, pickle.dumps((('parallel_motif_v2', code, subtrees_key, motif_input_digest), (clustered_scopes, callers_digest, normalized_motif)), protocol=pickle.HIGHEST_PROTOCOL))
-                except OSError:
-                    pass
-    else:
-        _, motif_stage_entries = _motif_entries_with_scopes()
+                except OSError: pass
+    else: _, motif_stage_entries = _motif_entries_with_scopes()
     for entry in motif_stage_entries: _record(*entry)
     def _method_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         with suspend_cyclic_gc(): method_rows = _find_parallel_method_contracts(index, subtrees, target_filter='', min_cluster=2, locator_cache=shared_locator_cache)
         return tuple((('parallel_methods', f"def {mrow.method}({', '.join(mrow.params)})", mrow.estimated_removable_loc, mrow.member_count, f'nra query parallel-paths {mrow.method} .', f'{mrow.module_count} module(s), avg_sim={mrow.avg_body_similarity:.2f}') for mrow in method_rows if mrow.avg_body_similarity >= 0.25))
     try:
-        for entry in _cached_unification_stage('parallel_methods_v2', root_text, code, subtrees_key, parallel_methods_digest, _method_entries, analysis_cache_dir=analysis_cache_dir):
-            _record(*entry)
+        for entry in _cached_unification_stage('parallel_methods_v2', root_text, code, subtrees_key, parallel_methods_digest, _method_entries, analysis_cache_dir=analysis_cache_dir): _record(*entry)
     finally:
         shared_locator_cache.clear()
         index.release_transient_ast_caches()
@@ -275,8 +266,7 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
     converter_digest = _converter_facts_digest(index, subtrees, dto_digest) if use_stage_cache else ''
     def _converter_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         return tuple((('converter_chain', conv_row.converter.rsplit('.', 1)[-1], conv_row.estimated_removable_loc, len(conv_row.copied_fields), f'nra codemod collapse-converter-chain {index.relpath(conv_row.file_path)} {conv_row.local_qualname}' if conv_row.executable and conv_row.file_path and conv_row.local_qualname else f'nra query symbol {conv_row.local_qualname} .' if conv_row.local_qualname else 'nra query parallel-paths .', f"{conv_row.source_type} -> {conv_row.target_type.rsplit('.', 1)[-1]} ({len(conv_row.copied_fields)} copied fields)") for conv_row in find_converter_chains(index, subtrees, target_filter='')))
-    for entry in _cached_unification_stage('converter_chain_v2', root_text, code, subtrees_key, converter_digest, _converter_entries, analysis_cache_dir=analysis_cache_dir):
-        _record(*entry)
+    for entry in _cached_unification_stage('converter_chain_v2', root_text, code, subtrees_key, converter_digest, _converter_entries, analysis_cache_dir=analysis_cache_dir): _record(*entry)
     state_digest = index.state_shape_digest() if use_stage_cache else ''
     def _state_entries() -> tuple[tuple[str, str, int, int, str, str], ...]:
         return tuple((('state_shape', cluster.token, max(cluster.owner_count - 1, 1) * max(len(cluster.shared_words), 2) * 2, cluster.owner_count, 'nra query parallel-paths .', f"shared slots: {', '.join(cluster.shared_words[:4])}") for cluster, _groups in find_state_shape_clusters(index, subtrees, target_filter='')))
@@ -285,8 +275,7 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
         if len((all_classes := list(index.classes_by_fqn.values()))) < 2: return ()
         blocks = SharedDeclarations(index, MemberKind, all_classes).blocks(2)
         return tuple((('shared_members', ', '.join((decl.name for decl in block.declarations[:3])) or 'shared_block', block.weighted_copies * 3, len(block.classes), block.command or 'nra query shared-members .', f'{len(block.declarations)} shared decl(s) across {len(block.classes)} class(es)') for block in blocks[:limit]))
-    for entry in _cached_unification_stage(f'shared_members_v2:{limit}', root_text, code, subtrees_key, class_members_digest, _shared_entries, analysis_cache_dir=analysis_cache_dir):
-        _record(*entry)
+    for entry in _cached_unification_stage(f'shared_members_v2:{limit}', root_text, code, subtrees_key, class_members_digest, _shared_entries, analysis_cache_dir=analysis_cache_dir): _record(*entry)
     def _frontier_sort_key(item: HorizontalUnificationCandidate) -> tuple[int, int, int, str]: return (-item.estimated_removable_loc, 0 if item.is_executable_preview() else 1, -item.member_count, item.title)
     candidates.sort(key=_frontier_sort_key)
     top_slice = list(candidates[:limit])
@@ -295,7 +284,6 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
         top_slice.sort(key=_frontier_sort_key)
     index.release_transient_ast_caches()
     return tuple(top_slice)
-
 _UNIFICATION_ROOT_TOKEN = '\x00NRA_UNIFICATION_ROOT\x00'
 
 def _rewrite_unification_candidates_root(candidates: tuple[HorizontalUnificationCandidate, ...], old_root: str, new_root: str) -> tuple[HorizontalUnificationCandidate, ...]:
@@ -308,22 +296,17 @@ def collect_horizontal_unification_candidates_for_root(root: Path, *, limit: int
     if not root.is_dir(): return ()
     prod_index = query_index.without_tests() if query_index is not None and query_index.root == root.resolve() else RepositoryQueryIndex.load(root, include_tests=False)
     root_text = str(root.resolve())
-    prod_digest = prod_index.sources_digest()
-    code = unification_semantic_identity()
-    if (cached := ResidentRepoStore.get_unification('', prod_digest, code, limit)) is not None:
+    if (cached := ResidentRepoStore.get_unification('', (prod_digest := prod_index.sources_digest()), (code := unification_semantic_identity()), limit)) is not None:
         return _rewrite_unification_candidates_root(cached, _UNIFICATION_ROOT_TOKEN, root_text)
-    cache_root = analysis_cache_dir if analysis_cache_dir is not None else advisor_cache_layout.analysis_cache_dir()
-    if (disk_path := _unification_cache_path(cache_root, prod_digest, code, limit)).is_file():
+    if (disk_path := _unification_cache_path((cache_root := (analysis_cache_dir if analysis_cache_dir is not None else advisor_cache_layout.analysis_cache_dir())), prod_digest, code, limit)).is_file():
         try:
             saved_key, saved_candidates = pickle.loads(disk_path.read_bytes())
             if saved_key == (prod_digest, code, limit):
                 normalized = tuple(saved_candidates)
                 ResidentRepoStore.put_unification('', prod_digest, code, limit, normalized)
                 return _rewrite_unification_candidates_root(normalized, _UNIFICATION_ROOT_TOKEN, root_text)
-        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
-            pass
-    try:
-        computed = collect_horizontal_unification_candidates(prod_index, limit=limit, analysis_cache_dir=cache_root)
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): pass
+    try: computed = collect_horizontal_unification_candidates(prod_index, limit=limit, analysis_cache_dir=cache_root)
     finally:
         prod_index.release_transient_ast_caches()
         gc.collect()
@@ -333,8 +316,7 @@ def collect_horizontal_unification_candidates_for_root(root: Path, *, limit: int
     try:
         disk_path.parent.mkdir(parents=True, exist_ok=True)
         _replace_atomically(disk_path, pickle.dumps(((prod_digest, code, limit), normalized), protocol=pickle.HIGHEST_PROTOCOL))
-    except OSError:
-        pass
+    except OSError: pass
     return computed
 
 @dataclass(frozen=True)
@@ -397,8 +379,7 @@ class RefactorPlanFrontier(SemanticRecord):
     def from_source_context(cls, findings: Sequence[RefactorFinding], plans: Sequence[RefactorPlan], repo_root: Path, *, modules: ParsedModuleSet, source_snapshot: CodemodSourceSnapshot | None=None, query_index: RepositoryQueryIndex | None=None, analysis_cache_dir: Path | None=None, prove_recipes: bool=True, unification_candidates: tuple[HorizontalUnificationCandidate, ...] | None=None) -> Self:
         """Build a source-backed frontier with codemod assessments and unification leads."""
         unification = collect_horizontal_unification_candidates_for_root(repo_root, query_index=query_index, analysis_cache_dir=analysis_cache_dir) if unification_candidates is None else unification_candidates
-        if not (unique_findings := list({finding.stable_id: finding for finding in findings}.values())) or not prove_recipes:
-            return cls.from_plans(tuple(plans), unification_candidates=unification)
+        if not (unique_findings := list({finding.stable_id: finding for finding in findings}.values())) or not prove_recipes: return cls.from_plans(tuple(plans), unification_candidates=unification)
         covered_ids = codemod_detector_ids()
         codemod_candidates = tuple((finding for finding in unique_findings if finding.detector_id in covered_ids and FixAnchor.of_finding(finding) is not None))
         executions: tuple[RefactorFrontierExecution, ...] = ()
@@ -439,8 +420,7 @@ class RefactorPlanFrontier(SemanticRecord):
         file_owner: dict[str, int] = {}
         for idx, plan in enumerate(plans):
             for file_path in plan.touched_files():
-                if (owner := file_owner.get(file_path)) is None:
-                    file_owner[file_path] = idx
+                if (owner := file_owner.get(file_path)) is None: file_owner[file_path] = idx
                 else:
                     ra, rb = (find(owner), find(idx))
                     if ra != rb: parent[rb] = ra
@@ -473,8 +453,7 @@ class RefactorPlanFrontier(SemanticRecord):
         for item in compression if compression else () if self.unification_candidates else tuple((s for s in self.slices[:FRONTIER_ACTION_PREVIEW_LIMIT] if s.plans)):
             lines.append(f'     {item.headline()}')
             lines.extend((f'       Preview (not an executable proof): `{command}`' for command in item.preview_fix_commands[:FRONTIER_ACTION_PREVIEW_LIMIT]))
-        if hygiene:
-            lines.append(f'   - Hygiene / Re-layering (~0 LOC): {sum((len(item.plans) for item in hygiene))} plan(s) across {len(hygiene)} slice(s) — structural cleanup without net LOC deletion.')
+        if hygiene: lines.append(f'   - Hygiene / Re-layering (~0 LOC): {sum((len(item.plans) for item in hygiene))} plan(s) across {len(hygiene)} slice(s) — structural cleanup without net LOC deletion.')
         if (tail := tuple((item for item in self.long_tail_slices if item.certified_mdl_savings > 0))):
             tail_plans = sum((len(item.plans) for item in tail))
             tail_savings = sum((item.certified_mdl_savings for item in tail))

@@ -12,7 +12,6 @@ maximal rectangle of it: a set of classes together with every declaration they a
 (a formal concept), keeping those with at least two classes and two declarations. A block is
 ranked by the copies its hoist deletes, `(classes - 1) × declarations`.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import argparse
@@ -39,9 +38,7 @@ _ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', '
 _TYPED_DICT_BASE_NAMES = frozenset({'TypedDict'})
 _NAMED_TUPLE_BASE_NAMES = frozenset({'NamedTuple'})
 
-class _ClassLayout:
-    """Compatibility partition for classes that can legally share one extracted mixin base."""
-
+class _ClassLayout: """Compatibility partition for classes that can legally share one extracted mixin base."""
 _AnyLayout = declare_member('_AnyLayout', (_ClassLayout,))
 _TypedDictLayout = declare_member('_TypedDictLayout', (_ClassLayout,))
 _EnumLayout = declare_member('_EnumLayout', (_ClassLayout,))
@@ -51,9 +48,7 @@ _PlainClassLayout = declare_member('_PlainClassLayout', (_ClassLayout,))
 _ANCESTOR_BASE_SHORT_NAMES_CACHE: dict[int, tuple[ReferenceType[RepositoryQueryIndex], dict[str, frozenset[str]]]] = {}
 
 def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRecord) -> frozenset[str]:
-    key = id(index)
-    if (entry := _ANCESTOR_BASE_SHORT_NAMES_CACHE.get(key)) is not None and entry[0]() is index:
-        per_index = entry[1]
+    if (entry := _ANCESTOR_BASE_SHORT_NAMES_CACHE.get((key := id(index)))) is not None and entry[0]() is index: per_index = entry[1]
     else:
         per_index = {}
         _ANCESTOR_BASE_SHORT_NAMES_CACHE[key] = (ref(index), per_index)
@@ -69,7 +64,9 @@ def _ancestor_base_short_names(index: RepositoryQueryIndex, record: QueryClassRe
     return result
 
 def _is_enum_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool: return bool(record.enum_member_values) or bool(_ancestor_base_short_names(index, record) & _ENUM_BASE_NAMES)
+
 def _is_typed_dict_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool: return bool(_ancestor_base_short_names(index, record) & _TYPED_DICT_BASE_NAMES)
+
 def _is_named_tuple_class(index: RepositoryQueryIndex, record: QueryClassRecord) -> bool: return bool(_ancestor_base_short_names(index, record) & _NAMED_TUPLE_BASE_NAMES)
 Declaration = declare_record('Declaration', [('name', 'str'), ('text', 'str'), ('digest', 'str', ''), ('is_method', 'bool', False), ('loc', 'int', field(default=1, compare=False))], order=True)
 
@@ -78,8 +75,7 @@ def _pascal_token(raw_name: str) -> str:
     if '_' in cleaned:
         parts = [seg for seg in cleaned.split('_') if seg]
         joined = ''.join((seg[0].upper() + seg[1:] for seg in parts))
-    else:
-        joined = cleaned[0].upper() + cleaned[1:]
+    else: joined = cleaned[0].upper() + cleaned[1:]
     return re.sub('[^0-9A-Za-z]', '', joined)
 
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
@@ -180,7 +176,6 @@ class FieldKind(_MemberDeclarations):
     def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
         if _is_enum_class(index, record): return
         yield from super().declarations(index, record)
-
 _UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset({'__init__', '__new__', '__post_init__', '__init_subclass__', '__class_getitem__', '__prepare__'})
 MethodKind = declare_member('MethodKind', (_MemberDeclarations,), label='method', layout_bucket=classmethod(lambda cls, index, record: None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout), compares=classmethod(lambda cls, name, is_function, abstract: is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)), text=classmethod(lambda cls, signature, body: f'{signature} #{body}'))
 
@@ -193,31 +188,26 @@ class MemberKind(SharedKind):
     def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
         yield from FieldKind.declarations(index, record)
         yield from MethodKind.declarations(index, record)
-
 _INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
-
-def _resolve_target_parts_fqn(index: RepositoryQueryIndex, module_name: str, parts: tuple[str, ...], import_bindings: Mapping[str, str]) -> str | None:
-    if len(parts) == 1:
-        ident = parts[0]
-        if (local_fqn := f'{module_name}.{ident}') in index.classes_by_fqn: return local_fqn
-        return index._resolve_class_fqn(imported) or imported if (imported := import_bindings.get(ident)) is not None else index._resolve_class_fqn(ident)
-    if (imported_root := import_bindings.get(parts[0])) is not None: return index._resolve_class_fqn((candidate := '.'.join((imported_root, *parts[1:])))) or candidate
-    return index._resolve_class_fqn('.'.join(parts))
 
 def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str]:
     """Bases probed via `B in ...__bases__` or non-recursive `B.__subclasses__()` in `index`."""
-    index_id = id(index)
-    if (cached := _INTROSPECTED_BASES_CACHE.get(index_id)) is not None: return cached
+    if (cached := _INTROSPECTED_BASES_CACHE.get((index_id := id(index)))) is not None: return cached
     probed: set[str] = set()
     cls_probed_roots: set[str] = set()
     for module_name, mod_rec in index.modules_by_name.items():
-        snap = index.module_source_snapshot(module_name)
-        if '__bases__' not in (text := snap.source_text.text) and '__subclasses__' not in text: continue
+        if '__bases__' not in (text := (snap := index.module_source_snapshot(module_name)).source_text.text) and '__subclasses__' not in text: continue
         tree = index.module_source_tree(snap)
         bindings = dict(mod_rec.top_import_bindings)
-        def _resolve_parts(parts: tuple[str, ...], _module_name: str=module_name, _bindings: Mapping[str, str]=bindings) -> str | None: return _resolve_target_parts_fqn(index, _module_name, parts, _bindings)
-        for site in collect_direct_base_introspection_sites(tree, module_name=module_name):
-            site.record_query_targets(resolve_parts=_resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
+        def _resolve_parts(parts: tuple[str, ...], _module_name: str=module_name, _bindings: Mapping[str, str]=bindings) -> str | None:
+            __module_name, import_bindings = (_module_name, _bindings)
+            if len(parts) == 1:
+                ident = parts[0]
+                if (local_fqn := f'{__module_name}.{ident}') in index.classes_by_fqn: return local_fqn
+                return index._resolve_class_fqn(imported) or imported if (imported := import_bindings.get(ident)) is not None else index._resolve_class_fqn(ident)
+            if (imported_root := import_bindings.get(parts[0])) is not None: return index._resolve_class_fqn((candidate := '.'.join((imported_root, *parts[1:])))) or candidate
+            return index._resolve_class_fqn('.'.join(parts))
+        for site in collect_direct_base_introspection_sites(tree, module_name=module_name): site.record_query_targets(resolve_parts=_resolve_parts, probed=probed, cls_probed_roots=cls_probed_roots)
     for root in cls_probed_roots:
         probed.add(root)
         for subclass in index.all_subclasses(root): probed.add(subclass.fqn)
@@ -370,24 +360,6 @@ class SharedDeclarations:
         result = frozenset(seen)
         cache[module_name] = result
         return result
-    def _synthesize_target_name(self, declarations: tuple[Declaration, ...], used_names: set[str]) -> str:
-        tokens = self.kind.name_tokens(declarations)
-        stem_parts: list[str] = []
-        total_len = 0
-        for tok in tokens:
-            if len(stem_parts) >= 2 and total_len + len(tok) > 40: break
-            stem_parts.append(tok)
-            total_len += len(tok)
-        stem = ''.join(stem_parts) or 'Shared'
-        suffix = self.kind.target_suffix
-        if not (base_name := (stem if stem.endswith(suffix) else f'{stem}{suffix}')).isidentifier() or keyword.iskeyword(base_name): base_name = f'Shared{suffix}'
-        candidate = base_name
-        counter = 2
-        while candidate in used_names:
-            candidate = f'{base_name}{counter}'
-            counter += 1
-        used_names.add(candidate)
-        return candidate
     @classmethod
     def choose_acyclic_destination(cls, index: RepositoryQueryIndex, classes: tuple[str, ...], target_name: str, import_cache: dict[str, frozenset[str]], *, preferred_modules: tuple[str, ...]=()) -> tuple[Path, tuple[str, ...]]:
         def _sel(fqn: str) -> str:
@@ -426,7 +398,23 @@ class SharedDeclarations:
                 pairs.append((block, [AdoptMixinArguments.verb_name, '--base', self._selector(pure_owner), '--targets', *adopters, '--drop-member', ','.join((item.name for item in block.declarations))]))
                 claimed_cells |= cells
                 continue
-            target_name = self._synthesize_target_name(block.declarations, used_names)
+            declarations = block.declarations
+            tokens = self.kind.name_tokens(declarations)
+            stem_parts: list[str] = []
+            total_len = 0
+            for tok in tokens:
+                if len(stem_parts) >= 2 and total_len + len(tok) > 40: break
+                stem_parts.append(tok)
+                total_len += len(tok)
+            if not (base_name := (stem if (stem := (''.join(stem_parts) or 'Shared')).endswith((suffix := self.kind.target_suffix)) else f'{stem}{suffix}')).isidentifier() or keyword.iskeyword(base_name):
+                base_name = f'Shared{suffix}'
+            candidate = base_name
+            counter = 2
+            while candidate in used_names:
+                candidate = f'{base_name}{counter}'
+                counter += 1
+            used_names.add(candidate)
+            target_name = candidate
             preferred_mods = self.kind.preferred_destination_modules(self.index, block.declarations)
             dest_path, ordered_sources = self.choose_acyclic_destination(self.index, block.classes, target_name, import_cache, preferred_modules=preferred_mods)
             pairs.append((block, self.kind.chain_step_args(block.declarations, ordered_sources, f'{dest_path}:{target_name}', partial=len(block.classes) >= 3)))

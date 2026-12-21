@@ -39,8 +39,7 @@ class ImportClosure:
         while queue:
             module = queue.popleft()
             for dependency in dependencies(module):
-                if stops(dependency):
-                    boundary[dependency].add(module)
+                if stops(dependency): boundary[dependency].add(module)
                 elif dependency not in importer:
                     importer[dependency] = module
                     queue.append(dependency)

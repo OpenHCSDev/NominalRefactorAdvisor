@@ -7,19 +7,19 @@ morphisms can be cancelled before a codemod materialises a rewrite.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.source_index import AstTargetDigest
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import reduce
 from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.semantic_match import Maybe
-from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, SourceIndex, SourceTargetSpan
+from nominal_refactor_advisor.source_index import AstTargetNodeIndex, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 ProductForwardIdentity = declare_record('ProductForwardIdentity', [('carrier_name', 'str'), ('source_name', 'str'), ('field_names', 'tuple[str, ...]')], kw_only=True)
 _ProductForward = declare_record('_ProductForward', _bases=(ProductForwardIdentity,), kw_only=True, namespace={'from_fields': classmethod(lambda cls, *, carrier_name, source_name, field_names: Maybe.of(sorted_tuple(set(field_names))).filter(lambda unique_fields: len(unique_fields) >= 2).map(lambda unique_fields: cls(carrier_name=carrier_name, source_name=source_name, field_names=unique_fields)).unwrap_or_none()), 'from_intersection': classmethod(lambda cls, packed, unpacked: cls.from_fields(carrier_name=packed.carrier_name, source_name=packed.source_name, field_names=tuple(set(packed.field_names) & set(unpacked.product_fields))))})
@@ -37,10 +37,8 @@ class _ProductPackForwardProjection(_CancelableCompositionProjectionABC):
     load_bearing_bonus = 25
     def product_forward(self, node: FunctionDefinitionNode) -> _ProductForward | None:
         match node.body:
-            case [ast.Return(value=ast.Call() as call)]:
-                return ProductForwardCallAuthority(call).product_forward()
-            case _:
-                return None
+            case [ast.Return(value=ast.Call() as call)]: return ProductForwardCallAuthority(call).product_forward()
+            case _: return None
 
 class _PackUnpackForwardProjection(_CancelableCompositionProjectionABC):
     """Project a product construction immediately unpacked into another."""
@@ -49,8 +47,7 @@ class _PackUnpackForwardProjection(_CancelableCompositionProjectionABC):
         match node.body:
             case [ast.Assign(targets=[ast.Name(id=carrier_variable_name)], value=ast.Call() as pack_call), ast.Return(value=ast.expr() as returned_value)]:
                 return Maybe.of(ProductForwardCallAuthority(pack_call).product_forward()).combine(lambda _packed: ProductForwardFieldProjection.from_return_value(returned_value, carrier_variable_name), _ProductForward.from_intersection).unwrap_or_none()
-            case _:
-                return None
+            case _: return None
 
 class CancelableCompositionKind(AttributedStrEnum):
     """Kinds of product-carrier compositions with member-owned execution."""
@@ -89,12 +86,9 @@ class ProductForwardFieldProjection:
     def from_return_value(cls, value: ast.AST, carrier_variable_name: str) -> ProductForwardFieldProjection | None:
         """Project supported unpack-return syntax from one product carrier."""
         match value:
-            case ast.Call(args=arguments, keywords=keywords):
-                return cls.from_arguments(arguments, keywords, source_name=carrier_variable_name)
-            case ast.Tuple(elts=arguments) | ast.List(elts=arguments):
-                return cls.from_arguments(arguments, source_name=carrier_variable_name)
-            case _:
-                return None
+            case ast.Call(args=arguments, keywords=keywords): return cls.from_arguments(arguments, keywords, source_name=carrier_variable_name)
+            case ast.Tuple(elts=arguments) | ast.List(elts=arguments): return cls.from_arguments(arguments, source_name=carrier_variable_name)
+            case _: return None
     @property
     def product_fields(self) -> tuple[str, ...]: return sorted_tuple(set(self.field_names))
     def with_positional_argument(self, argument: ast.expr) -> ProductForwardFieldProjection | None: return Maybe.of(ExpressionReference.decoded(argument).attribute_projection).project(lambda projected: self.with_projected_field(*projected)).unwrap_or_none()

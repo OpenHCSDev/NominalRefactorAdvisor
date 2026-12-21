@@ -4,11 +4,9 @@ The ordinary Python AST remains the semantic fallback.  This module provides one
 shared tree-sitter parse per source shard so compact families can migrate their
 lossless source projections incrementally without adding family-local parsers.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from tree_sitter import Language, Node, Parser, Query, QueryCursor, Tree
@@ -16,7 +14,6 @@ import tree_sitter_python
 
 @lru_cache(maxsize=1)
 def _python_language() -> Language: return Language(tree_sitter_python.language())
-
 _PYTHON_QUERIES: dict[str, Query] = {}
 _COMMON_PROJECTION_QUERY = '\n(class_definition) @classes\n(function_definition) @functions\n(if_statement) @ifs\n(elif_clause) @elifs\n(call) @calls\n(dictionary) @dictionaries\n(assignment) @assignments\n'
 
@@ -31,7 +28,6 @@ def _python_query(source: str) -> Query:
         query = Query(_python_language(), source)
         _PYTHON_QUERIES[source] = query
     return query
-
 CommonSyntaxCaptures = declare_record('CommonSyntaxCaptures', [('classes', 'tuple[Node, ...]', ()), ('functions', 'tuple[Node, ...]', ()), ('ifs', 'tuple[Node, ...]', ()), ('elifs', 'tuple[Node, ...]', ()), ('calls', 'tuple[Node, ...]', ()), ('dictionaries', 'tuple[Node, ...]', ()), ('assignments', 'tuple[Node, ...]', ())], namespace={'from_mapping': classmethod(lambda cls, raw: cls(classes=raw.get('classes', ()), functions=raw.get('functions', ()), ifs=raw.get('ifs', ()), elifs=raw.get('elifs', ()), calls=raw.get('calls', ()), dictionaries=raw.get('dictionaries', ()), assignments=raw.get('assignments', ())))})
 
 @dataclass(frozen=True)
@@ -114,13 +110,11 @@ class NativePythonSyntaxIndex:
         return '.'.join((*(self.declared_name(scope) for scope in self.named_scope_nodes(node)), self.declared_name(node)))
     def statement_for(self, node: Node, *, elif_as_if: bool=False) -> ast.stmt:
         """Parse one native statement fragment with original source lines."""
-        cache_key = (node, elif_as_if)
-        if (cached := self._statements_by_node.get(cache_key)) is not None: return cached
+        if (cached := self._statements_by_node.get((cache_key := (node, elif_as_if)))) is not None: return cached
         source = self.source_for(node).decode('utf-8')
         if elif_as_if and node.type == 'elif_clause': source = 'if' + source.removeprefix('elif')
         if node.start_point.column:
-            if not isinstance((wrapper := ast.parse('if True:\n' + ' ' * node.start_point.column + source).body[0]), ast.If):
-                raise TypeError('statement wrapper did not parse as an if block')
+            if not isinstance((wrapper := ast.parse('if True:\n' + ' ' * node.start_point.column + source).body[0]), ast.If): raise TypeError('statement wrapper did not parse as an if block')
             statement = wrapper.body[0]
             ast.increment_lineno(statement, node.start_point.row - 1)
         else:
@@ -142,8 +136,7 @@ class NativePythonSyntaxIndex:
         """Parse only one function signature into its canonical AST arguments."""
         if (cached := self._arguments_by_node.get(node)) is not None: return cached
         if (parameters := node.child_by_field_name('parameters')) is None: raise ValueError('function definition has no parameters')
-        if not isinstance((function := ast.parse(f"def _native_signature{self.source_for(parameters).decode('utf-8')}: pass").body[0]), ast.FunctionDef):
-            raise TypeError('function signature did not parse as a function')
+        if not isinstance((function := ast.parse(f"def _native_signature{self.source_for(parameters).decode('utf-8')}: pass").body[0]), ast.FunctionDef): raise TypeError('function signature did not parse as a function')
         self._arguments_by_node[node] = function.args
         return function.args
     def class_header_for(self, node: Node) -> ast.ClassDef:
@@ -156,8 +149,7 @@ class NativePythonSyntaxIndex:
     def function_header_for(self, node: Node) -> ast.FunctionDef | ast.AsyncFunctionDef:
         """Parse one function signature/decorator header with a stub body."""
         if (cached := self._function_headers_by_node.get(node)) is not None: return cached
-        if not isinstance((function_node := self._definition_header_for(node)), (ast.FunctionDef, ast.AsyncFunctionDef)):
-            raise TypeError('function header did not parse as a function')
+        if not isinstance((function_node := self._definition_header_for(node)), (ast.FunctionDef, ast.AsyncFunctionDef)): raise TypeError('function header did not parse as a function')
         function_node.end_lineno = self._definition_end_lineno(node)
         self._function_headers_by_node[node] = function_node
         return function_node
@@ -166,8 +158,8 @@ class NativePythonSyntaxIndex:
         statement_node = node.parent if node.parent is not None and node.parent.type == 'decorated_definition' else node
         source = f"{self.source_bytes[statement_node.start_byte:body.start_byte].decode('utf-8')}pass"
         if statement_node.start_point.column:
-            source = 'if True:\n' + ' ' * statement_node.start_point.column + source
-            if not isinstance((wrapper := ast.parse(source).body[0]), ast.If) or not wrapper.body: raise TypeError('definition header wrapper did not parse as an if block')
+            if not isinstance((wrapper := ast.parse('if True:\n' + ' ' * statement_node.start_point.column + source).body[0]), ast.If) or not wrapper.body:
+                raise TypeError('definition header wrapper did not parse as an if block')
             definition = wrapper.body[0]
             ast.increment_lineno(definition, statement_node.start_point.row - 1)
             return definition

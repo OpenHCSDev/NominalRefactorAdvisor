@@ -55,8 +55,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
                 if rec.marker_classes: scc_markers[m_name] = frozenset(rec.marker_classes)
                 for target, imported_names, lineno, is_top_level in rec.import_edges:
                     if not args.include_local and (not is_top_level): continue
-                    if target in scc_set and target != m_name:
-                        scc_edge_imports_mut[m_name, target].append(TopLevelImportEdge(target=target, lineno=lineno, members=imported_names, is_import_from=bool(imported_names)))
+                    if target in scc_set and target != m_name: scc_edge_imports_mut[m_name, target].append(TopLevelImportEdge(target=target, lineno=lineno, members=imported_names, is_import_from=bool(imported_names)))
                     for imported_name in imported_names:
                         if '*' in imported_name: continue
                         if (submod := f'{target}.{imported_name}') in scc_set and submod != m_name:
@@ -64,8 +63,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
             if (cut_edges := rank_scc_cut_edges(scc_modules=cycle_scc, adj=scc_adj, edge_imports={pair: tuple(items) for pair, items in scc_edge_imports_mut.items()}, type_aliases_by_module=scc_aliases, marker_classes_by_module=scc_markers, limit=5)):
                 lines.append(f'  cheapest cut edges ({len(cut_edges)}):')
                 for edge in cut_edges: lines.append(f'    {edge.format_prescription()}')
-        else:
-            lines.append('  cycle scc: acyclic')
+        else: lines.append('  cycle scc: acyclic')
         if args.transitive and transitive_up:
             lines.append('  transitive upstream paths:')
             for target_mod in transitive_up: lines.append(f"    {' -> '.join(paths[target_mod])}")

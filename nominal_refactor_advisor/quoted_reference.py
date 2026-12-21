@@ -90,15 +90,13 @@ class ModuleReferenceScope:
         bound: dict[str, int] = {}
         for statement in self.module.body:
             match statement:
-                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                    bound.setdefault(name, statement.end_lineno or statement.lineno)
+                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): bound.setdefault(name, statement.end_lineno or statement.lineno)
                 case ast.Import() | ast.ImportFrom():
                     for name in ImportBoundNameProjection(statement).names(): bound.setdefault(name, statement.lineno)
                 case ast.Assign(targets=targets):
                     for target in targets:
                         if isinstance(target, ast.Name): bound.setdefault(target.id, statement.lineno)
-                case ast.AnnAssign(target=ast.Name(id=name), value=value) if value is not None:
-                    bound.setdefault(name, statement.lineno)
+                case ast.AnnAssign(target=ast.Name(id=name), value=value) if value is not None: bound.setdefault(name, statement.lineno)
         return bound
     @cached_property
     def module_bound_names(self) -> frozenset[str]:
@@ -174,8 +172,7 @@ class ModuleReferenceScope:
                     if returns is not None: yield (returns, True)
                     for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *filter(None, (arguments.vararg, arguments.kwarg))):
                         for declared_annotation in declared_annotations(argument): yield (declared_annotation, True)
-                case ast.AnnAssign(annotation=annotation):
-                    yield (annotation, True)
+                case ast.AnnAssign(annotation=annotation): yield (annotation, True)
                 case ast.ClassDef(bases=bases):
                     for base in bases: yield (base, False)
                 case ast.Call(func=callee, args=[first, *rest], keywords=keywords):
@@ -185,8 +182,7 @@ class ModuleReferenceScope:
     @staticmethod
     def called(node: ast.expr) -> str:
         match node:
-            case ast.Name(id=name) | ast.Attribute(attr=name):
-                return name
+            case ast.Name(id=name) | ast.Attribute(attr=name): return name
         return ""
     def metadata_parts(self, node: ast.Subscript) -> Iterator[ast.AST]:
         """`Literal[...]` is all values; `Annotated[T, ...]` is T and then metadata."""
@@ -196,27 +192,21 @@ class ModuleReferenceScope:
     @staticmethod
     def annotation_names(literal: str) -> tuple[tuple[str, str], ...]:
         """The names a quoted annotation refers to, each with the module-level name it starts from."""
-        try:
-            parsed = ast.parse(literal, mode='eval')
-        except SyntaxError:
-            return ()
+        try: parsed = ast.parse(literal, mode='eval')
+        except SyntaxError: return ()
         found: dict[tuple[str, str], None] = {}
         inner = {id(node.value) for node in ast.walk(parsed) if isinstance(node, ast.Attribute)}
         for node in ast.walk(parsed):
             match node:
-                case ast.Name(id=name) if id(node) not in inner:
-                    found[name, name] = None
-                case ast.Attribute(attr=name) if id(node) not in inner:
-                    found[name, ModuleReferenceScope.root_name(node)] = None
+                case ast.Name(id=name) if id(node) not in inner: found[name, name] = None
+                case ast.Attribute(attr=name) if id(node) not in inner: found[name, ModuleReferenceScope.root_name(node)] = None
         return tuple((name for name in found if name[1]))
     @staticmethod
     def root_name(node: ast.expr) -> str:
         """The name an attribute chain starts from, or empty if it starts elsewhere."""
         match node:
-            case ast.Attribute(value=value):
-                return ModuleReferenceScope.root_name(value)
-            case ast.Name(id=name):
-                return name
+            case ast.Attribute(value=value): return ModuleReferenceScope.root_name(value)
+            case ast.Name(id=name): return name
         return ''
     @cached_property
     def imported_modules(self) -> dict[str, str]:
@@ -240,14 +230,10 @@ class ModuleReferenceScope:
         match node:
             case ast.Import(names=aliases):
                 for alias in aliases: yield from (spelling for dotted, spelling in ImportAlias.from_alias(alias).module_spellings if spelling != dotted)
-            case ast.ImportFrom():
-                yield from ImportBoundNameProjection(node).names()
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-                yield name
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-                yield name
-            case ast.arg(arg=name):
-                yield name
+            case ast.ImportFrom(): yield from ImportBoundNameProjection(node).names()
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()): yield name
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): yield name
+            case ast.arg(arg=name): yield name
 
 SpelledModule = declare_record('SpelledModule', [('literal', 'ast.Constant'), ('replaced', 'ast.expr | None'), ('suffix', 'str', '')], namespace={'name': AliasProperty[str]('literal.value'), 'module_reference': lambda self, owner: None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None})
 
@@ -277,8 +263,7 @@ class SpelledModules:
                 for node_type in self._NODE_TYPES
                 for node_index in by_type.get(node_type, ())
             )
-        else:
-            nodes = ast.walk(self.module)
+        else: nodes = ast.walk(self.module)
         for node in nodes:
             for spelled in self.at(node):
                 if isinstance(spelled.literal.value, str) and self.DOTTED.fullmatch(
@@ -287,19 +272,13 @@ class SpelledModules:
                     yield spelled
     def at(self, node: ast.AST) -> Iterator[SpelledModule]:
         match node:
-            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal], keywords=[]) if ModuleReferenceScope.called(callee) == self.RETURNS_MODULE:
-                yield SpelledModule(literal, node)
-            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal, *_]) if ModuleReferenceScope.called(callee) == self.TAKES_MODULE:
-                yield SpelledModule(literal, literal)
-            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal, *_]) if ModuleReferenceScope.called(callee) in self.SELECTS_ONLY | {self.RETURNS_MODULE}:
-                yield SpelledModule(literal, None)
+            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal], keywords=[]) if ModuleReferenceScope.called(callee) == self.RETURNS_MODULE: yield SpelledModule(literal, node)
+            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal, *_]) if ModuleReferenceScope.called(callee) == self.TAKES_MODULE: yield SpelledModule(literal, literal)
+            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal, *_]) if ModuleReferenceScope.called(callee) in self.SELECTS_ONLY | {self.RETURNS_MODULE}: yield SpelledModule(literal, None)
             case ast.Call(func=ast.Attribute(value=table, attr=method), args=[ast.Constant(value=str()) as literal, *_]) if method in self.MODULE_TABLE_METHODS and self._is_module_table(table):
                 yield SpelledModule(literal, None)
-            case ast.Subscript(value=table, slice=ast.Constant(value=str()) as literal, ctx=context) if self._is_module_table(table):
-                yield SpelledModule(literal, node if isinstance(context, ast.Load) else None)
-            case ast.Compare(left=ast.Constant(value=str()) as literal, comparators=comparators) if any((self._is_module_table(comp) for comp in comparators)):
-                yield SpelledModule(literal, None)
+            case ast.Subscript(value=table, slice=ast.Constant(value=str()) as literal, ctx=context) if self._is_module_table(table): yield SpelledModule(literal, node if isinstance(context, ast.Load) else None)
+            case ast.Compare(left=ast.Constant(value=str()) as literal, comparators=comparators) if any((self._is_module_table(comp) for comp in comparators)): yield SpelledModule(literal, None)
             case ast.Tuple(elts=elements) | ast.List(elts=elements):
                 for option, argument in pairwise(elements):
-                    if isinstance(option, ast.Constant) and option.value == self.RUN_MODULE and isinstance(argument, ast.Constant):
-                        yield SpelledModule(argument, argument, self.NAME_OF_MODULE)
+                    if isinstance(option, ast.Constant) and option.value == self.RUN_MODULE and isinstance(argument, ast.Constant): yield SpelledModule(argument, argument, self.NAME_OF_MODULE)

@@ -53,8 +53,7 @@ class RepeatedLeafMixinDetector(CompactClassRepositoryCandidateDetector[Repeated
         operation = HoistRepeatedLeafMixinOperation(target=source_rewrite_target(base_cls), mixin_target=source_rewrite_target(mixin_cls), covered_targets=covered_targets)
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves inherit it once from their shared base.').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 __all__ = ('RepeatedLeafMixinDetector',)

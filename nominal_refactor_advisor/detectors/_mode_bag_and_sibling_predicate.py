@@ -15,7 +15,6 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from dataclasses import dataclass
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -38,8 +37,7 @@ class _ClassDefProbe(_AstMatchProbe):
 def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
     names: set[str] = set()
     match expr:
-        case ast.Name() as node:
-            names.add(node.id)
+        case ast.Name() as node: names.add(node.id)
     return frozenset(names)
 
 def _is_bool_annotation(annotation: ast.expr | None=None) -> bool: return False if not annotation else _terminal_name(annotation) == 'bool'

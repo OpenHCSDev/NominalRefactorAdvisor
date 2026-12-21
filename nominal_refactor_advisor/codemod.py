@@ -206,10 +206,8 @@ class ReplaceTargetOperation(SourceReprovedOperation):
     @cached_property
     def replacement_declaration(self) -> AstTargetNode:
         """Validate the declaration against the same block used for rendering."""
-        try:
-            statements = self.replacement_block.statements
-        except SyntaxError as error:
-            raise ValueError(f'Replacement source is not valid Python: {error}') from error
+        try: statements = self.replacement_block.statements
+        except SyntaxError as error: raise ValueError(f'Replacement source is not valid Python: {error}') from error
         if len(statements) != 1 or not isinstance(statements[0], AstTargetNode): raise ValueError('Replacement source must contain exactly one class or function declaration')
         self.decorator_policy.validate_replacement(statements[0])
         return statements[0]

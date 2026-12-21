@@ -52,7 +52,6 @@ from nominal_refactor_advisor.registration_facets import FamilyWalkRoot
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority, lazy_export_table_rewrites, module_public_export_contract
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.semantic_match import is_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True)
@@ -96,7 +95,6 @@ class PromoteGuardedImportOperation(RefactorRecipeOperation):
         cycle = imported_file is not None and import_graph.import_would_create_cycle(importing_file_path=source_path, imported_file_path=imported_file.file_path)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.FAILED if missing or cycle else CodemodPreflightStatus.PASSED, message=f'{self.import_names!r} are not guarded imports of {self.module_name!r}: {missing!r}' if missing else f'{imported_module!r} already imports {source_file.module_name!r} at runtime; the guard hides a cycle, so move the declaration instead' if cycle else 'The guarded import closes no runtime import cycle', detail=PromotedGuardedImportReport(file_path=source_path, module_name=self.module_name, import_names=self.import_names), needs=(NeededInput.OPERATION,) if missing else (NeededInput.SOURCE_CHANGE,) if cycle else ()),)
     def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]: return GuardedImport.promotion_edits(self.required_source_path(context, self.operation_key()), self.module_name, self.import_names, self.rationale or f'Import {self.import_names!r} from {self.module_name!r} at runtime.')
-
 PromotedGuardedImportReport = declare_record('PromotedGuardedImportReport', [('file_path', 'str'), ('module_name', 'str'), ('import_names', 'tuple[str, ...]')], _bases=(DataclassJsonReport,))
 SourceTopLevelSymbolClosureMoveCarrier = declare_record('SourceTopLevelSymbolClosureMoveCarrier', [('source_path', 'str'), ('destination_path', 'str'), ('rationale', 'str', '')], kw_only=True)
 SourceTopLevelSymbolClosureMoveRequest = declare_record('SourceTopLevelSymbolClosureMoveRequest', [('selection', 'SourceTopLevelSymbolMoveSelection'), ('destination_path', 'str'), ('maximum_moved_symbol_count', 'int | None'), ('rationale', 'str', '')], kw_only=True, namespace={'source_path': AliasProperty[str]('selection.source_path')})
@@ -112,8 +110,7 @@ def _stranded_noqa_f401_imports(source_table: ModuleSymbolTable, *, removed_impo
         if not any((_NOQA_F401_RE.search(line) for line in source_lines[start:end])): continue
         projection = ImportBoundNameProjection(statement)
         for alias in statement.names:
-            bound_name = projection.alias_bound_name(alias)
-            if bound_name and bound_name not in removed_import_names and (bound_name not in kept_reexports) and (bound_name not in source_table.explicit_reexport_bound_names):
+            if (bound_name := projection.alias_bound_name(alias)) and bound_name not in removed_import_names and (bound_name not in kept_reexports) and (bound_name not in source_table.explicit_reexport_bound_names):
                 stranded.append(f'{alias.name} (line {statement.lineno})')
     return tuple(stranded)
 
@@ -163,8 +160,7 @@ def _external_source_export_usage_probe(_root: ast.AST, source_file: SourceFileD
                 if _node.value == '__all__':
                     blocker = f"`{_source_file.module_name}` references `'__all__'` while importing `{_source_module_name}`"
                     return
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return blocker
 
@@ -249,16 +245,13 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         already_removed = frozenset((dependency.name for dependency in report.source_removal_dependencies))
         noqa_names = _noqa_f401_bound_names(source_table)
         protected_names = already_removed | kept_reexports | source_table.explicit_reexport_bound_names | external_imported_names | noqa_names | added_source_bound_names
-        candidate_names = tuple(sorted((name for name in source_table.import_bindings_by_name if name not in protected_names)))
-        if not candidate_names: return ()
+        if not (candidate_names := tuple(sorted((name for name in source_table.import_bindings_by_name if name not in protected_names)))): return ()
         remaining_references = source_table.referenced_names_excluding(moved_symbol_names, candidate_names)
         removals: list[tuple[str, ModuleImportScope]] = []
         for name in candidate_names:
             if name in remaining_references: continue
-            bindings = source_table.import_bindings_by_name[name]
-            if not bindings: continue
-            if not all((binding.can_prune_unused_binding(import_graph, file_path=source_table.file_path, bound_name=name, binding_count=len(bindings)) for binding in bindings)):
-                continue
+            if not (bindings := source_table.import_bindings_by_name[name]): continue
+            if not all((binding.can_prune_unused_binding(import_graph, file_path=source_table.file_path, bound_name=name, binding_count=len(bindings)) for binding in bindings)): continue
             for scope in dict.fromkeys((binding.request.scope for binding in bindings)): removals.append((name, scope))
         return tuple(removals)
     @classmethod
@@ -371,10 +364,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 accessed_prefixes = _accessed_dotted_prefixes_on(moved_statements, name)
                 if (matched_mods := sorted((mod_name for mod_name in submodule_bindings_by_mod if mod_name in accessed_prefixes))):
                     source_import_bindings_by_name[name] = tuple((submodule_bindings_by_mod[mod_name] for mod_name in matched_mods))
-                elif root_binding is not None:
-                    source_import_bindings_by_name[name] = (root_binding,)
-                else:
-                    source_import_bindings_by_name[name] = tuple((submodule_bindings_by_mod[mod_name] for mod_name in sorted(submodule_bindings_by_mod)))
+                elif root_binding is not None: source_import_bindings_by_name[name] = (root_binding,)
+                else: source_import_bindings_by_name[name] = tuple((submodule_bindings_by_mod[mod_name] for mod_name in sorted(submodule_bindings_by_mod)))
                 continue
             if (binding_and_identity := resolution.binding_and_identity) is None: continue
             binding, identity = binding_and_identity
@@ -397,10 +388,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         for name in sorted(candidate_source_locals):
             if (logger_decl := ModuleLoggerDeclaration.from_module_table(source_table, name, import_graph)) is None: continue
             if name in destination_table.top_level_names:
-                if (dest_logger_decl := ModuleLoggerDeclaration.from_module_table(destination_table, name, import_graph)) is not None and dest_logger_decl.satisfies(logger_decl):
-                    satisfied_logger_names.add(name)
-                else:
-                    logger_conflict_names.append(name)
+                if (dest_logger_decl := ModuleLoggerDeclaration.from_module_table(destination_table, name, import_graph)) is not None and dest_logger_decl.satisfies(logger_decl): satisfied_logger_names.add(name)
+                else: logger_conflict_names.append(name)
                 continue
             if name in destination_table.import_bindings_by_name:
                 logger_conflict_names.append(name)
@@ -467,13 +456,10 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         local_import_pruner = _RedundantMovedLocalImports.of(self, destination_source, context)
         ordered_chunks = sorted(((start_line, block_index, chunk_index, chunk) for block_index, block in enumerate(self.source_blocks) for chunk_index, (start_line, chunk) in enumerate(block.ordered_source_chunks)), key=lambda item: (item[0], item[1], item[2]))
         moved_source = '\n\n\n'.join((local_import_pruner.pruned(self.name_redirect.moved_text(context.module_import_graph, rebase.applied(chunk.strip('\n')))) for _start_line, _block_index, _chunk_index, chunk in ordered_chunks))
-        if self.dependency_report.synthesized_module_loggers:
-            moved_source = f"{'\n'.join((logger_decl.declaration_source for logger_decl in self.dependency_report.synthesized_module_loggers))}\n\n\n{moved_source}"
-        if self.dependency_report.carried_optional_import_blocks:
-            moved_source = f"{'\n\n'.join((block.source_text for block in self.dependency_report.carried_optional_import_blocks))}\n\n\n{moved_source}"
+        if self.dependency_report.synthesized_module_loggers: moved_source = f"{'\n'.join((logger_decl.declaration_source for logger_decl in self.dependency_report.synthesized_module_loggers))}\n\n\n{moved_source}"
+        if self.dependency_report.carried_optional_import_blocks: moved_source = f"{'\n\n'.join((block.source_text for block in self.dependency_report.carried_optional_import_blocks))}\n\n\n{moved_source}"
         spacing = DestinationInsertionSpacing.from_source(destination_source, insertion_line, inserted_source_is_import_block=False, boundary=self.source_blocks[0].declaration.destination_boundary)
         return f'{spacing.leading_separator}{moved_source}{spacing.trailing_separator}'
-
 RetainedCallOperation = declare_record('RetainedCallOperation', [('retained_calls', 'tuple[str, ...]', codemod_payload_field(StringArrayPayloadValueCodec(), default=()))], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
 
 def _package_inits(graph: SourceModuleImportGraph, path: str) -> frozenset[str]:
@@ -497,8 +483,7 @@ class BatchModuleMove(CodemodPayloadRecord):
         candidate_roots: set[PurePosixPath] = {source.parents[name.count('.') + (source.name == PACKAGE_INIT_FILE_NAME)]}
         for indexed in import_graph.source_index.files:
             indexed_path = PurePosixPath(indexed.file_path)
-            if (depth := (indexed.module_name.count('.') + (indexed_path.name == PACKAGE_INIT_FILE_NAME))) < len(indexed_path.parents):
-                candidate_roots.add(indexed_path.parents[depth])
+            if (depth := (indexed.module_name.count('.') + (indexed_path.name == PACKAGE_INIT_FILE_NAME))) < len(indexed_path.parents): candidate_roots.add(indexed_path.parents[depth])
         matching_roots = [root for root in candidate_roots if destination.is_relative_to(root)]
         parts = destination.relative_to(max(matching_roots, key=lambda root: len(root.parts)) if matching_roots else source.parents[name.count('.') + (source.name == PACKAGE_INIT_FILE_NAME)]).with_suffix('').parts
         return '.'.join(parts[:-1] if parts[-1] == '__init__' else parts)
@@ -514,7 +499,6 @@ class BatchModuleMove(CodemodPayloadRecord):
     def home(batch: tuple[BatchModuleMove, ...], path: str) -> str:
         """Where a declaration in `path` lives once the stage has run."""
         return next((move.destination_path for move in batch if move.source_path == path), path)
-
 DestinationModuleOperationABC = declare_record('DestinationModuleOperationABC', [('creates_destination_module', 'ClassVar[bool]', False), ('destination_path', 'str', codemod_payload_field(SourcePathPayloadValueCodec()))], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'extra_package_inits': lambda self, context: ()})
 
 @dataclass(frozen=True, kw_only=True)
@@ -600,8 +584,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         source_path = self.required_source_path(context, self.operation_key())
         row = BatchModuleMove(source_path=source_path, destination_path=self.indexed_destination_path(context))
         source, destination = (row.source_module(graph), row.destination_module(graph))
-        if not any_walk_root_may_leave((modules := tuple((context.parsed_module_for_source_path(source_file.file_path) for source_file in context.source_index.files))), source, destination):
-            return
+        if not any_walk_root_may_leave((modules := tuple((context.parsed_module_for_source_path(source_file.file_path) for source_file in context.source_index.files))), source, destination): return
         index = context.required_class_family_index
         families_by_bound: list[tuple[str, tuple[str, ...]]] = []
         all_families: set[str] = set()
@@ -624,8 +607,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
             self.required_reproof(lambda: self.require_no_package_init_cycle(context))
             self.required_reproof(lambda: self.require_members_stay_walked(context))
             dependency_report = self.required_reproof(lambda: self.dependency_report(context))
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
+        except CodemodOperationPreflightError as error: return (error.report,)
         if dependency_report.is_clean:
             status = CodemodPreflightStatus.PASSED
             message = 'Module symbol move dependency closure is clean'
@@ -667,7 +649,6 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         raise NotImplementedError
     def move_source_edits(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.move_plan(context).source_edits(context)
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (*self.source_file_creations(context), *self.move_source_edits(context))
-
 ExplicitModuleSymbolSelectionOperationABC = declare_record('ExplicitModuleSymbolSelectionOperationABC', [('symbol_qualnames', 'tuple[str, ...]')], _bases=(ModuleSymbolMoveOperation,), kw_only=True, namespace={'moved_symbol_count_limit': lambda self: None, 'move_selection': lambda self, context, source_path: SourceTopLevelSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)})
 DependencyClosureModuleSymbolSelectionOperationABC = declare_record('DependencyClosureModuleSymbolSelectionOperationABC', [('root_symbol_qualnames', 'tuple[str, ...]'), ('maximum_moved_symbol_count', 'int'), ('stop_at_source_symbols', 'tuple[str, ...]', codemod_payload_field(StringArrayPayloadValueCodec(), default=()))], _bases=(ModuleSymbolMoveOperation,), kw_only=True, namespace={'moved_symbol_count_limit': lambda self: self.maximum_moved_symbol_count, 'move_selection': lambda self, context, source_path: SourceTopLevelSymbolMoveSelection.dependency_closure(source_path, context.module_nodes_by_file_path[source_path], self.root_symbol_qualnames, stop_at_source_symbols=self.stop_at_source_symbols)})
 ExistingModuleSymbolMoveOperationABC = declare_record('ExistingModuleSymbolMoveOperationABC', _bases=(ModuleSymbolMoveOperation,), kw_only=True, namespace={'source_file_creations': lambda self, context: self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(self, requested_path=init_path, source_index=context.source_index, source='') for init_path in self.extra_package_inits(context))))})
@@ -683,8 +664,7 @@ class NewModuleSymbolMoveOperationABC(NewModuleCreationOperationABC, ModuleSymbo
             while every read of them keeps its value at the destination (_ModuleSiblingData).
             A partial move may preserve the package value without preserving module identity
             or admitting a data-file carry."""
-        if not self.moves_whole_module(context):
-            return frozenset(('__package__',)) if _ModuleSiblingData.package_keeps_value(context.module_import_graph, source_table.file_path, self.destination_path) else frozenset()
+        if not self.moves_whole_module(context): return frozenset(('__package__',)) if _ModuleSiblingData.package_keeps_value(context.module_import_graph, source_table.file_path, self.destination_path) else frozenset()
         following = frozenset(('__name__',)) | self.sibling_data(context).following
         return following | {'__doc__'} if self.destination_source is None and self.destination_docstring is None else following
     def moves_whole_module(self, context: CodemodSelectorContext) -> bool: return self.move_selection(context, self.required_source_path(context, self.operation_key())).takes_whole_module
@@ -739,8 +719,12 @@ class WholeModuleRelocationOperationABC(DestinationModuleOperationABC, RetainedC
         return WholeModuleNameRedirect(source_path=source_path, destinations={name: self.destination_path for name in names}, reader_path=self.destination_path, reader_bindings=names, home=context.module_import_graph.module_name_for_file_path(self.destination_path))
     def identity_strings(self, context: CodemodSelectorContext) -> _ModuleIdentityStrings: return _ModuleIdentityStrings((redirect := self.redirect(context)).source_path, redirect.source_module_name(context.module_import_graph), redirect.destinations, self.destination_path, frozenset(self.retained_calls), self.target.source_inputs)
     def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]: return (SourceFileDeletion(operation_type=type(self), file_path=self.required_source_path(context, self.operation_key()), rationale=self.rationale_text("Delete the relocated module's original path.")),)
-    def _require_no_unowned_from_imports(self, context: CodemodSelectorContext, *, source_path: str, source_module_name: str, destination_module_name: str, owned_names: frozenset[str]) -> None:
-        """Refuse deleting a relocated module while a consumer imports a name absent at destination."""
+    def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        self.require_relocation(context)
+        redirect = self.redirect(context)
+        source_module_name = redirect.source_module_name(context.module_import_graph)
+        destination_module_name = context.module_import_graph.module_name_for_file_path(self.destination_path) or self.destination_path
+        source_path, owned_names = (redirect.source_path, redirect.reader_bindings)
         known_modules = context.module_import_graph.known_module_names
         is_source_package = PurePosixPath(source_path).name == PACKAGE_INIT_FILE_NAME
         is_destination_package = False and PurePosixPath(self.destination_path).name == PACKAGE_INIT_FILE_NAME
@@ -752,12 +736,6 @@ class WholeModuleRelocationOperationABC(DestinationModuleOperationABC, RetainedC
                 if (unowned := tuple((alias.name for alias in node.names if alias.name != '*' and alias.name not in owned_names and (not (is_source_package and f'{source_module_name}.{alias.name}' in known_modules)) and (not (is_destination_package and f'{destination_module_name}.{alias.name}' in known_modules))))):
                     detail = f'from {source_module_name!r}, which declares none of them'
                     raise ValueError(f'{source_file.file_path!r}:{node.lineno} imports {unowned!r} {detail}')
-    def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        self.require_relocation(context)
-        redirect = self.redirect(context)
-        source_module_name = redirect.source_module_name(context.module_import_graph)
-        destination_module_name = context.module_import_graph.module_name_for_file_path(self.destination_path) or self.destination_path
-        self._require_no_unowned_from_imports(context, source_path=redirect.source_path, source_module_name=source_module_name, destination_module_name=destination_module_name, owned_names=redirect.reader_bindings)
         return (*self._destination_edits(context), *redirect.consumer_edits(context, excluded_paths=frozenset({redirect.source_path})), *self.identity_strings(context).edits(context))
 
 @dataclass(frozen=True, kw_only=True)
@@ -766,8 +744,7 @@ class RelocateModuleToNewModuleOperation(NewModuleCreationOperationABC, WholeMod
     def _initial_destination_source_for(self, context: CodemodSelectorContext, source_path: str) -> str: return context.sources_by_file_path[source_path]
     def _populates_existing_empty_package_init(self, context: CodemodSelectorContext) -> bool:
         """Whether relocating a package `__init__.py` onto an empty `__init__.py` stub (for example one created when moving the package's submodules first)."""
-        if PurePosixPath(self.required_source_path(context, self.operation_key())).name != PACKAGE_INIT_FILE_NAME or PurePosixPath(self.destination_path).name != PACKAGE_INIT_FILE_NAME:
-            return False
+        if PurePosixPath(self.required_source_path(context, self.operation_key())).name != PACKAGE_INIT_FILE_NAME or PurePosixPath(self.destination_path).name != PACKAGE_INIT_FILE_NAME: return False
         return (existing := context.sources_by_file_path.get(self.destination_path)) is not None and (not existing.strip())
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]: return () if self._populates_existing_empty_package_init(context) else super().source_file_creations(context)
     def _require_placement(self, context: CodemodSelectorContext, source_path: str, source_module: str, destination_module: str) -> None:
@@ -844,11 +821,10 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
         return ModuleMoveSourceLocalDependencyResolution(import_dependencies=tuple((ModuleMoveSourceLocalDependency.from_source_declaration(import_graph, source_path=source_path, destination_path=destination_table.file_path, name=name) for name, identity in identities.items() if name not in conflict_name_set if not destination_table.satisfies_import_binding(name, identity, ModuleImportScope.RUNTIME, import_graph=import_graph))), destination_conflict_names=conflict_names)
     def source_export_prune_edits(self, context: CodemodSelectorContext, *, source_path: str, moved_symbol_names: tuple[str, ...], reader_bindings: frozenset[str], rationale: str) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
         if not self.prune_source_exports or '__all__' in moved_symbol_names: return ((), frozenset())
-        source_parsed = context.parsed_module_for_source_path(source_path)
-        if not (blocked_names := module_public_export_contract(source_parsed).blocked_relocations((*moved_symbol_names, *sorted(reader_bindings)))): return ((), frozenset())
+        if not (blocked_names := module_public_export_contract((source_parsed := context.parsed_module_for_source_path(source_path))).blocked_relocations((*moved_symbol_names, *sorted(reader_bindings)))):
+            return ((), frozenset())
         if (authority := ModulePublicExportSourceAuthority.from_module(source_parsed.module)) is None: return ((), frozenset())
-        pruned_set = frozenset(blocked_names)
-        if (pruned := authority.pruned_assignment_source(source_parsed.module, pruned_set)) is None: return ((), frozenset())
+        if (pruned := authority.pruned_assignment_source(source_parsed.module, (pruned_set := frozenset(blocked_names)))) is None: return ((), frozenset())
         if (source_module_name := context.module_import_graph.module_name_for_file_path(source_path)) is not None and (blocker := _source_export_prune_blocker(context, source_path, source_module_name)):
             raise NeedsInput(f'cannot prune {blocked_names!r} from `{source_path}` `__all__`: {blocker}', NeededInput.SOURCE_CHANGE)
         new_source, _pruned_name_ids = pruned
@@ -872,15 +848,13 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
         export_contract = module_public_export_contract(context.parsed_module_for_source_path(source_path))
         if (blocked_names := tuple((name for name in export_contract.blocked_relocations((*moved_symbol_names, *sorted(reader_bindings))) if name not in pruned_export_names))):
             raise ValueError(f'Source export contract does not prove binding relocation for {blocked_names!r}')
-        if not (retained_names := source_table.referenced_names_excluding((*moved_symbol_names, '__all__') if pruned_export_names else moved_symbol_names, moved_symbol_names).intersection(moved_symbol_names)):
-            return ()
+        if not (retained_names := source_table.referenced_names_excluding((*moved_symbol_names, '__all__') if pruned_export_names else moved_symbol_names, moved_symbol_names).intersection(moved_symbol_names)): return ()
         defined_in_source = source_table.declared_names - frozenset(moved_symbol_names)
         moved_selection = SourceTopLevelSymbolMoveSelection.exact(source_path, source_table.module, moved_symbol_names)
         moved_statements = tuple((statement for declaration in moved_selection.declarations for statement in declaration.statements))
         if (read_back := tuple(sorted((name for name in DeclarationDependencyProjection.from_declarations(moved_statements).names & defined_in_source if ModuleLoggerDeclaration.from_module_table(source_table, name, context.module_import_graph) is None)))):
             raise ValueError(f'Relocated symbols remain referenced by their source module {tuple(sorted(retained_names))!r} while reading names it keeps {read_back!r}: source and destination would import each other')
         return tuple((context.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=destination_path, imported_name=name) for name in sorted(retained_names)))
-
 MoveSymbolsToModuleOperation = declare_record('MoveSymbolsToModuleOperation', _bases=(ExistingModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True)
 RelocateSymbolsToModuleOperation = declare_record('RelocateSymbolsToModuleOperation', _bases=(ExistingModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True)
 RelocateSymbolsToNewModuleOperation = declare_record('RelocateSymbolsToNewModuleOperation', _bases=(NewModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True)
@@ -897,7 +871,6 @@ class AutomaticModuleDestinationOperationABC(NewModuleSymbolMoveOperationABC):
     new_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
     def resolve_for_context(self, context: CodemodSelectorContext) -> ModuleSymbolMoveOperation:
         return (operation_type := (self.new_operation_type if context.module_import_graph.source_file_for_path(self.destination_path) is None else self.existing_operation_type))(**{field.name: getattr(self, field.name) for field in fields(operation_type) if field.init})
-
 ExtractSymbolClosureOperation = declare_record('ExtractSymbolClosureOperation', _bases=(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True, namespace={'existing_operation_type': MoveSymbolClosureToModuleOperation, 'new_operation_type': ExtractSymbolClosureToNewModuleOperation})
 RelocateSymbolClosureOperation = declare_record('RelocateSymbolClosureOperation', _bases=(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True, namespace={'existing_operation_type': RelocateSymbolClosureToModuleOperation, 'new_operation_type': RelocateSymbolClosureToNewModuleOperation})
 
@@ -990,10 +963,8 @@ class _DissolvedModuleBindings:
         owners: dict[str, str] = {}
         foreign: set[str] = set()
         for name, binding_module in cls._imported_names(context, source_path, module):
-            if (owner := ImportedNameOwner.declaring_path(context, binding_module, name)) is None:
-                foreign.add(name)
-            else:
-                owners[name] = owner
+            if (owner := ImportedNameOwner.declaring_path(context, binding_module, name)) is None: foreign.add(name)
+            else: owners[name] = owner
         return cls(source_path, owners, frozenset(foreign))
     def run_modules(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         """The modules importing the dissolved module runs, in its order: each module its top-level imports name, and each submodule a `from` import names. A condition other than `TYPE_CHECKING` or a script guard would run some of them only sometimes, so it is refused."""
@@ -1002,8 +973,7 @@ class _DissolvedModuleBindings:
         for statement in module.body:
             if isinstance(statement, ast.If) and statement not in guards and (not is_script_guard(statement)):
                 raise ValueError(f'{self.source_path!r} imports under the condition {ast.unparse(statement.test)!r} at line {statement.lineno}')
-        import_graph = context.module_import_graph
-        if (source_file := import_graph.source_file_for_path(self.source_path)) is None: raise ValueError(f'Source module identity is unavailable for {self.source_path!r}')
+        if (source_file := (import_graph := context.module_import_graph).source_file_for_path(self.source_path)) is None: raise ValueError(f'Source module identity is unavailable for {self.source_path!r}')
         known = import_graph.known_module_names
         run: list[str] = []
         for statement in ModuleImportScope.RUNTIME.import_statements(module):
@@ -1028,8 +998,7 @@ class _DissolvedModuleBindings:
                 imported_module = identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
                 for alias in statement.names:
                     if alias.name == '*': raise ValueError(f'{source_path!r} star-imports {imported_module!r}; its rebound names cannot be listed')
-                    if alias.asname not in (None, alias.name):
-                        raise ValueError(f'{source_path!r} rebinds {alias.name!r} as {alias.asname!r}; its consumers cannot import that name from an owner')
+                    if alias.asname not in (None, alias.name): raise ValueError(f'{source_path!r} rebinds {alias.name!r} as {alias.asname!r}; its consumers cannot import that name from an owner')
                     yield (alias.name, imported_module)
 
 @dataclass(frozen=True)
@@ -1048,8 +1017,7 @@ class _ScriptEntry:
         where = f'{source_path!r}:{self.statement.lineno}'
         if successor_path is None: raise ValueError(f'{where} runs the module as a script; declare its successor_path as an existing module')
         source_module = context.module_nodes_by_file_path[source_path]
-        if _ScriptEntry.of((successor_module := context.module_nodes_by_file_path[successor_path])):
-            raise ValueError(f'{successor_path!r} already runs as a script; {where} cannot join it')
+        if _ScriptEntry.of((successor_module := context.module_nodes_by_file_path[successor_path])): raise ValueError(f'{successor_path!r} already runs as a script; {where} cannot join it')
         import_graph = context.module_import_graph
         source_table = ModuleSymbolTable(file_path=source_path, source=context.sources_by_file_path[source_path], module=source_module)
         successor_table = ModuleSymbolTable(file_path=successor_path, source=context.sources_by_file_path[successor_path], module=successor_module)
@@ -1062,8 +1030,7 @@ class _ScriptEntry:
             binding, identity = resolved
             if identity.is_destination_declaration(import_graph, destination_path=successor_path, bound_name=name) or successor_table.satisfies_import_binding(name, identity, binding.request.scope, import_graph=import_graph):
                 continue
-            if successor_table.conflicts_with_import_binding(name, identity, import_graph=import_graph):
-                raise ValueError(f'{where} runs {name!r}, which {successor_path!r} binds to another object')
+            if successor_table.conflicts_with_import_binding(name, identity, import_graph=import_graph): raise ValueError(f'{where} runs {name!r}, which {successor_path!r} binds to another object')
             imports.append(ModuleImportMutation.from_source(file_path=successor_path, import_source=identity.source_for(import_graph, importing_file_path=successor_path, scope=binding.request.scope, bound_name=name), rationale=f'The script entry moved from {source_path!r} runs {name!r}.'))
         if unbound: raise ValueError(f'{where} runs {unbound!r} as a script, which the source {source_path!r} does not bind')
         return (*imports, SourceInsertion(file_path=successor_path, insertion_line=len(context.sources_by_file_path[successor_path].splitlines()) + 1, inserted_lines=SourceTargetEditor.source_lines('\n\n' + ast.get_source_segment(context.sources_by_file_path[source_path], self.statement) + '\n'), rationale=f'Running {source_path!r} as a script now runs {successor_path!r}.'))
@@ -1073,16 +1040,13 @@ class _ScriptEntry:
         bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.statement.body)
         module_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module.body)
         return frozenset(loads - bound - (frozenset(dir(builtins)) - module_bound) - {'__name__'})
-
 _PREFIX = re.compile('(?<![\\w.])([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*\\.)$')
 
 def sites(index: ModuleNodeIndex) -> Iterator[tuple[ast.JoinedStr, str, str]]:
     for node in index.parents:
         match node:
-            case ast.JoinedStr(values=values):
-                pass
-            case _:
-                continue
+            case ast.JoinedStr(values=values): pass
+            case _: continue
         for before, part, after in zip(values, values[1:], (*values[2:], None)):
             match (before, part, after):
                 case [ast.Constant(value=str(text)), ast.FormattedValue(value=ast.Name(id=name), format_spec=None), None | ast.Constant(value=str())] if (found := _PREFIX.search(text)) and (not (after is not None and re.match('[\\w.]', after.value))):
@@ -1103,7 +1067,6 @@ class _NameBinding(ForeignAdapter):
         return cast(_NameBinding, super().decoded(node))
     def binds(self, name: str) -> bool: return False
     def literals(self, name: str) -> tuple[ast.Constant, ...] | None: return None
-
 _NoBinding = declare_member('_NoBinding', (_NameBinding,), adapts=object)
 _ForBinding = declare_member('_ForBinding', (_NameBinding,), adapts=ast.For, binds=lambda self, name: ExpressionReference.decoded(self.node.target).identifier == name, literals=lambda self, name: LiteralSequence.decoded(self.node.iter).literals)
 _ComprehensionBinding = declare_member('_ComprehensionBinding', (_NameBinding,), adapts=ast.ListComp, _generator=lambda self, name: next((generator for generator in self.node.generators if ExpressionReference.decoded(generator.target).identifier == name), None), binds=lambda self, name: self._generator(name) is not None, literals=lambda self, name: None if (generator := self._generator(name)) is None else LiteralSequence.decoded(generator.iter).literals)
@@ -1116,10 +1079,8 @@ _AsyncFunctionBinding = declare_member('_AsyncFunctionBinding', (_FunctionBindin
 
 def _parametrized(decorator: ast.expr, name: str) -> tuple[ast.Constant, ...] | None:
     match decorator:
-        case ast.Call(func=ast.Attribute(attr='parametrize'), args=[ast.Constant(value=str(argnames)), rows_node, *_]):
-            names = [part.strip() for part in argnames.split(',')]
-        case _:
-            return None
+        case ast.Call(func=ast.Attribute(attr='parametrize'), args=[ast.Constant(value=str(argnames)), rows_node, *_]): names = [part.strip() for part in argnames.split(',')]
+        case _: return None
     rows = LiteralSequence.decoded(rows_node).elements
     if name not in names or rows is None: return None
     column = names.index(name)
@@ -1134,7 +1095,6 @@ class _ParametrizeRow(ForeignAdapter):
         """Total: `_ScalarRow` adapts `object`."""
         return cast(_ParametrizeRow, super().decoded(node))
     def cells(self, width: int) -> tuple[ast.expr, ...]: return (self.node,)
-
 _ScalarRow = declare_member('_ScalarRow', (_ParametrizeRow,), adapts=object)
 _ParamRow = declare_member('_ParamRow', (_ParametrizeRow,), adapts=ast.Call, cells=lambda self, width: tuple(self.node.args))
 _TupleRow = declare_member('_TupleRow', (_ParametrizeRow,), adapts=ast.Tuple, cells=lambda self, width: tuple(self.node.elts) if width > 1 else (self.node,))
@@ -1160,11 +1120,9 @@ def spans(source: str) -> Iterator[tuple[int, int]]:
     while index < len(source):
         character = source[index]
         if quote:
-            if character == '\\' and quote == '"':
-                index += 1
+            if character == '\\' and quote == '"': index += 1
             elif character == quote: quote = ''
-        elif character in '"\'':
-            quote = character
+        elif character in '"\'': quote = character
         elif character == '#' and previous.isspace():
             yield (start, index)
             newline = source.find('\n', index)
@@ -1189,8 +1147,7 @@ def content_spans(source: str) -> Iterator[tuple[int, int]]:
             end = _closing(source, index + 1, character)
             yield (index + 1, end)
             index = end + 1
-        else:
-            index += 1
+        else: index += 1
 
 def entry_point_group_spans(source: str) -> Iterator[tuple[int, int]]:
     """Quoted PEP 621 group keys in table headers, never values or prose."""
@@ -1316,8 +1273,7 @@ class _ModuleIdentityStrings:
         return (tuple((node for node in node_index.string_constants if may_mention_value(node.value))), node_index)
     def _routes_embedded_import(self, where: str, names: list[str]) -> bool:
         """Whether a `from <module> import ...` inside a string is left to the embedded-import rewrite: every name it imports must have an owner."""
-        if (unowned := [name for name in names if name not in self.owners]):
-            raise ValueError(f'{where} imports {unowned!r} from the dissolved module {self.source_module_name!r} inside a string; it does not bind them')
+        if (unowned := [name for name in names if name not in self.owners]): raise ValueError(f'{where} imports {unowned!r} from the dissolved module {self.source_module_name!r} inside a string; it does not bind them')
         return True
     def _glued_replacements(self, context: CodemodSelectorContext, file_path: str, index: ModuleNodeIndex, geometry: SourceTextGeometry | None, source: str) -> tuple[SourceTextSpanReplacement, ...]:
         """A module name glued together in an f-string, `f"import pkg.{module}"`,
@@ -1336,8 +1292,7 @@ class _ModuleIdentityStrings:
                 continue
             for literal in literals:
                 if literal.value != remainder: continue
-                if self.successor_path is None:
-                    raise ValueError(f'{file_path!r}:{literal.lineno} glues the dissolved module {self.source_module_name!r} together; declare its successor_path as an existing module')
+                if self.successor_path is None: raise ValueError(f'{file_path!r}:{literal.lineno} glues the dissolved module {self.source_module_name!r} together; declare its successor_path as an existing module')
                 if not (successor := context.module_import_graph.module_name_for_file_path(self.successor_path)).startswith(prefix):
                     raise ValueError(f'{file_path!r}:{literal.lineno} glues {prefix!r} onto {remainder!r}; the successor {successor!r} is not under it')
                 if geometry is None: geometry = SourceTextGeometry(source)
@@ -1352,16 +1307,13 @@ class _ModuleIdentityStrings:
         separator, name = (match.group(1), match.group(2))
         if name is not None and name in self.owners: return f'{import_graph.module_name_for_file_path(self.owners[name])}{separator}{name}'
         if name is not None: raise ValueError(f'{where} names {match.group(0)!r}, which the dissolved module does not bind')
-        if self.successor_path is None:
-            raise ValueError(f'{where} names the dissolved module {match.group(0)!r}; declare its successor_path as an existing module or retain the call')
+        if self.successor_path is None: raise ValueError(f'{where} names the dissolved module {match.group(0)!r}; declare its successor_path as an existing module or retain the call')
         return import_graph.module_name_for_file_path(self.successor_path)
     def _path_replacement(self, where: str, path: str) -> str:
         if self.successor_path is None: raise ValueError(f"{where} names the dissolved module's path {path!r}; declare its successor_path as an existing module or retain the call")
         root = self.source_path[:len(self.source_path) - len(path)]
-        if not self.successor_path.startswith(root):
-            raise ValueError(f'{where} names {path!r} relative to inferred source-path root {root!r}; successor {self.successor_path!r} is outside that root')
+        if not self.successor_path.startswith(root): raise ValueError(f'{where} names {path!r} relative to inferred source-path root {root!r}; successor {self.successor_path!r} is outside that root')
         return self.successor_path[len(root):]
-
 DissolvedModuleReport = declare_record('DissolvedModuleReport', [('deleted_path', 'str'), ('owner_paths_by_name', 'tuple[tuple[str, str], ...]')], _bases=(DataclassJsonReport,))
 
 @dataclass(frozen=True)
@@ -1383,8 +1335,7 @@ class _RelocatedNameStrings(_ModuleIdentityStrings):
         return (lambda _value: False) if not (moved_names := tuple(self.owners)) else lambda value: module_name in value and any((name in value for name in moved_names))
     def _matching_string_constants(self, parsed: ParsedModule, may_mention_value: Callable[[str], bool]) -> tuple[tuple[ast.Constant, ...], ModuleNodeIndex | None]:
         """Relocations ignore glued f-strings, so scan string constants directly without building a full ``ModuleNodeIndex`` + ``ModuleSyntaxIndex``."""
-        if isinstance((cached_index := parsed._facts.get(ModuleNodeIndex)), ModuleNodeIndex):
-            return (tuple((node for node in cached_index.string_constants if may_mention_value(node.value))), None)
+        if isinstance((cached_index := parsed._facts.get(ModuleNodeIndex)), ModuleNodeIndex): return (tuple((node for node in cached_index.string_constants if may_mention_value(node.value))), None)
         if 'syntax_index' in parsed.__dict__:
             syntax_index = parsed.syntax_index
             nodes = syntax_index.depth_first_nodes
@@ -1423,13 +1374,11 @@ class DissolveModuleOperation(RetainedCallOperation):
             self.source_edits(context)
             source_path = self.required_source_path(context, self.operation_key())
             bindings = _DissolvedModuleBindings.of(context, source_path)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
+        except CodemodOperationPreflightError as error: return (error.report,)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message='Every consumer of the dissolved module follows its owners', detail=DissolvedModuleReport(deleted_path=source_path, owner_paths_by_name=tuple(sorted(bindings.owners.items())))),)
     def _identity_strings(self, context: CodemodSelectorContext) -> _ModuleIdentityStrings:
         source_path = self.required_source_path(context, self.operation_key())
-        if (source_module_name := context.module_import_graph.module_name_for_file_path(source_path)) is None:
-            raise ValueError(f'Source module identity is unavailable for {source_path!r}')
+        if (source_module_name := context.module_import_graph.module_name_for_file_path(source_path)) is None: raise ValueError(f'Source module identity is unavailable for {source_path!r}')
         return _ModuleIdentityStrings(source_path, source_module_name, _DissolvedModuleBindings.of(context, source_path).owners, None if self.successor_path is None else SourcePathResolutionAuthority.from_source_index(self.successor_path, context.source_index).optional_path(), frozenset(self.retained_calls))
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         strings = self._identity_strings(context)
@@ -1470,20 +1419,16 @@ class DissolveModuleOperation(RetainedCallOperation):
             for statement in parsed.fact(ModuleImportStatements).imports:
                 if isinstance(statement, ast.Import):
                     for alias in statement.names:
-                        if alias.name.startswith(f'{source_module_name}.'):
-                            raise ValueError(f'{source_file.file_path!r}:{statement.lineno} imports a submodule of {source_module_name!r}')
+                        if alias.name.startswith(f'{source_module_name}.'): raise ValueError(f'{source_file.file_path!r}:{statement.lineno} imports a submodule of {source_module_name!r}')
                         if alias_names(alias) or alias.name != source_module_name: continue
                         if reads_path: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} imports {source_module_name!r} as a module path and reads through it')
-                        if other_heads:
-                            raise ValueError(f'{source_file.file_path!r}:{statement.lineno} imports {source_module_name!r} to run it, which runs {other_heads!r}, outside {head!r}')
+                        if other_heads: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} imports {source_module_name!r} to run it, which runs {other_heads!r}, outside {head!r}')
                     bound = tuple((import_alias for alias in statement.names for import_alias in alias_names(alias) if alias.name == source_module_name))
                 elif isinstance(statement, ast.ImportFrom) and identity.resolve_import_from_module(imported_module=statement.module, level=statement.level) == package:
                     bound = tuple((ImportBoundNameProjection(statement).alias_bound_name(alias) for alias in statement.names if alias.name == leaf))
-                else:
-                    continue
+                else: continue
                 for name in bound:
-                    if name not in parsed.fact(ModuleNodeIndex).attribute_bases:
-                        raise ValueError(f'{source_file.file_path!r}:{statement.lineno} binds {source_module_name!r} for its import side effect')
+                    if name not in parsed.fact(ModuleNodeIndex).attribute_bases: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} binds {source_module_name!r} for its import side effect')
                 if not bound: continue
                 if (scope := scoped.get(id(statement))) is None: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} binds {source_module_name!r} inside a function')
             if (run_only := _RunOnlyImports.of(parsed, source_file.file_path, source_module_name)).statements:
@@ -1497,15 +1442,12 @@ class RetargetModuleMentionsOperation(RetainedCallOperation):
     retired_path: str
     successor_path: str = codemod_payload_field(SourcePathPayloadValueCodec())
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
+        try: self.source_edits(context)
+        except CodemodOperationPreflightError as error: return (error.report,)
         return (CodemodOperationPreflightReport(operation=self.operation_key(), status=CodemodPreflightStatus.PASSED, message='Every mention of the retired module names its successor', detail=DissolvedModuleReport(deleted_path=self.retired_path, owner_paths_by_name=())),)
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if self.retired_module_name in context.module_import_graph.known_module_names: raise ValueError(f'{self.retired_module_name!r} still exists; dissolve it instead')
         return _ModuleIdentityStrings(self.retired_path, self.retired_module_name, {}, SourcePathResolutionAuthority.from_source_index(self.successor_path, context.source_index).required_path(), frozenset(self.retained_calls)).edits(context)
-
 _FROM_MODULE = re.compile('from\\s+(\\.*)([\\w.]*)(?=\\s+import\\b)')
 
 @dataclass(frozen=True)
@@ -1529,8 +1471,7 @@ class _MovedImports:
     'The module declaring a name another module imports (`ImportedNameOwner`): a\n    name a moved peer only re-binds is read from there (`read_homes`).'
     @classmethod
     def of(cls, context: CodemodSelectorContext, source_path: str, moved_modules: Mapping[str, str]) -> _MovedImports:
-        if (source_file := context.module_import_graph.source_file_for_path(source_path)) is None:
-            raise ValueError("A move resolves relative imports in its source module's package")
+        if (source_file := context.module_import_graph.source_file_for_path(source_path)) is None: raise ValueError("A move resolves relative imports in its source module's package")
         return cls(source_file.module_path_identity, moved_modules, partial(ImportedNameOwner.declaring_module, context))
     def applied(self, block: str) -> str:
         tree = ast.parse(block)
@@ -1546,8 +1487,7 @@ class _MovedImports:
                     replacements.append((start, end, f'{moved.module_name} as {bound_name}'))
                 continue
             if not isinstance(node, ast.ImportFrom): continue
-            if (absolute := self.source_identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None:
-                raise ValueError(f'Relative import at block line {node.lineno} leaves the package')
+            if (absolute := self.source_identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None: raise ValueError(f'Relative import at block line {node.lineno} leaves the package')
             if [alias for alias in node.names if f'{absolute}.{alias.name}' in self.moved_modules]:
                 replacements.append((*geometry.required_node_offsets(node), self._peer_import(absolute, node)))
                 continue
@@ -1571,11 +1511,9 @@ class _MovedImports:
         """`from pkg import a, b`, every name a module the stage moves into one new package: that package imports them, each still bound under its old name."""
         homes = [self.moved_modules.get(f'{package}.{alias.name}') for alias in node.names]
         parents = {home.rpartition('.')[0] for home in homes if home is not None}
-        if None in homes or len(parents) != 1:
-            raise ValueError(f'The block imports modules its stage moves beside other names, or into several packages, at line {node.lineno}; split that import first')
+        if None in homes or len(parents) != 1: raise ValueError(f'The block imports modules its stage moves beside other names, or into several packages, at line {node.lineno}; split that import first')
         names = ', '.join((leaf if leaf == (alias.asname or alias.name) else f'{leaf} as {alias.asname or alias.name}' for alias, home in zip(node.names, homes) for leaf in (home.rpartition('.')[2],)))
         return f'from {parents.pop()} import {names}'
-
 _MovedScopeBindings = declare_record('_MovedScopeBindings', [('non_import_names', 'frozenset[str]'), ('local_import_identities', 'Mapping[str, tuple[ModuleImportBindingIdentity, ...]]')], namespace={'allows_module_binding': lambda self, bound_name, identity: False if bound_name in self.non_import_names else all((existing.means_same_object(identity) for existing in self.local_import_identities.get(bound_name, ())))})
 
 def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> _MovedScopeBindings:
@@ -1592,26 +1530,20 @@ def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef 
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
-                if _node is _v__root:
-                    _collect_function_root(_node)
-                else:
-                    _non_import_names.add(_node.name)
+                if _node is _v__root: _collect_function_root(_node)
+                else: _non_import_names.add(_node.name)
             case ast.ClassDef():
                 if _node is _v__root:
                     for statement in _node.body: _visit(statement)
-                else:
-                    _non_import_names.add(_node.name)
-            case ast.Lambda():
-                pass
+                else: _non_import_names.add(_node.name)
+            case ast.Lambda(): pass
             case ast.Name():
                 if is_ast(_node.ctx, ast.Store): _non_import_names.add(_node.id)
             case ast.ExceptHandler():
                 if _node.name: _non_import_names.add(_node.name)
                 _visit_children(_node)
-            case ast.Global():
-                _non_import_names.update(_node.names)
-            case ast.Nonlocal():
-                _non_import_names.update(_node.names)
+            case ast.Global(): _non_import_names.update(_node.names)
+            case ast.Nonlocal(): _non_import_names.update(_node.names)
             case ast.MatchAs():
                 if _node.name: _non_import_names.add(_node.name)
                 _visit_children(_node)
@@ -1632,8 +1564,7 @@ def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef 
                     if alias.name == '*': continue
                     bound_name = alias.asname or alias.name
                     _local_import_identities.setdefault(bound_name, []).append(FromModuleImportBindingIdentity(module_name=module_name, member_name=alias.name))
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(root)
     return _MovedScopeBindings(non_import_names=frozenset(_non_import_names), local_import_identities={name: tuple(identities) for name, identities in _local_import_identities.items()})
 
@@ -1650,10 +1581,8 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
         for statement in statements: _visit(statement)
     def _visit_scoped(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         _scope_stack.append(_moved_scope_binding_collector(node))
-        try:
-            _visit_suite(node.body)
-        finally:
-            _scope_stack.pop()
+        try: _visit_suite(node.body)
+        finally: _scope_stack.pop()
     def _is_standalone_statement_span(node: ast.Import | ast.ImportFrom) -> bool:
         start_idx = node.lineno - 1
         end_idx = node.end_lineno or node.lineno
@@ -1669,8 +1598,7 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
         indent = ' ' * node.col_offset
         if kept_line:
             replacement: tuple[str, ...] = (f'{indent}{kept_line}\n',)
-        elif _suite_sizes.get(id(node), 0) == 1:
-            replacement = (f'{indent}pass\n',)
+        elif _suite_sizes.get(id(node), 0) == 1: replacement = (f'{indent}pass\n',)
         else:
             replacement = ()
             if _should_drop_following_blank_line(start_idx, end_idx): end_idx += 1
@@ -1679,12 +1607,9 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
     def _visit(_node):
         nonlocal _try_depth
         match _node:
-            case ast.Module() as node:
-                _visit_suite(node.body)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _visit_scoped(node)
-            case ast.ClassDef() as node:
-                _visit_scoped(node)
+            case ast.Module() as node: _visit_suite(node.body)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _visit_scoped(node)
+            case ast.ClassDef() as node: _visit_scoped(node)
             case ast.If() as node:
                 _visit_suite(node.body)
                 _visit_suite(node.orelse)
@@ -1697,10 +1622,8 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
             case ast.While() as node:
                 _visit_suite(node.body)
                 _visit_suite(node.orelse)
-            case ast.With() as node:
-                _visit_suite(node.body)
-            case ast.AsyncWith() as node:
-                _visit_suite(node.body)
+            case ast.With() as node: _visit_suite(node.body)
+            case ast.AsyncWith() as node: _visit_suite(node.body)
             case ast.Try() as node:
                 _try_depth += 1
                 try:
@@ -1708,8 +1631,7 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
                     for handler in node.handlers: _visit_suite(handler.body)
                     _visit_suite(node.orelse)
                     _visit_suite(node.finalbody)
-                finally:
-                    _try_depth -= 1
+                finally: _try_depth -= 1
             case ast.TryStar() as node:
                 _try_depth += 1
                 try:
@@ -1717,8 +1639,7 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
                     for handler in node.handlers: _visit_suite(handler.body)
                     _visit_suite(node.orelse)
                     _visit_suite(node.finalbody)
-                finally:
-                    _try_depth -= 1
+                finally: _try_depth -= 1
             case ast.Match() as node:
                 for case in node.cases: _visit_suite(case.body)
             case ast.Import() as node:
@@ -1726,10 +1647,8 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
                 kept: list[ast.alias] = []
                 removed = False
                 for alias in node.names:
-                    if _alias_is_redundant(alias.asname or alias.name.partition('.')[0], DirectModuleImportBindingIdentity(module_name=alias.name)):
-                        removed = True
-                    else:
-                        kept.append(alias)
+                    if _alias_is_redundant(alias.asname or alias.name.partition('.')[0], DirectModuleImportBindingIdentity(module_name=alias.name)): removed = True
+                    else: kept.append(alias)
                 if not removed: return
                 _record_import_prune(node, f"import {', '.join((_format_alias(alias) for alias in kept))}" if kept else '')
             case ast.ImportFrom() as node:
@@ -1742,14 +1661,11 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
                     if alias.name == '*':
                         kept.append(alias)
                         continue
-                    if _alias_is_redundant(alias.asname or alias.name, FromModuleImportBindingIdentity(module_name=module_name, member_name=alias.name)):
-                        removed = True
-                    else:
-                        kept.append(alias)
+                    if _alias_is_redundant(alias.asname or alias.name, FromModuleImportBindingIdentity(module_name=module_name, member_name=alias.name)): removed = True
+                    else: kept.append(alias)
                 if not removed: return
                 _record_import_prune(node, f"from {module_name} import {', '.join((_format_alias(alias) for alias in kept))}" if kept else '')
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return edits
 
@@ -1776,8 +1692,7 @@ class _RedundantMovedLocalImports:
             moved_modules = BatchModuleMove.modules_for(plan.batch, context, dependency.identity)
             runtime_bindings[dependency.name] = dependency.identity.moved(moved_modules, dependency.name)
         if (source_module_name := import_graph.module_name_for_file_path(plan.source_path)) is not None:
-            for local_dep in plan.dependency_report.source_local_dependencies:
-                runtime_bindings[local_dep.name] = FromModuleImportBindingIdentity(module_name=source_module_name, member_name=local_dep.name)
+            for local_dep in plan.dependency_report.source_local_dependencies: runtime_bindings[local_dep.name] = FromModuleImportBindingIdentity(module_name=source_module_name, member_name=local_dep.name)
         if plan.dependency_report.synthesized_logger_import_sources:
             synth_source = '\n'.join(plan.dependency_report.synthesized_logger_import_sources)
             for binding in ModuleSymbolTable(file_path=plan.destination_path, source=synth_source, module=ast.parse(synth_source)).import_bindings:
@@ -1792,8 +1707,7 @@ class _RedundantMovedLocalImports:
         had_trailing_newline = block.endswith('\n')
         normalized = block if had_trailing_newline else f'{block}\n'
         lines = normalized.splitlines(keepends=True)
-        _visitor_edits = _redundant_local_import_visitor(ast.parse(normalized), self, lines)
-        if not _visitor_edits: return block
+        if not (_visitor_edits := _redundant_local_import_visitor(ast.parse(normalized), self, lines)): return block
         for start_idx, end_idx, replacement in sorted(_visitor_edits, key=lambda item: item[0], reverse=True): lines[start_idx:end_idx] = replacement
         result = ''.join(lines)
         return result if had_trailing_newline else result.rstrip('\n')

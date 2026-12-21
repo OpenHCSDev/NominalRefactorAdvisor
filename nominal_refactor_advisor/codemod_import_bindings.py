@@ -105,8 +105,7 @@ class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
     def attribute_reference_for_symbol(self, target_module_name: str, symbol_name: str) -> str: return symbol_name if self.module_name == target_module_name else ''
     def moved(self, moved_modules: Mapping[str, str], bound_name: str) -> DirectModuleImportBindingIdentity:
         if self.module_name not in moved_modules: return self
-        if not self.follows_move(bound_name):
-            raise ValueError(f'Moved code imports {self.module_name!r}, which its stage moves, as a module; its readers spell the old dotted path')
+        if not self.follows_move(bound_name): raise ValueError(f'Moved code imports {self.module_name!r}, which its stage moves, as a module; its readers spell the old dotted path')
         return replace(self, module_name=moved_modules[self.module_name])
     def follows_move(self, bound_name: str) -> bool:
         """Readers of `import a.b as name` spell only `name`, so renaming the module keeps them reading it. Readers of a bare `import a.b` spell the dotted path, which a move does not rewrite in the importing code."""

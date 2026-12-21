@@ -36,13 +36,10 @@ class ScanCache:
         try:
             reaped_pid, _ = os.waitpid(pid, os.WNOHANG)
             if reaped_pid == pid: return
-        except ChildProcessError:
-            return
+        except ChildProcessError: return
         if (active := cls._active.get()) is None:
-            try:
-                os.waitpid(pid, 0)
-            except ChildProcessError:
-                pass
+            try: os.waitpid(pid, 0)
+            except ChildProcessError: pass
             return
         active._deferred_reaps.setdefault(os.getpid(), []).append(pid)
     @classmethod
@@ -50,10 +47,8 @@ class ScanCache:
         """Blocking-reap any children queued by ``os.getpid()`` in the active scope."""
         if (active := cls._active.get()) is None or not (pids := active._deferred_reaps.pop(os.getpid(), None)): return
         for pid in pids:
-            try:
-                os.waitpid(pid, 0)
-            except ChildProcessError:
-                pass
+            try: os.waitpid(pid, 0)
+            except ChildProcessError: pass
     def memoized(self, function: Callable[P, T]) -> Callable[P, T]:
         if (cached := self._functions.get(function)) is None:
             cached = lru_cache(maxsize=None)(function)
@@ -111,8 +106,7 @@ class ScanCache:
     def isolated_scope(cls) -> Iterator[None]:
         """Open a fresh cache scope even when nested inside an outer scan scope."""
         token = cls._active.set(cls())
-        try:
-            yield
+        try: yield
         finally:
             cls.reap_deferred_children()
             cls._active.reset(token)

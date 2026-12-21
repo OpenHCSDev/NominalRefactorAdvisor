@@ -3,7 +3,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Generic, TypeVar, cast, overload
 ItemT = TypeVar('ItemT')
@@ -39,10 +38,8 @@ class DeferredBatchSequence(Sequence[ItemT], ABC):
         if index not in self._materialized_batches:
             if index in self._pending_batches: raise ValueError('Cyclic deferred batch materialization')
             self._pending_batches.add(index)
-            try:
-                self._materialized_batches[index] = self._load_batch(index)
-            finally:
-                self._pending_batches.remove(index)
+            try: self._materialized_batches[index] = self._load_batch(index)
+            finally: self._pending_batches.remove(index)
         return self._materialized_batches[index]
     @property
     def materialized_item_count(self) -> int: return sum((len(batch) for batch in self._materialized_batches.values()))
@@ -112,10 +109,8 @@ class UniqueIdentityIndexAuthority(Generic[IdentityHandleT, IdentityDeclarationT
         declarations_by_handle: dict[IdentityHandleT, IdentityDeclarationT] = {}
         duplicate_handles: set[IdentityHandleT] = set()
         for declaration in declarations:
-            if (handle := handle_for(declaration)) in declarations_by_handle:
-                duplicate_handles.add(handle)
-            else:
-                declarations_by_handle[handle] = declaration
+            if (handle := handle_for(declaration)) in declarations_by_handle: duplicate_handles.add(handle)
+            else: declarations_by_handle[handle] = declaration
         for handle in duplicate_handles:
             del declarations_by_handle[handle]
         return IdentityHandleMultiplicityProjection(unambiguous_declarations_by_handle=declarations_by_handle, ambiguous_handles=frozenset(duplicate_handles))

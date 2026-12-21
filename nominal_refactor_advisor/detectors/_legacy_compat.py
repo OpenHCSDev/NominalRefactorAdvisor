@@ -38,7 +38,6 @@ from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 from nominal_refactor_advisor.semantic_match import is_ast
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast
 _CAMEL_BOUNDARY_RE = re.compile('(?<!^)(?=[A-Z])')
 _SCHEMA_KEY_RE = re.compile('^[A-Za-z_][A-Za-z0-9_.-]*$')
@@ -118,8 +117,7 @@ def _union_type_names_collector(_root):
                 if node.id and node.id[0].isupper(): names.append(node.id)
             case ast.Attribute() as node:
                 if node.attr and node.attr[0].isupper(): names.append(node.attr)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (names, saw_union)
 
@@ -131,14 +129,10 @@ def _compare_op_kind_probe(_root):
     is_eq = False
     is_in = False
     match _root:
-        case ast.Eq():
-            is_eq = True
-        case ast.NotEq():
-            is_eq = True
-        case ast.In():
-            is_in = True
-        case ast.NotIn():
-            is_in = True
+        case ast.Eq(): is_eq = True
+        case ast.NotEq(): is_eq = True
+        case ast.In(): is_in = True
+        case ast.NotIn(): is_in = True
     return (is_in, is_eq)
 
 def _string_collection_probe(_root):
@@ -148,12 +142,9 @@ def _string_collection_probe(_root):
             if (text := _extract_str_key(elt)): values.append(text)
     def _visit(_node):
         match _node:
-            case ast.Set() as node:
-                _collect_elts(node.elts)
-            case ast.Tuple() as node:
-                _collect_elts(node.elts)
-            case ast.List() as node:
-                _collect_elts(node.elts)
+            case ast.Set() as node: _collect_elts(node.elts)
+            case ast.Tuple() as node: _collect_elts(node.elts)
+            case ast.List() as node: _collect_elts(node.elts)
             case ast.Call() as node:
                 if _bare_identifier(node.func) in ('frozenset', 'set', 'tuple') and len(node.args) == 1: _visit(node.args[0])
     _visit(_root)
@@ -239,14 +230,12 @@ def _match_case_string_collector(_root):
 
 def _class_field_probe(node: ast.AST) -> str:
     match node:
-        case ast.AnnAssign():
-            return _bare_identifier(node.target)
+        case ast.AnnAssign(): return _bare_identifier(node.target)
         case ast.Assign():
             _result: str = ''
             if len(node.targets) == 1: _result = _bare_identifier(node.targets[0])
             return _result
-        case _:
-            return ''
+        case _: return ''
 
 @dataclass(slots=True)
 class _FunctionScopeState:
@@ -291,8 +280,7 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
         if _bare_identifier(node.func) == 'isinstance' and len(node.args) == 2:
             _collector_names, _collector_saw_union = _union_type_names_collector(node.args[1])
             unique_names = tuple(dict.fromkeys(_collector_names))
-            if _collector_saw_union and len(unique_names) >= 2:
-                union_isinstance_checks.append(UnionIsInstanceRecord(location=SourceLocation(_module.file_path, node.lineno, scope.symbol), class_names=unique_names))
+            if _collector_saw_union and len(unique_names) >= 2: union_isinstance_checks.append(UnionIsInstanceRecord(location=SourceLocation(_module.file_path, node.lineno, scope.symbol), class_names=unique_names))
     def _scan_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         scope = _FunctionScopeState(symbol=_qualname(node.name))
         _func_stack.append(scope)
@@ -354,8 +342,7 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
             case ast.Subscript() as node:
                 if not _is_test:
                     if ExpressionReference.decoded(node.value).terminal_name == 'Literal':
-                        _coll_values = _string_collection_probe(node.slice)
-                        if len(_coll_values) >= 2:
+                        if len((_coll_values := _string_collection_probe(node.slice))) >= 2:
                             unique_lits = tuple(((lit, node.lineno) for lit in dict.fromkeys(_coll_values)))
                             variant_branch_groups.append(VariantBranchGroupRecord(location=SourceLocation(_module.file_path, node.lineno, _current_symbol()), subject_text='Literal[...]', literals=unique_lits))
                     elif _func_stack and LoadContextProbe.is_load_context(node.ctx):
@@ -379,14 +366,11 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                     if _op_probe_is_in and left_lit:
                         if (var_name := _bare_identifier(node.comparators[0])): scope.record_dict_read(var_name, left_lit, node.lineno)
                     elif _op_probe_is_eq:
-                        if right_lit and (not left_lit):
-                            scope.record_variant(ast.unparse(node.left), right_lit, node.lineno)
+                        if right_lit and (not left_lit): scope.record_variant(ast.unparse(node.left), right_lit, node.lineno)
                         elif left_lit and (not right_lit): scope.record_variant(ast.unparse(node.comparators[0]), left_lit, node.lineno)
-                    elif _op_probe_is_in and (not left_lit):
-                        _coll_values = _string_collection_probe(node.comparators[0])
-                        if _coll_values:
-                            subj = ast.unparse(node.left)
-                            for lit in _coll_values: scope.record_variant(subj, lit, node.lineno)
+                    elif (_op_probe_is_in and (not left_lit)) and (_coll_values := _string_collection_probe(node.comparators[0])):
+                        subj = ast.unparse(node.left)
+                        for lit in _coll_values: scope.record_variant(subj, lit, node.lineno)
                 _in_compare_depth += 1
                 visit_children(node, _visit)
                 _in_compare_depth -= 1
@@ -403,16 +387,14 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                 func_name = _bare_identifier(node.func)
                 ref = ExpressionReference.decoded(node.func)
                 if not _is_test and _func_stack: _scan_function_call_shims(node, ref)
-                if func_name and func_name[0].isupper():
-                    produced_type_names.add(func_name)
+                if func_name and func_name[0].isupper(): produced_type_names.add(func_name)
                 elif ref.attribute_chain:
                     if (first_seg := ref.attribute_chain[0]) and first_seg[0].isupper(): produced_type_names.add(first_seg)
                     if (last_seg := (ref.terminal_name or '')) and last_seg[0].isupper(): produced_type_names.add(last_seg)
                     if last_seg in _DICT_WRITE_METHODS and node.args and (key_text := _extract_str_key(node.args[0])): written_dict_keys.add(key_text)
                 if func_name != 'isinstance' and func_name != 'issubclass':
                     for arg in node.args:
-                        if (arg_name := _bare_identifier(arg)) and arg_name[0].isupper():
-                            produced_type_names.add(arg_name)
+                        if (arg_name := _bare_identifier(arg)) and arg_name[0].isupper(): produced_type_names.add(arg_name)
                         elif (arg_ref := ExpressionReference.decoded(arg)).terminal_name and arg_ref.terminal_name[0].isupper(): produced_type_names.add(arg_ref.terminal_name)
                 if _in_compare_depth == 0:
                     for kw in node.keywords:
@@ -422,10 +404,8 @@ def _module_compat_collector(_root, parsed_module: ParsedModule):
                         for arg in node.args:
                             if (val_text := _extract_str_key(arg)): written_variant_values.add(val_text)
                 visit_children(node, _visit)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _scan_function(node)
-            case _:
-                visit_children(_node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _scan_function(node)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (written_dict_keys, written_variant_values, dict_read_groups, variant_branch_groups, import_fallbacks, chained_lookups, union_isinstance_checks, produced_type_names, imported_modules)
 
@@ -488,8 +468,7 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
             if proj.is_test or not _in_scope(proj.file_path, in_scope_paths): continue
             for group in proj.dict_read_groups:
                 written_peers = [k for k, _ln in group.keys if k in all_prod_keys]
-                if not (unwritten := [(k, ln) for k, ln in group.keys if k not in all_prod_keys]) or not _has_peer_proof(written_peers, (test_only := [k for k, _ln in unwritten if k in test_written_keys])):
-                    continue
+                if not (unwritten := [(k, ln) for k, ln in group.keys if k not in all_prod_keys]) or not _has_peer_proof(written_peers, (test_only := [k for k, _ln in unwritten if k in test_written_keys])): continue
                 key_list = ', '.join((f'`{k}`' for k, _ln in unwritten[:4]))
                 peer_preview = ', '.join((f'`{k}`' for k in written_peers[:3]))
                 test_note = f" (written in tests only: {', '.join((f'`{k}`' for k in test_only[:3]))})" if test_only else ''
@@ -498,8 +477,7 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
                 matches.append((summary, evidence))
             for vgroup in proj.variant_branch_groups:
                 written_peers = [v for v, _ln in vgroup.literals if v in all_prod_vals]
-                if not (unwritten := [(v, ln) for v, ln in vgroup.literals if v not in all_prod_vals]) or not _has_peer_proof(written_peers, (test_only := [v for v, _ln in unwritten if v in test_written_vals])):
-                    continue
+                if not (unwritten := [(v, ln) for v, ln in vgroup.literals if v not in all_prod_vals]) or not _has_peer_proof(written_peers, (test_only := [v for v, _ln in unwritten if v in test_written_vals])): continue
                 val_list = ', '.join((f'`{v!r}`' for v, _ln in unwritten[:4]))
                 peer_preview = ', '.join((f'`{v!r}`' for v in written_peers[:3]))
                 test_note = f" (seen in tests only: {', '.join((f'`{v!r}`' for v in test_only[:3]))})" if test_only else ''
@@ -518,8 +496,7 @@ class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
         test_produced_types: set[str] = set()
         prod_importers_by_mod: dict[str, set[str]] = defaultdict(set)
         for proj in projections:
-            if proj.is_test:
-                test_produced_types.update(proj.produced_type_names)
+            if proj.is_test: test_produced_types.update(proj.produced_type_names)
             else:
                 prod_produced_types.update(proj.produced_type_names)
                 for imp in proj.imported_modules: prod_importers_by_mod[imp].add(proj.module_name)
@@ -553,8 +530,7 @@ class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
             if (stub := proj.reexport_stub) and all((_root_package(target) in first_party_pkgs for target in stub.target_modules)):
                 importers = sorted((imp for imp in prod_importers_by_mod.get(stub.module_name, ()) if imp != stub.module_name))
                 targets_str = ', '.join((f'`{t}`' for t in stub.target_modules[:3]))
-                if not importers:
-                    action = '0 live production importers — delete the stub module directly.'
+                if not importers: action = '0 live production importers — delete the stub module directly.'
                 else:
                     preview = ', '.join((f'`{imp}`' for imp in importers[:3]))
                     action = f'{len(importers)} production importer(s) ({preview}) — migrate callers to the canonical module and delete the stub.'

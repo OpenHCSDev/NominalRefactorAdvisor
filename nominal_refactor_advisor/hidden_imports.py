@@ -10,7 +10,6 @@ promotions never closes a cycle that no single proof saw. A refused edge keeps
 what stopped it: the module that reaches back (`ClosesCycle`), which a cut of
 that cycle starts from, or the binding that makes moving it unsound.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -44,10 +43,8 @@ def top_level_imported_modules(module: ParsedModule) -> tuple[str, ...]:
     """Direct module names imported at module top level (excluding member names of `from mod import member`, where only `mod` is guaranteed to be a module)."""
     imported: list[str] = []
     for statement in module.module.body:
-        if isinstance(statement, ast.Import):
-            imported.extend((alias.name for alias in statement.names))
-        elif isinstance(statement, ast.ImportFrom) and (resolved := module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is not None:
-            imported.append(resolved)
+        if isinstance(statement, ast.Import): imported.extend((alias.name for alias in statement.names))
+        elif isinstance(statement, ast.ImportFrom) and (resolved := module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is not None: imported.append(resolved)
     return tuple(dict.fromkeys(imported))
 
 def unscanned_same_package_bridge(importing_module: str, targets: frozenset[str], known: frozenset[str], reachable_from: Callable[[str], frozenset[str]], unscanned_by_module: Mapping[str, tuple[str, ...]]) -> tuple[str, str] | None:
@@ -95,10 +92,8 @@ def _declared_global_names(module: ParsedModule) -> frozenset[str]:
     stack: list[Sequence[ast.stmt]] = [module.module.body]
     while stack:
         for stmt in stack.pop():
-            if isinstance(stmt, ast.Global):
-                names.update(stmt.names)
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith)):
-                stack.append(stmt.body)
+            if isinstance(stmt, ast.Global): names.update(stmt.names)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith)): stack.append(stmt.body)
             elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                 stack.append(stmt.body)
                 if stmt.orelse: stack.append(stmt.orelse)
@@ -131,8 +126,7 @@ class RuntimeBindings:
     def already_bound(self, binding: ImportedBinding) -> bool:
         """Whether the module already binds this name to exactly this; needs a source change when it binds the name to anything else."""
         if binding in self.imported: return True
-        if binding.bound in self.other or any((held.bound == binding.bound for held in self.imported)):
-            raise NeedsInput(f'`{binding.bound}` is already bound at module scope to something else', NeededInput.SOURCE_CHANGE)
+        if binding.bound in self.other or any((held.bound == binding.bound for held in self.imported)): raise NeedsInput(f'`{binding.bound}` is already bound at module scope to something else', NeededInput.SOURCE_CHANGE)
         return False
 
 @dataclass(frozen=True, eq=False)
@@ -187,10 +181,8 @@ class HiddenImport(ABC):
             for stmt in stmts:
                 if isinstance(stmt, ast.Import | ast.ImportFrom):
                     if enclosing is not None: local.append((LocalImport(module, stmt, frozenset(), enclosing), raw_import_targets(module, stmt)))
-                elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
-                    stack.append((stmt.body, stmt))
-                elif isinstance(stmt, (ast.ClassDef, ast.With, ast.AsyncWith)):
-                    stack.append((stmt.body, enclosing))
+                elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef): stack.append((stmt.body, stmt))
+                elif isinstance(stmt, (ast.ClassDef, ast.With, ast.AsyncWith)): stack.append((stmt.body, enclosing))
                 elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                     stack.append((stmt.body, enclosing))
                     if stmt.orelse: stack.append((stmt.orelse, enclosing))
@@ -258,19 +250,19 @@ class LocalImport(HiddenImport):
         here = others | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.function)
         enclosing = frozenset((name for outer in ancestors if isinstance(outer, FunctionNode) and outer is not self.function for name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(outer.body) | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(outer)))
         for binding in self.bindings:
-            if binding.bound in here or imported.get(binding.bound) is not self.statement:
-                raise NeedsInput(f'`{binding.bound}` is bound in `{self.function.name}` by more than this import', NeededInput.SOURCE_CHANGE)
+            if binding.bound in here or imported.get(binding.bound) is not self.statement: raise NeedsInput(f'`{binding.bound}` is bound in `{self.function.name}` by more than this import', NeededInput.SOURCE_CHANGE)
             if binding.bound in enclosing: raise NeedsInput(f"an enclosing function binds `{binding.bound}`, which would shadow the module's", NeededInput.SOURCE_CHANGE)
     def source_edits(self, scope: RuntimeBindings, moved: frozenset[ast.stmt], rationale: str) -> tuple[NominalSourceEdit, ...]:
         block = self.block
         emptied = block[0] is self.statement and all((statement in moved for statement in block))
         bound = all((scope.already_bound(binding) for binding in self.bindings))
         return (SourceSpanEdit.from_replacement_lines(file_path=self.module.file_path, start_line=self.statement.lineno, end_line=self.statement.end_lineno or self.statement.lineno, replacement_lines=(' ' * self.statement.col_offset + 'pass\n',) if emptied else (), rationale=rationale), *(() if bound else (ModuleImportMutation.from_source(file_path=self.module.file_path, import_source=ast.unparse(self.statement) + '\n', rationale=rationale),)))
-
 SYS_PATH_CHANGES = frozenset({'insert', 'append', 'extend', 'remove', 'pop', 'clear'})
 OS_ENVIRON_CHANGES = frozenset({'setdefault', 'update', 'pop', 'popitem', 'clear'})
 OS_ENV_CALLS = frozenset({'putenv', 'unsetenv'})
+
 def _is_sys_path(expr: ast.expr) -> bool: return isinstance(expr, ast.Attribute) and expr.attr == 'path' and isinstance(expr.value, ast.Name) and (expr.value.id == 'sys')
+
 def _is_os_environ(expr: ast.expr) -> bool: return isinstance(expr, ast.Attribute) and expr.attr == 'environ' and isinstance(expr.value, ast.Name) and (expr.value.id == 'os')
 
 def import_runtime_setup_change(node: ast.AST) -> str | None:
@@ -355,7 +347,6 @@ class HiddenImportRefusal(ABC):
     @property
     @abstractmethod
     def need(self) -> NeedsInput: raise NotImplementedError
-
 ClosesCycle = declare_record('ClosesCycle', [('hidden', 'HiddenImport'), ('reaching', 'str')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: `{self.reaching}` already imports `{self.hidden.module.module_name}` at load; the import hides a cycle, so a declaration has to move first', NeededInput.SOURCE_CHANGE))})
 UnscannedImportBridge = declare_record('UnscannedImportBridge', [('hidden', 'HiddenImport'), ('loader', 'str'), ('unscanned', 'str')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: `{self.loader}` imports unscanned `{self.unscanned}` at load; scan the enclosing package (`--context-root`) to prove it does not reach `{self.hidden.module.module_name}`', NeededInput.PROOF))})
 CrossesForbiddenImportEdge = declare_record('CrossesForbiddenImportEdge', [('hidden', 'HiddenImport'), ('importer', 'str'), ('loaded', 'str'), ('edge', 'ForbiddenImportEdge')], _bases=(HiddenImportRefusal,), namespace={'need': property(lambda self: NeedsInput(f'{self.hidden.location}: promoting this import makes `{self.importer}` load `{self.loaded}`, violating forbidden import edge `{self.edge.source_prefix}` -> `{self.edge.target_prefix}`', NeededInput.SOURCE_CHANGE))})
@@ -383,8 +374,7 @@ class ScannedExports:
         return self.scopes[module_name].binds(member)
     def require_bound(self, bindings: tuple[ImportedBinding, ...]) -> None:
         missing = [binding for binding in bindings if (pair := binding.module_member_pair()) is not None and (not self.has(*pair))]
-        if missing:
-            raise NeedsInput('; '.join((f'`{binding.module}` does not bind `{binding.member}`' for binding in missing)) + ': the import names something its module does not have', NeededInput.SOURCE_CHANGE)
+        if missing: raise NeedsInput('; '.join((f'`{binding.module}` does not bind `{binding.member}`' for binding in missing)) + ': the import names something its module does not have', NeededInput.SOURCE_CHANGE)
 
 @dataclass(frozen=True)
 class HiddenImportPlan(ParsedModuleSetFact):
@@ -454,7 +444,6 @@ class HiddenImportPlan(ParsedModuleSetFact):
             edits.extend(hidden.source_edits(scope, moved, rationale))
             scope = scope.with_promoted(hidden.bindings)
         return tuple(edits)
-
 CompactHiddenImport = declare_record('CompactHiddenImport', [('lineno', 'int'), ('is_import_from', 'bool'), ('bindings', 'tuple[ImportedBinding, ...]'), ('candidate_targets', 'tuple[str, ...]'), ('static_unpromotable', 'bool')])
 HiddenImportModuleFacts = declare_record('HiddenImportModuleFacts', [('file_path', 'str'), ('module_name', 'str'), ('top_level_import_targets', 'tuple[str, ...]'), ('imported_bindings', 'tuple[ImportedBinding, ...]'), ('other_bindings', 'tuple[str, ...]'), ('hidden', 'tuple[CompactHiddenImport, ...]'), ('top_level_imported_modules', 'tuple[str, ...]', ()), ('type_aliases', 'tuple[str, ...]', ()), ('marker_classes', 'tuple[str, ...]', ()), ('top_level_import_edges', 'tuple[TopLevelImportEdge, ...]', ())], namespace={'runtime_bindings': lambda self: RuntimeBindings(frozenset(self.imported_bindings), frozenset(self.other_bindings)), 'structural_plan_key': lambda self: (self.hidden, self.type_aliases, self.marker_classes, self.top_level_import_edges)})
 
@@ -467,16 +456,13 @@ class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):
         scope = RuntimeBindings.of(parsed_module)
         compact_hidden: list[CompactHiddenImport] = []
         for hidden, candidate_targets in HiddenImport.collected_candidates(parsed_module):
-            try:
-                hidden.require_static_promotable()
-            except NeedsInput:
-                static_unpromotable = True
+            try: hidden.require_static_promotable()
+            except NeedsInput: static_unpromotable = True
             else:
                 static_unpromotable = False
             compact_hidden.append(CompactHiddenImport(lineno=hidden.statement.lineno, is_import_from=isinstance(hidden.statement, ast.ImportFrom), bindings=hidden.bindings, candidate_targets=candidate_targets, static_unpromotable=static_unpromotable))
         lightweight = collect_module_lightweight_declarations(parsed_module.module)
         return [HiddenImportModuleFacts(file_path=parsed_module.file_path, module_name=parsed_module.module_name, top_level_import_targets=top_level_import_targets, imported_bindings=tuple(sorted(scope.imported, key=lambda binding: (binding.bound, binding.module, binding.member or ''))), other_bindings=tuple(sorted(scope.other)), hidden=tuple(compact_hidden), top_level_imported_modules=top_level_imported_modules(parsed_module), type_aliases=lightweight.type_aliases, marker_classes=lightweight.marker_classes, top_level_import_edges=collect_top_level_import_edges(parsed_module.module, lambda imported_module, level: parsed_module.module_path_identity.resolve_import_from_module(imported_module=imported_module, level=level)))]
-
 CompactHiddenImportModuleSummary = declare_record('CompactHiddenImportModuleSummary', [('file_path', 'str'), ('module_name', 'str'), ('first_accepted_line', 'int'), ('accepted_count', 'int'), ('cycle_reaching', 'tuple[str, ...]'), ('unpromotable_count', 'int')])
 _CompactHiddenImportBaseline = declare_record('_CompactHiddenImportBaseline', [('by_path', 'dict[str, HiddenImportModuleFacts]'), ('known', 'frozenset[str]'), ('sorted_mods', 'tuple[str, ...]'), ('mod_to_idx', 'dict[str, int]'), ('paths_by_module', 'dict[str, str]'), ('initial_edges', 'dict[str, frozenset[str]]'), ('initial_adj_mask', 'tuple[int, ...]'), ('exports_by_module', 'dict[str, RuntimeBindings]'), ('unscanned_by_module', 'dict[str, tuple[str, ...]]'), ('initial_reach_mask', 'tuple[int | None, ...]'), ('referenced_export_members', 'dict[str, frozenset[str]]'), ('forbidden_edges', 'tuple[ForbiddenImportEdge, ...]'), ('plan', 'CompactHiddenImportPlan')])
 
@@ -532,17 +518,13 @@ class CompactHiddenImportPlan:
                 old_scope = base.exports_by_module[mod]
                 exports_by_module[mod] = new_scope
                 if not any_structural_change:
-                    if p.structural_plan_key() != old_p.structural_plan_key():
-                        any_structural_change = True
-                    elif p.hidden and new_scope != old_scope:
-                        any_structural_change = True
-                    elif (ref_members := base.referenced_export_members.get(mod)) and any((new_scope.binds(member) != old_scope.binds(member) for member in ref_members)):
-                        any_structural_change = True
+                    if p.structural_plan_key() != old_p.structural_plan_key(): any_structural_change = True
+                    elif p.hidden and new_scope != old_scope: any_structural_change = True
+                    elif (ref_members := base.referenced_export_members.get(mod)) and any((new_scope.binds(member) != old_scope.binds(member) for member in ref_members)): any_structural_change = True
             if not any_structural_change: return base.plan
             if not dirty_edge_idxs:
                 reach_mask: list[int | None] = list(base.initial_reach_mask)
-            else:
-                reach_mask = [m if m is not None and idx not in dirty_edge_idxs and (not m & dirty_bitmask) else None for idx, m in enumerate(base.initial_reach_mask)]
+            else: reach_mask = [m if m is not None and idx not in dirty_edge_idxs and (not m & dirty_bitmask) else None for idx, m in enumerate(base.initial_reach_mask)]
             populated_reach = [idx for idx, m in enumerate(reach_mask) if m is not None]
             record_initial = False
             initial_edges: dict[str, frozenset[str]] = {}
@@ -580,8 +562,7 @@ class CompactHiddenImportPlan:
             reached = 0
             stack = [start_idx]
             while stack:
-                cur = stack.pop()
-                if visited & (cur_bit := (1 << cur)): continue
+                if visited & (cur_bit := (1 << (cur := stack.pop()))): continue
                 visited |= cur_bit
                 if cur != start_idx and (cur_cached := reach_mask[cur]) is not None:
                     reached |= cur_cached
@@ -643,8 +624,7 @@ class CompactHiddenImportPlan:
                 if hidden.static_unpromotable:
                     unpromotable_count += 1
                     continue
-                try:
-                    already_bound = bool(hidden.bindings) and all((scope.already_bound(binding) for binding in hidden.bindings))
+                try: already_bound = bool(hidden.bindings) and all((scope.already_bound(binding) for binding in hidden.bindings))
                 except NeedsInput:
                     unpromotable_count += 1
                     continue
@@ -718,5 +698,4 @@ class CompactHiddenImportPlan:
         if record_initial and (slot := _base_hidden_import_plan_slot())[0] is None:
             slot[0] = _CompactHiddenImportBaseline(by_path={p.file_path: p for p in projections}, known=known, sorted_mods=sorted_mods, mod_to_idx=mod_to_idx, paths_by_module=paths_by_module, initial_edges=initial_edges, initial_adj_mask=initial_adj_mask, exports_by_module=exports_by_module, unscanned_by_module=unscanned_by_module, initial_reach_mask=tuple(initial_reach_mask), referenced_export_members={mod: frozenset(members) for mod, members in referenced_exports.items()}, forbidden_edges=forbidden_edges, plan=built)
         return built
-
 __all__ = ('BUILTIN_NAMES', 'ClosesCycle', 'CompactHiddenImport', 'CompactHiddenImportModuleSummary', 'CompactHiddenImportPlan', 'CrossesForbiddenImportEdge', 'GuardedImport', 'HiddenImport', 'HiddenImportModuleFacts', 'HiddenImportModuleFamily', 'HiddenImportPlan', 'HiddenImportRefusal', 'ImportedBinding', 'LocalImport', 'RuntimeBindings', 'UnpromotableImport', 'UnscannedImportBridge', 'known_import_targets', 'raw_import_targets', 'top_level_imported_modules', 'unscanned_same_package_bridge')

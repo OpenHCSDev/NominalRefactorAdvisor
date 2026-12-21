@@ -9,7 +9,6 @@ names its slots with one shared leading word; the words after it (`step`, `state
 their field words restate one state role; a declared class or a base class among them is the
 existing owner the others fold into.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
@@ -36,23 +35,15 @@ from nominal_refactor_advisor.refactors.converter_chain import _build_module_def
 from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_verbs.shared_members import SharedDeclarations, _pascal_token
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _CAMEL_WORD = re.compile('[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+')
 _MIN_SHARED_WORDS = 2
 _MIN_ROLE_WORD = 3
 _MAX_VALUE_TYPE_FIELDS = 6
-"""Dataclasses up to this many fields count as value types a prefixed slot group can restate."""
+'Dataclasses up to this many fields count as value types a prefixed slot group can restate.'
 _GENERIC_FIELD_NAMES = frozenset({'after', 'before', 'data', 'id', 'key', 'kind', 'line', 'location', 'name', 'node', 'path', 'root', 'scope', 'source', 'text', 'type', 'value'})
-
-"""Field names too common to identify a value type alone: `(line, name)` or `(name, value)` matches
-prefixed pairs by coincidence; a type needs at least one specific field to own a role."""
+'Field names too common to identify a value type alone: `(line, name)` or `(name, value)` matches\nprefixed pairs by coincidence; a type needs at least one specific field to own a role.'
 
 def _slot_words(name: str) -> tuple[str, ...]: return tuple((word for word in name.strip('_').lower().split('_') if word))
-
-def _class_role_word(class_fqn: str) -> str:
-    """The leading word of a class name, the role it declares (`_BestCheckpoint` -> `best`); empty when that word is too short to name a role."""
-    words = _CAMEL_WORD.findall(class_fqn.rsplit('.', 1)[-1])
-    return role if len((role := (words[0].lower() if words else ''))) >= _MIN_ROLE_WORD else ''
 
 def _by_leading_word(names: Iterable[str]) -> dict[str, frozenset[str]]:
     """Names grouped by their first `_` word, keeping groups of two or more under a role-sized word."""
@@ -60,7 +51,6 @@ def _by_leading_word(names: Iterable[str]) -> dict[str, frozenset[str]]:
     for name in names:
         if len((words := _slot_words(name))) >= 2: groups[words[0]].add(name)
     return {token: frozenset(slots) for token, slots in groups.items() if len(token) >= _MIN_ROLE_WORD and len(slots) >= 2}
-
 _RoleBuckets = declare_record('_RoleBuckets', [('holders', 'list[StateSlotGroup]', field(default_factory=list)), ('declared', 'list[StateSlotGroup]', field(default_factory=list)), ('owners', 'list[StateSlotGroup]', field(default_factory=list)), ('copies', 'list[StateSlotGroup]', field(default_factory=list))], frozen=False)
 
 class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
@@ -83,7 +73,6 @@ class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
     def spelled_out_fields(cls, group: StateSlotGroup) -> tuple[StateSlotGroup, ...]:
         """The group, when its slots are prefixed fields one value-typed field could replace."""
         return (group,)
-
 _RoleOwnerForm = declare_member('_RoleOwnerForm', (_StateOwnerForm,), place_by_ownership=classmethod(lambda cls, group, buckets: (buckets.owners.append(group), None)[1]))
 _DeclaredStateClass = declare_member('_DeclaredStateClass', (_RoleOwnerForm,), form_name='declared class', spelled_out_fields=classmethod(lambda cls, group: ()), describe=classmethod(lambda cls, group: f"class {group.owner_name} declares {', '.join(group.slots)}"), place_for_clustering=classmethod(lambda cls, group, buckets: (buckets.declared.append(group), None)[1]))
 _InheritedFields = declare_member('_InheritedFields', (_RoleOwnerForm,), form_name='base-class fields', describe=classmethod(lambda cls, group: f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"))
@@ -190,7 +179,7 @@ class _SlotCollector:
     index: RepositoryQueryIndex
     subtrees: tuple[str, ...]
     def _in_scope(self, src_path: str) -> bool: return not self.subtrees or matches_subtrees(self.index.relpath(src_path), self.subtrees)
-    def _ledger(self) -> _SlotLedger:
+    def class_groups(self) -> Iterable[StateSlotGroup]:
         ledger = _SlotLedger()
         index = self.index
         classes_by_fqn = index.classes_by_fqn
@@ -204,13 +193,13 @@ class _SlotCollector:
             if subtrees and (not matches_subtrees(rel_file, subtrees)): continue
             for site in fields_by_path.get(src_path, ()):
                 if (access := registry.get(site[3])) is not None: access.record_site(ledger, index, classes_by_fqn, site, rel_file)
-        return ledger
-    def class_groups(self) -> Iterable[StateSlotGroup]:
-        ledger = self._ledger()
+        ledger = ledger
         for owner, written_slots in ledger.slots.items():
             if len((owner_slots := (written_slots - {slot for ancestor in self.index.c3_mro(owner)[1:] for slot in ledger.slots.get(ancestor, ())}))) < 2: continue
             by_token = _by_leading_word(owner_slots)
-            role_word = _class_role_word(owner)
+            class_fqn = owner
+            words = _CAMEL_WORD.findall(class_fqn.rsplit('.', 1)[-1])
+            role_word = role if len((role := (words[0].lower() if words else ''))) >= _MIN_ROLE_WORD else ''
             groups: dict[str, tuple[type[_StateOwnerForm], frozenset[str]]] = {token: (_InheritedFields if self.index.all_subclasses(owner) else _LooseInstanceFields, token_slots) for token, token_slots in by_token.items()}
             if role_word and role_word not in by_token: groups[role_word] = (_DeclaredStateClass, frozenset(owner_slots))
             for token, (form, token_slots) in groups.items():
@@ -408,8 +397,7 @@ class ConverterChainRow(QueryReportRow):
     def chain_step(self) -> tuple[str, ...] | None: return None if not all((self.executable, self.file_path, self.local_qualname)) else ('collapse-converter-chain', self.file_path, self.local_qualname)
     def lines(self) -> list[str]:
         out = [f"  [converter_chain ({('proved' if self.executable else 'speculative lead')})] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  ({len(self.copied_fields)} copied field(s), ~-{self.estimated_removable_loc} prod LOC)", f"    fields: {', '.join(self.copied_fields[:8])}"]
-        if self.chain_step():
-            out.append(f'    Preview: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}')
+        if self.chain_step(): out.append(f'    Preview: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}')
         elif self.local_qualname: out.append(f'    Inspect: nra query symbol {self.local_qualname}')
         return out
 
@@ -502,13 +490,10 @@ def find_dto_overlap_clusters(index: RepositoryQueryIndex, subtrees: Sequence[st
             mro_b = frozenset(index.c3_mro(fqn_b))
             mro_cache[idx_b] = mro_b
         if fqn_a in mro_b: continue
-        common_ancestors = (mro_a & mro_b) - {fqn_a, fqn_b}
-        if (inherited_common := (_common_ancestor_field_names(index, common_ancestors, anc_field_cache) if common_ancestors else set())):
+        if (inherited_common := (_common_ancestor_field_names(index, common_ancestors, anc_field_cache) if (common_ancestors := ((mro_a & mro_b) - {fqn_a, fqn_b})) else set())):
             pair_fields_a = frozenset(((n, t) for n, t in fields_a if n not in inherited_common))
             pair_fields_b = frozenset(((n, t) for n, t in fields_b if n not in inherited_common))
-            pair_names_a = name_sets[idx_a] - inherited_common
-            pair_names_b = name_sets[idx_b] - inherited_common
-            if (pair_shared_name_count := len(pair_names_a & pair_names_b)) < min_shared: continue
+            if (pair_shared_name_count := len(name_sets[idx_a] - inherited_common & name_sets[idx_b] - inherited_common)) < min_shared: continue
         else:
             pair_fields_a = fields_a
             pair_fields_b = fields_b
@@ -516,11 +501,9 @@ def find_dto_overlap_clusters(index: RepositoryQueryIndex, subtrees: Sequence[st
             pair_names_b = name_sets[idx_b]
             pair_shared_name_count = shared_name_count
         if (shared_typed_count := len(pair_fields_a & pair_fields_b)) >= min_shared:
-            union_typed_count = len(pair_fields_a) + len(pair_fields_b) - shared_typed_count
-            if (jaccard := (shared_typed_count / union_typed_count if union_typed_count else 0.0)) < min_jaccard: continue
+            if (jaccard := (shared_typed_count / union_typed_count if (union_typed_count := (len(pair_fields_a) + len(pair_fields_b) - shared_typed_count)) else 0.0)) < min_jaccard: continue
         else:
-            union_name_count = len(pair_names_a) + len(pair_names_b) - pair_shared_name_count
-            if (name_jacc := (pair_shared_name_count / union_name_count if union_name_count else 0.0)) < min_jaccard: continue
+            if (name_jacc := (pair_shared_name_count / union_name_count if (union_name_count := (len(pair_names_a) + len(pair_names_b) - pair_shared_name_count)) else 0.0)) < min_jaccard: continue
             jaccard = name_jacc
         adj[fqn_a].add(fqn_b)
         adj[fqn_b].add(fqn_a)
@@ -560,7 +543,6 @@ def find_dto_overlap_clusters(index: RepositoryQueryIndex, subtrees: Sequence[st
         rows.append(DtoOverlapCluster(location=_class_location(index, comp[0]), classes=tuple(comp), shared_fields=shared_labels, differing_fields=diff_labels, jaccard=round(avg_jacc, 2), estimated_removable_loc=est_loc))
     rows.sort(key=lambda r: (-r.estimated_removable_loc, -r.jaccard, r.location))
     return rows
-
 _NonlocalFact = tuple[str, tuple[str, ...], tuple[str, ...], int]
 _ConverterCallFact = tuple[int, str, int, int, tuple[str, ...], tuple[str, ...], bool, tuple[str, ...], tuple[str, ...], tuple[str, ...], bool, bool, tuple[str, ...]]
 _FileAstFacts = tuple[tuple[_NonlocalFact, ...], tuple[_ConverterCallFact, ...]]
@@ -570,8 +552,7 @@ def _extract_file_ast_facts_from_bytes(source_path: str, import_name: str, raw_b
     try:
         source_text = raw_bytes.decode('utf-8')
         tree = ast.parse(source_text)
-    except (SyntaxError, UnicodeDecodeError):
-        return ((), ())
+    except (SyntaxError, UnicodeDecodeError): return ((), ())
     nonlocal_facts: tuple[_NonlocalFact, ...] = ()
     if 'nonlocal ' in source_text:
         nl_visitor = _NonlocalVisitor([import_name], {})
@@ -588,8 +569,7 @@ def _resolve_file_ast_fact_misses(conn: sqlite3.Connection, misses: Sequence[tup
     pending: list[tuple[tuple[str, str, int, int], str, bytes]] = []
     for key in misses:
         src_path, import_name, _mtime_ns, _size = key
-        try:
-            raw_bytes = Path(src_path).read_bytes()
+        try: raw_bytes = Path(src_path).read_bytes()
         except OSError:
             _record_file_ast_facts(key, ((), ()), result)
             continue
@@ -604,8 +584,7 @@ def _resolve_file_ast_fact_misses(conn: sqlite3.Connection, misses: Sequence[tup
     resolved_in_batch: dict[str, tuple[_FileAstFacts, bytes]] = {}
     for key, ckey, raw_bytes in pending:
         src_path, import_name, mtime_ns, size = key
-        if (cached_batch := resolved_in_batch.get(ckey)) is not None:
-            facts, blob = cached_batch
+        if (cached_batch := resolved_in_batch.get(ckey)) is not None: facts, blob = cached_batch
         else:
             if (existing_blob := content_rows.get(ckey)) is not None:
                 facts = pickle.loads(existing_blob)
@@ -624,16 +603,12 @@ def _load_file_ast_facts_batch(modules: Sequence[tuple[str, str]]) -> dict[str, 
     result: dict[str, _FileAstFacts] = {}
     need_db: list[tuple[str, str, int, int]] = []
     for src_path, import_name in modules:
-        try:
-            st = os.stat(src_path)
+        try: st = os.stat(src_path)
         except OSError:
             result[src_path] = ((), ())
             continue
-        key = (src_path, import_name, st.st_mtime_ns, st.st_size)
-        if (cached := _FILE_AST_FACTS_MEMO.get(key)) is not None:
-            result[src_path] = cached
-        else:
-            need_db.append(key)
+        if (cached := _FILE_AST_FACTS_MEMO.get((key := (src_path, import_name, st.st_mtime_ns, st.st_size)))) is not None: result[src_path] = cached
+        else: need_db.append(key)
     if not need_db: return result
     cache_dir = default_query_index_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -652,10 +627,8 @@ def _load_file_ast_facts_batch(modules: Sequence[tuple[str, str]]) -> dict[str, 
         path_misses: list[tuple[str, str, int, int]] = []
         for key in need_db:
             src_path, import_name, mtime_ns, size = key
-            if (db_row := db_rows.get(src_path)) is not None and db_row[:3] == (import_name, mtime_ns, size):
-                _record_file_ast_facts(key, pickle.loads(db_row[3]), result)
-            else:
-                path_misses.append(key)
+            if (db_row := db_rows.get(src_path)) is not None and db_row[:3] == (import_name, mtime_ns, size): _record_file_ast_facts(key, pickle.loads(db_row[3]), result)
+            else: path_misses.append(key)
         if path_misses:
             to_store_files, to_store_content = _resolve_file_ast_fact_misses(conn, path_misses, result, chunk_size=chunk_size)
             if to_store_content: conn.executemany('INSERT OR REPLACE INTO content_facts (content_key, payload) VALUES (?, ?)', to_store_content)
@@ -728,13 +701,11 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
                 visit_children(node, _visit)
                 _class_node_stack.pop()
                 _class_stack.pop()
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _scan_function(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _scan_function(node)
             case ast.Call() as node:
                 if (fn := _active_fn) is not None and len(node.keywords) >= _min_fields: _record_call_if_converter(fn, node)
                 visit_children(node, _visit)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return facts
 
@@ -800,14 +771,12 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
     scoped_modules: list[tuple[str, str, str]] = []
     for mod in index.modules:
         rel_path = index.relpath(mod.source_path)
-        if subtrees_tuple and (not matches_subtrees(rel_path, subtrees_tuple)) or ((sites := call_sites_by_path.get(mod.source_path)) is not None and (not any((site[0] in dto_short_names for site in sites)))):
-            continue
+        if subtrees_tuple and (not matches_subtrees(rel_path, subtrees_tuple)) or ((sites := call_sites_by_path.get(mod.source_path)) is not None and (not any((site[0] in dto_short_names for site in sites)))): continue
         scoped_modules.append((mod.source_path, mod.import_name, rel_path))
     if min_copied_fields < 2:
         calls_by_path: dict[str, tuple[_ConverterCallFact, ...]] = {}
         for src_path, import_name, _rel in scoped_modules:
-            try:
-                tree = ast.parse(Path(src_path).read_text(encoding='utf-8'))
+            try: tree = ast.parse(Path(src_path).read_text(encoding='utf-8'))
             except (OSError, SyntaxError, UnicodeDecodeError):
                 calls_by_path[src_path] = ()
                 continue
@@ -829,8 +798,7 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
             if (root_cls_fqn := _resolve_class_parts_in_module(index, import_name, mod_bindings, root_type_parts, is_self=is_self_root)) and len(src_parts) > 1:
                 resolved_chain = index.resolve_receiver_chain(f'@T:{root_cls_fqn}|' + '|'.join((f'.{attr}' for attr in src_parts[1:])))
                 source_fqn = resolved_chain if resolved_chain in index.classes_by_fqn else ''
-            else:
-                source_fqn = root_cls_fqn
+            else: source_fqn = root_cls_fqn
             source_rec = index.classes_by_fqn.get(source_fqn) if source_fqn else None
             source_label = source_rec.short_name if source_rec is not None else root_type_parts[-1] if is_self_root and root_type_parts else '.'.join(src_parts)
             if target_filter and (not any((target_filter in s for s in (conv_fqn, target_fqn, source_label)))): continue
@@ -842,8 +810,7 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
                 best = max(proved_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)))
                 total_loc = sum((r.estimated_removable_loc for r in proved_rows))
                 rows.append(ConverterChainRow(location=best.location, converter=best.converter, source_type=best.source_type, target_type=best.target_type, copied_fields=best.copied_fields, estimated_removable_loc=total_loc, file_path=best.file_path, local_qualname=best.local_qualname, executable=True))
-            else:
-                rows.append(max(fn_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields))))
+            else: rows.append(max(fn_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields))))
     rows.sort(key=lambda r: (0 if r.executable else 1, -r.estimated_removable_loc, -len(r.copied_fields), r.location))
     return rows
 
@@ -856,10 +823,8 @@ def index_has_project_dataclass(index: RepositoryQueryIndex) -> bool:
         if (pyproject := (parent / 'pyproject.toml')) in checked: continue
         checked.add(pyproject)
         if pyproject.is_file():
-            try:
-                text = pyproject.read_text(encoding='utf-8')
-            except OSError:
-                continue
+            try: text = pyproject.read_text(encoding='utf-8')
+            except OSError: continue
             if 'python-introspect' in text or 'python_introspect' in text: return True
     return False
 
@@ -889,14 +854,10 @@ def _canonical_dto_field_signatures(index: RepositoryQueryIndex, cls_fqn: str) -
             if _is_class_only_local(ident, cls_locals, ctx):
                 blocked_local = True
                 break
-            if ident in ctx.top_imports:
-                resolved_syms[ident] = ctx.top_imports[ident][0]
-            elif ident in tc_bindings:
-                resolved_syms[ident] = tc_bindings[ident]
-            elif ident in ctx.top_defs:
-                resolved_syms[ident] = f'{ctx.module_name}.{ident}'
-            else:
-                resolved_syms[ident] = f'builtin:{ident}'
+            if ident in ctx.top_imports: resolved_syms[ident] = ctx.top_imports[ident][0]
+            elif ident in tc_bindings: resolved_syms[ident] = tc_bindings[ident]
+            elif ident in ctx.top_defs: resolved_syms[ident] = f'{ctx.module_name}.{ident}'
+            else: resolved_syms[ident] = f'builtin:{ident}'
         if blocked_local: continue
         df_default = df_by_name[fname][2]
         has_pos_default = bool(val_src) and 'kw_only=True' not in df_default
@@ -920,14 +881,12 @@ def _select_provable_dto_hoist_group(index: RepositoryQueryIndex, bucket_classes
         if _valid_for_group(group_cls, fields): return fields
         if len(fields) < min_shared: return ()
         return non_default if _valid_for_group(group_cls, (non_default := tuple((fn for fn in fields if not sigs_by_cls[group_cls[0]][fn][3])))) else ()
-    all_tuple = tuple(eligible)
-    if (all_fields := _resolve_valid_fields(all_tuple, _common_identical_fields(all_tuple))): return (all_tuple, all_fields)
+    if (all_fields := _resolve_valid_fields((all_tuple := tuple(eligible)), _common_identical_fields(all_tuple))): return (all_tuple, all_fields)
     best_pair_or_group: tuple[tuple[int, int], tuple[str, ...], tuple[str, ...]] | None = None
     for cls_a, cls_b in combinations(eligible, 2):
         if len((shared_ab := _common_identical_fields((cls_a, cls_b)))) < min_shared: continue
         sig_a = sigs_by_cls[cls_a]
-        expanded = tuple((c for c in eligible if all((sigs_by_cls[c].get(fn) == sig_a[fn] for fn in shared_ab))))
-        if not (valid_fields := _resolve_valid_fields(expanded, shared_ab)): continue
+        if not (valid_fields := _resolve_valid_fields((expanded := tuple((c for c in eligible if all((sigs_by_cls[c].get(fn) == sig_a[fn] for fn in shared_ab))))), shared_ab)): continue
         score = (len(valid_fields) * (len(expanded) - 1), len(expanded))
         if best_pair_or_group is None or score > best_pair_or_group[0]: best_pair_or_group = (score, expanded, valid_fields)
     return None if best_pair_or_group is None else (best_pair_or_group[1], best_pair_or_group[2])

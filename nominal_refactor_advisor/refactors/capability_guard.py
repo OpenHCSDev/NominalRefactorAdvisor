@@ -75,9 +75,7 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
             raise ValueError(f'{qualname!r} is not a function declared in {source_path!r}')
         guard = CapabilityGuard.in_function(function)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, self.base)
-        base_answer = AnsweredMethod(snapshot, base, function)
-        parents = snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents
-        if (capability := base_answer.class_symbol(source_path, guard.capability, parents)) is None:
+        if (capability := (base_answer := AnsweredMethod(snapshot, base, function)).class_symbol(source_path, guard.capability, (parents := snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents))) is None:
             raise ValueError(f'`{ast.unparse(guard.capability)}` is not a class the scan declares')
         subject = self.subject_family(snapshot, base_answer, owner, function, guard, parents, source_path)
         base_symbol = base.required_symbol(snapshot)
@@ -113,16 +111,14 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         first = function.args.args[0].arg if function.args.args else None
         annotation: ast.expr | None = None
         match guard.subject:
-            case ast.Name(id=name) if owner is not None and name == first:
-                declared = owner.required_symbol(snapshot)
+            case ast.Name(id=name) if owner is not None and name == first: declared = owner.required_symbol(snapshot)
             case ast.Name(id=name):
                 annotation = next((argument.annotation for argument in (*function.args.args, *function.args.kwonlyargs) if argument.arg == name), None)
                 declared = cls.annotated(answered, guard, parents, source_path, annotation)
             case ast.Attribute(value=ast.Name(id=name), attr=field) if owner is not None and name == first:
                 annotation = next((statement.annotation for statement in owner.node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == field)), None)
                 declared = cls.annotated(answered, guard, parents, source_path, annotation)
-            case _:
-                declared = None
+            case _: declared = None
         if declared is None and annotation is None: declared = cls.inferred(snapshot, guard.subject, source_path)
         if declared is None: raise ValueError(cls.undeclared(function, guard.subject, annotation))
         return declared
@@ -144,35 +140,28 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         spelled = ast.unparse(subject)
         parameters = {argument.arg for argument in ast.walk(function.args) if isinstance(argument, ast.arg)}
         match subject:
-            case _ if annotation is not None:
-                return f'`{spelled}` is annotated `{ast.unparse(annotation)}`, which names no one class the scan declares: it needs the value decoded into the family where it enters'
-            case ast.Name(id=name) if name in parameters:
-                return f'`{spelled}` has no annotation naming a class the scan declares: it needs one'
-            case ast.Name():
-                return f"`{spelled}` has no annotation naming a class the scan declares: it is a local of `{function.name}`, and needs its binding's class (an annotation, or the iterable's element type)"
+            case _ if annotation is not None: return f'`{spelled}` is annotated `{ast.unparse(annotation)}`, which names no one class the scan declares: it needs the value decoded into the family where it enters'
+            case ast.Name(id=name) if name in parameters: return f'`{spelled}` has no annotation naming a class the scan declares: it needs one'
+            case ast.Name(): return f"`{spelled}` has no annotation naming a class the scan declares: it is a local of `{function.name}`, and needs its binding's class (an annotation, or the iterable's element type)"
         return f'`{spelled}` has no annotation naming a class the scan declares: it needs the declared class of that expression'
     @staticmethod
     def annotated(answered, guard, parents, source_path, annotation: ast.expr | None) -> str | None:
         """The class an annotation names for the subject: `type[T]` for a class, `T` for an instance."""
         match annotation:
-            case ast.Subscript(value=ast.Name(id='type'), slice=inner) if guard.on_class:
-                annotation = inner
+            case ast.Subscript(value=ast.Name(id='type'), slice=inner) if guard.on_class: annotation = inner
         match annotation:
-            case ast.Subscript(value=inner):
-                annotation = inner
+            case ast.Subscript(value=inner): annotation = inner
         return None if annotation is None else answered.class_symbol(source_path, annotation, parents)
     def require_dispatch(self, snapshot: CodemodSourceSnapshot, subject: frozenset[str], base: str, capability: str) -> None:
         authority = snapshot.compact_class_index.declared_mro_authority
         for symbol in sorted(subject):
             if (mro := authority.resolve(symbol).mro_type) is None: raise ValueError(f'`{symbol}` has an open MRO')
-            if base not in (order := [declaration.symbol for declaration in mro.declarations]) and capability not in order:
-                raise ValueError(f'`{symbol}` reaches neither `{base}` nor `{capability}`')
+            if base not in (order := [declaration.symbol for declaration in mro.declarations]) and capability not in order: raise ValueError(f'`{symbol}` reaches neither `{base}` nor `{capability}`')
             for declaration in mro.declarations:
                 if declaration.symbol in (base, capability):
                     winner = declaration.symbol
                     break
-                if self.method_name in declaration.member_binding_names:
-                    raise ValueError(f'`{declaration.symbol}` declares {self.method_name!r} ahead of the answer for `{symbol}`')
+                if self.method_name in declaration.member_binding_names: raise ValueError(f'`{declaration.symbol}` declares {self.method_name!r} ahead of the answer for `{symbol}`')
             else:
                 raise ValueError(f'`{symbol}` reaches no answer')
             if winner != (expected := (capability if capability in order else base)):

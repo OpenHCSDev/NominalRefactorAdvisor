@@ -18,8 +18,7 @@ BASES_READ_AT_CREATION = frozenset(('typing.Protocol', 'typing_extensions.Protoc
 """Bases whose presence in `__bases__` itself decides what the class is: `Protocol`
 makes a class a protocol only when it is a direct base, whatever the order holds."""
 
-class InconsistentDeclaredC3(NeedsInput):
-    """Python refused a declared base order, distinct from missing creation proof."""
+class InconsistentDeclaredC3(NeedsInput): """Python refused a declared base order, distinct from missing creation proof."""
 
 class DeclaredC3(ABC):
     """The C3 order of every class `ancestor` can read: scanned, installed or native,
@@ -55,8 +54,7 @@ class DeclaredC3(ABC):
         return self.inert_types[symbol]
     def composed(self, symbol: str, bases: tuple[str, ...]) -> type:
         """An inert `symbol` over `bases`; Python refusing their order is a proof the class needs."""
-        try:
-            return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base) for base in bases)))
+        try: return DeclarationMroType.from_declaration(self.declared(symbol), tuple((self.inert(base) for base in bases)))
         except TypeError as refused:
             raise InconsistentDeclaredC3(f"`{symbol.rpartition('.')[2]}` has no C3 order with bases " + ', '.join((f"`{base.rpartition('.')[2]}`" for base in bases)), NeededInput.PROOF) from refused
     @staticmethod
@@ -101,10 +99,8 @@ class DeclaredC3(ABC):
     def _require_created_order(self, symbol: str, entry: type) -> tuple[str, ...]:
         mro = entry.__mro__
         declared_ancestors = tuple((ancestor.declaration for ancestor in mro if type(ancestor) is DeclarationMroType or isinstance(ancestor, DeclarationMroType)))
-        try:
-            self.creation.require_order(declared_ancestors)
-        except NeedsInput as unproved:
-            raise NeedsInput(f"`{symbol.rpartition('.')[2]}` has no proved created order: {unproved}", *unproved.needs) from unproved
+        try: self.creation.require_order(declared_ancestors)
+        except NeedsInput as unproved: raise NeedsInput(f"`{symbol.rpartition('.')[2]}` has no proved created order: {unproved}", *unproved.needs) from unproved
         for_python_type = NativeMroBase.for_python_type
         return tuple((ancestor.declaration.symbol if type(ancestor) is DeclarationMroType or isinstance(ancestor, DeclarationMroType) else native.value if (native := for_python_type(ancestor)) is not None else ancestor.__name__ for ancestor in mro))
     def linearized(self, symbol: str, bases: tuple[str, ...] | None=None) -> tuple[str, ...]:
@@ -132,10 +128,8 @@ class DeclaredC3(ABC):
             if not droppable or base in BASES_READ_AT_CREATION: continue
             without = tuple((other for other in kept if other != base))
             if (supplier := next((other for other in without if base in self.linearized(other)[1:]), None)) is None: continue
-            try:
-                order = self.linearized(symbol, without)
-            except NeedsInput:
-                continue
+            try: order = self.linearized(symbol, without)
+            except NeedsInput: continue
             if order == whole:
                 kept = without
                 restated.append((index, supplier))
@@ -158,8 +152,7 @@ def c3_merge(sequences: Sequence[Sequence[str]]) -> tuple[str, ...] | None:
         for seq in active:
             if seq[0] == candidate:
                 if (rest := seq[1:]): next_active.append(rest)
-            else:
-                next_active.append(seq)
+            else: next_active.append(seq)
         active = next_active
     return tuple(result)
 

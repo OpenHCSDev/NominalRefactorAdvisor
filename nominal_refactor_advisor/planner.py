@@ -3,7 +3,6 @@
 This module groups findings into source-backed subsystem clusters without choosing
 an application order or a locally attractive first transformation.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Iterator
@@ -22,7 +21,7 @@ from nominal_refactor_advisor.models import CERTIFIED, ImpactDelta, STRONG_HEURI
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExceeded, RelationFactorizationCertificate, RequiredRelation
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.taxonomy import CapabilityTag, CertificationLevel
+from nominal_refactor_advisor.taxonomy import CertificationLevel
 from nominal_refactor_advisor.json_reports import SemanticRecord
 _FindingCluster = declare_record('_FindingCluster', [('subsystem', 'str'), ('findings', 'tuple[RefactorFinding, ...]'), ('evidence', 'tuple[SourceLocation, ...]')], namespace={'from_findings': classmethod(lambda cls, findings, root: cls(subsystem=SubsystemNameProjection(findings, root).name(), findings=findings, evidence=_FINDING_PROJECTION.combined_evidence(findings)))})
 RefactorExecutionEdge = declare_record('RefactorExecutionEdge', [('left_finding_id', 'str'), ('right_finding_id', 'str'), ('weight', 'int'), ('reasons', 'tuple[str, ...]')], _bases=(SemanticRecord,))
@@ -86,7 +85,6 @@ class FindingProjection:
             seen.add(item)
             ordered.append(item)
         return ordered
-
 _FINDING_PROJECTION = FindingProjection()
 
 def build_refactor_plans(findings: list[RefactorFinding], root: Path) -> list[RefactorPlan]:
@@ -114,8 +112,7 @@ def build_refactor_execution_plan(findings: list[RefactorFinding], root: Path) -
 def build_refactor_execution_plan_from_groups(finding_groups: Sequence[Sequence[RefactorFinding]], root: Path) -> RefactorExecutionPlanReport:
     """Build execution classes from caller-supplied semantic finding groups."""
     clusters = tuple((_FindingCluster.from_findings(finding_tuple, root) for group in finding_groups for finding_tuple in (sorted_tuple(group, key=lambda finding: finding.stable_id),) if finding_tuple))
-    if not (finding_tuple := tuple((finding for cluster in clusters for finding in cluster.findings))):
-        return RefactorExecutionPlanReport(classes=(), edges=(), total_finding_count=0, connected_component_count=0)
+    if not (finding_tuple := tuple((finding for cluster in clusters for finding in cluster.findings))): return RefactorExecutionPlanReport(classes=(), edges=(), total_finding_count=0, connected_component_count=0)
     relation_graph = _FindingRelationGraph.from_findings(finding_tuple, root)
     ordered_inputs = sorted([ExecutionClassInputAuthority(cluster, root, relation_graph).input() for cluster in clusters], key=lambda row: (row.subsystem, row.finding_ids))
     return RefactorExecutionPlanReport(classes=(execution_classes := tuple((_execution_class_from_input(row) for row in ordered_inputs))), edges=relation_graph.edges, total_finding_count=len(finding_tuple), connected_component_count=len(execution_classes))
@@ -149,7 +146,6 @@ def _cluster_findings(findings: list[RefactorFinding], root: Path) -> list[_Find
     grouped: dict[int, list[RefactorFinding]] = defaultdict(list)
     for index, finding in enumerate(findings): grouped[find(index)].append(finding)
     return sorted([_FindingCluster.from_findings(sorted_tuple(group_findings, key=lambda finding: (SubsystemNameProjection((finding,), root).name(), finding.pattern_id, finding.title)), root) for group_findings in grouped.values()], key=lambda cluster: (cluster.subsystem, len(cluster.findings)))
-
 _FindingRelation = declare_record('_FindingRelation', [('weight', 'int'), ('reasons', 'tuple[str, ...]'), ('authority', '_FindingRelationAuthority')], namespace={'is_execution_edge': property(lambda self: self.weight >= 3 and self.authority.is_proven)})
 _FindingRelationAuthority = declare_record('_FindingRelationAuthority', [('shared_paths', 'frozenset[Path]'), ('shared_symbol_roots', 'frozenset[str]')], namespace={'is_proven': property(lambda self: bool(self.shared_paths or self.shared_symbol_roots)), 'between': classmethod(lambda cls, left, right: cls(shared_paths=left.paths & right.paths, shared_symbol_roots=left.symbol_roots & right.symbol_roots))})
 _FindingRelationAuthorityAxis = Enum('_FindingRelationAuthorityAxis', {'EVIDENCE_PATH': 'evidence_path', 'SYMBOL_ROOT': 'symbol_root'}, module=__name__)
@@ -172,8 +168,7 @@ class _FindingRelationFacts:
     def relation_to(self, right: _FindingRelationFacts) -> _FindingRelation:
         score = 0
         reasons: list[str] = []
-        authority = _FindingRelationAuthority.between(self, right)
-        if (shared_paths := authority.shared_paths):
+        if (shared_paths := (authority := _FindingRelationAuthority.between(self, right)).shared_paths):
             score += 3
             reasons.append('shared evidence file: ' + ', '.join((str(path) for path in sorted(shared_paths))))
         if (common_depth := self.common_dir_depth(right)):
@@ -202,8 +197,7 @@ class _FindingRelationCandidateIndex:
             for authority_key in fact.authority_keys(): mutable_index[authority_key].append(fact_index)
         return cls(facts=facts, fact_indices_by_authority_key={key: tuple(indices) for key, indices in mutable_index.items()})
     def fact_pairs(self) -> Iterator[tuple[_FindingRelationFacts, _FindingRelationFacts]]:
-        for left_index, right_index in {pair for fact_indices in self.fact_indices_by_authority_key.values() for pair in combinations(fact_indices, 2)}:
-            yield (self.facts[left_index], self.facts[right_index])
+        for left_index, right_index in {pair for fact_indices in self.fact_indices_by_authority_key.values() for pair in combinations(fact_indices, 2)}: yield (self.facts[left_index], self.facts[right_index])
 
 @dataclass(frozen=True)
 class _FindingRelationGraph:
@@ -264,7 +258,6 @@ class ExecutionClassInputAuthority:
         observed_patterns = sorted_tuple({finding.pattern_id for finding in self.cluster.findings})
         return _ExecutionClassInput(class_id=hashlib.blake2s('|'.join(finding_ids).encode('utf-8'), digest_size=5).hexdigest(), subsystem=self.cluster.subsystem, finding_ids=finding_ids, finding_count=len(finding_ids), evidence_file_count=len(file_paths), evidence_site_count=len(self.cluster.evidence), symbol_root_count=len(symbol_roots), internal_edge_count=len(internal_edges), internal_edge_weight=internal_edge_weight, graph_density=graph_density, pattern_evidence=RefactorPatternEvidence(observed_patterns), supporting_findings=tuple(_FINDING_PROJECTION.dedupe_preserve_order((finding.title for finding in self.cluster.findings))), evidence=self.cluster.evidence, file_paths=file_paths)
     def symbol_roots(self) -> frozenset[str]: return frozenset((root_symbol for finding in self.cluster.findings for root_symbol in self.relation_graph.facts_by_finding_id[finding.stable_id].symbol_roots))
-
 _ExecutionClassInput = declare_record('_ExecutionClassInput', [('file_paths', 'frozenset[Path]')], _bases=(RefactorExecutionClassSurface,))
 ExecutionPartitionAxis = declare_record('ExecutionPartitionAxis', [('pattern', 'PatternId'), ('evidence_file', 'Path')], _bases=(SemanticRecord,), namespace={'sort_key': property(lambda self: (self.pattern.value, self.pattern.display_name, self.evidence_file.as_posix())), 'subsystem_label': property(lambda self: f'{self.evidence_file.as_posix()}::pattern_{self.pattern.value}')})
 
@@ -287,6 +280,7 @@ class ExecutionPartitionPlanner(SemanticRecord):
     def primary_evidence_file(self, finding: RefactorFinding) -> Path: return Path(self.root.name) if not (paths := tuple(sorted((_safe_relative(path, self.root) for path in _evidence_paths(finding))))) else paths[0]
 
 def _symbol_roots(finding: RefactorFinding) -> set[str]: return {root for item in finding.evidence if (root := item.symbol.replace(':', '.').split('.', maxsplit=1)[0]) and (not root.startswith('<'))}
+
 def _evidence_paths_for_findings(findings: tuple[RefactorFinding, ...]) -> set[Path]: return {path for finding in findings for path in _evidence_paths(finding)}
 
 def _execution_class_from_input(row: _ExecutionClassInput) -> RefactorExecutionClass:
@@ -319,6 +313,7 @@ def _current_partial_view(findings: tuple[RefactorFinding, ...]) -> str:
     return 'The subsystem is currently described by mixed structural observations.' if not observations else f'The subsystem is currently observed through {_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery.'
 
 def _safe_identifier(value: str) -> str: return ''.join((ch if ch.isalnum() else '_' for ch in value)).strip('_') or 'value'
+
 def _render_tag_values(items, projector) -> tuple[str, ...]: return tuple(_FINDING_PROJECTION.dedupe_preserve_order((projector(item) for item in items)))
 
 @cache
@@ -326,12 +321,11 @@ def _cached_evidence_path(file_path: str) -> Path: return Path(file_path)
 
 @cache
 def _cached_safe_relative(path: Path, resolved_root: Path) -> Path:
-    try:
-        return path.relative_to(resolved_root)
-    except ValueError:
-        return path
+    try: return path.relative_to(resolved_root)
+    except ValueError: return path
 
 def _evidence_paths(finding: RefactorFinding) -> tuple[Path, ...]: return sorted_tuple({_cached_evidence_path(item.file_path) for item in finding.evidence})
+
 def _safe_relative(path: Path, root: Path) -> Path: return _cached_safe_relative(path, _relative_root(root))
 
 @cache
@@ -357,7 +351,5 @@ def _factor_cluster_relation(findings: tuple[RefactorFinding, ...]) -> RelationF
     implementation_keys = sorted({key for key, _ in pairs})
     all_consumers = sorted({consumer for _, consumer in pairs})
     if len(pairs) < 2 or (len(implementation_keys) < 2 and len(all_consumers) < 2): return None
-    try:
-        return RelationFactorizationCertificate.factor(RequiredRelation.from_pairs(implementation_keys=implementation_keys, consumers=all_consumers, pairs=sorted(pairs)))
-    except ExactSearchLimitExceeded:
-        return None
+    try: return RelationFactorizationCertificate.factor(RequiredRelation.from_pairs(implementation_keys=implementation_keys, consumers=all_consumers, pairs=sorted(pairs)))
+    except ExactSearchLimitExceeded: return None

@@ -39,14 +39,12 @@ def _unordered_factory_call_probe(node: ast.AST, expected_arg: ast.AST, allowed:
 
 def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AST]):
     match node:
-        case ast.SetComp():
-            return len(node.generators) == 1
+        case ast.SetComp(): return len(node.generators) == 1
         case ast.GeneratorExp():
             _result = False
             if len(node.generators) != 1: return _result
             return _result if (parent := parents.get(node)) is None else _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
-        case _:
-            return False
+        case _: return False
 
 class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
     """Whether an expression yielding field names is consumed without reading order."""
@@ -110,18 +108,14 @@ def _only_reads_field_metadata(root: ast.AST, variable: str, parents: Mapping[as
             case ast.Name(id=name, ctx=ctx) if name == variable:
                 if not isinstance(ctx, ast.Load): return False
                 match parents.get(node):
-                    case ast.Attribute(value=value, attr=attr) if value is node and attr in FIELD_METADATA_ATTRIBUTES:
-                        continue
-                    case _:
-                        return False
+                    case ast.Attribute(value=value, attr=attr) if value is node and attr in FIELD_METADATA_ATTRIBUTES: continue
+                    case _: return False
     return True
 
 def _is_field_name_read(node: ast.AST, variable: str) -> bool:
     match node:
-        case ast.Attribute(value=ast.Name(id=name), attr='name') if name == variable:
-            return True
-        case _:
-            return False
+        case ast.Attribute(value=ast.Name(id=name), attr='name') if name == variable: return True
+        case _: return False
 
 def _is_order_independent_fields_call(call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
     """Whether a `dataclasses.fields(x)` call only builds a set or name-keyed mapping.
@@ -135,34 +129,27 @@ def _is_order_independent_fields_call(call: ast.Call, parents: Mapping[ast.AST, 
     match parents.get(call):
         case ast.comprehension(iter=iter_node, target=ast.Name(id=variable), ifs=ifs) if iter_node is call:
             match parents.get(parents[call]):
-                case ast.SetComp(generators=[_]):
-                    return True
+                case ast.SetComp(generators=[_]): return True
                 case ast.GeneratorExp(generators=[_]) as gen_exp:
                     match parents.get(gen_exp):
-                        case ast.Call(func=ast.Name(id=factory), args=[arg], keywords=[]) if arg is gen_exp and factory in UNORDERED_COLLECTION_FACTORIES:
-                            return True
-                        case _:
-                            return False
+                        case ast.Call(func=ast.Name(id=factory), args=[arg], keywords=[]) if arg is gen_exp and factory in UNORDERED_COLLECTION_FACTORIES: return True
+                        case _: return False
                 case ast.DictComp(key=key, value=value, generators=[_]):
                     return _is_field_name_read(key, variable) and _only_reads_field_metadata(value, variable, parents) and all((_only_reads_field_metadata(guard, variable, parents) for guard in ifs))
-                case _:
-                    return False
+                case _: return False
         case ast.For(iter=iter_node, target=ast.Name(id=variable), body=body, orelse=[]) if iter_node is call:
             has_name_keyed_store = False
             for statement in body:
                 if not _only_reads_field_metadata(statement, variable, parents): return False
                 for node in ast.walk(statement):
                     match node:
-                        case ast.Yield() | ast.YieldFrom() | ast.Global() | ast.Nonlocal() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-                            return False
-                        case ast.Call(func=ast.Attribute(attr=method)) if method in SEQUENCE_APPEND_METHODS:
-                            return False
+                        case ast.Yield() | ast.YieldFrom() | ast.Global() | ast.Nonlocal() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return False
+                        case ast.Call(func=ast.Attribute(attr=method)) if method in SEQUENCE_APPEND_METHODS: return False
                         case ast.Subscript(value=target, slice=key, ctx=ast.Store()):
                             if not (isinstance(target, ast.Name) and _is_field_name_read(key, variable)): return False
                             has_name_keyed_store = True
             return has_name_keyed_store
-        case _:
-            return False
+        case _: return False
 
 @dataclass(frozen=True)
 class HandedParameter:
@@ -215,8 +202,7 @@ class FunctionOrderSummary:
         local = {node.name for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
         declarations: list[tuple[str | None, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         for node in module.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                declarations.append((None, node))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): declarations.append((None, node))
             elif isinstance(node, ast.ClassDef):
                 class_symbol = f'{module_name}.{node.name}'
                 for item in node.body:
@@ -230,8 +216,7 @@ class FunctionOrderSummary:
             if isinstance((attribute := nodes[node_index]), ast.Attribute) and attribute.attr == TABLE and isinstance(attribute.value, ast.Name) and (function_indices := scopes[scope_ids[node_index]].function_node_indices) and ((bucket := nodes_by_function.get(nodes[function_indices[0]])) is not None):
                 bucket.append(attribute)
         for node_index in syntax_index.node_indices_by_type.get(ast.Call, ()):
-            if (function_indices := scopes[scope_ids[node_index]].function_node_indices) and (bucket := nodes_by_function.get(nodes[function_indices[0]])) is not None:
-                bucket.append(nodes[node_index])
+            if (function_indices := scopes[scope_ids[node_index]].function_node_indices) and (bucket := nodes_by_function.get(nodes[function_indices[0]])) is not None: bucket.append(nodes[node_index])
         return tuple((summary for owner_class_symbol, function in declarations if (interesting := nodes_by_function[function]) if (summary := cls._from_nodes(module_name, owner_class_symbol, function, interesting, aliases, local)) is not None))
     @classmethod
     def of_module(cls, module_name: str, module: ast.Module, aliases: Mapping[str, str]) -> tuple[FunctionOrderSummary, ...]:

@@ -20,7 +20,6 @@ def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int,
     if (candidate := f'{base}.py') in used: candidate = f'{base}_scc{scc_id}.py'
     used.add(candidate)
     return candidate
-
 _SliceSccRecord = declare_record('_SliceSccRecord', [('scc_id', 'int'), ('symbols', 'tuple[str, ...]'), ('lines', 'int'), ('external_refs', 'int'), ('deps', 'tuple[int, ...]'), ('is_leaf', 'bool')], slots=True, namespace={'to_payload': lambda self: {'id': self.scc_id, 'symbols': list(self.symbols), 'lines': self.lines, 'external_refs': self.external_refs, 'deps': list(self.deps), 'is_leaf': self.is_leaf}})
 
 @dataclass(frozen=True)
@@ -36,8 +35,7 @@ class ModuleDeclarationGraph:
         sym_by_name: dict[str, QuerySymbolRecord] = {}
         attached_handlers: dict[str, list[QuerySymbolRecord]] = defaultdict(list)
         for sym in mod.symbols:
-            if sym.registered_owner:
-                attached_handlers[sym.registered_owner].append(sym)
+            if sym.registered_owner: attached_handlers[sym.registered_owner].append(sym)
             elif '.' not in sym.local_qualname: sym_by_name[sym.local_qualname] = sym
         local_names = frozenset(sym_by_name)
         edges: dict[str, set[str]] = {name: set() for name in local_names}
@@ -84,8 +82,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
         lines = [f'SLICE {mod.import_name} ({rel_file})', f'  declarations: {len(sym_by_name)} (+{sum((len(v) for v in attached_handlers.values()))} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines']
         scc_records: list[_SliceSccRecord] = []
         for idx, scc in enumerate(sccs):
-            if (scc_lines := sum((sym_by_name[n].stop_line - sym_by_name[n].start_line + 1 + sum((h.stop_line - h.start_line + 1 for h in attached_handlers.get(n, ()))) for n in scc))) < args.min_lines:
-                continue
+            if (scc_lines := sum((sym_by_name[n].stop_line - sym_by_name[n].start_line + 1 + sum((h.stop_line - h.start_line + 1 for h in attached_handlers.get(n, ()))) for n in scc))) < args.min_lines: continue
             dep_sccs = tuple(sorted({scc_index[d] for n in scc for d in edges[n] if scc_index[d] != idx}))
             ext_refs = sum((ext_caller_counts.get(n, 0) for n in scc))
             head_names = ', '.join(scc) if args.full_sccs or len(scc) <= 6 else f"{', '.join(scc[:6])} (+{len(scc) - 6} more)"
@@ -94,17 +91,15 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
             scc_records.append(_SliceSccRecord(scc_id=idx, symbols=tuple(scc), lines=scc_lines, external_refs=ext_refs, deps=dep_sccs, is_leaf=not dep_sccs))
         scc_payloads = [rec.to_payload() for rec in scc_records]
         extract_example: str | None = None
-        if scc_records:
-            leaf_sccs = [item for item in scc_records if item.is_leaf]
-            if (sample_syms := max(leaf_sccs or scc_records, key=lambda item: item.lines).symbols):
-                roots_arg = ','.join(sample_syms[:4])
-                src_path = Path(index.module_source_path(mod.import_name))
-                dst_hint = src_path.with_name(f'{src_path.stem}_slice.py').as_posix()
-                extract_example = ExtractArguments.example_command(source=str(src_path), destination=dst_hint, roots=roots_arg, root=str(index.root))
-                lines.append('')
-                lines.append('Next (dry-run first, add --apply to write; zero TIME-3 re-export shims):')
-                lines.append(f'  {extract_example}')
-                lines.append('Python (multi-stage, zero JSON): from nominal_refactor_advisor.codemod import extract_symbol_closure, relocate_module, run_codemod')
+        if scc_records and (sample_syms := max([item for item in scc_records if item.is_leaf] or scc_records, key=lambda item: item.lines).symbols):
+            roots_arg = ','.join(sample_syms[:4])
+            src_path = Path(index.module_source_path(mod.import_name))
+            dst_hint = src_path.with_name(f'{src_path.stem}_slice.py').as_posix()
+            extract_example = ExtractArguments.example_command(source=str(src_path), destination=dst_hint, roots=roots_arg, root=str(index.root))
+            lines.append('')
+            lines.append('Next (dry-run first, add --apply to write; zero TIME-3 re-export shims):')
+            lines.append(f'  {extract_example}')
+            lines.append('Python (multi-stage, zero JSON): from nominal_refactor_advisor.codemod import extract_symbol_closure, relocate_module, run_codemod')
         if args.emit_plan:
             src_path = Path(index.module_source_path(mod.import_name)).resolve()
             dest_dir = Path(args.dest_dir).resolve() if args.dest_dir else src_path.parent

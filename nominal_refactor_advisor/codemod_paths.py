@@ -4,9 +4,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import Self
 from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_text
-from nominal_refactor_advisor.source_index import SourceIndex
 ExactSourcePathResolution = declare_member('ExactSourcePathResolution', matching_paths=staticmethod(lambda requested_path, projection: tuple((candidate for candidate in projection.paths if candidate == requested_path))))
 
 class NormalizedSourcePathResolution(ExactSourcePathResolution):

@@ -58,8 +58,7 @@ class StoredRecords:
         indexed = self.snapshot.compact_class_index.classes_by_symbol[record]
         for statement in ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.body:
             match statement:
-                case ast.AnnAssign(target=ast.Name(id=field), annotation=annotation) if not self.is_class_variable(annotation):
-                    yield (field, annotation)
+                case ast.AnnAssign(target=ast.Name(id=field), annotation=annotation) if not self.is_class_variable(annotation): yield (field, annotation)
     @classmethod
     def held_values(cls, annotation: ast.expr) -> ast.expr:
         """The part of an annotation whose instances a row keeps: a `type[...]` field keeps only the member's name, so its classes' fields are not stored."""
@@ -67,23 +66,18 @@ class StoredRecords:
             def visit_Subscript(self, node: ast.Subscript) -> ast.AST: return ast.Constant(value=None) if StoredRecords.chain(node.value) in (('type',), ('Type',), ('typing', 'Type')) else self.generic_visit(node)
             def visit_Constant(self, node: ast.Constant) -> ast.AST:
                 if not isinstance(node.value, str): return node
-                try:
-                    parsed = ast.parse(node.value, mode='eval').body
-                except SyntaxError:
-                    return node
+                try: parsed = ast.parse(node.value, mode='eval').body
+                except SyntaxError: return node
                 return self.visit(parsed)
         return WithoutClassObjects().visit(copy.deepcopy(annotation))
     @classmethod
     def is_class_variable(cls, annotation: ast.expr) -> bool:
         """A `ClassVar` annotation declares no stored field."""
         match annotation:
-            case ast.Subscript(value=value):
-                return cls.is_class_variable(value)
+            case ast.Subscript(value=value): return cls.is_class_variable(value)
             case ast.Constant(value=str() as text):
-                try:
-                    return cls.is_class_variable(ast.parse(text, mode='eval').body)
-                except SyntaxError:
-                    return False
+                try: return cls.is_class_variable(ast.parse(text, mode='eval').body)
+                except SyntaxError: return False
         return cls.chain(annotation) in (('ClassVar',), ('typing', 'ClassVar'))
     def named_classes(self, record: str, annotation: ast.expr) -> frozenset[str]:
         """The scanned classes an annotation spells, string annotations included."""
@@ -94,10 +88,8 @@ class StoredRecords:
         for node in ast.walk(annotation):
             match node:
                 case ast.Constant(value=str() as text):
-                    try:
-                        parsed = ast.parse(text, mode='eval').body
-                    except SyntaxError:
-                        continue
+                    try: parsed = ast.parse(text, mode='eval').body
+                    except SyntaxError: continue
                     yield from cls.reference_chains(parsed)
                 case ast.Name() | ast.Attribute():
                     if (chain := cls.chain(node)) is not None: yield chain

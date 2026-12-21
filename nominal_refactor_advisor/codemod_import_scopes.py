@@ -1,11 +1,10 @@
 """Declaration-owned execution scopes for Python import mutations."""
 from __future__ import annotations
+from typing import TYPE_CHECKING
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
-from enum import StrEnum
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TypeAlias
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum

@@ -24,10 +24,8 @@ class LiteralExpressionEffects:
     def hashable_value(self) -> Hashable:
         """Exact literal values can establish native key equality without user hooks."""
         value = self.value
-        try:
-            hash(value)
-        except TypeError as error:
-            raise ValueError('Literal value is not a native mapping key') from error
+        try: hash(value)
+        except TypeError as error: raise ValueError('Literal value is not a native mapping key') from error
         return cast(Hashable, value)
     @property
     def value(self) -> object: return self.node.value if isinstance(self.node, ast.Constant) else ast.literal_eval(self.node)
@@ -167,21 +165,13 @@ def _project_value_expression(node: ast.AST) -> CompactValueExpression:
     """External syntax dispatch derives from each projection's argument type."""
     match node:
         case ast.Constant():
-            try:
-                hash(node.value)
-            except TypeError:
-                return OpaqueValueExpression()
+            try: hash(node.value)
+            except TypeError: return OpaqueValueExpression()
             return LiteralKeyExpression(cast(Hashable, node.value))
         case ast.Tuple() | ast.UnaryOp() | ast.BinOp():
-            try:
-                return LiteralKeyExpression(LiteralExpressionEffects(node).hashable_value)
-            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                return OpaqueValueExpression()
-        case ast.Name() | ast.Attribute():
-            return OpaqueValueExpression() if (reference := LexicalValueReference.from_expression(node)) is None else reference
-        case ast.Dict():
-            return OpaqueValueExpression() if node.keys else EmptyDictionaryExpression()
-        case ast.Lambda():
-            return FunctionExpression()
-        case _:
-            return OpaqueValueExpression()
+            try: return LiteralKeyExpression(LiteralExpressionEffects(node).hashable_value)
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError): return OpaqueValueExpression()
+        case ast.Name() | ast.Attribute(): return OpaqueValueExpression() if (reference := LexicalValueReference.from_expression(node)) is None else reference
+        case ast.Dict(): return OpaqueValueExpression() if node.keys else EmptyDictionaryExpression()
+        case ast.Lambda(): return FunctionExpression()
+        case _: return OpaqueValueExpression()

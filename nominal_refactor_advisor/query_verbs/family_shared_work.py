@@ -37,18 +37,12 @@ _NON_LITERAL_SENTINEL = ast.Pass()
 def is_pure_literal_expr(node: ast.AST) -> bool:
     """True when `node` is built exclusively from constant literals and literal containers."""
     match node:
-        case ast.Constant():
-            return True
-        case ast.Tuple() | ast.List() | ast.Set():
-            return all((is_pure_literal_expr(elt) for elt in node.elts))
-        case ast.Dict():
-            return all((is_pure_literal_expr(k or _NON_LITERAL_SENTINEL) for k in node.keys)) and all((is_pure_literal_expr(v) for v in node.values))
-        case ast.UnaryOp():
-            return is_ast(node.op, (ast.UAdd, ast.USub, ast.Invert)) and is_pure_literal_expr(node.operand)
-        case ast.BinOp():
-            return is_ast(node.op, (ast.Add, ast.Sub)) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
-        case _:
-            return False
+        case ast.Constant(): return True
+        case ast.Tuple() | ast.List() | ast.Set(): return all((is_pure_literal_expr(elt) for elt in node.elts))
+        case ast.Dict(): return all((is_pure_literal_expr(k or _NON_LITERAL_SENTINEL) for k in node.keys)) and all((is_pure_literal_expr(v) for v in node.values))
+        case ast.UnaryOp(): return is_ast(node.op, (ast.UAdd, ast.USub, ast.Invert)) and is_pure_literal_expr(node.operand)
+        case ast.BinOp(): return is_ast(node.op, (ast.Add, ast.Sub)) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
+        case _: return False
 
 @singledispatch
 def _is_docstring_stmt(stmt: ast.AST) -> bool: return False
@@ -60,14 +54,10 @@ def _strip_docstring(stmts: Sequence[ast.stmt]) -> Sequence[ast.stmt]: return st
 
 def _is_pure_literal_stmt(stmt: ast.AST) -> bool:
     match stmt:
-        case ast.Return():
-            return not (vals := optional_values(stmt)) or is_pure_literal_expr(vals[0])
-        case ast.Assign():
-            return is_pure_literal_expr(stmt.value)
-        case ast.AnnAssign():
-            return bool((vals := optional_values(stmt))) and is_pure_literal_expr(vals[0])
-        case _:
-            return False
+        case ast.Return(): return not (vals := optional_values(stmt)) or is_pure_literal_expr(vals[0])
+        case ast.Assign(): return is_pure_literal_expr(stmt.value)
+        case ast.AnnAssign(): return bool((vals := optional_values(stmt))) and is_pure_literal_expr(vals[0])
+        case _: return False
 
 def is_pure_literal_data_body(stmts: Sequence[ast.stmt]) -> bool:
     """True when `stmts` (after docstring) only constructs/returns literal constant tables."""
@@ -101,10 +91,8 @@ def _attr_tail_attribute(node: ast.Attribute) -> str: return node.attr
 
 def _node_start_line(node: ast.AST) -> int:
     match node:
-        case ast.stmt() | ast.expr():
-            return node.lineno
-        case _:
-            return 1
+        case ast.stmt() | ast.expr(): return node.lineno
+        case _: return 1
 
 def _collect_subtree_ops(node: ast.AST) -> tuple[str, ...]:
     ops: list[str] = []
@@ -269,10 +257,8 @@ def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_Stm
 def _record_mutated_receiver(node: ast.AST, out: set[str]) -> None:
     match node:
         case ast.AugAssign():
-            if (parts := extract_pure_attr_chain(node.target)):
-                out.add(parts[0])
-            else:
-                out.update(collect_loaded_names(node.target))
+            if (parts := extract_pure_attr_chain(node.target)): out.add(parts[0])
+            else: out.update(collect_loaded_names(node.target))
         case ast.Assign():
             for tgt in node.targets:
                 if len((parts := extract_pure_attr_chain(tgt))) != 1: out.update(collect_loaded_names(tgt))
@@ -360,8 +346,7 @@ class _CallableLocator(ast.NodeVisitor):
         locator = cls()
         try:
             tree: ast.AST = ast.parse(Path(src_path).read_text(encoding='utf-8'), filename=src_path)
-        except (OSError, SyntaxError):
-            tree = ast.Module(body=[], type_ignores=[])
+        except (OSError, SyntaxError): tree = ast.Module(body=[], type_ignores=[])
         locator.visit(tree)
         return locator
     def generic_visit(self, node: ast.AST) -> None:
@@ -410,8 +395,7 @@ def resolve_common_family_owner(index: RepositoryQueryIndex, scope_fqns: Sequenc
         if (parent := (fqn.rsplit('.', 1)[0] if '.' in fqn else fqn)) in index.classes_by_fqn:
             enclosing_classes.append(parent)
             modules.append(index.classes_by_fqn[parent].owner_module)
-        elif parent in index.modules_by_name:
-            modules.append(parent)
+        elif parent in index.modules_by_name: modules.append(parent)
         else:
             parts = fqn.split('.')
             for k in range(len(parts) - 1, 0, -1):
@@ -419,20 +403,16 @@ def resolve_common_family_owner(index: RepositoryQueryIndex, scope_fqns: Sequenc
                     modules.append(cand)
                     break
     if len((unique_classes := list(dict.fromkeys(enclosing_classes)))) == 1 and len(enclosing_classes) == len(scope_fqns): return unique_classes[0]
-    if len(unique_classes) >= 2 and len(enclosing_classes) == len(scope_fqns):
-        mro_sets = [frozenset(_class_ancestors(index, cls_fqn)) for cls_fqn in unique_classes]
-        if (common_anc := (set.intersection(*(set(s) for s in mro_sets)) if mro_sets else set())):
-            for anc in _class_ancestors(index, unique_classes[0]):
-                if anc in common_anc: return anc
+    if (len(unique_classes) >= 2 and len(enclosing_classes) == len(scope_fqns)) and (common_anc := (set.intersection(*(set(s) for s in mro_sets)) if (mro_sets := [frozenset(_class_ancestors(index, cls_fqn)) for cls_fqn in unique_classes]) else set())):
+        for anc in _class_ancestors(index, unique_classes[0]):
+            if anc in common_anc: return anc
     if len((unique_mods := list(dict.fromkeys(modules)))) == 1: return unique_mods[0]
     if len(unique_mods) >= 2:
         split_mods = [m.split('.') for m in unique_mods]
         prefix: list[str] = []
         for segs in zip(*split_mods):
-            if len(set(segs)) == 1:
-                prefix.append(segs[0])
-            else:
-                break
+            if len(set(segs)) == 1: prefix.append(segs[0])
+            else: break
         if prefix: return '.'.join(prefix)
     return unique_mods[0] if unique_mods else ''
 
@@ -446,8 +426,7 @@ _MAX_LOCATOR_CACHE_ENTRIES = 64
 
 def _store_locator_cache_entry(locator_cache: dict[str, tuple[str, _CallableLocator]], src_path: str, entry: tuple[str, _CallableLocator]) -> None:
     """Keep cross-cluster callable-AST caches bounded so bulk scans cannot pin whole-repo ASTs."""
-    if src_path in locator_cache:
-        locator_cache.pop(src_path, None)
+    if src_path in locator_cache: locator_cache.pop(src_path, None)
     elif len(locator_cache) >= _MAX_LOCATOR_CACHE_ENTRIES: locator_cache.pop(next(iter(locator_cache)), None)
     locator_cache[src_path] = entry
 
@@ -511,11 +490,9 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
         for note in pdiv:
             if note not in div_notes: div_notes.append(note)
     for ia in range(ia0, ia1 + 1):
-        if ia not in matched_ia and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_a}', seq_a[ia])) not in div_notes):
-            div_notes.append(note)
+        if ia not in matched_ia and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_a}', seq_a[ia])) not in div_notes): div_notes.append(note)
     for jb in range(jb0, jb1 + 1):
-        if jb not in matched_jb and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_b}', seq_b[jb])) not in div_notes):
-            div_notes.append(note)
+        if jb not in matched_jb and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_b}', seq_b[jb])) not in div_notes): div_notes.append(note)
     common_owner = resolve_common_family_owner(index, [r[0] for r in resolved])
     return StatementRegionMatch(matched_statements=matched_stmts, shared_loc=shared_loc, removable_loc=shared_loc * max(valid_count - 1, 1), member_spans=tuple(spans), common_owner=common_owner, live_ins=live_ins, live_outs=live_outs, divergent_branches=tuple(div_notes[:8]))
 
@@ -527,10 +504,8 @@ _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT = 2048
 _CALLABLE_SOURCE_DIGEST_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 
 def _callable_source_digests_for_module(index: RepositoryQueryIndex, mod_name: str, src_path: str, file_digest: str, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> dict[str, str]:
-    cache_id = (src_path, file_digest)
-    if (cached := _CALLABLE_SOURCE_DIGEST_CACHE.get(cache_id)) is not None: return cached
-    if (locator_entry := (locator_cache.get(src_path) if locator_cache is not None else None)) is not None:
-        locator = locator_entry[1]
+    if (cached := _CALLABLE_SOURCE_DIGEST_CACHE.get((cache_id := (src_path, file_digest)))) is not None: return cached
+    if (locator_entry := (locator_cache.get(src_path) if locator_cache is not None else None)) is not None: locator = locator_entry[1]
     else:
         locator = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         if locator_cache is not None: _store_locator_cache_entry(locator_cache, src_path, (index.relpath(src_path), locator))
@@ -565,10 +540,8 @@ def _remember_statement_region(cache_key: str, match: StatementRegionMatch) -> N
     _STATEMENT_REGION_MEMORY_CACHE[cache_key] = match
 
 def _decode_cached_statement_region(cache_key: str, payload: bytes) -> StatementRegionMatch | None:
-    try:
-        saved_key, matched_statements, shared_loc, removable_loc, member_spans, common_owner, live_ins, live_outs, divergent_branches = pickle.loads(payload)
-    except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError):
-        return None
+    try: saved_key, matched_statements, shared_loc, removable_loc, member_spans, common_owner, live_ins, live_outs, divergent_branches = pickle.loads(payload)
+    except (OSError, EOFError, pickle.UnpicklingError, AttributeError, TypeError, ValueError): return None
     return None if saved_key != cache_key else StatementRegionMatch(matched_statements=int(matched_statements), shared_loc=int(shared_loc), removable_loc=int(removable_loc), member_spans=tuple(member_spans), common_owner=str(common_owner), live_ins=tuple(live_ins), live_outs=tuple(live_outs), divergent_branches=tuple(divergent_branches))
 
 def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_member_fqns_list: Sequence[Sequence[str]], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> tuple[StatementRegionMatch, ...]:
@@ -580,8 +553,7 @@ def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_
     disk_lookup_keys: list[str] = []
     seen_disk: set[str] = set()
     for key in keys:
-        if (mem_hit := _STATEMENT_REGION_MEMORY_CACHE.get(key)) is not None:
-            resolved[key] = mem_hit
+        if (mem_hit := _STATEMENT_REGION_MEMORY_CACHE.get(key)) is not None: resolved[key] = mem_hit
         elif key not in seen_disk:
             seen_disk.add(key)
             disk_lookup_keys.append(key)
@@ -613,8 +585,7 @@ def _record_union_base(expr: ast.AST, out: list[str]) -> None:
 
 def _subscript_union_elts(node: ast.AST) -> tuple[ast.AST, ...]:
     match node:
-        case ast.Tuple():
-            return tuple(node.elts)
+        case ast.Tuple(): return tuple(node.elts)
     return (node,)
 
 def _extract_union_types(expr: object, out: list[str]) -> None:
@@ -630,8 +601,7 @@ def _extract_union_types(expr: object, out: list[str]) -> None:
                 for elt in _subscript_union_elts(expr.slice): _extract_union_types(elt, out)
                 return
             _record_union_base(expr, out)
-        case ast.AST():
-            _record_union_base(expr, out)
+        case ast.AST(): _record_union_base(expr, out)
         case _:
             del expr, out
 
@@ -646,27 +616,21 @@ def _is_singledispatch_decorator(dec: ast.expr) -> bool: return bool((parts := e
 def _extract_register_decorator(dec: ast.AST) -> tuple[str, tuple[str, ...]]:
     """Return `(base_op_name, explicit_type_names)` if `dec` is `@<op>.register` or `@<op>.register(T)`."""
     match dec:
-        case ast.Attribute():
-            return (parts[-2], ()) if len((parts := extract_pure_attr_chain(dec))) >= 2 and parts[-1] == 'register' else ('', ())
+        case ast.Attribute(): return (parts[-2], ()) if len((parts := extract_pure_attr_chain(dec))) >= 2 and parts[-1] == 'register' else ('', ())
         case ast.Call():
             if len((parts := extract_pure_attr_chain(dec.func))) >= 2 and parts[-1] == 'register':
                 types: list[str] = []
                 for arg in dec.args: _extract_union_types(arg, types)
                 return (parts[-2], tuple(types))
             return ('', ())
-        case _:
-            return ('', ())
+        case _: return ('', ())
 
 def _count_single_stmt(stmt: ast.AST) -> int:
     match stmt:
-        case ast.For() | ast.AsyncFor() | ast.While() | ast.If():
-            return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse)
-        case ast.With() | ast.AsyncWith():
-            return 1 + _count_ast_statements(stmt.body)
-        case ast.Try():
-            return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse) + _count_ast_statements(stmt.finalbody) + sum((1 + _count_ast_statements(h.body) for h in stmt.handlers))
-        case _:
-            return 1
+        case ast.For() | ast.AsyncFor() | ast.While() | ast.If(): return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse)
+        case ast.With() | ast.AsyncWith(): return 1 + _count_ast_statements(stmt.body)
+        case ast.Try(): return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse) + _count_ast_statements(stmt.finalbody) + sum((1 + _count_ast_statements(h.body) for h in stmt.handlers))
+        case _: return 1
 
 def _count_ast_statements(stmts: Sequence[ast.stmt]) -> int: return sum((_count_single_stmt(s) for s in _strip_docstring(stmts)))
 
@@ -712,16 +676,13 @@ def _coalesce_line_spans(rel_file: str, intervals: Sequence[tuple[int, int]], *,
     merged: list[tuple[int, int]] = [ordered[0]]
     for start, end in ordered[1:]:
         prev_s, prev_e = merged[-1]
-        if start <= prev_e + max_gap:
-            merged[-1] = (prev_s, max(prev_e, end))
-        else:
-            merged.append((start, end))
+        if start <= prev_e + max_gap: merged[-1] = (prev_s, max(prev_e, end))
+        else: merged.append((start, end))
     return tuple((f'{rel_file}:{s}-{e}' for s, e in merged))
 
 def _collect_dispatch_candidate_fns(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
     match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            out.append(node)
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(node)
         case ast.ClassDef():
             for member in node.body: _collect_top_only_fn(member, out)
         case _:
@@ -729,8 +690,7 @@ def _collect_dispatch_candidate_fns(node: ast.AST, out: list[ast.FunctionDef | a
 
 def _collect_top_only_fn(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
     match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            out.append(node)
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(node)
         case _:
             del node, out
 
@@ -747,15 +707,11 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
         if subtrees and (not matches_subtrees(rel_file, subtrees)): continue
-        try:
-            src_text = Path(mod.source_path).read_text(encoding='utf-8')
-        except OSError:
-            continue
+        try: src_text = Path(mod.source_path).read_text(encoding='utf-8')
+        except OSError: continue
         if 'singledispatch' not in src_text: continue
-        try:
-            tree = ast.parse(src_text, filename=mod.source_path)
-        except SyntaxError:
-            continue
+        try: tree = ast.parse(src_text, filename=mod.source_path)
+        except SyntaxError: continue
         base_ops: dict[str, tuple[int, int, int]] = {}
         handlers_by_op: dict[str, list[_DispatchHandlerInfo]] = defaultdict(list)
         fn_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
@@ -780,8 +736,7 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
                 if not reg_types:
                     for rt in _first_receiver_annotation_types(fn_node):
                         if rt not in reg_types: reg_types.append(rt)
-                if reg_types:
-                    handlers_by_op[reg_op].append(_DispatchHandlerInfo(op_name=reg_op, receiver_types=tuple(reg_types), handler_name=fn_node.name, start_line=dec_start, end_line=end_ln, stmt_count=stmt_cnt))
+                if reg_types: handlers_by_op[reg_op].append(_DispatchHandlerInfo(op_name=reg_op, receiver_types=tuple(reg_types), handler_name=fn_node.name, start_line=dec_start, end_line=end_ln, stmt_count=stmt_cnt))
         if len((active_ops := [op for op in base_ops if handlers_by_op.get(op)])) < 3: continue
         types_by_op: dict[str, frozenset[str]] = {op: frozenset((rt for h in handlers_by_op[op] for rt in h.receiver_types)) for op in active_ops}
         ops_by_type: dict[str, set[str]] = defaultdict(set)

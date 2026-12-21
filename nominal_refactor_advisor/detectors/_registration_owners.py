@@ -1,13 +1,14 @@
 """A class that registers its family by hand while a dependency already does (#71)."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_index import CompactIndexedClass
+from nominal_refactor_advisor.installed_owners import InstalledOwner
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactModuleClassHeader
+from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.installed_owners import InstalledOwner, RegistrationOwners, RegistrationRole
+from nominal_refactor_advisor.installed_owners import RegistrationOwners, RegistrationRole
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, ranked
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
@@ -28,8 +29,7 @@ class HandRolledRegistrationDetector(HandRolledRegistrationFindingRecipeSynthesi
         scope_cache: dict[tuple[str, Path | None], RegistrationOwners] = {}
         candidates: list[HandRolledRegistration] = []
         for indexed_class, roles in target_classes:
-            key = (indexed_class.module_name.split('.')[0], DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path)))
-            if (scope := scope_cache.get(key)) is None:
+            if (scope := scope_cache.get((key := (indexed_class.module_name.split('.')[0], DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path)))))) is None:
                 scope = RegistrationOwners.for_package(all_headers, indexed_class.module_name, Path(indexed_class.file_path))
                 scope_cache[key] = scope
             if (owners := ranked(scope.candidates(frozenset({indexed_class.symbol}), roles, 0))): candidates.append(HandRolledRegistration(indexed_class, roles[0], owners, scope))
@@ -38,12 +38,10 @@ class HandRolledRegistrationDetector(HandRolledRegistrationFindingRecipeSynthesi
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[HandRolledRegistration, ...]:
         candidates: list[HandRolledRegistration] = []
         for indexed_class in sorted(context.class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
-            facts = indexed_class.registry_facts
-            if not (roles := RegistrationRole.played(facts.stores_created_class, facts.stores_subclass)): continue
+            if not (roles := RegistrationRole.played((facts := indexed_class.registry_facts).stores_created_class, facts.stores_subclass)): continue
             scope = context.cached((RegistrationOwners, indexed_class.module_name.split('.')[0], DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path))), lambda: RegistrationOwners.for_package(context.projections, indexed_class.module_name, Path(indexed_class.file_path)))
             if (owners := ranked(scope.candidates(frozenset({indexed_class.symbol}), roles, 0))): candidates.append(HandRolledRegistration(indexed_class, roles[0], owners, scope))
         return tuple(candidates)
     def _finding_for_candidate(self, candidate: HandRolledRegistration) -> RefactorFinding:
         return self.build_finding(f'`{candidate.indexed_class.qualname}` {candidate.role.finding_text}. Installed owners (confidence uncalibrated): ' + OwnerCandidate.ranked_text(candidate.owners) + '. Move: make the family inherit or compose ' + f"`{candidate.owners[0].installed.symbol}` and delete this class's own registration. Considered: " + (', '.join(candidate.scope.distributions) or 'no distributions') + f'; {candidate.scope.premise}' + ''.join((f'; gap: {gap}' for gap in candidate.scope.gaps)) + '.', (candidate.location,))
-
 __all__ = ('HandRolledRegistration', 'HandRolledRegistrationDetector')

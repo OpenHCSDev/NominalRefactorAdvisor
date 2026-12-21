@@ -3,10 +3,8 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from collections.abc import Iterator, Sequence
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -43,18 +41,14 @@ def _extract_method_super_facts(func: ast.FunctionDef | ast.AsyncFunctionDef) ->
     iter_children = ast.iter_child_nodes
     stack: list[ast.AST] = list(func.body)
     while stack:
-        node = stack.pop()
-        if (node_type := type(node)) in skip_types: continue
+        if (node_type := type((node := stack.pop()))) in skip_types: continue
         if node_type is ast.Call:
             match node:
-                case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)):
-                    super_methods.add(attr_name)
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)):
-                    direct_calls.add((owner_name, attr_name))
+                case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)): super_methods.add(attr_name)
+                case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)): direct_calls.add((owner_name, attr_name))
         elif node_type is ast.Attribute:
             assert isinstance(node, ast.Attribute)
-            if receiver and node.attr != func_name and (type((value := node.value)) is ast.Name) and (value.id == receiver) and (type(node.ctx) is ast.Load):
-                called_own_helpers.add(node.attr)
+            if receiver and node.attr != func_name and (type((value := node.value)) is ast.Name) and (value.id == receiver) and (type(node.ctx) is ast.Load): called_own_helpers.add(node.attr)
         stack.extend(iter_children(node))
     return (frozenset(super_methods), tuple(sorted(direct_calls)), frozenset(called_own_helpers))
 
@@ -173,20 +167,17 @@ class SeveredCooperativeSuperDetector(FindingRecipeSynthesizer, NominalBoundaryC
         return self._findings_from_sites(_find_severed_supers_from_compact(CompactClassFamilyIndex.require(context), SeveredCooperativeSuperProjectionFamily.modules_in(projections_by_family)))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return FindingRecipeActionKey.from_finding_file_subjects(finding, (((primary := finding.evidence[0]).file_path, f'{primary.symbol}@{primary.line}'),))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation('restoring cooperative super() requires subclass and mixin evidence locations', (NeededInput.PROOF,))
+        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('restoring cooperative super() requires subclass and mixin evidence locations', (NeededInput.PROOF,))
         sub_loc = finding.evidence[0]
         mixin_loc = finding.evidence[1]
-        if '.' not in sub_loc.symbol or '.' not in mixin_loc.symbol:
-            return self.rejected_evaluation('evidence symbols must name `Class.method` for subclass and mixin', (NeededInput.PROOF,))
+        if '.' not in sub_loc.symbol or '.' not in mixin_loc.symbol: return self.rejected_evaluation('evidence symbols must name `Class.method` for subclass and mixin', (NeededInput.PROOF,))
         subclass_qualname, method_name = sub_loc.symbol.rsplit('.', 1)
         mixin_qualname, _ = mixin_loc.symbol.rsplit('.', 1)
         snapshot = context.execution_snapshot()
         try:
             sub_resolved = context.resolve_source_paths((sub_loc.file_path,))
             mixin_resolved = context.resolve_source_paths((mixin_loc.file_path,))
-        except ValueError:
-            return self.rejected_evaluation('source paths for subclass or mixin could not be resolved', (NeededInput.PROOF,))
+        except ValueError: return self.rejected_evaluation('source paths for subclass or mixin could not be resolved', (NeededInput.PROOF,))
         if len(sub_resolved) != 1 or len(mixin_resolved) != 1: return self.rejected_evaluation('source paths did not resolve uniquely', (NeededInput.PROOF,))
         sub_path = next(iter(sub_resolved))
         mixin_target = SourceRewriteTarget.for_symbol(next(iter(mixin_resolved)), mixin_qualname)
@@ -194,8 +185,6 @@ class SeveredCooperativeSuperDetector(FindingRecipeSynthesizer, NominalBoundaryC
         try:
             resolved_mixin = ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.').with_authority_claim(ast_target_authority_claim_from_target(resolved_mixin, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('CompactMethodSuperModule', 'CompactMethodSuperSite', 'SeveredCooperativeSuperDetector', 'SeveredCooperativeSuperProjectionFamily')

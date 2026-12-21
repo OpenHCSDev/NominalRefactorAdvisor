@@ -22,8 +22,7 @@ class SurfaceDocument(Document):
     @property
     def surface_id(self) -> str:
         match self.id_pattern.match(self.name):
-            case re.Match() as found:
-                return found.group(1)
+            case re.Match() as found: return found.group(1)
         raise ValueError(f'{self.name} is not named by a surface ID')
     @cached_property
     def declared_abstractions(self) -> frozenset[str] | None: return None if (header := next((line for line in self.text.splitlines() if line.startswith('**Shared abstractions**')), None)) is None else frozenset(re.findall('\\[(A\\d+)\\]', header))
@@ -68,8 +67,7 @@ class LinksCheck(Check):
     def _broken(package: PlanPackage) -> Iterator[str]:
         for document in package.documents:
             for link in document.links:
-                if (target := package.named(link.target)) is None:
-                    yield f'{link.source}: missing file {link.target}'
+                if (target := package.named(link.target)) is None: yield f'{link.source}: missing file {link.target}'
                 elif link.fragment and link.fragment not in target.anchors: yield f'{link.source}: missing anchor {link.target}#{link.fragment}'
 
 LeaksCheck = declare_member('LeaksCheck', (Check,), _annotations={'suspect': 'ClassVar[re.Pattern]', 'prohibits': 'ClassVar[re.Pattern]'}, suspect=re.compile('backward|compat\\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable|for now|follow-up|to be safe|first phase|phase 1', re.I), prohibits=re.compile('\\b(no|never|not|delete[sd]?|without|revoked|forbid\\w*|zero|none|remove[sd]?|ends?|nothing|cannot|there is no|instead of|replac\\w*)\\b|by another name', re.I), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{number}: {line.strip()[:110]}' for d in package.documents for number, line in enumerate(d.text.splitlines(), 1) if self.suspect.search(line) and (not self.prohibits.search(line))))) else Passed())
@@ -78,10 +76,8 @@ class ConsistencyCheck(Check):
     """The shared-abstractions table and every surface header name the same builders and users."""
     def run(self, package: PlanPackage) -> CheckResult:
         match package.of_kind(AbstractionsDocument):
-            case []:
-                return Passed()
-            case [table, *_]:
-                pass
+            case []: return Passed()
+            case [table, *_]: pass
         declared = {s.surface_id: s.declared_abstractions for s in package.of_kind(SurfaceDocument) if s.declared_abstractions is not None}
         problems = [f'{abstraction}: table says {sorted(expected)}, headers say {sorted(headers)}' for abstraction, table_surfaces in table.surfaces_by_abstraction.items() if (expected := (table_surfaces & declared.keys())) != (headers := frozenset((surface for surface, abstractions in declared.items() if abstraction in abstractions)))]
         return Failed(tuple(problems)) if problems else Passed()

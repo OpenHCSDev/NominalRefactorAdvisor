@@ -85,10 +85,8 @@ class SqliteSemanticHashStore(SemanticHashStore):
         conn = cls._conns.pop(key, None)
         cls._initialized_dbs.discard(key)
         if conn is not None:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+            try: conn.close()
+            except sqlite3.Error: pass
     def _scope_key(self) -> tuple[str, int]:
         running = PythonVersion.running()
         return (f'{running.major}.{running.minor}', self.schema_version)
@@ -116,10 +114,8 @@ class SqliteSemanticHashStore(SemanticHashStore):
             connection.executemany('INSERT OR REPLACE INTO semantic_hashes (source_signature, python_version, schema_version, semantic_hash) VALUES (?, ?, ?, ?)', rows)
             connection.execute('COMMIT')
         except sqlite3.Error:
-            try:
-                connection.execute('ROLLBACK')
-            except sqlite3.Error:
-                pass
+            try: connection.execute('ROLLBACK')
+            except sqlite3.Error: pass
             self._drop_connection(self._conn_key())
 
 def _discard_inherited_semantic_hash_connections() -> None:
@@ -176,63 +172,45 @@ class AdvisorCacheRetention:
         try:
             self.cache_home.mkdir(parents=True, exist_ok=True)
             active_cache_base.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return
-        try:
-            os.utime(active_cache_base)
-        except OSError:
-            pass
+        except OSError: return
+        try: os.utime(active_cache_base)
+        except OSError: pass
         if not self._maintenance_due(): return
-        try:
-            self._maintenance_stamp_path.touch(exist_ok=True)
-        except OSError:
-            return
+        try: self._maintenance_stamp_path.touch(exist_ok=True)
+        except OSError: return
         subprocess.Popen(ChildSearchPath.this_package().isolated_argv(_SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=ChildSearchPath.this_package().environment())
     def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
         """Enforce the retention bounds, unless another process is already sweeping."""
         if (lock_descriptor := self._acquire_lock()) is None: return AdvisorCacheMaintenanceReport(skipped=True)
         try:
-            try:
-                report = self._prune(active_cache_base)
-            except OSError:
-                report = AdvisorCacheMaintenanceReport(skipped=True)
-            try:
-                self._maintenance_stamp_path.touch(exist_ok=True)
-            except OSError:
-                pass
+            try: report = self._prune(active_cache_base)
+            except OSError: report = AdvisorCacheMaintenanceReport(skipped=True)
+            try: self._maintenance_stamp_path.touch(exist_ok=True)
+            except OSError: pass
             return report
         finally:
-            try:
-                os.close(lock_descriptor)
-            except OSError:
-                pass
-            try:
-                self._maintenance_lock_path.unlink()
-            except FileNotFoundError:
-                pass
+            try: os.close(lock_descriptor)
+            except OSError: pass
+            try: self._maintenance_lock_path.unlink()
+            except FileNotFoundError: pass
     @property
     def _maintenance_stamp_path(self) -> Path: return self.cache_home / self._maintenance_stamp_name
     @property
     def _maintenance_lock_path(self) -> Path: return self.cache_home / self._maintenance_lock_name
     def _maintenance_due(self) -> bool:
-        try:
-            age_seconds = time() - self._maintenance_stamp_path.stat().st_mtime
-        except OSError:
-            return True
+        try: age_seconds = time() - self._maintenance_stamp_path.stat().st_mtime
+        except OSError: return True
         return age_seconds >= self.policy.maintenance_interval_seconds
     def _acquire_lock(self) -> int | None:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        try:
-            return os.open(self._maintenance_lock_path, flags, 384)
+        try: return os.open(self._maintenance_lock_path, flags, 384)
         except FileExistsError:
             try:
                 if time() - self._maintenance_lock_path.stat().st_mtime < self.policy.active_lock_seconds: return None
                 self._maintenance_lock_path.unlink()
                 return os.open(self._maintenance_lock_path, flags, 384)
-            except (FileExistsError, FileNotFoundError, OSError):
-                return None
-        except OSError:
-            return None
+            except (FileExistsError, FileNotFoundError, OSError): return None
+        except OSError: return None
     def _prune(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
         active_absolute = Path(os.path.abspath(active_cache_base))
         root_rows = sorted(((self._modified_time(path), path) for path in self.cache_home.iterdir() if path.is_dir() and (not path.name.startswith('.'))), reverse=True)
@@ -271,10 +249,8 @@ class AdvisorCacheRetention:
         return AdvisorCacheMaintenanceReport(removed_root_count=removed_root_count, removed_file_count=removed_file_count, removed_bytes=removed_bytes)
     @staticmethod
     def _modified_time(path: Path) -> float:
-        try:
-            return path.stat().st_mtime
-        except OSError:
-            return 0.0
+        try: return path.stat().st_mtime
+        except OSError: return 0.0
     @staticmethod
     def _tree_usage(root: Path) -> tuple[int, int]:
         total_bytes = 0
@@ -285,8 +261,7 @@ class AdvisorCacheRetention:
                 try:
                     total_bytes += file_path.stat(follow_symlinks=False).st_size
                     file_count += 1
-                except OSError:
-                    continue
+                except OSError: continue
         return (total_bytes, file_count)
     def _prune_root_files(self, root: Path, *, target_bytes: int, current_bytes: int, target_files: int | None=None, current_files: int=0) -> tuple[int, int]:
         candidates: list[tuple[float, int, Path]] = []
@@ -294,29 +269,23 @@ class AdvisorCacheRetention:
             for file_name in file_names:
                 if file_name.endswith(('.lock', '.tmp', '.sqlite', '.sqlite3', '.sqlite-wal', '.sqlite-shm', '.db', '.db-wal', '.db-shm')): continue
                 file_path = Path(directory_path) / file_name
-                try:
-                    stat = file_path.stat(follow_symlinks=False)
-                except OSError:
-                    continue
+                try: stat = file_path.stat(follow_symlinks=False)
+                except OSError: continue
                 candidates.append((stat.st_mtime, stat.st_size, file_path))
         removed_file_count = 0
         removed_bytes = 0
         for _, file_size, file_path in sorted(candidates):
             files_ok = target_files is None or current_files - removed_file_count <= target_files
             if current_bytes - removed_bytes <= target_bytes and files_ok: break
-            try:
-                file_path.unlink()
-            except OSError:
-                continue
+            try: file_path.unlink()
+            except OSError: continue
             removed_file_count += 1
             removed_bytes += file_size
         return (removed_file_count, removed_bytes)
     @staticmethod
     def _remove_root(root: Path) -> bool:
-        try:
-            shutil.rmtree(root)
-        except OSError:
-            return False
+        try: shutil.rmtree(root)
+        except OSError: return False
         return True
 
 # The detached sweep imports the same package copy as its parent (`ChildSearchPath.this_package`), so it is right

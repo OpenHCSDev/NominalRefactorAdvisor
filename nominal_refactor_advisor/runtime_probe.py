@@ -23,8 +23,7 @@ def process_main() -> int:
     args = parser.parse_args()
     if (ref := RuntimeRef.running()).manifest_path.exists(): raise FileExistsError(f'{ref.root}: refusing to mutate a recorded runtime')
     if not (source_path := Path(runtime_layout.__file__).resolve(strict=True)).is_relative_to(ref.root): raise ValueError(f'Runtime imported {source_path} outside {ref.root}')
-    if not Path(str((package := distribution(args.package)).locate_file(''))).resolve().is_relative_to(ref.root):
-        raise ValueError(f'Distribution {args.package} is outside {ref.root}')
+    if not Path(str((package := distribution(args.package)).locate_file(''))).resolve().is_relative_to(ref.root): raise ValueError(f'Distribution {args.package} is outside {ref.root}')
     RuntimeDependencySources(ref).check()
     install_isolated_scripts(ref.python, ref.python.parent, package.entry_points)
     for entry in package.entry_points:

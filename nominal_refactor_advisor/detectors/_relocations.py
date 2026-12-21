@@ -9,7 +9,7 @@ performs these factorings yet, so every finding carries the prescription.
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace, field
@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, collect_family_items, suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import NATIVE_METACLASS_BASES, CompactClassFamilyIndex, CompactModuleClassHeader, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
+from nominal_refactor_advisor.class_index import NATIVE_METACLASS_BASES, CompactClassFamilyIndex, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.detectors._sibling_family_duplication import external_base_qualified_names
 from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, external_method_declares_plural_return, installed_external_ancestry
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
@@ -118,10 +118,8 @@ class MemberFamilies:
     def declares(self, symbol: str, member: str) -> bool: return symbol in self.shapes and member in self.shapes[symbol].declared
     def family(self, symbol: str, member: str) -> str:
         """The topmost declarations of `member` above `symbol`, as one key."""
-        key = (symbol, member)
-        if (cached := self._family_cache.get(key)) is not None: return cached
-        if self.is_open(symbol):
-            result = f'open {symbol}'
+        if (cached := self._family_cache.get((key := (symbol, member)))) is not None: return cached
+        if self.is_open(symbol): result = f'open {symbol}'
         else:
             declaring = [lineage for lineage in (symbol, *self.class_index.ancestor_symbols(symbol)) if self.declares(lineage, member)]
             result = (declaring[0] if declaring else '') if len(declaring) <= 1 else ', '.join(sorted((lineage for lineage in declaring if not any((self.declares(ancestor, member) for ancestor in self.class_index.ancestor_symbols(lineage))))))
@@ -195,14 +193,11 @@ class RelocationIndex:
         unresolved: list[UseT] = []
         for use in uses:
             match use.receiver.resolved(self.typing).class_symbols():
-                case [symbol] if self.families.creates_classes(symbol):
-                    unresolved.append(use)
-                case [symbol] if symbol == sites[0].detail[0]:
-                    counted.append(use)
+                case [symbol] if self.families.creates_classes(symbol): unresolved.append(use)
+                case [symbol] if symbol == sites[0].detail[0]: counted.append(use)
                 case [symbol] if not self.families.is_open(symbol):
                     if self.families.family(symbol, member) == family: counted.append(use)
-                case _:
-                    unresolved.append(use)
+                case _: unresolved.append(use)
         shown = {use.file_path for use in counted} | {site.file_path for site in sites}
         return ReachingUses(tuple(counted), tuple((use for use in unresolved if use.file_path in shown)))
 
@@ -252,15 +247,13 @@ class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSi
         if (site_family := cls.focused_site_family) is None: return None
         target_sites = tuple((site for item in scope_context.target_items_by_family.get(site_family, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))
         target_cons = tuple((item for item in scope_context.target_items_by_family.get(ConsumerShapeFamily, ()) if isinstance(item, ConsumerShapesModule)))
-        local_site_counts = Counter((site.group for site in target_sites))
-        if not (local_members := frozenset(set(local_site_counts) | {member for item in target_cons for member in cls._focused_consumer_members(item)})): return {}
+        if not (local_members := frozenset(set((local_site_counts := Counter((site.group for site in target_sites)))) | {member for item in target_cons for member in cls._focused_consumer_members(item)})): return {}
         classes = scope_context.class_index.classes_by_symbol
         by_member: dict[str, list[str]] = defaultdict(list)
         for symbol, indexed_cls in classes.items():
             for member in indexed_cls.member_binding_names:
                 if member in local_members: by_member[member].append(symbol)
-        if not (surviving_members := frozenset((member for member in local_members if max(len(by_member.get(member, ())), local_site_counts.get(member, 0)) >= cls.focused_min_sites_per_member))):
-            return {}
+        if not (surviving_members := frozenset((member for member in local_members if max(len(by_member.get(member, ())), local_site_counts.get(member, 0)) >= cls.focused_min_sites_per_member))): return {}
         declaring_mods = set(scope_context.target_module_names)
         for member in surviving_members:
             for sym in by_member.get(member, ()):
@@ -339,9 +332,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
         if context is None or not isinstance(finding.metrics, OwnStateBranchAnswerMetrics):
             return self.rejected_evaluation('splitting an own-state branch answer needs source context and structured metrics', (NeededInput.PROOF,))
         if not (metrics := finding.metrics).consumer_locations: return self.rejected_evaluation('finding carries no branch-read consumers', (NeededInput.PROOF,))
-        snapshot = context.execution_snapshot()
-        classes = snapshot.overlap_class_index.classes_by_symbol
-        if (record_indexed := classes.get(metrics.record_symbol)) is None:
+        if (record_indexed := (classes := (snapshot := context.execution_snapshot()).overlap_class_index.classes_by_symbol).get(metrics.record_symbol)) is None:
             return self.rejected_evaluation(f'record `{metrics.record_symbol}` left the source', (NeededInput.PROOF,))
         record_target = source_rewrite_target(record_indexed)
         pick = metrics.picked_base
@@ -350,10 +341,8 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
         seen_spans: set[tuple[str, int, int]] = set()
         for consumer in metrics.consumer_locations:
             consumer_target = SourceRewriteTarget(file_path=consumer.file_path, qualname=consumer.symbol)
-            try:
-                _path, _enclosure, function = TypeTestDispatchProof.locate_function(snapshot, consumer_target, test_line=consumer.line)
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            try: _path, _enclosure, function = TypeTestDispatchProof.locate_function(snapshot, consumer_target, test_line=consumer.line)
+            except ValueError as error: return self.stopped_evaluation(error)
             if (raw_site := find_answer_dispatch_site(function, consumer.line, metrics.member_name, InstanceDispatchKind())) is None:
                 return self.stopped_evaluation(NeedsInput(f'branch on `{metrics.member_name}` at {consumer.file_path}:{consumer.line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE))
             span_geom = SourceTextGeometry(snapshot.sources_by_file_path[consumer.file_path])
@@ -361,18 +350,15 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
             if (span_key := (consumer.file_path, rep_start, rep_end)) in seen_spans: continue
             seen_spans.add(span_key)
             is_dunder = function.name.startswith('__') and function.name.endswith('__')
-            if raw_site.dispatch.is_whole_function and (not is_dunder):
-                consumer_entries.append((consumer_target, consumer.line, function.name, ast.get_docstring(function)))
+            if raw_site.dispatch.is_whole_function and (not is_dunder): consumer_entries.append((consumer_target, consumer.line, function.name, ast.get_docstring(function)))
             else:
                 embedded_indices.append(len(consumer_entries))
                 consumer_entries.append((consumer_target, consumer.line, None, None))
         needs_method_name = bool(embedded_indices)
         if pick is None or (needs_method_name and (not pick.hoisted_name)):
             probe_consumers = tuple((PushForeignAbsenceBranchOperation(target=c_target, test_line=c_line, method_name=c_name or f'__nra_own_state_method_{idx}', docstring=c_doc) for idx, (c_target, c_line, c_name, c_doc) in enumerate(consumer_entries)))
-            try:
-                OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, '__NraOwnStateSubtype', 'Nominal state subtype.', probe_consumers)
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            try: OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, '__NraOwnStateSubtype', 'Nominal state subtype.', probe_consumers)
+            except ValueError as error: return self.stopped_evaluation(error)
             return self.stopped_evaluation(NeedsInput(f'`{metrics.record_qualname}.{metrics.member_name}` has {len(embedded_indices)} embedded branch consumers; supply per-consumer method names via JSON replay', NeededInput.OWNER_PICK)) if len(embedded_indices) > 1 else self.stopped_evaluation(NeedsInput(f"own-state predicate `{metrics.record_qualname}.{metrics.member_name}` can split into a subtype; supply `owner` `{metrics.record_qualname}.{metrics.member_name}` with `name` (True-state subtype class), `judgement` (one-line docstring){(' and `hoisted_name` (pushed method name)' if needs_method_name else '')} in `--codemod-owner-picks`", NeededInput.OWNER_PICK))
         used_method_names: set[str] = set(record_indexed.member_binding_names)
         for desc_symbol in snapshot.overlap_class_index.descendant_symbols(metrics.record_symbol):
@@ -385,14 +371,12 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
             return candidate
         try:
             resolved_consumers = tuple((PushForeignAbsenceBranchOperation(target=c_target, test_line=c_line, method_name=c_name if c_name is not None else _allocate_embedded_name(pick.hoisted_name or ''), docstring=c_doc if c_name is not None else pick.hoisted_judgement) for c_target, c_line, c_name, c_doc in consumer_entries))
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         operation = OwnStateBranchAnswerOperation(target=record_target, member_name=metrics.member_name, subtype_name=pick.name, subtype_docstring=pick.judgement, consumers=resolved_consumers)
         try:
             proof = OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, pick.name, pick.judgement, resolved_consumers)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 class LambdaFoldDetector(FamilyMemberRelocationDetector):
@@ -460,8 +444,7 @@ class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, R
     compact_shared_group_context_builder = staticmethod(_ZeroOneOverrideContext.from_projection_groups)
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (local_sites := tuple((site for item in scope_context.target_items_by_family.get(ZeroOneTupleSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))):
-            return {}
+        if not (local_sites := tuple((site for item in scope_context.target_items_by_family.get(ZeroOneTupleSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))): return {}
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         mod_by_path = scope_context.mod_name_by_file_path
@@ -494,10 +477,8 @@ class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, R
         snapshot = context.execution_snapshot()
         target = self.primary_evidence_target(finding)
         if (pick := metrics.picked_base) is None:
-            try:
-                probe_proof = ZeroOneTupleProof.proved(snapshot, target, '_NraZeroOneTupleFamily', 'Nominal held/absent family.', 'apply')
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            try: probe_proof = ZeroOneTupleProof.proved(snapshot, target, '_NraZeroOneTupleFamily', 'Nominal held/absent family.', 'apply')
+            except ValueError as error: return self.stopped_evaluation(error)
             return self.stopped_evaluation(NeedsInput(f'0/1 tuple return in `{metrics.function_symbol}` can become a held/absent family; supply `owner` `{metrics.function_symbol}` with `name` (family base class) and `judgement` (one-line docstring){probe_proof.pushed_loop_plan.owner_pick_hint()} in `--codemod-owner-picks`', NeededInput.OWNER_PICK))
         family_name = pick.name
         family_docstring = pick.judgement
@@ -507,8 +488,7 @@ class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, R
             proof = ZeroOneTupleProof.proved(snapshot, target, family_name, family_docstring, method_name, method_docstring)
             operation = ZeroOneTupleToFamilyOperation(target=target, family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], RestatingSite], FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
@@ -531,8 +511,7 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
         probes = _listed((f'line {site.lineno} `{site.group} {site.detail[0]}`' for site in sites))
         return f'{sites[0].symbol} takes `{sites[0].group}` as `X | None` and probes it {len(sites)} time(s): {probes}.'
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation('threaded-absence refactoring requires source context and finding evidence', (NeededInput.PROOF,))
+        if context is None or not finding.evidence: return self.rejected_evaluation('threaded-absence refactoring requires source context and finding evidence', (NeededInput.PROOF,))
         if not isinstance(finding.metrics, ThreadedAbsenceMetrics): return self.rejected_evaluation('threaded-absence finding is missing structured metrics', (NeededInput.PROOF,))
         metrics = finding.metrics
         snapshot = context.execution_snapshot()
@@ -540,10 +519,8 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
         target = SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol)
         probe_line = metrics.probe_lines[0] if metrics.probe_lines else primary.line
         if (pick := metrics.picked_base) is None:
-            try:
-                probe_proof = ThreadedAbsenceProof.proved(snapshot, target, metrics.parameter_name, probe_line, '__NraThreadedAbsenceFamily', 'Nominal held/absent family.', '__nra_threaded_absence_method')
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            try: probe_proof = ThreadedAbsenceProof.proved(snapshot, target, metrics.parameter_name, probe_line, '__NraThreadedAbsenceFamily', 'Nominal held/absent family.', '__nra_threaded_absence_method')
+            except ValueError as error: return self.stopped_evaluation(error)
             return self.stopped_evaluation(NeedsInput(f"threaded absence on `{metrics.parameter_name}` in `{metrics.function_symbol}` can become a held/absent family; supply `owner` `{metrics.function_symbol}` with `name` (family base class) and `judgement` (one-line docstring){(f' (defaults to `{probe_proof.function.name}` if `hoisted_name` is omitted)' if probe_proof.site.is_whole_function else '; also supply `hoisted_name` for the method name')} in `--codemod-owner-picks`", NeededInput.OWNER_PICK))
         family_name = pick.name
         family_docstring = pick.judgement
@@ -553,8 +530,7 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
             proof = ThreadedAbsenceProof.proved(snapshot, target, metrics.parameter_name, probe_line, family_name, family_docstring, method_name, method_docstring)
             operation = ThreadedAbsenceToFamilyOperation(target=target, parameter_name=metrics.parameter_name, probe_line=probe_line, family_name=family_name, family_docstring=family_docstring, method_name=method_name, method_docstring=method_docstring)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
@@ -563,16 +539,13 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(ChurchDispatchSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))):
-            return {}
+        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(ChurchDispatchSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))): return {}
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         needed_mods = set(scope_context.target_module_names)
         seen_pairs: set[tuple[str, str]] = set()
         for site in target_sites:
-            class_sym = site.detail[0]
-            member = site.group
-            if (pair := (class_sym, member)) in seen_pairs: continue
+            if (pair := ((class_sym := site.detail[0]), (member := site.group))) in seen_pairs: continue
             seen_pairs.add(pair)
             lineage = (class_sym, *class_index.ancestor_symbols(class_sym))
             for anc in [anc for anc in lineage if anc in classes and member in classes[anc].member_binding_names]:

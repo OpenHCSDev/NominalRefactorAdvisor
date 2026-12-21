@@ -66,8 +66,7 @@ class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=Aut
                 The most specific registered class on the node's MRO wins, so an
                 adapter for a subclass overrides an adapter for its base.
                 """
-        if (node_type := type(node)) in (cache := cls._adapter_cache):
-            adapter = cache[node_type]
+        if (node_type := type(node)) in (cache := cls._adapter_cache): adapter = cache[node_type]
         else:
             registry = cls.__registry__
             adapter = None

@@ -8,7 +8,6 @@ extracting that block into one shared helper method on the declaring ancestor (o
 capability mixin when only a strict subset of siblings share it) eliminates the copied
 procedure (IMPL-12, Paper1 Theorem 4.6).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -49,54 +48,46 @@ def _method_binding_kind(func: FunctionNode) -> MethodBindingKind:
 def _strip_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
     if body:
         match body[0]:
-            case ast.Expr(value=ast.Constant(value=str())):
-                return tuple(body[1:])
+            case ast.Expr(value=ast.Constant(value=str())): return tuple(body[1:])
     return tuple(body)
 
 def _load_names(node: ast.AST) -> frozenset[str]: return frozenset((sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)))
+
 def _store_names(node: ast.AST) -> frozenset[str]: return frozenset((sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store)))
 
 def _single_assigned_var(stmt: ast.stmt) -> str | None:
     match stmt:
-        case ast.Assign(targets=[ast.Name(id=var_name)], value=ast.expr()):
-            return var_name
-        case ast.AnnAssign(target=ast.Name(id=var_name), value=ast.expr()):
-            return var_name
+        case ast.Assign(targets=[ast.Name(id=var_name)], value=ast.expr()): return var_name
+        case ast.AnnAssign(target=ast.Name(id=var_name), value=ast.expr()): return var_name
     return None
 
 def _rhs_expr(stmt: ast.stmt) -> ast.expr | None:
     match stmt:
-        case ast.Assign(value=ast.expr() as val) | ast.AnnAssign(value=ast.expr() as val):
-            return val
+        case ast.Assign(value=ast.expr() as val) | ast.AnnAssign(value=ast.expr() as val): return val
     return None
 
 def _expr_has_nontrivial_computation(expr: ast.expr) -> bool:
     """Require real computation (Call/IfExp/BoolOp/BinOp) rather than a 1-hop attribute lookup."""
     for sub in ast.walk(expr):
         match sub:
-            case ast.Call() | ast.IfExp() | ast.BoolOp() | ast.BinOp():
-                return True
+            case ast.Call() | ast.IfExp() | ast.BoolOp() | ast.BinOp(): return True
     return False
 
 def _stmt_has_disallowed_control_or_super(stmt: ast.stmt) -> bool:
     for sub in ast.walk(stmt):
         match sub:
-            case ast.Await() | ast.Yield() | ast.YieldFrom() | ast.Global() | ast.Nonlocal():
-                return True
-            case ast.Call(func=ast.Name(id='super')):
-                return True
+            case ast.Await() | ast.Yield() | ast.YieldFrom() | ast.Global() | ast.Nonlocal(): return True
+            case ast.Call(func=ast.Name(id='super')): return True
     return False
 
 def _module_global_names(module_node: ast.Module) -> frozenset[str]:
     names: set[str] = set()
     for stmt in module_node.body:
         match stmt:
-            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                names.add(name)
+            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): names.add(name)
             case ast.Assign(targets=targets):
                 for target in targets: names.update(_store_names(target))
-            case ast.AnnAssign(target=target):
-                names.update(_store_names(target))
+            case ast.AnnAssign(target=target): names.update(_store_names(target))
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
                 for alias in aliases: names.add(alias.asname or alias.name.split('.', 1)[0])
     return frozenset(names)
@@ -106,8 +97,7 @@ _ExtractedBlockCandidate = declare_record('_ExtractedBlockCandidate', [('s1', 'a
 
 def _chained_blocks_in_method(func: FunctionNode, mod_globals: frozenset[str]) -> tuple[_ExtractedBlockCandidate, ...]:
     if isinstance(func, ast.AsyncFunctionDef): return ()
-    body = _strip_docstring(func.body)
-    if (body_len := len(body)) < 3: return ()
+    if (body_len := len((body := _strip_docstring(func.body)))) < 3: return ()
     candidates: list[tuple[int, str, str, ast.stmt, ast.stmt, ast.expr, ast.expr]] = []
     for idx in range(body_len - 2):
         s1, s2 = (body[idx], body[idx + 1])
@@ -135,13 +125,11 @@ def _collect_classes_and_methods(modules: Sequence[ParsedModule], class_index: C
             for stmt in stmts:
                 match stmt:
                     case ast.ClassDef(name=cls_name, body=body):
-                        qual = '.'.join((*prefix, cls_name))
-                        if (sym := class_index.symbol_for(file_path=module.file_path, qualname=qual)) is not None:
+                        if (sym := class_index.symbol_for(file_path=module.file_path, qualname='.'.join((*prefix, cls_name)))) is not None:
                             cls_methods: dict[str, FunctionNode] = {}
                             for item in body:
                                 match item:
-                                    case ast.FunctionDef() | ast.AsyncFunctionDef():
-                                        cls_methods[item.name] = item
+                                    case ast.FunctionDef() | ast.AsyncFunctionDef(): cls_methods[item.name] = item
                             methods_by_symbol[sym] = cls_methods
                         _walk(body, (*prefix, cls_name))
         _walk(module.module.body, ())
@@ -186,20 +174,17 @@ def find_sibling_override_blocks(modules: Sequence[ParsedModule]) -> tuple[Sibli
 def _find_method_in_class(class_node: ast.ClassDef, method_name: str) -> FunctionNode | None:
     for stmt in class_node.body:
         match stmt:
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if name == method_name:
-                return stmt
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if name == method_name: return stmt
     return None
 
 def _class_defined_names(class_node: ast.ClassDef) -> frozenset[str]:
     names: set[str] = set()
     for stmt in class_node.body:
         match stmt:
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-                names.add(name)
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): names.add(name)
             case ast.Assign(targets=targets):
                 for target in targets: names.update(_store_names(target))
-            case ast.AnnAssign(target=target):
-                names.update(_store_names(target))
+            case ast.AnnAssign(target=target): names.update(_store_names(target))
     return frozenset(names)
 
 def _camel_case(snake: str) -> str:
@@ -258,8 +243,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
                 raise NeedsInput(f'sibling blocks in `{first_sib.qualname}` and `{sib.qualname}` do not share identical syntax and binding', NeededInput.PROOF)
         receiver_name = binding.receiver_from_params(_ordered_method_params(first_func))
         non_receiver_params = tuple((p for p in first_blk.input_params if p != receiver_name))
-        class_index = snapshot.required_class_family_index
-        if (anc_sym := class_index.symbol_for(file_path=ancestor.file_path, qualname=ancestor.qualname)) is None:
+        if (anc_sym := (class_index := snapshot.required_class_family_index).symbol_for(file_path=ancestor.file_path, qualname=ancestor.qualname)) is None:
             raise NeedsInput(f'ancestor `{ancestor.qualname}` missing from class index', NeededInput.PROOF)
         sib_syms = {class_index.symbol_for(file_path=sib.file_path, qualname=sib.qualname) for sib, _, _ in resolved_siblings}
         other_overriders = [sym for sym, cls in class_index.classes_by_symbol.items() if sym not in sib_syms and sym != anc_sym and (anc_sym in class_index.ancestor_symbols(sym)) and (_find_method_in_class(cls.node, first_func.name) is not None)]
@@ -295,5 +279,4 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             blk_start_off = geometry.line_anchor_offset(blk.s1.lineno)
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=blk_start_off, end_offset=geometry.line_anchor_offset(blk_end_line + 1) if blk_end_line < len(geometry.lines) else len(geometry.source), replacement_source=f'{geometry.line_indent(blk_start_off)}{blk.output_var} = {prefix}.{helper_name}({call_args})\n'))
         return (geometry.nominal_edit(file_path=file_path, replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale), *insertions)
-
 __all__ = ('ExtractSiblingOverrideBlockOperation', 'MethodBindingKind', 'SiblingBlockOccurrenceSpec', 'SiblingOverrideBlockFindingRecipeSynthesizer', 'SiblingOverrideBlockSite', 'find_sibling_override_blocks')

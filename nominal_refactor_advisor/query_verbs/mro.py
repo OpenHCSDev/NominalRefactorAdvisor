@@ -17,7 +17,6 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
 from nominal_refactor_advisor.semantic_match import as_ast
-from collections.abc import Iterable
 ExternalAncestorMember = declare_record('ExternalAncestorMember', [('symbol', 'str'), ('signature', 'str')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.symbol} ({self.location})', f'      {self.signature}']})
 _FIELD_MEMBER_KINDS = frozenset({'field', 'attr', 'slot', 'property', 'classvar'})
 FieldCollisionOwner = declare_record('FieldCollisionOwner', [('owner', 'str'), ('origin', 'str'), ('method', 'str'), ('type_meaning', 'str'), ('additional_writes', 'tuple[str, ...]', ()), ('is_external', 'bool', False)], _bases=(QueryReportRow,), namespace={'render_line': lambda self: f"""      {self.owner}.{self.method} ({self.location}) [{self.origin}]{(f' -> {self.type_meaning}' if self.type_meaning else '')}{(f" (also {', '.join(self.additional_writes)})" if self.additional_writes else '')}"""})
@@ -36,7 +35,6 @@ class GenericParamBindingRow(QueryReportRow):
         detail = f'unspecified; declared at {self.location}'
         if self.bound: detail = f'{detail}; bound: {self.bound}'
         return f'      {self.parameter} = {self.value}  [{detail}]'
-
 ExplicitGenericParamBinding = declare_record('ExplicitGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'explicit at {self.bound_at}; declared at {self.location}'})
 DefaultedGenericParamBinding = declare_record('DefaultedGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'defaulted from {self.location}'})
 MroGenericBaseBindings = declare_record('MroGenericBaseBindings', [('base', 'str'), ('bindings', 'tuple[GenericParamBindingRow, ...]')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.base} ({self.location}):', *(row.render_line() for row in self.bindings)]})
@@ -51,9 +49,7 @@ class _DeclaredTypeParam:
     def resolve_binding(self, raw_args: tuple[str, ...], idx: int, sub_env: dict[str, tuple[str, str]], sub_file: str, base_line: int) -> GenericParamBindingRow:
         param_loc = f'{self.file}:{self.line}'
         if idx < len(raw_args):
-            raw_arg = raw_args[idx]
-            if (forwarded := sub_env.get(raw_arg)) is not None:
-                eff_val, bound_at = forwarded
+            if (forwarded := sub_env.get((raw_arg := raw_args[idx]))) is not None: eff_val, bound_at = forwarded
             else:
                 eff_val = raw_arg
                 bound_at = f'{sub_file}:{base_line}'
@@ -73,8 +69,7 @@ def _class_def_finder(tree: ast.Module, short_name: str, start_line: int) -> ast
                     _found = node
                     return
                 visit_children(node, _visit)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(tree)
     return _found
 
@@ -88,23 +83,10 @@ def _subscript_args_extractor(node: ast.Subscript) -> tuple[str, ...]:
     def _visit(_node):
         nonlocal _args
         match _node:
-            case ast.Tuple() as node:
-                _args = tuple((ast.unparse(elt) for elt in node.elts))
-            case _:
-                _generic_visit(_node)
+            case ast.Tuple() as node: _args = tuple((ast.unparse(elt) for elt in node.elts))
+            case _: _generic_visit(_node)
     _visit(node.slice)
     return _args
-
-def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
-    _rel_file = rel_file
-    specs: dict[str, _DeclaredTypeParam] = {}
-    for _node in _roots:
-        match _node:
-            case ast.Assign():
-                if len(_node.targets) != 1 or (call := as_ast(_node.value, ast.Call)) is None or (not (target_name := ast.unparse(_node.targets[0])).isidentifier()) or (ast.unparse(call.func).rsplit('.', 1)[-1] not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}):
-                    continue
-                specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
-    return specs
 
 def _type_param_extractor(_roots, rel_file: str):
     _rel_file = rel_file
@@ -124,8 +106,7 @@ def _type_param_extractor(_roots, rel_file: str):
             case ast.TypeVarTuple() as node:
                 values = tuple((val for _, val in ast.iter_fields(node)))
                 _append_param(node.name, None, _unparsed_field(values, 1), node.lineno)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
     return params
 
@@ -133,7 +114,16 @@ def _declared_type_params(tree: ast.Module, cls_def: ast.ClassDef, rel_file: str
     if cls_def.type_params: return tuple(_type_param_extractor(cls_def.type_params, rel_file))
     for base in cls_def.bases:
         if (sub_base := as_ast(base, ast.Subscript)) is None or ast.unparse(sub_base.value).rsplit('.', 1)[-1] != 'Generic': continue
-        tv_specs = _module_type_var_collector(tree.body, rel_file)
+        _roots = tree.body
+        _rel_file = rel_file
+        specs: dict[str, _DeclaredTypeParam] = {}
+        for _node in _roots:
+            match _node:
+                case ast.Assign():
+                    if len(_node.targets) != 1 or (call := as_ast(_node.value, ast.Call)) is None or (not (target_name := ast.unparse(_node.targets[0])).isidentifier()) or (ast.unparse(call.func).rsplit('.', 1)[-1] not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}):
+                        continue
+                    specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
+        tv_specs = specs
         return tuple((tv_specs.get(arg, _DeclaredTypeParam(name=arg, bound=None, default=None, file=rel_file, line=sub_base.lineno)) for arg in _subscript_args_extractor(sub_base)))
     return ()
 
@@ -142,8 +132,7 @@ def _supplied_base_args(cls_def: ast.ClassDef, cls_rec: QueryClassRecord, base_r
     for idx, base_expr in enumerate(cls_def.bases):
         sub_base = as_ast(base_expr, ast.Subscript)
         matched = False
-        if idx < len(resolved_bases) and resolved_bases[idx] == base_rec.fqn:
-            matched = True
+        if idx < len(resolved_bases) and resolved_bases[idx] == base_rec.fqn: matched = True
         elif ast.unparse(sub_base.value if sub_base is not None else base_expr).rsplit('.', 1)[-1] == base_rec.short_name and base_rec.fqn in resolved_bases: matched = True
         if not matched: continue
         return (_subscript_args_extractor(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
@@ -239,8 +228,7 @@ def _collect_mro_field_collisions(index: RepositoryQueryIndex, target: QueryClas
                         ancestors_by_fqn[ext_anc.fqn] = {parent.fqn for parent, _ in index.external_mro(ext_anc.fqn)}
                         for attr, owner_row in _extract_class_field_owners(ext_anc, True, ext_src, method_filter).items(): owners_by_field[attr].append(owner_row)
         ancestors_by_fqn[anc_fqn] = anc_set
-        for attr, owner_row in _extract_class_field_owners(anc_cls, False, index.relpath(index.module_source_path(anc_cls.owner_module)), method_filter).items():
-            owners_by_field[attr].append(owner_row)
+        for attr, owner_row in _extract_class_field_owners(anc_cls, False, index.relpath(index.module_source_path(anc_cls.owner_module)), method_filter).items(): owners_by_field[attr].append(owner_row)
     collisions: list[MroFieldCollision] = []
     for attr_name, owners in sorted(owners_by_field.items()):
         if len(owners) < 2: continue
@@ -253,8 +241,7 @@ def _collect_mro_field_collisions(index: RepositoryQueryIndex, target: QueryClas
                     break
             if has_incomparable: break
         kind = ''
-        if has_incomparable:
-            kind = 'multiple_inheritance'
+        if has_incomparable: kind = 'multiple_inheritance'
         elif _has_external_field_conflict(attr_name, owners): kind = 'external_ancestor'
         if not kind: continue
         collisions.append(MroFieldCollision(location=owners[0].location, field=attr_name, kind=kind, owners=tuple(owners)))
@@ -300,8 +287,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
     def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
-        if subtrees and len(matches) > 1 and (scoped := tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
-            matches = scoped
+        if subtrees and len(matches) > 1 and (scoped := tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))): matches = scoped
         if not matches: return QueryResult.not_found('class', target_name, index.root, suggestions=index.suggest_classes(target_name))
         if len(matches) > 1: return QueryResult.ambiguous_classes(index, target_name, matches)
         target = matches[0]
@@ -323,16 +309,13 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         if mro_conflict is not None:
             lines.append(f'  MRO ERROR: {mro_conflict}')
             lines.append(f'  fallback order (inconsistent C3 MRO, {len(mro)}):')
-        else:
-            lines.append(f'  mro ({len(mro)}):')
+        else: lines.append(f'  mro ({len(mro)}):')
         for idx, anc_fqn in enumerate(mro):
             if (anc := index.classes_by_fqn.get(anc_fqn)):
                 anc_loc = f'{index.relpath(index.module_source_path(anc.owner_module))}:{anc.start_line}'
                 lines.append(f'    {idx}. {anc_fqn}  ({anc_loc})')
-            else:
-                lines.append(f'    {idx}. {anc_fqn}  [external]')
-        filter_method = args.method
-        if (selected_names := ([filter_method] if filter_method else sorted((name for name, entries in method_owners.items() if entries[0][1][5])))):
+            else: lines.append(f'    {idx}. {anc_fqn}  [external]')
+        if (selected_names := ([filter_method] if (filter_method := args.method) else sorted((name for name, entries in method_owners.items() if entries[0][1][5])))):
             lines.append(f'  methods / overrides ({len(selected_names)}):')
             for name in selected_names:
                 if not (entries := method_owners.get(name, [])):
@@ -377,8 +360,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             for sub, depth, _parent_fqn, desc_count, bypasses in limit.take(subclass_rows):
                 sub_loc = f'{index.relpath(index.module_source_path(sub.owner_module))}:{sub.start_line}'
                 suffix = ''
-                if desc_count > 0:
-                    suffix = f'  [{desc_count} subclasses]'
+                if desc_count > 0: suffix = f'  [{desc_count} subclasses]'
                 elif bypasses: suffix = f"  [direct base — bypasses {', '.join(bypasses)}]"
                 lines.append(f"{'    ' + '  ' * depth}{sub.fqn}  ({sub_loc}){suffix}")
             lines.extend(limit.more(len(subclass_rows), '    '))

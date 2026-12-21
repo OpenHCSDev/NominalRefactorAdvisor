@@ -39,14 +39,11 @@ def _graph_maps(graph: SourceModuleImportGraph, repo_root: Path) -> tuple[dict[s
     mod_to_path: dict[str, str] = {}
     path_to_mod: dict[str, str] = {}
     for sf in graph.source_index.files:
-        if (raw := sf.file_path).startswith(root_prefix) and '..' not in raw:
-            rel = raw[root_prefix_len:]
+        if (raw := sf.file_path).startswith(root_prefix) and '..' not in raw: rel = raw[root_prefix_len:]
         else:
             p = Path(raw)
-            try:
-                rel = p.resolve().relative_to(resolved_root).as_posix()
-            except ValueError:
-                rel = raw
+            try: rel = p.resolve().relative_to(resolved_root).as_posix()
+            except ValueError: rel = raw
         mod_to_path[sf.module_name] = rel
         path_to_mod[rel] = sf.module_name
     fwd = graph.import_edges_by_module
@@ -143,8 +140,7 @@ def compute_layer_hub_ranking(sym_graph: SymbolDependencyGraph, *, lower_prefixe
         src_mod = src_sym.module_name
         for edge in edges:
             if (dst_sym := sym_graph.nodes.get(edge.target)) is None or (dst_mod := dst_sym.module_name) == src_mod: continue
-            if dst_mod in upper_mods:
-                direct_violations[src_mod].add(dst_mod)
+            if dst_mod in upper_mods: direct_violations[src_mod].add(dst_mod)
             elif dst_mod in lower_mods: lower_rev[dst_mod].add(src_mod)
     if forbidden_externals:
         for fqn, ext_set in sym_graph.direct_external_roots.items():
@@ -175,10 +171,8 @@ def _expr_kind_probe(_roots: Iterable[ast.AST]):
     call_nodes: list[ast.Call] = []
     for _node in _roots:
         match _node:
-            case ast.Constant():
-                is_constant = True
-            case ast.Call():
-                call_nodes.append(_node)
+            case ast.Constant(): is_constant = True
+            case ast.Call(): call_nodes.append(_node)
     return (call_nodes, is_constant)
 
 class _SelfAttrReadProbe(ast.NodeVisitor):
@@ -246,8 +240,7 @@ class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         calls = _single_forwarding_call(node.body)
         is_passthrough = bool(calls) and (not _is_owner_state_projection(node, calls[0], is_method=is_method))
         if is_method:
-            if not is_passthrough:
-                self._non_forwarding_methods.add(node.name)
+            if not is_passthrough: self._non_forwarding_methods.add(node.name)
             elif not node.name.startswith('__'): self._candidate_method_seams.append((self._class_stack[-1], node.name))
         elif is_passthrough: self.func_seams.add(node.name)
     def finalized_seams(self) -> tuple[set[str], set[str]]:
@@ -274,10 +267,8 @@ def compute_seam_growth_comparisons(*, head_modules: Iterable[ParsedModule], bas
     root_prefix_len = len(root_prefix)
     def _mod_rel(mod: ParsedModule) -> str:
         if (resolved_text := mod.resolved_file_path).startswith(root_prefix): return resolved_text[root_prefix_len:]
-        try:
-            return Path(resolved_text).relative_to(resolved_root).as_posix()
-        except ValueError:
-            return mod.file_path
+        try: return Path(resolved_text).relative_to(resolved_root).as_posix()
+        except ValueError: return mod.file_path
     _head_m2p, head_p2m, head_fwd, _head_rev = _graph_maps(head_import_graph, repo_root)
     _base_m2p, _base_p2m, base_fwd, _base_rev = _graph_maps(base_import_graph, repo_root)
     head_by_rel = {_mod_rel(m): m for m in head_modules}
@@ -287,12 +278,9 @@ def compute_seam_growth_comparisons(*, head_modules: Iterable[ParsedModule], bas
     for rel in changed_files:
         if (head_mod := head_by_rel.get(rel)) is None: continue
         head_class_seams, head_func_seams = _collect_indirection_seams(head_mod.module)
-        if (base_mod := base_by_rel.get(rel)) is not None:
-            base_class_seams, base_func_seams = _collect_indirection_seams(base_mod.module)
-        else:
-            base_class_seams, base_func_seams = (set(), set())
-        new_class_seams = head_class_seams - base_class_seams
-        if (new_seams := (new_class_seams | head_func_seams - base_func_seams)): added_seams_by_file[rel] = new_seams
+        if (base_mod := base_by_rel.get(rel)) is not None: base_class_seams, base_func_seams = _collect_indirection_seams(base_mod.module)
+        else: base_class_seams, base_func_seams = (set(), set())
+        if (new_seams := ((new_class_seams := (head_class_seams - base_class_seams)) | head_func_seams - base_func_seams)): added_seams_by_file[rel] = new_seams
         all_added_class_seams.update(new_class_seams)
     if not added_seams_by_file: return ()
     comparisons: list[SeamGrowthComparison] = []
@@ -373,21 +361,16 @@ def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFi
         surv_classes = _extract_finding_classes(finding)
         gone_classes = class_comp_by_det[det_id]
         if surv_classes and gone_classes:
-            if surv_classes & gone_classes:
-                scoped.append(finding)
-            else:
-                unrelated_count += 1
+            if surv_classes & gone_classes: scoped.append(finding)
+            else: unrelated_count += 1
             continue
         if _is_specific_relation_context(finding.relation_context) and finding.relation_context in rel_ctx_by_det[det_id]:
             scoped.append(finding)
             continue
         if (surv_files := {loc.file_path for loc in finding.evidence}) & neighbor_files_by_det[det_id]:
-            if (surv_classes or gone_classes) and (not surv_files & gone_files_by_det[det_id]):
-                unrelated_count += 1
-            else:
-                scoped.append(finding)
-        else:
-            unrelated_count += 1
+            if (surv_classes or gone_classes) and (not surv_files & gone_files_by_det[det_id]): unrelated_count += 1
+            else: scoped.append(finding)
+        else: unrelated_count += 1
     return (tuple(scoped), unrelated_count)
 
 # ---------------------------------------------------------------------------
@@ -574,12 +557,9 @@ def compute_proactive_stratum_nudges(*, head_import_graph: SourceModuleImportGra
     normalized_changed: list[str] = []
     for raw in changed_files:
         if (p := Path(raw)).is_absolute():
-            try:
-                normalized_changed.append(p.resolve().relative_to(resolved_root).as_posix())
-            except ValueError:
-                normalized_changed.append(p.as_posix())
-        else:
-            normalized_changed.append(p.as_posix())
+            try: normalized_changed.append(p.resolve().relative_to(resolved_root).as_posix())
+            except ValueError: normalized_changed.append(p.as_posix())
+        else: normalized_changed.append(p.as_posix())
     if not (touched_mods := sorted((path_to_mod[rel] for rel in normalized_changed if rel in path_to_mod))): return ((), ())
     stratum_prefixes: dict[str, tuple[str, ...]] = {decl.name: decl.modules for decl in stratum_graph.strata}
     touched_by_pkg: dict[str, list[str]] = defaultdict(list)

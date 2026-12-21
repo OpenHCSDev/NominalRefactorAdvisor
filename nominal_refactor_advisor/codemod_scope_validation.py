@@ -8,7 +8,6 @@ All Python lexical-scope resolution queries the single shared authority
 (`ModuleNodeIndex`, `ModuleLexicalDependencyProjection`, `ScopeBindingCollector`,
 `LEXICAL_SCOPE_BINDING_AUTHORITY`, and `TypeCheckingGuardProjection`).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -20,7 +19,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import capture_names
-from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, SourceModule, is_docstring_statement
+from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, SourceModule
 from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProjection, TypeCheckingGuardReference
 from nominal_refactor_advisor.codemod_source_edits import Include
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleNameReferenceSurface
@@ -40,7 +39,6 @@ class CodemodLexicalScopeError(NeedsInput):
         self.issues = issues
     @property
     def undefined_names(self) -> tuple[str, ...]: return tuple(dict.fromkeys((issue.name for _file_path, issue in self.issues if issue.kind == 'undefined_name')))
-
 LexicalScopeIssue = declare_record('LexicalScopeIssue', [('scope', 'str'), ('kind', 'str'), ('name', 'str'), ('line', 'int')], namespace={'identity': property(lambda self: (self.scope, self.kind, self.name))})
 
 class _RuntimeModuleBindingCollector(ScopeBindingCollector):
@@ -59,8 +57,7 @@ def _type_checking_guards(parsed: ParsedModule, references: tuple[TypeCheckingGu
 def _branch_always_exits(stmts: Sequence[ast.stmt]) -> bool:
     if not stmts: return False
     match stmts[-1]:
-        case ast.Return() | ast.Raise() | ast.Break() | ast.Continue():
-            return True
+        case ast.Return() | ast.Raise() | ast.Break() | ast.Continue(): return True
     return False
 
 def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
@@ -69,8 +66,7 @@ def _scope_qualname(parents: AstParentIndex, node: ast.AST) -> str:
     current: ast.AST | None = node
     while current is not None:
         match current:
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-                parts.append(name)
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): parts.append(name)
         current = parents.get(current)
     return '<module>' if not parts else '.'.join(reversed(parts))
 
@@ -82,14 +78,10 @@ def _is_deferred_annotation_surface(surface: ModuleNameReferenceSurface, parents
     in_ann_assign = False
     while current is not None:
         match current:
-            case ast.TypeAlias():
-                return True
-            case ast.AnnAssign():
-                in_ann_assign = True
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                return in_ann_assign
-            case ast.ClassDef():
-                return False
+            case ast.TypeAlias(): return True
+            case ast.AnnAssign(): in_ann_assign = True
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): return in_ann_assign
+            case ast.ClassDef(): return False
         current = parents.get(current)
     return False
 
@@ -119,8 +111,7 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
             self._deleted.discard(name)
     def _check_local_read(self, node: ast.Name) -> None:
         if (name := node.id) not in self._local_vars or self._node_index.binder_of(node, name) is not self._fn: return
-        if name in self._deleted:
-            self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='read_after_delete', name=name, line=node.lineno))
+        if name in self._deleted: self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='read_after_delete', name=name, line=node.lineno))
         elif name not in self._assigned: self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='unbound_local', name=name, line=node.lineno))
     def _visit_block(self, stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts: self.visit(stmt)
@@ -152,11 +143,9 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
         if not self._future_annotations:
             for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *(arg for arg in (node.args.vararg, node.args.kwarg) if arg is not None)):
                 match arg.annotation:
-                    case ast.expr() as ann:
-                        self.visit(ann)
+                    case ast.expr() as ann: self.visit(ann)
             match node.returns:
-                case ast.expr() as ret:
-                    self.visit(ret)
+                case ast.expr() as ret: self.visit(ret)
         self._mark_assigned((node.name,))
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for expr in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): self.visit(expr)
@@ -182,10 +171,8 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
                 self._visit_non_name_target(node.target)
                 self._mark_assigned(target_binding_names(node.target))
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if isinstance(node.target, ast.Name):
-            self._check_local_read(node.target)
-        else:
-            self.visit(node.target)
+        if isinstance(node.target, ast.Name): self._check_local_read(node.target)
+        else: self.visit(node.target)
         self.visit(node.value)
         self._mark_assigned(target_binding_names(node.target))
     def visit_Delete(self, node: ast.Delete) -> None:
@@ -194,8 +181,7 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
                 if target.id in self._local_vars:
                     self._deleted.add(target.id)
                     self._assigned.discard(target.id)
-            else:
-                self.visit(target)
+            else: self.visit(target)
     def visit_If(self, node: ast.If) -> None:
         self.visit(node.test)
         if node in self._type_checking_guards: return
@@ -283,8 +269,7 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
             self._deleted = set(saved_deleted)
             self._mark_assigned(pattern_bound_names(case.pattern))
             match case.guard:
-                case ast.expr() as guard:
-                    self.visit(guard)
+                case ast.expr() as guard: self.visit(guard)
             self._visit_block(case.body)
             union_assigned.update(self._assigned)
         self._assigned = union_assigned
@@ -352,16 +337,13 @@ class _StatementRun:
     def own(self, issues: Iterable[LexicalScopeIssue]) -> tuple[LexicalScopeIssue, ...]:
         """The issues on this run's lines, counted from its first line."""
         return tuple((replace(issue, line=issue.line - self.first_line + 1) for issue in issues if self.first_line <= issue.line <= self.last_line))
-
 _RUN_ISSUES: dict[tuple[_ModuleScopeContext, str], tuple[LexicalScopeIssue, ...]] = {}
-
-"""Issues of each statement run already analysed, by module context and run text,
-oldest first; a rewrite leaves most runs unchanged, so each is analysed once."""
-
+'Issues of each statement run already analysed, by module context and run text,\noldest first; a rewrite leaves most runs unchanged, so each is analysed once.'
 _RUN_ISSUES_LIMIT = 16384
 
-def _collect_lexical_scope_issues_for_parsed(parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
-    """Collect undefined-name, unbound-local, and read-after-del issues. Runs seen before under the same module context are looked up; all the others are analysed together in one pass, as the module would be."""
+@ScanCache.cached
+def _lexical_scope_issues_for_source(source: str, file_path: str) -> tuple[LexicalScopeIssue, ...]:
+    parsed = SourceModule.from_source_path(Path(file_path), source).parse()
     context = _ModuleScopeContext.of(parsed)
     runs = tuple(_StatementRun.all_in(parsed))
     known = {run.text: _RUN_ISSUES[context, run.text] for run in runs if (context, run.text) in _RUN_ISSUES}
@@ -372,15 +354,10 @@ def _collect_lexical_scope_issues_for_parsed(parsed: ParsedModule) -> tuple[Lexi
             del _RUN_ISSUES[next(iter(_RUN_ISSUES))]
     return tuple((replace(issue, line=issue.line + run.first_line - 1) for run in runs for issue in known[run.text]))
 
-@ScanCache.cached
-def _lexical_scope_issues_for_source(source: str, file_path: str) -> tuple[LexicalScopeIssue, ...]: return _collect_lexical_scope_issues_for_parsed(SourceModule.from_source_path(Path(file_path), source).parse())
-
 def _before_lexical_scope_issues(before_source: str, file_path: str) -> tuple[LexicalScopeIssue, ...]:
     if not before_source: return ()
-    try:
-        return _lexical_scope_issues_for_source(before_source, file_path)
-    except SyntaxError:
-        return ()
+    try: return _lexical_scope_issues_for_source(before_source, file_path)
+    except SyntaxError: return ()
 
 def validate_rewritten_lexical_scopes_batch(file_pairs: Sequence[tuple[str, str, str]]) -> None:
     """Refuse any rewrite batch that introduces new lexical-scope errors.

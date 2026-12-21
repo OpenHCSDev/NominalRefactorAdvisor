@@ -36,10 +36,8 @@ class CreateAuthoredModuleOperation(CreateFileOperation):
         if self.target.file_path is None: raise ValueError('create_authored_module requires file_path')
         file_path = self.target.file_path
         existing_paths = {sf.file_path for sf in context.source_index.files}
-        try:
-            ast.parse(self.source, filename=file_path)
-        except SyntaxError as exc:
-            raise NeedsInput(f'authored module source for {file_path!r} has syntax error: {exc}', NeededInput.SOURCE_CHANGE) from exc
+        try: ast.parse(self.source, filename=file_path)
+        except SyntaxError as exc: raise NeedsInput(f'authored module source for {file_path!r} has syntax error: {exc}', NeededInput.SOURCE_CHANGE) from exc
         if (parent_dir := file_path.rpartition('/')[0]) and (not [path for path in existing_paths if path.rpartition('/')[0] == parent_dir]):
             raise NeedsInput(f'package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository', NeededInput.SOURCE_CHANGE)
         if self.package_home and (not (parent_dir == (expected_suffix := self.package_home.replace('.', '/')) or parent_dir.endswith('/' + expected_suffix))):
@@ -62,7 +60,6 @@ class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
     def insertion_line(self, declaration_span: SourceLineSpan) -> int:
         """Return the leaf operation's insertion geometry."""
         raise NotImplementedError
-
 InsertBeforeTargetOperation = declare_record('InsertBeforeTargetOperation', _bases=(TargetAdjacentInsertionOperationABC,), kw_only=True, namespace={'insertion_line': lambda self, declaration_span: declaration_span.start_line})
 InsertAfterTargetOperation = declare_record('InsertAfterTargetOperation', _bases=(TargetAdjacentInsertionOperationABC,), kw_only=True, namespace={'insertion_line': lambda self, declaration_span: declaration_span.end_line + 1})
 
@@ -72,7 +69,6 @@ class InsertAfterImportsOperation(SourcePayloadOperation):
     def source_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
         source_path = self.required_source_path(context, 'insert_after_imports')
         return (SourceInsertion(file_path=source_path, insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
-
 EnsureImportOperation = declare_record('EnsureImportOperation', [('import_source', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (self.mutation(context),), 'mutation': lambda self, context: ModuleImportMutation.from_source(file_path=(source_path := self.required_source_path(context, 'ensure_import')), import_source=self.import_source, rationale=self.rationale or f'Ensure import source exists in {source_path!r}.')})
 
 class DeclaredNameImport:
@@ -80,8 +76,7 @@ class DeclaredNameImport:
     @staticmethod
     def scanned_import_source(snapshot: CodemodSourceSnapshot, source_path: str, declaring_file_path: str, name: str) -> str:
         """The clean import of a name declared in a scanned module, refused when there is none or when it would close an import cycle."""
-        graph = snapshot.module_import_graph
-        if (import_source := graph.import_source(importing_file_path=source_path, imported_file_path=declaring_file_path, imported_name=name)) is None:
+        if (import_source := (graph := snapshot.module_import_graph).import_source(importing_file_path=source_path, imported_file_path=declaring_file_path, imported_name=name)) is None:
             raise NeedsInput(f'cannot derive a clean import for `{name}` from {declaring_file_path}', NeededInput.SOURCE_CHANGE)
         if graph.import_would_create_cycle(importing_file_path=source_path, imported_file_path=declaring_file_path):
             raise NeedsInput(f'importing `{name}` into {source_path} would create an import cycle', NeededInput.SOURCE_CHANGE)
@@ -90,16 +85,13 @@ class DeclaredNameImport:
     def declared_name_import_edits(snapshot: CodemodSourceSnapshot, source_path: str, name: str, import_source: str, rationale: str) -> tuple[ModuleImportMutation, ...]:
         for statement in snapshot.module_nodes_by_file_path[source_path].body:
             if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                if any((alias.name == '*' for alias in statement.names)):
-                    raise NeedsInput(f'star import in {source_path} prevents proving `{name}` binding', NeededInput.SOURCE_CHANGE)
+                if any((alias.name == '*' for alias in statement.names)): raise NeedsInput(f'star import in {source_path} prevents proving `{name}` binding', NeededInput.SOURCE_CHANGE)
                 for bound, source in ImportBoundNameProjection(statement).name_sources():
                     if bound == name:
                         if source == import_source: return ()
                         raise NeedsInput(f'`{name}` already has an incompatible binding in {source_path}', NeededInput.SOURCE_CHANGE)
-            elif name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)):
-                raise NeedsInput(f'`{name}` already has a local binding in {source_path}', NeededInput.SOURCE_CHANGE)
+            elif name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)): raise NeedsInput(f'`{name}` already has a local binding in {source_path}', NeededInput.SOURCE_CHANGE)
         return EnsureImportOperation(target=SourceRewriteTarget(file_path=source_path), import_source=import_source, rationale=rationale).source_edits(snapshot)
-
 RemoveImportNamesOperation = declare_record('RemoveImportNamesOperation', [('module_name', 'str'), ('import_names', 'tuple[str, ...]')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, 'remove_import_names'), module_name=self.module_name, names=self.import_names, rationale=self.rationale or f'Remove imports {self.import_names!r} from {self.module_name!r}.'),)})
 
 @dataclass(frozen=True, kw_only=True)
@@ -112,10 +104,8 @@ class RemoveImportBindingsOperation(RefactorRecipeOperation):
     """
     bound_names: tuple[str, ...]
     def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
-        source_path = self.required_source_path(context, self.operation_key())
-        if (still_read := ModuleSymbolTable.indexed(context, source_path).referenced_names_excluding((), self.bound_names)):
+        if (still_read := ModuleSymbolTable.indexed(context, (source_path := self.required_source_path(context, self.operation_key()))).referenced_names_excluding((), self.bound_names)):
             raise ValueError(f'{source_path!r} still reads import bindings {tuple(sorted(still_read))!r}')
         bound = tuple(ModuleImportScope.bound_in(context.module_nodes_by_file_path[source_path], self.bound_names))
-        if (unbound := set(self.bound_names).difference((name for _scope, names in bound for name in names))):
-            raise ValueError(f'{source_path!r} has no import binding {tuple(sorted(unbound))!r}')
+        if (unbound := set(self.bound_names).difference((name for _scope, names in bound for name in names))): raise ValueError(f'{source_path!r} has no import binding {tuple(sorted(unbound))!r}')
         return tuple((ModuleImportMutation.remove_bound_names(file_path=source_path, names=names, scope=scope, rationale=self.rationale or f'Remove unread import bindings {names!r}.') for scope, names in bound))

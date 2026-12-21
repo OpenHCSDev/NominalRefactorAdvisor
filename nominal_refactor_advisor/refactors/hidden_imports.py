@@ -17,12 +17,9 @@ def _unconditional_external_local_imports(module: ParsedModule, known_module_nam
     """Collect unconditional function-local imports of external modules that pass all LocalImport timing/shadowing proofs."""
     candidates: list[HiddenImport] = []
     for hidden, candidate_targets in HiddenImport.collected_candidates(module):
-        if (enclosing_fn := hidden.enclosing_function()) is None or hidden.statement not in enclosing_fn.body or known_import_targets(candidate_targets, known_module_names):
-            continue
-        try:
-            hidden.require_static_promotable()
-        except NeedsInput:
-            continue
+        if (enclosing_fn := hidden.enclosing_function()) is None or hidden.statement not in enclosing_fn.body or known_import_targets(candidate_targets, known_module_names): continue
+        try: hidden.require_static_promotable()
+        except NeedsInput: continue
         candidates.append(hidden)
     return tuple(candidates)
 
@@ -65,8 +62,7 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
     """Rewrite all relative `from .foo import ...` statements in one module to explicit absolute imports resolved against the module's package identity."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if (file_path := self.target.file_path) is None: raise ValueError('normalize_relative_imports requires file_path')
-        if (source_file := snapshot.module_import_graph.source_file_for_path(file_path)) is None:
-            raise NeedsInput(f'{file_path!r} has no indexed package identity for relative-import resolution', NeededInput.PROOF)
+        if (source_file := snapshot.module_import_graph.source_file_for_path(file_path)) is None: raise NeedsInput(f'{file_path!r} has no indexed package identity for relative-import resolution', NeededInput.PROOF)
         identity = source_file.module_path_identity
         parsed = snapshot.parsed_module_for_source_path(file_path)
         canonical_path = parsed.file_path
@@ -77,12 +73,10 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
             if node.level <= 0: continue
             if (resolved := identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None:
                 raise NeedsInput(f'{file_path}:{node.lineno} relative import cannot be resolved in package {identity.import_name!r}', NeededInput.PROOF)
-            line_text = source_lines[node.lineno - 1]
-            if (match := _RELATIVE_FROM_RE.match(line_text)) is None:
+            if (match := _RELATIVE_FROM_RE.match((line_text := source_lines[node.lineno - 1]))) is None:
                 raise NeedsInput(f'{file_path}:{node.lineno} relative import header could not be matched safely', NeededInput.PROOF)
             new_line = line_text[:match.start(2)] + resolved + line_text[match.end(2):]
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=canonical_path, start_line=node.lineno, end_line=node.lineno, replacement_lines=(new_line.rstrip('\r\n') + '\n',), rationale=rationale))
         if not edits: raise NeedsInput(f'{file_path!r} has no relative imports to normalize', NeededInput.PROOF)
         return tuple(edits)
-
 __all__ = ('NormalizeRelativeImportsOperation', 'PromoteHiddenImportsOperation', 'PromoteLocalImportsOperation')

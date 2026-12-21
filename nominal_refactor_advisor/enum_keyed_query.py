@@ -2,7 +2,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-from collections.abc import Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, CollectedFamily, ParsedModule, statements_without_docstring
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
@@ -50,8 +49,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
             if not isinstance(statement, ast.FunctionDef) or (classmethod_witness := self._builtin_classmethod_witness(owner, statement, binding_proof=binding_proof)) is None or (annotation_parts := self._mapping_annotation_parts(owner, statement, binding_proof=binding_proof)) is None:
                 continue
             key_annotation, value_annotation, dict_witness = annotation_parts
-            enum_symbol = resolver.symbol_for_reference(key_annotation)
-            if (enum_class := (None if enum_symbol is None else resolver.class_index.class_for(enum_symbol))) is None: continue
+            if (enum_class := (None if (enum_symbol := resolver.symbol_for_reference(key_annotation)) is None else resolver.class_index.class_for(enum_symbol))) is None: continue
             enum_base_witnesses = tuple((witness for base in enum_class.node.bases if (witness := binding_proof.reference_witness_at(self.module, base, line=enum_class.line)) is not None if PYTHON_ENUM_BASE_AUTHORITY.matches_qualified(witness.qualified_name)))
             if len(enum_base_witnesses) != 1: continue
             methods.append(_EnumKeyedMapMethod(owner=owner, method=statement, enum_class=enum_class, value_annotation=value_annotation, binding_witnesses=(classmethod_witness, dict_witness, enum_base_witnesses[0])))
@@ -95,5 +93,4 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         return None if any((witness is None for witness in witnesses)) else tuple((witness for witness in witnesses if witness is not None))
     @staticmethod
     def _class_bound_names_before(owner: IndexedClass, method: ast.FunctionDef) -> frozenset[str]: return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement for statement in owner.node.body if statement.lineno < method.lineno))
-
 EnumKeyedDerivedMapFacadeModuleProjectionFamily = declare_member('EnumKeyedDerivedMapFacadeModuleProjectionFamily', (CollectedFamily[EnumKeyedDerivedMapFacadeModuleProjection],), item_type=EnumKeyedDerivedMapFacadeModuleProjection, focused_report_local_only=True, has_focused_report_targets=classmethod(lambda cls, items: any((bool(item.components) for item in items if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)))), collect=classmethod(lambda cls, parsed_module: [EnumKeyedDerivedMapFacadeModuleProjection(module_name=parsed_module.module_name, file_path=parsed_module.file_path, components=EnumKeyedDerivedMapFacadeComponentBuilder(parsed_module).projected_components() if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(parsed_module) else ())]))

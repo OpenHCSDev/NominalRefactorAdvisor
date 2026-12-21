@@ -94,8 +94,7 @@ def enforce_scan_deadline(
         signal.signal(signal.SIGALRM, deadline_handler)
         deadline._alarm_armed = True
         signal.setitimer(signal.ITIMER_REAL, deadline.remaining_seconds)
-    try:
-        yield
+    try: yield
     finally:
         if alarm_supported:
             deadline._alarm_armed = False

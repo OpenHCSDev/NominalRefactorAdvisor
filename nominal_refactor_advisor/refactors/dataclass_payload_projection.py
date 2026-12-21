@@ -30,8 +30,7 @@ class DataclassPayloadProjectionDerivation(SourceDerivedDataclassProjection[Dict
         if (projection := from_statement_node(function, statement, authority.field_names)) is None: return None
         field_run = DataclassInstanceFieldRunProjection.from_targets(authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
-        if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)):
-            return None
+        if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)): return None
         source_replacement = cls._payload_replacement(context, authority, projection, field_run, dataclasses_reference)
         return None if source_replacement is None else DataclassPayloadProjectionCandidate(projection=projection, field_run=field_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
     @staticmethod

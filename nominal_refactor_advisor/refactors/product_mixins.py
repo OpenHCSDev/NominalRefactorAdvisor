@@ -6,11 +6,10 @@ factoring each orthogonal axis into its own named mixin and composing the
 product via multiple inheritance deletes every restated copy in one proved
 operation with zero outside pairs (Paper 1 Proposition 4.2, Corollary 4.12).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import keyword as keyword_module
 from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, CompactIndexedClass
@@ -28,26 +27,7 @@ from nominal_refactor_advisor.owner_candidates import ModuleImportGraph, _PLACEH
 from nominal_refactor_advisor.product_factorization import CrossingGapCertificate, certify_crossing_gap
 from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassOperation, MixinCreation, changed_source_edits, in_order_states, relocation_to, source_rewrite_target
 
-def _validate_axis_identity(mixin_name: str, docstring: str, member_names: tuple[str, ...]) -> None:
-    """Enforce domain-named orthogonal mixins (no numbered, concatenated, or placeholder picks)."""
-    if not mixin_name.isidentifier() or keyword_module.iskeyword(mixin_name) or (mixin_name.startswith('__') and mixin_name.endswith('__')):
-        raise NeedsInput(f'`{mixin_name}` is not a valid non-dunder mixin class name', NeededInput.OWNER_PICK)
-    if has_numbered_declaration_suffix(mixin_name): raise NeedsInput(f'mixin name `{mixin_name}` uses a numbered suffix; choose a domain axis name', NeededInput.OWNER_PICK)
-    if (concat_name := _concatenated_block_mixin_name(member_names)) is not None and mixin_name == concat_name:
-        raise NeedsInput(f'mixin name `{mixin_name}` concatenates attribute names; name the orthogonal domain capability instead', NeededInput.OWNER_PICK)
-    if not (cleaned_doc := docstring.strip()): raise NeedsInput(f'orthogonal mixin `{mixin_name}` needs a one-line domain `docstring`', NeededInput.OWNER_PICK)
-    if _PLACEHOLDER_MIXIN_DOCSTRING_RE.match(cleaned_doc):
-        raise NeedsInput(f'docstring `{cleaned_doc}` for `{mixin_name}` restates field names; state the orthogonal capability it owns', NeededInput.OWNER_PICK)
-
-def _check_axis_package_boundaries(imports: ModuleImportGraph, mixin_name: str, target_module: str, composer_modules: Iterable[str]) -> None:
-    """Refuse an axis placement that introduces a new cross-package dependency edge."""
-    for composer_module in dict.fromkeys(composer_modules):
-        if (edge := imports.introduced_package_edge(composer_module, target_module)) is not None:
-            src_pkg, dst_pkg = edge
-            raise NeedsInput(f'placing orthogonal mixin `{mixin_name}` in `{target_module}` would introduce cross-package edge `{src_pkg}` -> `{dst_pkg}` (via `{composer_module}`); supply `home_module` in a shared lower package both already import', NeededInput.OWNER_PICK)
-
 def _apply_edits_to_snapshot(snapshot: CodemodSourceSnapshot, edits: tuple[NominalSourceEdit, ...]) -> CodemodSourceSnapshot: return snapshot if not edits else snapshot.with_virtual_sources(snapshot.validate_rewrites(NominalEditBatch(snapshot, edits).planned_rewrites))
-
 ProductAxisGeometry = declare_record('ProductAxisGeometry', [('anchor', 'SourceRewriteTarget'), ('member_names', 'tuple[str, ...]'), ('composers', 'tuple[SourceRewriteTarget, ...]')], _bases=(CodemodPayloadRecord,), kw_only=True)
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,15 +71,21 @@ class ProductMixinFactorizationProof:
         for axis in axis_tuple:
             if not axis.member_names: raise NeedsInput(f'orthogonal axis `{axis.mixin_name}` declares no members', NeededInput.PROOF)
             if len(axis.composers) < 2: raise NeedsInput(f'orthogonal axis `{axis.mixin_name}` requires at least 2 composing classes', NeededInput.PROOF)
-            _validate_axis_identity(axis.mixin_name, axis.docstring, axis.member_names)
+            mixin_name, docstring, member_names = (axis.mixin_name, axis.docstring, axis.member_names)
+            if not mixin_name.isidentifier() or keyword_module.iskeyword(mixin_name) or (mixin_name.startswith('__') and mixin_name.endswith('__')):
+                raise NeedsInput(f'`{mixin_name}` is not a valid non-dunder mixin class name', NeededInput.OWNER_PICK)
+            if has_numbered_declaration_suffix(mixin_name): raise NeedsInput(f'mixin name `{mixin_name}` uses a numbered suffix; choose a domain axis name', NeededInput.OWNER_PICK)
+            if (concat_name := _concatenated_block_mixin_name(member_names)) is not None and mixin_name == concat_name:
+                raise NeedsInput(f'mixin name `{mixin_name}` concatenates attribute names; name the orthogonal domain capability instead', NeededInput.OWNER_PICK)
+            if not (cleaned_doc := docstring.strip()): raise NeedsInput(f'orthogonal mixin `{mixin_name}` needs a one-line domain `docstring`', NeededInput.OWNER_PICK)
+            if _PLACEHOLDER_MIXIN_DOCSTRING_RE.match(cleaned_doc): raise NeedsInput(f'docstring `{cleaned_doc}` for `{mixin_name}` restates field names; state the orthogonal capability it owns', NeededInput.OWNER_PICK)
             if axis.mixin_name in seen_mixin_names: raise NeedsInput(f'duplicate orthogonal mixin name `{axis.mixin_name}` across axes', NeededInput.OWNER_PICK)
             seen_mixin_names.add(axis.mixin_name)
             if (overlap := (seen_members & frozenset(axis.member_names))):
                 raise NeedsInput(f"orthogonal axes share member(s) {', '.join((f'`{name}`' for name in sorted(overlap)))}; disjoint axis member sets are required for conflict-free MI composition (Paper 1 Theorem 4.17)", NeededInput.PROOF)
             seen_members.update(axis.member_names)
             anchor_symbol = ResolvedClassTarget.from_rewrite_target(snapshot, axis.anchor).required_symbol(snapshot)
-            if (anchor_indexed := index.classes_by_symbol.get(anchor_symbol)) is None:
-                raise NeedsInput(f'anchor `{anchor_symbol}` is not in the scanned class index', NeededInput.PROOF)
+            if (anchor_indexed := index.classes_by_symbol.get(anchor_symbol)) is None: raise NeedsInput(f'anchor `{anchor_symbol}` is not in the scanned class index', NeededInput.PROOF)
             composer_symbols: list[str] = []
             composer_modules: list[str] = []
             for composer in axis.composers:
@@ -107,7 +93,11 @@ class ProductMixinFactorizationProof:
                 if (indexed := index.classes_by_symbol.get(symbol)) is None: raise NeedsInput(f'composer `{symbol}` is not in the scanned class index', NeededInput.PROOF)
                 composer_symbols.append(symbol)
                 composer_modules.append(indexed.module_name)
-            _check_axis_package_boundaries(imports, axis.mixin_name, axis.home_module or anchor_indexed.module_name, composer_modules)
+            mixin_name, target_module = (axis.mixin_name, axis.home_module or anchor_indexed.module_name)
+            for composer_module in dict.fromkeys(composer_modules):
+                if (edge := imports.introduced_package_edge(composer_module, target_module)) is not None:
+                    src_pkg, dst_pkg = edge
+                    raise NeedsInput(f'placing orthogonal mixin `{mixin_name}` in `{target_module}` would introduce cross-package edge `{src_pkg}` -> `{dst_pkg}` (via `{composer_module}`); supply `home_module` in a shared lower package both already import', NeededInput.OWNER_PICK)
             axis_extents[axis.mixin_name] = frozenset(composer_symbols)
             all_composers.update(composer_symbols)
         if (gap := certify_crossing_gap(axis_extents)).crossing_pair_count == 0 or gap.single_parent_gap == 0:
@@ -132,7 +122,6 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
         first = self.axes[0]
         composer_symbols = tuple((ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot) for composer in first.composers))
         return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, composer_symbols).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
-
 DiscoveredProductAxis = declare_record('DiscoveredProductAxis', [('composer_symbols', 'tuple[str, ...]'), ('has_method', 'bool'), ('recommended_home_module', 'str | None', None)], _bases=(ProductAxisGeometry,), kw_only=True, namespace={'hint_description': lambda self: f"members={list(self.member_names)} ({len(self.composers)} classes{(f', home_module={self.recommended_home_module!r}' if self.recommended_home_module is not None else '')})"})
 
 @dataclass(frozen=True)
@@ -147,8 +136,7 @@ class ProductFactorizationPlan:
         """Bind explicit `ProductAxisPick` choices keyed by each axis's sorted `member_names`."""
         specs: list[ProductMixinAxisSpec] = []
         for axis in self.axes:
-            if (picked := picks.get(axis.member_names)) is None:
-                raise NeedsInput(f"missing explicit `ProductAxisPick` for orthogonal axis ({', '.join(axis.member_names)})", NeededInput.OWNER_PICK)
+            if (picked := picks.get(axis.member_names)) is None: raise NeedsInput(f"missing explicit `ProductAxisPick` for orthogonal axis ({', '.join(axis.member_names)})", NeededInput.OWNER_PICK)
             specs.append(ProductMixinAxisSpec(anchor=axis.anchor, member_names=axis.member_names, mixin_name=picked.name, docstring=picked.judgement, composers=axis.composers, home_module=picked.home_module or axis.recommended_home_module))
         return FactorProductMixinsOperation(target=target, axes=tuple(specs))
     def owner_pick_hint(self, owner_name: str | None) -> str:
@@ -200,8 +188,7 @@ def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, 
 
 def discover_product_mixin_axes(snapshot: CodemodSourceSnapshot, family_base_symbol: str) -> ProductFactorizationPlan | None:
     """Discover crossing orthogonal capability axes inside `family_base_symbol`'s descendants."""
-    index = snapshot.compact_class_index
-    if len((descendants := index.descendant_symbols(family_base_symbol))) < 3: return None
+    if len((descendants := (index := snapshot.compact_class_index).descendant_symbols(family_base_symbol))) < 3: return None
     decl_to_classes: dict[tuple[str, str], set[str]] = defaultdict(set)
     decl_is_method: dict[tuple[str, str], bool] = {}
     for sym in descendants:
@@ -222,5 +209,4 @@ def discover_product_mixin_axes(snapshot: CodemodSourceSnapshot, family_base_sym
         bundles.append((tuple(sorted(extent)), names, has_method))
     bundles.sort(key=lambda item: (-len(item[0]) * len(item[1]), item[1], item[0]))
     return plan_from_bundles(snapshot, family_base_symbol, bundles)
-
 __all__ = ('DiscoveredProductAxis', 'FactorProductMixinsOperation', 'ManualProductEnumerationFindingRecipeSynthesizer', 'ProductAxisGeometry', 'ProductFactorizationPlan', 'ProductMixinAxisSpec', 'ProductMixinFactorizationProof', 'certify_crossing_gap', 'discover_product_mixin_axes', 'plan_from_bundles')

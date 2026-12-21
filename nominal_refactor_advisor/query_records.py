@@ -220,11 +220,9 @@ def _suggest_close_names(query: str, candidates: Iterable[str], *, limit: int=8)
         substring_match = len(q_tail) >= 3 and (q_tail in c_tail or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail))
         token_match = overlap >= 2 and token_coverage >= 0.5
         matchers = tuple((difflib.SequenceMatcher(None, left, right) for left, right in dict.fromkeys(((q_low, c_low), (q_tail, c_tail)))))
-        if not (substring_match or token_match) and (not any((matcher.real_quick_ratio() >= minimum_similarity and matcher.quick_ratio() >= minimum_similarity for matcher in matchers))):
-            continue
+        if not (substring_match or token_match) and (not any((matcher.real_quick_ratio() >= minimum_similarity and matcher.quick_ratio() >= minimum_similarity for matcher in matchers))): continue
         ratio = max((matcher.ratio() for matcher in matchers))
-        if substring_match:
-            scored.append((1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand))
+        if substring_match: scored.append((1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand))
         elif token_match or ratio >= minimum_similarity: scored.append((2, -(token_coverage + token_jaccard + ratio), abs(len(cand) - len(cleaned_query)), cand))
     return tuple((item[3] for item in nsmallest(limit, scored)))
 
@@ -256,8 +254,7 @@ class LabelledKind(ABC):
         """Whether a record labelled `label` is one of `kinds`."""
         return issubclass(cls.__registry__[label], kinds)
 
-class DeclKind(LabelledKind, metaclass=AutoRegisterMeta):
-    """What a top-level declaration binds; symbol records carry the member's `label`."""
+class DeclKind(LabelledKind, metaclass=AutoRegisterMeta): """What a top-level declaration binds; symbol records carry the member's `label`."""
 
 CallableDecl = declare_member('CallableDecl', (DeclKind,))
 FunctionDecl = declare_member('FunctionDecl', (CallableDecl,), label='function')
@@ -268,8 +265,7 @@ AssignmentDecl = declare_member('AssignmentDecl', (ValueDecl,), label='assignmen
 TypeAliasDecl = declare_member('TypeAliasDecl', (ValueDecl,), label='type_alias')
 QuerySymbolRecord = declare_record('QuerySymbolRecord', [('decl_kind', 'str'), ('call_sig', 'str'), ('registered_owner', 'str'), ('source_start_line', 'int')], _bases=(QueryDeclaration,), slots=True, namespace={'declares': lambda self, *kinds: DeclKind.admits(self.decl_kind, kinds), 'binding': classmethod(lambda cls, *, owner_module, name, line_span, free_names, decl_kind, call_sig: cls(fqn=f'{owner_module}.{name}', owner_module=owner_module, local_qualname=name, line_span=line_span, doc_summary='', decorator_names=(), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner='', source_start_line=line_span[0]))})
 
-class AccessMode(LabelledKind, metaclass=AutoRegisterMeta):
-    """How one recorded field access touches its member; access records carry its `label`."""
+class AccessMode(LabelledKind, metaclass=AutoRegisterMeta): """How one recorded field access touches its member; access records carry its `label`."""
 
 DeclareAccess = declare_member('DeclareAccess', (AccessMode,), label='declare')
 UseAccess = declare_member('UseAccess', (AccessMode,))

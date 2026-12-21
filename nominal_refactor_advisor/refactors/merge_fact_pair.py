@@ -16,11 +16,11 @@ from nominal_refactor_advisor.name_algebra import ClassNameAlgebra
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads
 Method = ast.FunctionDef | ast.AsyncFunctionDef
+
 def _methods(body: Iterable[ast.AST]) -> Iterator[Method]: return cast(Iterator[Method], FunctionDefinition.within(body))
 
 class _OrOperator(ForeignFamily):
     members = (ast.Or,)
-
 _Conversion = declare_record('_Conversion', [('callee', 'str', '')], namespace={'applied': lambda self, value: f'{self.callee}({value})' if self.callee else value})
 _StrictRead = declare_record('_StrictRead', [('call', 'ast.expr'), ('conversion', '_Conversion'), ('inherited', 'bool', False)], namespace={'of': classmethod(lambda cls, expression, strict, lenient: cls(expression, _Conversion(), inherited=True) if cls._calls_parent_view(expression, lenient) else cls(expression, _Conversion()) if (reference := ExpressionReference.decoded(expression)).callee.attribute_chain == ('self', strict) else cls(inner, _Conversion(ast.unparse(reference.callee.referenced))) if len(reference.arguments) == 1 and (not reference.keywords.entries) and (ExpressionReference.decoded((inner := reference.arguments[0])).callee.attribute_chain == ('self', strict)) else None), '_calls_parent_view': staticmethod(lambda expression, lenient: (access := next(AttributeAccess.within((ExpressionReference.decoded(expression).callee.referenced,)), None)) is not None and access.attr == lenient and (ExpressionReference.decoded(access.value).callee.attribute_chain == ('super',)))})
 
@@ -46,10 +46,8 @@ class _LenientShape:
             if (fallback := _strict_or(value, strict, lenient)) is not None:
                 fallbacks.append(fallback)
                 unknown.append(fallback.values[1])
-            elif _StrictRead.of(value, strict, lenient) is not None:
-                known.append(value)
-            else:
-                unknown.append(value)
+            elif _StrictRead.of(value, strict, lenient) is not None: known.append(value)
+            else: unknown.append(value)
         if not known and (not fallbacks):
             raise NeedsInput(f"{where} never returns `{strict}`'s value; this lenient view computes its own fact, and merging it into `{strict}` would erase that distinction", NeededInput.SOURCE_CHANGE)
         return cls(file_path, method, tuple(known), tuple(unknown), tuple(fallbacks))
@@ -103,8 +101,7 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         for symbol in sorted(snapshot.required_class_family_index.descendant_symbols(base.required_symbol(snapshot))):
             member = classes[symbol]
             node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(member.file_path, member.qualname)).node
-            if (method := next((method for method in _methods(node.body) if method.name == lenient), None)) is not None:
-                declarations.append(_LenientShape.of(member.file_path, method, self.strict, lenient))
+            if (method := next((method for method in _methods(node.body) if method.name == lenient), None)) is not None: declarations.append(_LenientShape.of(member.file_path, method, self.strict, lenient))
         conversions = {read.conversion for declaration in declarations for known in declaration.known if (read := _StrictRead.of(known, self.strict, lenient)) is not None and (not read.inherited)}
         sentinels = {ast.unparse(unknown) for unknown in declarations[0].unknown} or {ast.unparse(unknown) for declaration in declarations[1:] for unknown in declaration.unknown[:1]}
         if len(conversions) > 1:
@@ -117,7 +114,39 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         fact = ClassNameAlgebra.pascal_identifier(self.new_name)
         names = _FactNames(fact, f'Known{fact}', f'Unknown{fact}', self.new_name)
         edits: dict[str, list[tuple[int, int, str]]] = {}
-        for declaration in declarations: self._rewrite_declaration(snapshot, declaration, names, lenient, conversion, edits)
+        for declaration in declarations:
+            source = snapshot.sources_by_file_path[declaration.file_path]
+            _geometry = SourceTextGeometry(source)
+            _file_edits = edits.setdefault(declaration.file_path, [])
+            method_start, _in_ = _geometry.required_node_offsets(declaration.method)
+            name_at = source.index(f'def {lenient}', method_start) + len('def ')
+            _file_edits.append((name_at, name_at + len(lenient), names.method))
+            for annotation in Expression.within((declaration.method.returns,)):
+                _start, _end = _geometry.required_node_offsets(cast(ast.expr, annotation))
+                _file_edits.append((_start, _end, names.family))
+            for _known in declaration.known:
+                _read = _StrictRead.of(_known, self.strict, lenient)
+                assert _read is not None
+                if _read.inherited:
+                    access = next(AttributeAccess.within((ExpressionReference.decoded(_known).callee.referenced,)))
+                    _in_, _attribute_end = _geometry.required_node_offsets(cast(ast.expr, access))
+                    _file_edits.append((_attribute_end - len(lenient), _attribute_end, names.method))
+                    continue
+                _start, _end = _geometry.required_node_offsets(_known)
+                strict_text = ast.get_source_segment(source, _read.call) or ast.unparse(_read.call)
+                _file_edits.append((_start, _end, f'{names.known}({strict_text})'))
+            fallback_sentinels = {id(fallback.values[1]) for fallback in declaration.or_fallbacks}
+            for _unknown in declaration.unknown:
+                if id(_unknown) in fallback_sentinels: continue
+                _start, _end = _geometry.required_node_offsets(_unknown)
+                _file_edits.append((_start, _end, f'{names.unknown}()'))
+            for fallback in declaration.or_fallbacks:
+                _read = _StrictRead.of(fallback.values[0], self.strict, lenient)
+                assert _read is not None
+                strict_text = ast.get_source_segment(source, _read.call) or ast.unparse(_read.call)
+                test = conversion.applied(f'(_value := {strict_text})')
+                _start, _end = _geometry.required_node_offsets(fallback)
+                _file_edits.append((_start, _end, f'{names.known}(_value) if {test} else {names.unknown}()'))
         inside = {id(node) for declaration in declarations for node in ast.walk(declaration.method)}
         for use in FamilySuperReads(snapshot, base, base_lenient).answering_calls():
             if id(use.node) in inside: continue
@@ -135,43 +164,8 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         for import_source in ('from abc import ABC, abstractmethod', 'from dataclasses import dataclass'):
             result.extend(self.required_import_mutations(source_path, import_source=import_source, default_rationale=f'`{fact}` is a state family.'))
         return tuple(result)
-    def _rewrite_declaration(self, snapshot: CodemodSourceSnapshot, declaration: _LenientShape, names: _FactNames, lenient: str, conversion: _Conversion, edits: dict[str, list[tuple[int, int, str]]]) -> None:
-        source = snapshot.sources_by_file_path[declaration.file_path]
-        geometry = SourceTextGeometry(source)
-        file_edits = edits.setdefault(declaration.file_path, [])
-        method_start, _ = geometry.required_node_offsets(declaration.method)
-        name_at = source.index(f'def {lenient}', method_start) + len('def ')
-        file_edits.append((name_at, name_at + len(lenient), names.method))
-        for annotation in Expression.within((declaration.method.returns,)):
-            start, end = geometry.required_node_offsets(cast(ast.expr, annotation))
-            file_edits.append((start, end, names.family))
-        for known in declaration.known:
-            read = _StrictRead.of(known, self.strict, lenient)
-            assert read is not None
-            if read.inherited:
-                access = next(AttributeAccess.within((ExpressionReference.decoded(known).callee.referenced,)))
-                _, attribute_end = geometry.required_node_offsets(cast(ast.expr, access))
-                file_edits.append((attribute_end - len(lenient), attribute_end, names.method))
-                continue
-            start, end = geometry.required_node_offsets(known)
-            strict_text = ast.get_source_segment(source, read.call) or ast.unparse(read.call)
-            file_edits.append((start, end, f'{names.known}({strict_text})'))
-        fallback_sentinels = {id(fallback.values[1]) for fallback in declaration.or_fallbacks}
-        for unknown in declaration.unknown:
-            if id(unknown) in fallback_sentinels: continue
-            start, end = geometry.required_node_offsets(unknown)
-            file_edits.append((start, end, f'{names.unknown}()'))
-        for fallback in declaration.or_fallbacks:
-            read = _StrictRead.of(fallback.values[0], self.strict, lenient)
-            assert read is not None
-            strict_text = ast.get_source_segment(source, read.call) or ast.unparse(read.call)
-            test = conversion.applied(f'(_value := {strict_text})')
-            start, end = geometry.required_node_offsets(fallback)
-            file_edits.append((start, end, f'{names.known}(_value) if {test} else {names.unknown}()'))
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> Method:
-        if (method := next((method for method in _methods(class_node.body) if method.name == name), None)) is None:
-            raise NeedsInput(f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
+        if (method := next((method for method in _methods(class_node.body) if method.name == name), None)) is None: raise NeedsInput(f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
         return method
-
 _FactNames = declare_record('_FactNames', [('family', 'str'), ('known', 'str'), ('unknown', 'str'), ('method', 'str')], namespace={'declarations': lambda self, strict_type, view_type, conversion, sentinel, strict, lenient: f'''\n\nclass {self.family}(ABC):\n    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n    `{lenient}` answered it with `{sentinel}`."""\n\n    @abstractmethod\n    def require(self) -> {strict_type}:\n        """The value; an unknown fact raises."""\n\n    @abstractmethod\n    def view(self) -> {view_type}:\n        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n@dataclass(frozen=True)\nclass {self.known}({self.family}):\n    value: {strict_type}\n\n    def require(self) -> {strict_type}:\n        return self.value\n\n    def view(self) -> {view_type}:\n        return {conversion.applied('self.value')}\n\n\nclass {self.unknown}({self.family}):\n    def require(self) -> {strict_type}:\n        raise LookupError("{self.method} is unknown")\n\n    def view(self) -> {view_type}:\n        return {sentinel}\n'''})

@@ -2,7 +2,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import ClassMemberTuple, QueryClassRecord, ReadAccess, matches_subtrees, normalize_subtree_prefixes
@@ -77,8 +77,7 @@ class ImpactQueryVerb(SubtreeScoped):
         lines.append(f'DECLARATIONS & OVERRIDES ({len(method_rows)}):')
         if method_rows:
             for row in method_rows: lines.extend(row.format_lines())
-        else:
-            lines.append(f'  <no declaration of {member_name!r} found on {target_cls.short_name} or its subclasses>')
+        else: lines.append(f'  <no declaration of {member_name!r} found on {target_cls.short_name} or its subclasses>')
         limit: ResultLimit = args.limit
         shown_callers = limit.take(callers)
         lines.append(f'TYPED CALLERS ({len(callers)}):')

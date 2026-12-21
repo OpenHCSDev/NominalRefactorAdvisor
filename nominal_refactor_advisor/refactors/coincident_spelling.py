@@ -46,10 +46,8 @@ class ModuleSpellings:
     def compared(ancestors: tuple[ast.AST, ...]) -> bool:
         """Whether the read is a side of a comparison, or an element of a tuple that is."""
         match (ancestors[-1:], ancestors[-2:-1]):
-            case [[ast.Compare()], _]:
-                return True
-            case [[ast.Tuple()], [ast.Compare()]]:
-                return True
+            case [[ast.Compare()], _]: return True
+            case [[ast.Tuple()], [ast.Compare()]]: return True
         return False
 
 @dataclass(frozen=True)
@@ -68,10 +66,8 @@ class SpellingOwner:
         return {spelling: symbols[0] for spelling, symbols in owners.items() if len(symbols) == 1}
     def owner_of(self, symbol: str) -> str:
         """The member spelled as `symbol` is."""
-        if (spelling := declared_spelling(self.snapshot, symbol)) is None:
-            raise NeedsInput(f'`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved', NeededInput.PROOF)
-        if (owner := self.by_spelling.get(spelling)) is None:
-            raise NeedsInput(f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
+        if (spelling := declared_spelling(self.snapshot, symbol)) is None: raise NeedsInput(f'`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved', NeededInput.PROOF)
+        if (owner := self.by_spelling.get(spelling)) is None: raise NeedsInput(f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
         return owner
 
 def declared_spelling(snapshot: CodemodSourceSnapshot, symbol: str) -> str | None:
@@ -79,8 +75,7 @@ def declared_spelling(snapshot: CodemodSourceSnapshot, symbol: str) -> str | Non
     if (indexed := snapshot.compact_class_index.classes_by_symbol.get(symbol)) is None: return None
     for keyword in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.keywords:
         match keyword:
-            case ast.keyword(arg=arg, value=ast.Constant(value=str() as spelling)) if arg == DECLARED_NAME:
-                return spelling
+            case ast.keyword(arg=arg, value=ast.Constant(value=str() as spelling)) if arg == DECLARED_NAME: return spelling
     return None
 
 def class_target(snapshot: CodemodSourceSnapshot, symbol: str) -> SourceRewriteTarget: return SourceRewriteTarget(file_path=(indexed := snapshot.compact_class_index.classes_by_symbol[symbol]).file_path, qualname=indexed.qualname)

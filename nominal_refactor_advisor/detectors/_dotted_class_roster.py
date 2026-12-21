@@ -2,7 +2,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
@@ -50,8 +49,7 @@ class DottedClassRosterDetector(CompactMultiProjectionCandidateDetector[DottedCl
             for site in mod.sites:
                 resolved = tuple(dict.fromkeys((entry for entry in site.entries if entry in index.classes_by_symbol)))
                 unresolved = tuple((entry for entry in site.entries if entry not in index.classes_by_symbol))
-                if len(resolved) < 2 or len(resolved) * 2 < len(site.entries) or (not (common_family := most_specific_common_ancestor(index, resolved)) and (not site.compared_with_dotted_name)):
-                    continue
+                if len(resolved) < 2 or len(resolved) * 2 < len(site.entries) or (not (common_family := most_specific_common_ancestor(index, resolved)) and (not site.compared_with_dotted_name)): continue
                 cover = minimal_sound_ancestor_cover(index, frozenset(resolved), family_root=common_family)
                 candidates.append(DottedClassRosterCandidate(file_path=site.file_path, line=site.lineno, name=site.roster_name, qualname=site.symbol, total_entries=len(site.entries), resolved_symbols=resolved, unresolved_entries=unresolved, common_family_symbol=common_family, minimal_cover_symbols=cover, compared_with_dotted_name=site.compared_with_dotted_name))
         return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.qualname)))

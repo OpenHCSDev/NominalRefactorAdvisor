@@ -28,10 +28,8 @@ class ExecutionCancelled(Exception):
     @contextmanager
     def guard_caller(cls, is_alive: Callable[[], bool | None]) -> Iterator[None]:
         token = cls._caller_liveness.set(is_alive)
-        try:
-            yield
-        finally:
-            cls._caller_liveness.reset(token)
+        try: yield
+        finally: cls._caller_liveness.reset(token)
     @classmethod
     def require_live_caller(cls, *, action: str='writeback') -> None:
         if (probe := cls._caller_liveness.get()) is not None and probe() is False: raise cls(f'submitting client exited before {action}')
@@ -47,10 +45,8 @@ class ExecutionWorkingDirectory:
     @contextmanager
     def activated(cls, directory: Path | str) -> Iterator[None]:
         token = cls._current.set(Path(directory))
-        try:
-            yield
-        finally:
-            cls._current.reset(token)
+        try: yield
+        finally: cls._current.reset(token)
 
 class ExecutionArgv:
     """ContextVar-backed argument vector replacing process-global `sys.argv` mutation."""
@@ -63,10 +59,8 @@ class ExecutionArgv:
     @contextmanager
     def activated(cls, argv: tuple[str, ...]) -> Iterator[None]:
         token = cls._current.set(argv)
-        try:
-            yield
-        finally:
-            cls._current.reset(token)
+        try: yield
+        finally: cls._current.reset(token)
 
 class ExecutionCancelToken:
     """Per-request cooperative cancellation signal checked across long phases."""
@@ -80,10 +74,8 @@ class ExecutionCancelToken:
     @contextmanager
     def activated(cls, event: threading.Event) -> Iterator[None]:
         token = cls._current.set(event)
-        try:
-            yield
-        finally:
-            cls._current.reset(token)
+        try: yield
+        finally: cls._current.reset(token)
 
 class _ContextTextStream(io.TextIOBase):
     """Thread-safe stdout/stderr proxy routing writes to the active ContextVar buffer."""
@@ -121,8 +113,7 @@ class ContextStreamCapture:
         out, err = io.StringIO(), io.StringIO()
         out_token = cls._stdout_var.set(out)
         err_token = cls._stderr_var.set(err)
-        try:
-            yield out, err
+        try: yield out, err
         finally:
             cls._stdout_var.reset(out_token)
             cls._stderr_var.reset(err_token)
@@ -144,8 +135,7 @@ class _BoundedLRU[K, V]:
     def get(self, key: K) -> V | None:
         if self._fork_readonly: return self._entries.get(key)
         with self._lock:
-            entries = self._entries
-            if (value := entries.get(key)) is not None and self._is_full_locked(): entries.move_to_end(key)
+            if (value := (entries := self._entries).get(key)) is not None and self._is_full_locked(): entries.move_to_end(key)
             return value
     def get_many(self, keys: Sequence[K]) -> dict[K, V]:
         if self._fork_readonly:

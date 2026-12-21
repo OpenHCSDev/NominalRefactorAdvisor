@@ -3,7 +3,6 @@
 Constructor agreement does not establish serialized layout or nominal identity.
 Project value observations once, then join their declared classes to each plan.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -38,7 +37,6 @@ class RecordContractObservation(ABC):
         return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
     @abstractmethod
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: ...
-
 RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
 ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(RecordCallable,), namespace={'qualified_native': lambda self, typing: self.path.qualified_reference(typing)})
 
@@ -75,8 +73,7 @@ class RecordDecoratorObservation(RecordContractObservation):
             raise NeedsInput(f'`{self.file_path}:{self.line}` has an uncaptured class decorator; its constructor and record protocols must be preserved before tagging.', NeededInput.PROOF)
         if self.callee.path.reference_name() != dataclass.__name__ or self.positional_count:
             raise NeedsInput(f'`{self.file_path}:{self.line}` needs normalized dataclass constructor/decorator binding before tagging.', NeededInput.PROOF)
-        if self.changed_options:
-            raise NeedsInput(f'The owner renderer drops dataclass options {self.changed_options}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
+        if self.changed_options: raise NeedsInput(f'The owner renderer drops dataclass options {self.changed_options}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
         if self.unprojected_options: raise NeedsInput(f'Dataclass options {self.unprojected_options} need their actual declared values before tagging.', NeededInput.PROOF)
 
 class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
@@ -84,8 +81,7 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
     uncertain_globals: frozenset[str]
     def __init__(self, parsed: ParsedModule) -> None:
         aliases = module_import_aliases(parsed)
-        module = parsed.module
-        if (parents := parsed.syntax_index.parent_index).root is not module: raise NeedsInput('Record observations need one coherent module parse.', NeededInput.PROOF)
+        if (parents := parsed.syntax_index.parent_index).root is not (module := parsed.module): raise NeedsInput('Record observations need one coherent module parse.', NeededInput.PROOF)
         non_imports, imports = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(module.body)
         uncertain = frozenset(non_imports) | frozenset(aliases) - imports.keys()
         if parsed.fact(NameBindings).starred: uncertain |= frozenset(aliases) | frozenset(vars(builtins))
@@ -102,13 +98,11 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
                 if not keyword.names or keyword.names[0] not in _DATACLASS_DEFAULTS:
                     unprojected.append(keyword.source())
                     continue
-                try:
-                    value = ast.literal_eval(keyword.value)
+                try: value = ast.literal_eval(keyword.value)
                 except (ValueError, TypeError):
                     unprojected.append(keyword.source())
                     continue
-                if value is not True and value is not False:
-                    unprojected.append(keyword.source())
+                if value is not True and value is not False: unprojected.append(keyword.source())
                 elif keyword.names[0] != 'frozen' and value != _DATACLASS_DEFAULTS[keyword.names[0]]: changed.append(keyword.source())
             self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
         self.generic_visit(node)

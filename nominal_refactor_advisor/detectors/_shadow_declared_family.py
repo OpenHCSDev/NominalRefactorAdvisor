@@ -10,20 +10,18 @@ Enforces three complementary invariants over a single shared per-module projecti
    policy/limit/capability lookup families (enforces global-default + explicit-exception polarity
    on the parent hierarchy).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -74,26 +72,24 @@ class DeclaredFamilyMetaAnalysis:
         candidate_paths.update((member.location.file_path for member in self.null_members))
         return bool(candidate_paths & in_scope_paths)
 
-def _extract_string_annotation_name(raw_text: str) -> str:
-    if not (raw := raw_text.strip()): return ''
-    for part in raw.split('|'):
-        if not (candidate := part.strip()) or candidate == 'None': continue
-        if '[' in candidate:
-            outer, _, inner = candidate.partition('[')
-            outer_name = outer.rsplit('.', 1)[-1].strip()
-            candidate = inner.rstrip(']').strip() if outer_name in _WRAPPER_ANNOTATION_NAMES else outer_name
-        return candidate.rsplit('.', 1)[-1]
-    return ''
-
 def _extract_str_constant(expr: ast.expr) -> str: return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else ''
 
 def _extract_annotated_class_name(annotation: ast.expr) -> str:
     """Return the simple class name from a parameter type annotation, or empty string."""
-    if (str_ann := _extract_str_constant(annotation)): return _extract_string_annotation_name(str_ann)
+    if (str_ann := _extract_str_constant(annotation)):
+        raw_text = str_ann
+        if not (raw := raw_text.strip()): return ''
+        for part in raw.split('|'):
+            if not (candidate := part.strip()) or candidate == 'None': continue
+            if '[' in candidate:
+                outer, _, inner = candidate.partition('[')
+                _outer_name = outer.rsplit('.', 1)[-1].strip()
+                candidate = inner.rstrip(']').strip() if _outer_name in _WRAPPER_ANNOTATION_NAMES else _outer_name
+            return candidate.rsplit('.', 1)[-1]
+        return ''
     if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
         return left if (left := _extract_annotated_class_name(annotation.left)) and left != 'None' else _extract_annotated_class_name(annotation.right)
-    if isinstance(annotation, ast.Subscript):
-        return _extract_annotated_class_name(annotation.slice) if (outer_name := _extract_annotated_class_name(annotation.value)) in _WRAPPER_ANNOTATION_NAMES else outer_name
+    if isinstance(annotation, ast.Subscript): return _extract_annotated_class_name(annotation.slice) if (outer_name := _extract_annotated_class_name(annotation.value)) in _WRAPPER_ANNOTATION_NAMES else outer_name
     return ('' if annotation.id == 'None' else annotation.id) if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else ''
 
 def _param_attr_pair(expr: ast.expr, params: Mapping[str, str]) -> tuple[str, str] | None:
@@ -105,6 +101,7 @@ def _lookup_receiver(call: ast.Call) -> tuple[str, bool, str] | None:
     return (receiver.id, receiver.id == 'cls', func.attr) if isinstance((receiver := func.value), ast.Name) else (receiver.attr, False, func.attr) if isinstance(receiver, ast.Attribute) else None
 
 def _keyword_expr(stmt: ast.ClassDef, keyword_name: str) -> ast.expr | None: return next((kw.value for kw in stmt.keywords if kw.arg == keyword_name), None)
+
 def _keyword_constant_equals(stmt: ast.ClassDef, keyword_name: str, expected: object) -> bool: return isinstance((expr := _keyword_expr(stmt, keyword_name)), ast.Constant) and expr.value is expected
 
 def _class_header_family_metadata(stmt: ast.ClassDef) -> tuple[str, bool, str, bool]:
@@ -138,8 +135,7 @@ def _collect_function_lookups(func: ast.FunctionDef | ast.AsyncFunctionDef, *, f
         if not params: continue
         arg0 = node.args[0]
         pairs: list[tuple[str, str]] = []
-        if (direct_pair := _param_attr_pair(arg0, params)) is not None:
-            pairs.append(direct_pair)
+        if (direct_pair := _param_attr_pair(arg0, params)) is not None: pairs.append(direct_pair)
         elif isinstance(arg0, ast.Name) and arg0.id in var_sources: pairs.extend(var_sources[arg0.id])
         if not pairs: continue
         attrs_by_param: dict[str, list[str]] = defaultdict(list)
@@ -166,9 +162,7 @@ class ShadowDeclaredFamilyModuleFamily(CollectedFamily[ShadowDeclaredFamilyModul
                     next_stack = (*class_stack, stmt.name)
                     class_symbol = f"{parsed_module.module_name}.{'.'.join(next_stack)}"
                     declared_name, declared_name_is_none, affix, is_open_extension = _class_header_family_metadata(stmt)
-                    base_names = tuple((_base_simple_name(base) for base in stmt.bases))
-                    is_null_member = _NULL_MEMBER_NAME in base_names
-                    if any((declared_name, declared_name_is_none, is_null_member, _DECLARED_FAMILY_NAME in base_names, affix, is_open_extension)):
+                    if any((declared_name, declared_name_is_none, (is_null_member := (_NULL_MEMBER_NAME in (base_names := tuple((_base_simple_name(base) for base in stmt.bases))))), _DECLARED_FAMILY_NAME in base_names, affix, is_open_extension)):
                         members.append(DeclaredFamilyMemberRecord(class_symbol=class_symbol, simple_name=stmt.name, location=SourceLocation(parsed_module.file_path, stmt.lineno, stmt.name), declared_name=declared_name, declared_name_is_none=declared_name_is_none, is_null_member=is_null_member, affix=affix, is_open_extension=is_open_extension))
                     visit_body(stmt.body, next_stack)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -243,8 +237,7 @@ def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections
         if not null_members_by_root.get(root_symbol): continue
         best_overlap: NarrowShadowOverlap | None = None
         for other_symbol, other_names in frozen_names_by_root.items():
-            if other_symbol == root_symbol or other_symbol in descendants_by_root.get(root_symbol, frozenset()) or root_symbol in descendants_by_root.get(other_symbol, frozenset()):
-                continue
+            if other_symbol == root_symbol or other_symbol in descendants_by_root.get(root_symbol, frozenset()) or root_symbol in descendants_by_root.get(other_symbol, frozenset()): continue
             if (matched := _matching_foreign_keys(sorted(own_names), other_names)) and (best_overlap is None or len(matched) > len(best_overlap.overlapping_keys)):
                 best_overlap = NarrowShadowOverlap(foreign_family=family_roots[other_symbol], overlapping_keys=matched)
         if best_overlap is not None: foreign_overlap_by_root[root_symbol] = best_overlap
@@ -297,8 +290,7 @@ class LowCardinalityDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector)
         for member in analysis.concrete_members: locations.append(SourceLocation(member.file_path, member.line, member.qualname))
         for null_member in analysis.null_members: locations.append(null_member.location)
         reasons: list[str] = []
-        if is_single_member_dispatch:
-            reasons.append(f'declares only 1 concrete non-null member (`{analysis.concrete_members[0].simple_name}`) on a lookup/sentinel `DeclaredFamily`')
+        if is_single_member_dispatch: reasons.append(f'declares only 1 concrete non-null member (`{analysis.concrete_members[0].simple_name}`) on a lookup/sentinel `DeclaredFamily`')
         if is_narrow_foreign_shadow:
             for overlap in analysis.foreign_overlaps:
                 locations.append(SourceLocation(overlap.foreign_family.file_path, overlap.foreign_family.line, overlap.foreign_family.qualname))
@@ -323,5 +315,4 @@ class InvertedNullPolicyFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
         null_names = ', '.join((f'`{m.simple_name}`' for m in analysis.null_members))
         target_names = ', '.join((f'`{overlap.foreign_family.simple_name}`' for overlap in analysis.foreign_overlaps))
         return (f"`{analysis.family_root.simple_name}` uses an inverted `NullMember` fallback ({null_names}){(f' over {target_names}' if target_names else '')} for a policy/capability family, letting unmentioned or newly added siblings silently opt out of the invariant: enforce global-default plus explicit-exception polarity on the parent hierarchy so the parent provides the fleet default and only genuine exceptions override/opt out.", tuple(locations))
-
 __all__ = ('DeclaredFamilyMemberRecord', 'DeclaredFamilyMetaAnalysis', 'FamilyLookupSiteRecord', 'InvertedNullPolicyFamilyDetector', 'LowCardinalityDeclaredFamilyDetector', 'NarrowShadowOverlap', 'NominalMemberLookupRecord', 'ShadowDeclaredFamilyDetector', 'ShadowDeclaredFamilyModuleFamily', 'ShadowDeclaredFamilyModuleProjection')

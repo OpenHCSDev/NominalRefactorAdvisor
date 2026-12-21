@@ -9,8 +9,10 @@ match and which fact they name.
 """
 
 from __future__ import annotations
+from abc import ABC
+from nominal_refactor_advisor.codemod import RefactorRecipeOperation
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Mapping, MutableMapping, Sequence
@@ -28,7 +30,6 @@ from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.refactors.target_deletion import EraseDeadCompatibilityOperation
-from nominal_refactor_advisor.codemod import RefactorRecipeOperation
 from nominal_refactor_advisor.class_index import ProvedUnbound, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, ModuleClassTypingProjection
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, CollectedFamilyCacheContext, ParsedModuleSet, PythonSourcePathDiscovery, PythonSourcePathPolicy, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
@@ -49,8 +50,8 @@ from nominal_refactor_advisor.refactors.foreign_absence_branch import ForeignAbs
 from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFieldDecoder, RouteOptionalAstFieldProbesOperation
 from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer, PushTypeTestDispatchOperation
 from nominal_refactor_advisor.models import DispatchCountMetrics, ForeignAbsenceProbeMetrics, ForwardingFacadeMetrics, OwnTypeTestMetrics, RefactorFinding
-from nominal_refactor_advisor.observation_families import FieldObservationFamily, TypeTestModuleFamily, resolve_declared_union_type_aliases, resolve_declared_union_type_aliases_from_modules
-from nominal_refactor_advisor.observation_shapes import DeclaredClassScope, FieldObservation, ForeignUnionSubject, ImportedTypeAliasSubject, TypeTestModule, TypeTestShape
+from nominal_refactor_advisor.observation_families import FieldObservationFamily, TypeTestModuleFamily, resolve_declared_union_type_aliases
+from nominal_refactor_advisor.observation_shapes import DeclaredClassScope, FieldObservation, TypeTestModule, TypeTestShape
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.restated_fact_observations import DeadModuleSiteFamily, ErasedRecordSite, ErasedRecordSiteFamily, ExactKeySetSiteFamily, ForwardingFacadeSiteFamily, ForeignAbsenceSite, ForeignAbsenceSiteFamily, ForeignAbsenceSiteModule, LegacyMarkerSiteFamily, ModuleReferenceFacts, ModuleReferenceFamily, NamedAttributeSite, NamedAttributeSiteFamily, ReceiverMethodCallModule, ReceiverMethodCallSite, ReceiverMethodCallSiteFamily, ReferenceIndex, RestatingSiteFamily, RestatingSiteModule, StringDispatchSiteFamily, UnreachedModules, is_dunder
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -100,10 +101,8 @@ class EnclosingProjectConsumers:
         found: list[tuple[str, int]] = []
         for path in candidate_paths:
             if (resolved := path.resolve()) in scanned_paths: continue
-            try:
-                source = resolved.read_text(encoding='utf-8')
-            except (OSError, UnicodeDecodeError):
-                continue
+            try: source = resolved.read_text(encoding='utf-8')
+            except (OSError, UnicodeDecodeError): continue
             if name not in source: continue
             if (line := cls._first_reference_line(source, name)) is not None: found.append((str(resolved), line))
         return tuple(found)
@@ -115,22 +114,16 @@ class EnclosingProjectConsumers:
     def _scanned_resolved_paths(cls, snapshot: CodemodSourceSnapshot) -> frozenset[Path]: return snapshot.retained_operation_derivation((cls, 'scanned_resolved_paths'), lambda: frozenset((Path(file_path).resolve() for file_path in snapshot.sources_by_file_path)))
     @staticmethod
     def _first_reference_line(source: str, name: str) -> int | None:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return None
+        try: tree = ast.parse(source)
+        except SyntaxError: return None
         earliest: int | None = None
         for node in ast.walk(tree):
             line: int | None = None
             match node:
-                case ast.Name(id=found, lineno=lineno) if found == name:
-                    line = lineno
-                case ast.Attribute(attr=found, lineno=lineno) if found == name:
-                    line = lineno
-                case ast.ImportFrom(names=aliases, lineno=lineno) if any((alias.name == name for alias in aliases)):
-                    line = lineno
-                case ast.keyword(arg=found, value=value) if found == name:
-                    line = value.lineno
+                case ast.Name(id=found, lineno=lineno) if found == name: line = lineno
+                case ast.Attribute(attr=found, lineno=lineno) if found == name: line = lineno
+                case ast.ImportFrom(names=aliases, lineno=lineno) if any((alias.name == name for alias in aliases)): line = lineno
+                case ast.keyword(arg=found, value=value) if found == name: line = value.lineno
             if line is not None and (earliest is None or line < earliest): earliest = line
         return earliest
 
@@ -240,10 +233,8 @@ class SpellingFamilies:
         if len((families := {symbol: self.families_of(symbol) for symbol in symbols})) < 2 or not all(families.values()) or frozenset.intersection(*families.values()): return ()
         groups: list[list[str]] = []
         for symbol in sorted(families):
-            if (group := next((group for group in groups if families[group[0]] & families[symbol]), None)) is None:
-                groups.append([symbol])
-            else:
-                group.append(symbol)
+            if (group := next((group for group in groups if families[group[0]] & families[symbol]), None)) is None: groups.append([symbol])
+            else: group.append(symbol)
         return tuple((tuple(group) for group in groups))
 
 def _spelling_families(projections_by_family: CompactProjectionGroups) -> SpellingFamilies: return SpellingFamilies(_declared_class_scope(projections_by_family), CompactClassFamilyIndex.from_projection_groups(projections_by_family))
@@ -361,8 +352,7 @@ class NamedAttributeDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerM
         return f'`{sites[0].group}` is reached by attribute name {len(sites)} time(s) in {sites[0].symbol}: {_listed(spelled)}.'
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation('direct attribute access needs source context and evidence locations', (NeededInput.PROOF,))
-        if (match := _SUMMARY_GROUP_RE.match(finding.summary)) is None:
-            return self.rejected_evaluation('could not extract receiver expression from named_attribute finding summary', (NeededInput.PROOF,))
+        if (match := _SUMMARY_GROUP_RE.match(finding.summary)) is None: return self.rejected_evaluation('could not extract receiver expression from named_attribute finding summary', (NeededInput.PROOF,))
         receiver_source = match.group(1)
         file_path = finding.evidence[0].file_path
         site_lines = tuple(dict.fromkeys((loc.line for loc in finding.evidence if loc.file_path == file_path)))
@@ -373,8 +363,7 @@ class NamedAttributeDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerM
             proof = DirectAttributeAccessProof.proved(snapshot, target, receiver_source, site_lines)
             operation = DirectAttributeAccessOperation(target=target, receiver_source=receiver_source, site_lines=site_lines)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 class AbsentAttributeProbeDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, NominalBoundaryConcept, JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite]):
@@ -389,10 +378,8 @@ class AbsentAttributeProbeDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCh
         classes = sorted({symbol for site in sites for symbol in context.absent_from(site)})
         return f"`{sites[0].group}` in {sites[0].symbol} is probed for {_listed(probes)}; no class it can be binds or stores the name: {_listed((f'`{symbol}`' for symbol in classes))}."
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation('absent attribute probe folding needs source context and evidence locations', (NeededInput.PROOF,))
-        if (match := _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)) is None:
-            return self.rejected_evaluation('could not extract receiver expression from absent_attribute_probe summary', (NeededInput.PROOF,))
+        if context is None or not finding.evidence: return self.rejected_evaluation('absent attribute probe folding needs source context and evidence locations', (NeededInput.PROOF,))
+        if (match := _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)) is None: return self.rejected_evaluation('could not extract receiver expression from absent_attribute_probe summary', (NeededInput.PROOF,))
         receiver_source = match.group(1)
         file_path = finding.evidence[0].file_path
         site_lines = tuple(dict.fromkeys((loc.line for loc in finding.evidence if loc.file_path == file_path)))
@@ -403,8 +390,7 @@ class AbsentAttributeProbeDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCh
             proof = FoldAbsentAttributeProbeProof.proved(snapshot, target, receiver_source, site_lines)
             operation = FoldAbsentAttributeProbeOperation(target=target, receiver_source=receiver_source, site_lines=site_lines)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 @dataclass(frozen=True)
@@ -437,8 +423,7 @@ class ExactKeySetDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesiz
     compact_shared_group_context_builder = staticmethod(_declared_records)
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(ExactKeySetSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))):
-            return {}
+        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(ExactKeySetSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))): return {}
         key_sets = tuple((tuple(site.detail[1:]) for site in target_sites))
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
@@ -457,8 +442,7 @@ class ExactKeySetDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesiz
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation('deriving an exact key set needs source context and evidence location', (NeededInput.PROOF,))
         site_loc = finding.evidence[0]
-        snapshot = context.execution_snapshot()
-        if (module_node := snapshot.module_nodes_by_file_path.get(site_loc.file_path)) is None:
+        if (module_node := (snapshot := context.execution_snapshot()).module_nodes_by_file_path.get(site_loc.file_path)) is None:
             return self.rejected_evaluation(f'source for {site_loc.file_path} is unavailable', (NeededInput.PROOF,))
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_loc.file_path, site_loc.line, site_loc.line)
         enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
@@ -478,8 +462,7 @@ class ExactKeySetDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynthesiz
             proof = ExactKeySetDerivationProof.proved(snapshot, site_loc.file_path, site_loc.line, owner_target)
             operation = DeriveExactKeySetOperation(target=owner_target, site=site_loc.line_reference)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 @dataclass(frozen=True)
@@ -525,18 +508,14 @@ class ProbeOwnerQuery:
 def _probe_owner_common_root(file_paths: frozenset[str], spans: tuple[ReceiverSpan, ...]) -> str | None:
     """Common parent directory across closure files and spans for worktree-independent keys."""
     if not (all_paths := [os.path.abspath(path) for path in (*file_paths, *(span.file_path for span in spans)) if path]): return None
-    try:
-        common = os.path.commonpath(all_paths)
-    except ValueError:
-        return None
+    try: common = os.path.commonpath(all_paths)
+    except ValueError: return None
     if any((path == common for path in all_paths)): common = os.path.dirname(common)
     return common if common and common != os.sep else None
 
 def _probe_owner_rel_path(path: str, common_root: str) -> str:
-    try:
-        return os.path.relpath(os.path.abspath(path), common_root).replace(os.sep, '/')
-    except ValueError:
-        return path
+    try: return os.path.relpath(os.path.abspath(path), common_root).replace(os.sep, '/')
+    except ValueError: return path
 
 def _probe_owner_span_cache_key(file_paths: frozenset[str], spans: tuple[ReceiverSpan, ...], source_bytes_by_path: Mapping[str, bytes] | None=None) -> str | None:
     """Exact content-addressed key over relative span coordinates + every closure file's bytes."""
@@ -548,10 +527,8 @@ def _probe_owner_span_cache_key(file_paths: frozenset[str], spans: tuple[Receive
         hasher.update(f'S:{rel_path}:{line}:{column}:{end_line}:{end_column}\n'.encode('utf-8'))
     for rel_path, file_path in sorted(((_probe_owner_rel_path(file_path, common_root), file_path) for file_path in file_paths)):
         if (raw := (source_bytes_by_path.get(file_path) if source_bytes_by_path is not None else None)) is None:
-            try:
-                raw = Path(file_path).read_bytes()
-            except OSError:
-                return None
+            try: raw = Path(file_path).read_bytes()
+            except OSError: return None
         file_digest = hashlib.blake2s(raw, digest_size=16).hexdigest()
         hasher.update(f'F:{rel_path}:{file_digest}\n'.encode('utf-8'))
     return hasher.hexdigest()
@@ -567,8 +544,7 @@ def _probe_owner_context_cached(query: ProbeOwnerQuery, sources: TypeCheckerSour
                 cached_answers = cast(dict[ReceiverSpan, InferredReceiverType], loaded)
                 rel_to_span = {ReceiverSpan(_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column): span for span in query.spans}
                 return ProbeOwnerContext(query.classes, {orig_span: answer.owner(query.classes) for rel_span, answer in cached_answers.items() if (orig_span := rel_to_span.get(rel_span)) is not None}, query.typing)
-        except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
-            pass
+        except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError): pass
     answers = dict(TypeCheckerSession.answers(sources, query.spans))
     if common_root is not None and cache_path is not None:
         try:
@@ -576,8 +552,7 @@ def _probe_owner_context_cached(query: ProbeOwnerQuery, sources: TypeCheckerSour
             staged = cache_path.with_suffix(f'.{os.getpid()}.tmp')
             staged.write_bytes(pickle.dumps({ReceiverSpan(_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column): answer for span, answer in answers.items()}, protocol=pickle.HIGHEST_PROTOCOL))
             staged.replace(cache_path)
-        except (OSError, pickle.PickleError):
-            pass
+        except (OSError, pickle.PickleError): pass
     return ProbeOwnerContext(query.classes, {span: answer.owner(query.classes) for span, answer in answers.items()}, query.typing)
 
 def _probe_owner_context_from_modules(query: ProbeOwnerQuery, modules: ParsedModuleSet) -> ProbeOwnerContext:
@@ -613,8 +588,7 @@ class ForeignAbsenceProbeDetector(ImpureFocusedCompactProjectionMixin, JoinedRes
         """Build the AST-free probe query once in the parent, warming stub caches before fork without reading disk source files."""
         families = cls.compact_projection_families()
         if not all((family in projections_by_family for family in families)): return
-        if (key := CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)) not in shared_contexts:
-            shared_contexts[key] = ProbeOwnerQuery.of({family: projections_by_family[family] for family in families})
+        if (key := CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)) not in shared_contexts: shared_contexts[key] = ProbeOwnerQuery.of({family: projections_by_family[family] for family in families})
     def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]:
         families = type(self).compact_projection_families()
         if not all((family in projections_by_family for family in families)): return self.detect(modules, config)
@@ -628,8 +602,7 @@ class ForeignAbsenceProbeDetector(ImpureFocusedCompactProjectionMixin, JoinedRes
         """A probe restates state only when its owner is a scanned class outside the enclosing class family (or unresolved/top-type, or an external `ast.*` field owned by a registered `OptionalAstFieldDecoder`), never an external stdlib/third-party class the project cannot subclass."""
         field_name = site.detail[0]
         scope = context.classes.enclosing_scope(site.file_path, site.symbol)
-        classes_id = id(context.classes)
-        if self._ast_decoder_classes_id != classes_id:
+        if self._ast_decoder_classes_id != (classes_id := id(context.classes)):
             self._ast_decoder_classes_id = classes_id
             self._ast_decoder_present = any((decl.simple_name == OptionalAstFieldDecoder.__name__ for decl in context.classes.by_symbol.values()))
         repo_declares_ast_decoders = self._ast_decoder_present
@@ -664,18 +637,15 @@ class LegacyPathMarkerDetector(JoinedRestatedFactDetector[ReferenceIndex, Restat
         if len((targets := [target for target in targets if target.line == evidence.line])) != 1:
             return self.rejected_evaluation(f'`{evidence.symbol}` at line {evidence.line} is not a function or class declaration, so only a reader can retire it', (NeededInput.SOURCE_CHANGE,))
         target, = targets
-        snapshot = context.execution_snapshot()
-        if (consumers := snapshot.reference_index.consumers_of(target.name, (target.file_path, target.line))):
+        if (consumers := (snapshot := context.execution_snapshot()).reference_index.consumers_of(target.name, (target.file_path, target.line))):
             where = ', '.join((f'{path}:{line}' for path, line in consumers[:4]))
             return self.stopped_evaluation(NeedsInput(f'`{target.qualname}` still has {len(consumers)} consumer(s) ({where}); migrate them onto the replacement before erasing it', NeededInput.SOURCE_CHANGE))
         if (outside := EnclosingProjectConsumers.outside_scan(snapshot, target.file_path, target.name)):
             where = ', '.join((f'{path}:{line}' for path, line in outside[:4]))
             return self.stopped_evaluation(NeedsInput(f'`{target.qualname}` still has {len(outside)} consumer(s) outside the scanned path ({where}); migrate them or scan the repository root before erasing it', NeededInput.SOURCE_CHANGE))
         operation = EraseDeadCompatibilityOperation(target=SourceRewriteTarget(target_id=target.target_id), forbidden_call_names=(target.name,), rationale='Delete the path that declares itself legacy.')
-        try:
-            operation.source_edits(context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        try: operation.source_edits(context)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-erase-legacy-path', reason='Erase the legacy path once its consumers use the replacement.').with_operation(operation))
 
 def _class_family_index(projections_by_family: CompactProjectionGroups) -> CompactClassFamilyIndex: return CompactClassFamilyIndex.from_projection_groups(projections_by_family)
@@ -770,8 +740,7 @@ class DeadModuleDetector(JoinedRestatedFactDetector[UnreachedModules, RestatingS
             try:
                 delete_dead.source_edits(context)
                 delete_dead.source_file_deletions(context)
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            except ValueError as error: return self.stopped_evaluation(error)
             return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-delete-dead-module', reason='Delete the dead module nothing reaches.').with_operation(delete_dead))
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-dissolve-module', reason='Delete the module nothing imports.').with_operation(dissolve))
 
@@ -790,8 +759,7 @@ def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroup
         if not (descendants := frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))): continue
         root_indexed = scanned[root_sym]
         ancestors = frozenset((sym for sym in index.ancestor_symbols(root_sym) if sym in scanned))
-        family = frozenset((root_sym, *descendants))
-        if not _has_external_base((lineage := (family | ancestors))): continue
+        if not _has_external_base((lineage := ((family := frozenset((root_sym, *descendants))) | ancestors))): continue
         ancestor_methods = frozenset((method_name for anc in ancestors for method_name in scanned[anc].method_names))
         if not (policy_methods := sorted((method_name for method_name in root_indexed.method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))):
             continue
@@ -912,8 +880,7 @@ class PartialPolicyBypassDetector(JoinedRestatedFactDetector[PartialPolicyBypass
         for root_sym in sorted(scanned):
             if not (descendants := frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))): continue
             ancestors = frozenset((sym for sym in index.ancestor_symbols(root_sym) if sym in scanned))
-            family = frozenset((root_sym, *descendants))
-            if not _has_external_base((lineage := (family | ancestors))): continue
+            if not _has_external_base((lineage := ((family := frozenset((root_sym, *descendants))) | ancestors))): continue
             ancestor_methods = frozenset((method_name for anc in ancestors for method_name in scanned[anc].method_names))
             if (policy_methods := sorted((method_name for method_name in scanned[root_sym].method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))):
                 candidate_families.append((root_sym, family, lineage, policy_methods))

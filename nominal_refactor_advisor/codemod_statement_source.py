@@ -37,7 +37,6 @@ class PythonBlockSource(SourceTextGeometry):
         if not self.statements: raise ValueError('Replacement source block must contain a statement')
         continuation_lines = self.literal_continuation_lines(self.parsed_module)
         return ''.join((indentation + line.removeprefix(self.leading_indentation) if number not in continuation_lines and line.strip() else line for number, line in enumerate(self.lines, start=1 + self.parse_prefix.count('\n'))))
-
 StatementScopeSource = declare_record('StatementScopeSource', [('node', 'ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef'), ('file_path', 'str')], _bases=(SourceTextGeometry,))
 
 @dataclass(frozen=True)
@@ -58,12 +57,9 @@ class StatementDeletionSource(StatementScopeSource):
             start = self.line_offsets[first_line - 1] + SourceByteSpan.character_column(self.lines[first_line - 1], first.col_offset)
             end = self.required_node_offsets(last)[1]
             replacement = ''
-            if len(selected) == len(body) and (not isinstance(self.node, ast.Module)) or (first_index == 0 and last_index + 1 < len(body) and is_docstring_statement(body[last_index + 1])):
-                replacement = 'pass'
-            elif last_index + 1 < len(body) and body[last_index + 1].lineno == last.end_lineno:
-                end = self.required_node_offsets(body[last_index + 1])[0]
-            elif first_index > 0 and body[first_index - 1].end_lineno == first.lineno:
-                start = self.required_node_offsets(body[first_index - 1])[1]
+            if len(selected) == len(body) and (not isinstance(self.node, ast.Module)) or (first_index == 0 and last_index + 1 < len(body) and is_docstring_statement(body[last_index + 1])): replacement = 'pass'
+            elif last_index + 1 < len(body) and body[last_index + 1].lineno == last.end_lineno: end = self.required_node_offsets(body[last_index + 1])[0]
+            elif first_index > 0 and body[first_index - 1].end_lineno == first.lineno: start = self.required_node_offsets(body[first_index - 1])[1]
             else:
                 line_start, _ = self.line_span_offsets(first_line, first_span.end_line)
                 _, line_end = self.node_span_offsets(SourceNodeSpan(last))
@@ -83,10 +79,8 @@ class StatementDeletionSource(StatementScopeSource):
                 holding one stays.
                 """
         preceding_start = start
-        if first_index > 0:
-            previous = body[first_index - 1]
-            if (previous_line_end := self.line_offsets[previous.end_lineno or previous.lineno]) < start and (not self.source[previous_line_end:start].strip()):
-                preceding_start = previous_line_end
+        if first_index > 0 and ((previous_line_end := self.line_offsets[(previous := body[first_index - 1]).end_lineno or previous.lineno]) < start and (not self.source[previous_line_end:start].strip())):
+            preceding_start = previous_line_end
         if last_index + 1 < len(body):
             following = self.node_start_line(SourceNodeSpan(body[last_index + 1], Include))
             following_start = self.line_offsets[following - 1]
@@ -103,7 +97,6 @@ class AttachedCommentDeletionSource(StatementDeletionSource):
         while line - 1 > floor and self.lines[line - 2].startswith(indentation + '#'):
             line -= 1
         return line
-
 AssignmentDeletionSource = declare_record('AssignmentDeletionSource', _bases=(StatementDeletionSource,), namespace={'replacements': lambda self, names: self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))})
 
 @dataclass(frozen=True)
@@ -111,10 +104,8 @@ class AssignmentSource(SourceTextGeometry):
     """One authored direct-name assignment, including an annotation-only field."""
     @cached_property
     def statement(self) -> ast.Assign | ast.AnnAssign:
-        try:
-            module = ast.parse(self.source)
-        except SyntaxError as error:
-            raise ValueError(f'Assignment source is not valid Python: {error}') from error
+        try: module = ast.parse(self.source)
+        except SyntaxError as error: raise ValueError(f'Assignment source is not valid Python: {error}') from error
         if len(module.body) != 1: raise ValueError('Assignment source must contain exactly one statement')
         if not isinstance((statement := module.body[0]), ast.Assign | ast.AnnAssign) or AssignmentStatementNameProjection(statement).direct_name is None:
             raise ValueError('Statement is not a single direct-name assignment')

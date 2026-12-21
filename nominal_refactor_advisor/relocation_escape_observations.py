@@ -38,8 +38,7 @@ def qualified(owners: str, name: str) -> str:
 
 def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     match body:
-        case [ast.Expr(value=ast.Constant(value=str())), *rest]:
-            return rest
+        case [ast.Expr(value=ast.Constant(value=str())), *rest]: return rest
     return body
 
 def local_base_names(node: ast.ClassDef) -> tuple[str, ...]:
@@ -51,8 +50,7 @@ def base_names(node: ast.ClassDef) -> tuple[str, ...]:
     names: list[str] = []
     for base in node.bases:
         match base.value if isinstance(base, ast.Subscript) else base:
-            case ast.Name(id=name) | ast.Attribute(attr=name):
-                names.append(name)
+            case ast.Name(id=name) | ast.Attribute(attr=name): names.append(name)
     return tuple(names)
 
 ScanSiteT = TypeVar('ScanSiteT', bound=RestatingSite)
@@ -244,8 +242,7 @@ class _ModuleFamily:
             if not (key_name := _sole_constant_assignment_name(member)): continue
             for base in base_names(member):
                 if (parent := members_by_name.get(base)) is None: continue
-                if False if not any(FunctionDefinition.within(parent.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(parent.body))):
-                    return True
+                if False if not any(FunctionDefinition.within(parent.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(parent.body))): return True
         return False
     @property
     def empty_key_siblings(self) -> tuple[str, ...]:
@@ -292,20 +289,17 @@ def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:
     attr_counts: Counter[str] = Counter()
     for _ast_node in iter_ast_preorder(_target):
         match _ast_node:
-            case ast.ImportFrom() as node:
-                named.update((alias.name for alias in node.names))
+            case ast.ImportFrom() as node: named.update((alias.name for alias in node.names))
             case ast.Attribute() as node:
                 named.add(node.attr)
                 match node.ctx:
-                    case ast.Load():
-                        attr_counts[node.attr] += 1
+                    case ast.Load(): attr_counts[node.attr] += 1
     return (named, attr_counts)
 
 def is_load_context(ctx: ast.expr_context) -> bool:
     """Whether an AST expression context node is `ast.Load`."""
     match ctx:
-        case ast.Load():
-            return True
+        case ast.Load(): return True
     return False
 
 def _is_dunder(name: str) -> bool: return name.startswith('__') and name.endswith('__')
@@ -361,8 +355,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
         constructions: dict[str, list[str]] = defaultdict(list)
         for node_index, call in index.indexed_nodes_of_type(ast.Call):
             match call.func:
-                case ast.Name(id=name):
-                    constructions[name].append(index.lexical_symbol(node_index))
+                case ast.Name(id=name): constructions[name].append(index.lexical_symbol(node_index))
         name_loads: dict[str, list[tuple[int, str]]] = defaultdict(list)
         for node_index, node in index.indexed_nodes_of_type(ast.Name):
             if isinstance(node.ctx, ast.Load): name_loads[node.id].append((id(node), index.lexical_symbol(node_index)))
@@ -428,8 +421,7 @@ def _iter_class_defs(body: list[ast.stmt]) -> Iterator[ast.ClassDef]:
             case ast.ClassDef(body=nested):
                 yield stmt
                 stack.extend(reversed(nested))
-            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested):
-                stack.extend(reversed(nested))
+            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested): stack.extend(reversed(nested))
             case ast.If(body=nested, orelse=orelse) | ast.For(body=nested, orelse=orelse) | ast.AsyncFor(body=nested, orelse=orelse) | ast.While(body=nested, orelse=orelse):
                 if orelse: stack.extend(reversed(orelse))
                 stack.extend(reversed(nested))
@@ -444,20 +436,15 @@ def _iter_class_defs(body: list[ast.stmt]) -> Iterator[ast.ClassDef]:
 def _decorator_disallows_alias(decorator: ast.expr) -> bool:
     """Return True when a method decorator is a call or `staticmethod`."""
     match decorator:
-        case ast.Call():
-            return True
-        case ast.Name(id=name):
-            return name == staticmethod.__name__
+        case ast.Call(): return True
+        case ast.Name(id=name): return name == staticmethod.__name__
         case ast.Attribute(attr=name, value=cur):
             if name == staticmethod.__name__: return True
             while True:
                 match cur:
-                    case ast.Attribute(value=inner):
-                        cur = inner
-                    case ast.Name():
-                        return False
-                    case _:
-                        break
+                    case ast.Attribute(value=inner): cur = inner
+                    case ast.Name(): return False
+                    case _: break
     return '(' in (decorator_text := ast.unparse(decorator)) or decorator_text.rsplit('.', 1)[-1] == staticmethod.__name__
 
 class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods, ...]]):
@@ -489,13 +476,11 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
                 via_str = False
                 while True:
                     match cur:
-                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if recv == receiver:
-                            break
+                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if recv == receiver: break
                         case ast.Call(func=ast.Name(id=fn), args=[inner], keywords=[]) if fn == cls.TEXT_COERCION:
                             via_str = True
                             cur = inner
-                        case _:
-                            return None
+                        case _: return None
                 for decorator in method.decorator_list:
                     if _decorator_disallows_alias(decorator): return None
                 return None if via_str and attr_name in cls._declared_non_str_attributes(owner) else attr_name
@@ -503,10 +488,8 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
     @classmethod
     def receiver_attribute(cls, value: ast.expr, receiver: str) -> str | None:
         match value:
-            case ast.Call(func=ast.Name(id=coercion), args=[inner], keywords=[]) if coercion == cls.TEXT_COERCION:
-                return cls.receiver_attribute(inner, receiver)
-            case ast.Attribute(value=ast.Name(id=name), attr=attribute) if name == receiver:
-                return attribute
+            case ast.Call(func=ast.Name(id=coercion), args=[inner], keywords=[]) if coercion == cls.TEXT_COERCION: return cls.receiver_attribute(inner, receiver)
+            case ast.Attribute(value=ast.Name(id=name), attr=attribute) if name == receiver: return attribute
         return None
     @classmethod
     def is_public(cls, name: str) -> bool: return not name.startswith(cls.PRIVATE_PREFIX)

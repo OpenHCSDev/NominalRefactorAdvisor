@@ -85,8 +85,7 @@ class KeptResults(ResultMemo):
             result = cast(Future[Value], self._results[stored])
         return self._compute(stored, result, compute) if first else key.reused(result.result())
     def _compute[Value](self, key: ReuseKey[object], result: Future[Value], compute: Callable[[], Value]) -> Value:
-        try:
-            value = compute()
+        try: value = compute()
         except BaseException as error:
             with self._lock:
                 del self._results[key]

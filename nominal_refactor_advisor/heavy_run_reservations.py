@@ -4,7 +4,6 @@ A claim is written before forking. The child waits until its exact process ident
 owns that claim, so a parent dying during handoff never leaves unreserved work running.
 Only proven-dead owners are removed; an inaccessible owner retains its capacity.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -91,11 +90,9 @@ class AdmissionLane(ABC):
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int: return min(forecast_kib, self.idle_admit_cap_kib) if not has_active_counted and self.idle_admit_cap_kib > 0 else forecast_kib
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         """Decide whether live host leases and memory admit one new claim in this lane."""
-        if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)):
-            return False
+        if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)): return False
         required = budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
-
 HeavyAuditLane = declare_record('HeavyAuditLane', [('lane_name', 'ClassVar[str]', 'heavy-audit'), ('priority', 'ClassVar[int]', 2), ('aging_promotion_seconds', 'ClassVar[float]', 180.0), ('max_jobs', 'ClassVar[int]', 3), ('reserve_share', 'ClassVar[float]', HostMemory.reserve_share), ('min_reserve_kib', 'ClassVar[int]', 3145728), ('idle_admit_cap_kib', 'ClassVar[int]', 1048576)], _bases=(AdmissionLane,), namespace={'channel_for': lambda self, repository, directory: repository})
 
 @dataclass(frozen=True)
@@ -137,14 +134,12 @@ class CodemodFastLane(IsolatedWorktreeLane):
         path = advisor_cache_layout.host_cache_home() / self.mutation_lock_name
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('a+b') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 print(f'nra: waiting for codemod mutation serialization at {path}; host capacity is already reserved', file=sys.stderr, flush=True)
                 fcntl.flock(lock, fcntl.LOCK_EX)
             yield
     def effective_for(self, forecast_kib: int) -> AdmissionLane: return HeavyAuditLane() if forecast_kib > self.max_forecast_kib else self
-
 ResidentDiffLane = declare_record('ResidentDiffLane', [('lane_name', 'ClassVar[str]', 'resident-diff'), ('priority', 'ClassVar[int]', 1), ('aging_promotion_seconds', 'ClassVar[float]', 120.0), ('channel_prefix', 'ClassVar[str]', 'resident'), ('max_jobs', 'ClassVar[int]', 4), ('reserve_share', 'ClassVar[float]', 0.1), ('min_reserve_kib', 'ClassVar[int]', HostMemory.emergency_floor_cap_kib), ('idle_admit_cap_kib', 'ClassVar[int]', 0), ('cold_fallback_cap_kib', 'ClassVar[int]', 393216), ('cold_base_kib', 'ClassVar[int]', 393216), ('cold_per_module_kib', 'ClassVar[int]', 1536), ('cold_max_kib', 'ClassVar[int]', 2621440)], _bases=(IsolatedWorktreeLane,), namespace={'select_backend': lambda self, backends: backends.resident_backend})
 ResidentQueryLane = declare_record('ResidentQueryLane', [('lane_name', 'ClassVar[str]', 'resident-query'), ('priority', 'ClassVar[int]', 0), ('shares_repo_peak_history', 'ClassVar[bool]', False), ('cold_fallback_cap_kib', 'ClassVar[int]', 131072), ('cold_base_kib', 'ClassVar[int]', 131072), ('cold_per_module_kib', 'ClassVar[int]', 256), ('cold_max_kib', 'ClassVar[int]', 524288)], _bases=(ResidentDiffLane,), namespace={'permits_second_slot': lambda self, available_kib, min_available_kib: True})
 MemoryReservation = declare_record('MemoryReservation', [('execution_id', 'str'), ('repository', 'str'), ('owner', 'ProcessIdentity'), ('peak_kib', 'int'), ('remaining_kib', 'int'), ('lane', 'AdmissionLane', HeavyAuditLane()), ('directory', 'str', '')], namespace={'channel': property(lambda self: self.lane.channel_for(self.repository, self.directory or self.repository))})
@@ -159,10 +154,8 @@ class HostMemoryReservations:
         self.root.mkdir(parents=True, exist_ok=True, mode=448)
         with (self.root / 'lock').open('a+b') as stream:
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            try: yield
+            finally: fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
     def _path(self, execution_id: str) -> Path: return self.root / (hashlib.sha256(execution_id.encode()).hexdigest() + '.lease')
     @staticmethod
     def _read(path: Path) -> MemoryReservation:
@@ -175,27 +168,21 @@ class HostMemoryReservations:
         with pending.open('wb') as stream: pickle.dump(reservation, stream, protocol=pickle.HIGHEST_PROTOCOL)
         pending.replace(path)
     def _live(self) -> tuple[MemoryReservation, ...]:
-        self._sweep_stale_pending()
+        for _path in self.root.glob('*.pending'):
+            try: _reservation = self._read(_path)
+            except (OSError, EOFError, ValueError, TypeError, pickle.UnpicklingError):
+                _path.unlink(missing_ok=True)
+                continue
+            if _reservation.owner.is_alive() is False: _path.unlink(missing_ok=True)
         live: list[MemoryReservation] = []
         for path in self.root.glob('*.lease'):
-            if (reservation := self._read(path)).owner.is_alive() is False:
-                path.unlink()
-            else:
-                live.append(reservation)
+            if (reservation := self._read(path)).owner.is_alive() is False: path.unlink()
+            else: live.append(reservation)
         return tuple(live)
-    def _sweep_stale_pending(self) -> None:
-        for path in self.root.glob('*.pending'):
-            try:
-                reservation = self._read(path)
-            except (OSError, EOFError, ValueError, TypeError, pickle.UnpicklingError):
-                path.unlink(missing_ok=True)
-                continue
-            if reservation.owner.is_alive() is False: path.unlink(missing_ok=True)
     def claim(self, execution_id: str, repository: str, forecast_kib: int, *, lane: AdmissionLane=HeavyAuditLane(), directory: str='', read_memory: Callable[[], HostMemory]=HostMemory.read, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         with self._locked():
             live = self._live()
-            if not (effective_lane := lane.effective_for(forecast_kib)).permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, live, read_memory(), budget=budget):
-                return False
+            if not (effective_lane := lane.effective_for(forecast_kib)).permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, live, read_memory(), budget=budget): return False
             if self._path(execution_id).exists(): raise RuntimeError(f'Execution {execution_id} already owns a memory reservation')
             self._write(MemoryReservation(execution_id, repository, ProcessIdentity.current(), forecast_kib, forecast_kib, lane=effective_lane, directory=directory or repository))
             return True

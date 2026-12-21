@@ -13,9 +13,8 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CompactModuleIdentity, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.declared_family import DeclaredFamily
@@ -34,7 +33,6 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import Collapse
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({'object', 'Generic'})
 _LIFECYCLE_ONLY_METHODS: frozenset[str] = frozenset({'__init__', '__post_init__', '__repr__', '__eq__', '__hash__'})
 _OPEN_EXTENSION_NAME_MARKERS: tuple[str, ...] = ('Extension', 'Plugin', 'Hook')
@@ -46,12 +44,9 @@ ClassitisWrapperModuleProjection = declare_record('ClassitisWrapperModuleProject
 
 def _method_def_probe(node: ast.AST):
     match node:
-        case ast.FunctionDef():
-            return node.name
-        case ast.AsyncFunctionDef():
-            return node.name
-        case _:
-            return ''
+        case ast.FunctionDef(): return node.name
+        case ast.AsyncFunctionDef(): return node.name
+        case _: return ''
 
 class _AnnotationNameCollector(ast.NodeVisitor):
     """Collect uppercase identifier leaves inside type annotations."""
@@ -125,8 +120,7 @@ def _module_facts_visitor(_root, module_name: str, file_path: str):
                 _scope_stack.append(node.name)
                 for stmt in node.body: _visit(stmt)
                 _scope_stack.pop()
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _visit_func(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _visit_func(node)
             case ast.AnnAssign() as node:
                 _record_annotation(node.annotation)
                 _visit(node.target)
@@ -140,8 +134,7 @@ def _module_facts_visitor(_root, module_name: str, file_path: str):
                 accessed_attrs.add(node.attr)
                 if _looks_like_class_name(node.attr): non_import_upper_refs.add((node.attr, _enclosing_scope()))
                 _visit(node.value)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (imported_symbols, imported_modules, uppercase_calls, non_import_upper_refs, accessed_attrs)
 
@@ -232,8 +225,7 @@ def _namespace_importers_are_safe(*, source_module: str, cand: NamespaceClassCan
         if (loaded := _load_parsed_file(imp_proj.file_path, parsed_cache)) is None: return False
         imp_src, imp_tree, _imp_classes = loaded
         if cand.class_name not in imp_src: continue
-        if (bindings := collect_module_namespace_class_bindings(imp_tree, module_name=imp_proj.module_name, file_path=imp_proj.file_path, source_module=source_module, class_name=cand.class_name)).refusal:
-            return False
+        if (bindings := collect_module_namespace_class_bindings(imp_tree, module_name=imp_proj.module_name, file_path=imp_proj.file_path, source_module=source_module, class_name=cand.class_name)).refusal: return False
         if bindings.local_names: reexported_by.add(imp_proj.module_name)
         if (bindings.local_names or bindings.module_aliases) and (not namespace_class_refs_are_safe(imp_tree, imp_src, class_name=cand.class_name, local_names=bindings.local_names, module_aliases=bindings.module_aliases, own_member_names=own_names)):
             return False

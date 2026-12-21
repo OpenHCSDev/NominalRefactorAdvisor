@@ -9,7 +9,6 @@ Matches are structural AST matches (never regex text replacements), applied oute
 with optional `bound_from_source` scoping, companion `add_import`, and automatic pruning of
 imports whose last module reference was eliminated by the rewrite.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 import ast
@@ -80,8 +79,7 @@ def _replacement_template_visitor(_root):
                 visit_children(node, _visit)
             case ast.Name() as node:
                 if _decode_metavar_token(node.id) is None: introduced.add(node.id)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (receiver_vars, introduced)
 
@@ -132,13 +130,13 @@ class _ExprNodeAdapter(ForeignAdapter):
     __registry_key__ = 'adapts'
     adapts = ast.expr
 
-def _ast_values_equal_ignoring_ctx(left: object, right: object) -> bool: return (adapter := _AstFieldValueAdapter.decoded(left)) is not None and adapter.equals_ignoring_ctx(right)
-
 def _match_ast(template: ast.AST, candidate: ast.AST, bindings: dict[str, ast.expr]) -> bool:
     if (ident := ExpressionReference.decoded(template).identifier) is not None and (var := _decode_metavar_token(ident)) is not None:
         if (adapted_expr := _ExprNodeAdapter.decoded(candidate)) is None: return False
         candidate_expr = cast(ast.expr, adapted_expr.node)
-        if (existing := bindings.get(var)) is not None: return _ast_values_equal_ignoring_ctx(existing, candidate_expr)
+        if (existing := bindings.get(var)) is not None:
+            left, right = (existing, candidate_expr)
+            return (_adapter := _AstFieldValueAdapter.decoded(left)) is not None and _adapter.equals_ignoring_ctx(right)
         bindings[var] = candidate_expr
         return True
     if type(template) is not type(candidate): return False
@@ -159,15 +157,11 @@ class _CompiledExpressionPattern:
     @classmethod
     def compile(cls, pattern_source: str, replacement_source: str) -> _CompiledExpressionPattern:
         encoded_pattern, pattern_vars = _encode_metavars(pattern_source.strip())
-        try:
-            pattern_expr = ast.parse(encoded_pattern, mode='eval').body
-        except SyntaxError as error:
-            raise NeedsInput(f'pattern_source {pattern_source!r} is not a valid Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
+        try: pattern_expr = ast.parse(encoded_pattern, mode='eval').body
+        except SyntaxError as error: raise NeedsInput(f'pattern_source {pattern_source!r} is not a valid Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
         encoded_replacement, replacement_vars = _encode_metavars(replacement_source.strip())
-        try:
-            replacement_expr = ast.parse(encoded_replacement, mode='eval').body
-        except SyntaxError as error:
-            raise NeedsInput(f'replacement_source {replacement_source!r} is not a valid Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
+        try: replacement_expr = ast.parse(encoded_replacement, mode='eval').body
+        except SyntaxError as error: raise NeedsInput(f'replacement_source {replacement_source!r} is not a valid Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
         if (unknown_vars := tuple((v for v in replacement_vars if v not in pattern_vars))):
             raise NeedsInput(f"replacement_source references unbound metavariable(s): {', '.join(('$' + v for v in unknown_vars))}", NeededInput.SOURCE_CHANGE)
         _visitor_receiver_vars, _visitor_introduced = _replacement_template_visitor(replacement_expr)
@@ -191,8 +185,7 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
         for _node in iter_ast_preorder(_root):
             match _node:
                 case ast.Assign():
-                    if len(_node.targets) == 1 and (ident := ExpressionReference.decoded(_node.targets[0]).identifier) is not None and _match_ast(producer_ast, _node.value, {}):
-                        matched_names.add(ident)
+                    if len(_node.targets) == 1 and (ident := ExpressionReference.decoded(_node.targets[0]).identifier) is not None and _match_ast(producer_ast, _node.value, {}): matched_names.add(ident)
                 case ast.AnnAssign():
                     if (ident := ExpressionReference.decoded(_node.target).identifier) is not None:
                         for val in optional_values(_node):
@@ -218,10 +211,8 @@ class _PatternScanner(ast.NodeVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         previous = self.bound_locals
         self.bound_locals = self.scope_for_body(node.body)
-        try:
-            self.generic_visit(node)
-        finally:
-            self.bound_locals = previous
+        try: self.generic_visit(node)
+        finally: self.bound_locals = previous
     visit_FunctionDef = _visit_function
     visit_AsyncFunctionDef = _visit_function
 
@@ -247,9 +238,10 @@ def _expr_span(node: ast.expr) -> tuple[int, int, int, int]: return (node.lineno
 
 def _prune_unused_imports_for_matches(parsed: ParsedModule, matches: list[tuple[ast.expr, dict[str, ast.expr]]], introduced_names: frozenset[str], rationale: str) -> list[ModuleImportMutation]:
     return [ModuleImportMutation.prune_for_expression_replacements(file_path=parsed.file_path, replaced_spans=tuple((_expr_span(expr) for expr, _bindings in matches)), kept_capture_spans=tuple((_expr_span(bound_node) for _expr, bindings in matches for bound_node in bindings.values())), introduced_names=introduced_names, rationale=rationale)]
-
 type _Match = tuple[ast.expr, dict[str, ast.expr]]
+
 def _position(node: ast.expr | ast.stmt) -> tuple[int, int]: return (node.lineno, node.col_offset)
+
 def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
 
 def _dead_deletes_reading_scope(parsed: ParsedModule, expression: ast.expr) -> ast.AST | None:
@@ -277,8 +269,7 @@ def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, m
     for statement, name in _dead_deletes_deletes_of_read_names(parsed, read_names):
         scope = _dead_deletes_index(parsed).scope_of(statement)
         after = (statement.end_lineno or statement.lineno, statement.end_col_offset or 0)
-        if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))):
-            continue
+        if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))): continue
         original = [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)]
         if any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in original)): continue
         if (removal := _dead_deletes_removal(geometry, statement, blocks)) is not None: found.append(removal)
@@ -301,10 +292,8 @@ def _imported_binding_names(import_source: str) -> tuple[frozenset[str], bool]:
             for alias in stmt.names: names.add(alias.asname or alias.name.split('.', 1)[0])
         elif isinstance(stmt, ast.ImportFrom):
             for alias in stmt.names:
-                if alias.name == '*':
-                    is_star = True
-                else:
-                    names.add(alias.asname or alias.name)
+                if alias.name == '*': is_star = True
+                else: names.add(alias.asname or alias.name)
     return (frozenset(names), is_star)
 
 @dataclass(frozen=True, kw_only=True)
@@ -340,10 +329,8 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
         producer_ast: ast.expr | None = None
         if self.bound_from_source is not None:
             encoded_producer, _ = _encode_metavars(self.bound_from_source.strip())
-            try:
-                producer_ast = ast.parse(encoded_producer, mode='eval').body
-            except SyntaxError as error:
-                raise NeedsInput(f'bound_from_source {self.bound_from_source!r} is not valid Python: {error}', NeededInput.SOURCE_CHANGE) from error
+            try: producer_ast = ast.parse(encoded_producer, mode='eval').body
+            except SyntaxError as error: raise NeedsInput(f'bound_from_source {self.bound_from_source!r} is not valid Python: {error}', NeededInput.SOURCE_CHANGE) from error
         rationale = self.rationale or f'Rewrite `{self.pattern_source}` to `{self.replacement_source}`.'
         edits: list[NominalSourceEdit] = []
         total_matches = 0

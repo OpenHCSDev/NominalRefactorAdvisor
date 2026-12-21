@@ -157,8 +157,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     def type_query_subject(cls, node: ast.AST | None) -> ast.expr | None:
         """The object a `type(x)` or `builtins.type(x)` call reads; none for any other node."""
         match node:
-            case ast.Call():
-                return cls.decoded(node).queried_type_subject
+            case ast.Call(): return cls.decoded(node).queried_type_subject
         return None
     @property
     def created_class_bases(self) -> tuple[ast.expr, ...]:
@@ -196,13 +195,11 @@ class Setattr(AttributeMutation):
     assigns = True
     def setattr_receiver_for_constant_name(self, expected_name: str) -> ast.expr | None:
         match self.name_argument:
-            case ast.Constant(value=written_name) if written_name == expected_name:
-                return self.object_argument
+            case ast.Constant(value=written_name) if written_name == expected_name: return self.object_argument
         return None
     def type_setattr_injection_mutators(self) -> tuple[BuiltinCallName, ...]:
         match self.object_argument:
-            case ast.Name(id=target) if target.endswith('type'):
-                return (self.builtin,)
+            case ast.Name(id=target) if target.endswith('type'): return (self.builtin,)
         return ()
 
 Delattr = declare_record('Delattr', _bases=(AttributeMutation,), namespace={'signature': (BuiltinCallName.DELATTR, 2)})
@@ -218,6 +215,5 @@ class ClassCreation(TypeCall):
     @property
     def created_class_bases(self) -> tuple[ast.expr, ...]:
         match self.node.args[1]:
-            case ast.Tuple(elts=bases):
-                return tuple(bases)
+            case ast.Tuple(elts=bases): return tuple(bases)
         return ()

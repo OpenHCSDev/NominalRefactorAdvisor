@@ -7,8 +7,8 @@ and lookup method, adds minimal `affix` / `declared_name` keywords on the header
 rewrites callers (`Root.by_key(x)` -> `Root.member_named(x)` and
 `[c.key for c in Root.__subclasses__()]` -> `list(Root.names())`).
 """
-
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import importlib.util
@@ -17,7 +17,6 @@ import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -39,6 +38,7 @@ _SUBCLASSES_METHOD = '__subclasses__'
 _RAISING_MISS_EXCEPTIONS = frozenset({'KeyError', 'ValueError'})
 _CAMEL_BOUNDARY_RE = re.compile('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 _SUMMARY_SYMBOL_RE = re.compile('^`([^`]+)` scans `cls\\.__subclasses__\\(\\)` comparing `\\.([A-Za-z_][A-Za-z0-9_]*)`')
+
 def _camel_to_snake(name: str) -> str: return _CAMEL_BOUNDARY_RE.sub('_', name).lower()
 
 def _derived_declared_name(class_name: str, affix: str | None) -> str:
@@ -58,10 +58,8 @@ def _statement_delete_offsets(geometry: SourceTextGeometry, stmt: ast.stmt, cont
 def _class_header_offsets(geometry: SourceTextGeometry, class_node: ast.ClassDef) -> tuple[int, int]:
     """Return `(start, colon_end)` covering `class Name(...):` up to and including `:`."""
     start, _ = geometry.required_node_offsets(class_node)
-    if class_node.body:
-        body_start, _ = geometry.required_node_offsets(class_node.body[0])
-    else:
-        body_start = len(geometry.source)
+    if class_node.body: body_start, _ = geometry.required_node_offsets(class_node.body[0])
+    else: body_start = len(geometry.source)
     if (colon_pos := geometry.source.rfind(':', start, body_start)) == -1: raise NeedsInput(f'could not locate header colon for class `{class_node.name}`', NeededInput.PROOF)
     return (start, colon_pos + 1)
 
@@ -85,14 +83,12 @@ def _resolve_declared_family_module(snapshot: CodemodSourceSnapshot, target_modu
                 case ast.ImportFrom(module=str() as mod_name, names=aliases):
                     for alias in aliases:
                         match alias:
-                            case ast.alias(name=alias_name, asname=None) if alias_name == _DECLARED_FAMILY_NAME:
-                                return mod_name
+                            case ast.alias(name=alias_name, asname=None) if alias_name == _DECLARED_FAMILY_NAME: return mod_name
     return _DEFAULT_DECLARED_FAMILY_MODULE if importlib.util.find_spec(_DEFAULT_DECLARED_FAMILY_MODULE) is not None else None
 
 def _has_exact_two_positional_args(args: ast.arguments) -> bool:
     match args:
-        case ast.arguments(posonlyargs=[], args=[_, _], vararg=None, kwonlyargs=[], kwarg=None):
-            return True
+        case ast.arguments(posonlyargs=[], args=[_, _], vararg=None, kwonlyargs=[], kwarg=None): return True
     return False
 
 def _extract_raising_lookup_shape(func: ast.FunctionDef, key_attr: str) -> tuple[str, str]:
@@ -110,40 +106,21 @@ def _extract_raising_lookup_shape(func: ast.FunctionDef, key_attr: str) -> tuple
         case ast.For(target=ast.Name(id=loop_var), iter=ast.Call(func=ast.Attribute(value=ast.Name(id='cls'), attr=sub_attr), args=[], keywords=[]), body=[ast.If(test=ast.Compare(left=left_expr, ops=[ast.Eq() | ast.Is()], comparators=[right_expr]), body=[ast.Return(value=ast.Name(id=ret_var))], orelse=[])], orelse=[]) if sub_attr == _SUBCLASSES_METHOD and ret_var == loop_var:
             matched_compare = False
             match (left_expr, right_expr):
-                case [ast.Attribute(value=ast.Name(id=lv), attr=attr), ast.Name(id=rv)] if lv == loop_var and attr == key_attr and (rv == param_name):
-                    matched_compare = True
-                case [ast.Name(id=lv), ast.Attribute(value=ast.Name(id=rv), attr=attr)] if lv == param_name and rv == loop_var and (attr == key_attr):
-                    matched_compare = True
+                case [ast.Attribute(value=ast.Name(id=lv), attr=attr), ast.Name(id=rv)] if lv == loop_var and attr == key_attr and (rv == param_name): matched_compare = True
+                case [ast.Name(id=lv), ast.Attribute(value=ast.Name(id=rv), attr=attr)] if lv == param_name and rv == loop_var and (attr == key_attr): matched_compare = True
             if not matched_compare: raise NeedsInput(f'lookup `{func.name}` loop does not directly compare `{loop_var}.{key_attr} == {param_name}`', NeededInput.SOURCE_CHANGE)
-        case _:
-            raise NeedsInput(f'lookup `{func.name}` body is not a simple `cls.__subclasses__()` key scan', NeededInput.SOURCE_CHANGE)
+        case _: raise NeedsInput(f'lookup `{func.name}` body is not a simple `cls.__subclasses__()` key scan', NeededInput.SOURCE_CHANGE)
     match miss_stmt:
-        case ast.Raise(exc=ast.Call(func=ast.Name(id=exc_name)) | ast.Name(id=exc_name)) if exc_name in _RAISING_MISS_EXCEPTIONS:
-            return (param_name, exc_name)
+        case ast.Raise(exc=ast.Call(func=ast.Name(id=exc_name)) | ast.Name(id=exc_name)) if exc_name in _RAISING_MISS_EXCEPTIONS: return (param_name, exc_name)
         case _:
             raise NeedsInput(f'lookup `{func.name}` does not raise KeyError/ValueError on miss (e.g. returns a default fallback member); migrate to `DeclaredFamily.member_or_default` in source', NeededInput.SOURCE_CHANGE)
 
 def _extract_subclass_string_key(class_node: ast.ClassDef, key_attr: str) -> tuple[str, ast.stmt] | None:
     for stmt in class_node.body:
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=target_id)], value=ast.Constant(value=str() as key_val)) if target_id == key_attr and key_val:
-                return (key_val, stmt)
-            case ast.AnnAssign(target=ast.Name(id=target_id), value=ast.Constant(value=str() as key_val)) if target_id == key_attr and key_val:
-                return (key_val, stmt)
+            case ast.Assign(targets=[ast.Name(id=target_id)], value=ast.Constant(value=str() as key_val)) if target_id == key_attr and key_val: return (key_val, stmt)
+            case ast.AnnAssign(target=ast.Name(id=target_id), value=ast.Constant(value=str() as key_val)) if target_id == key_attr and key_val: return (key_val, stmt)
     return None
-
-def _choose_affix(subclass_keys: Sequence[tuple[str, str]]) -> str | None:
-    """Pick a common CamelCase suffix if it auto-derives at least 2 subclass keys."""
-    suffix_counts: dict[str, int] = defaultdict(int)
-    for class_name, key_val in subclass_keys:
-        if len((parts := _CAMEL_BOUNDARY_RE.split(class_name))) >= 2 and _derived_declared_name(class_name, (suffix := parts[-1])) == key_val: suffix_counts[suffix] += 1
-    best_affix: str | None = None
-    best_hits = 1
-    for suffix, hits in sorted(suffix_counts.items()):
-        if hits > best_hits:
-            best_hits = hits
-            best_affix = suffix
-    return best_affix
 
 def _subclasses_key_comprehension_replacement(node: ast.AST, root_name: str, key_attr: str) -> str | None:
     """Match `[c.<key> for c in Root.__subclasses__()]` (or set/tuple/gencomp) -> `list(Root.names())`."""
@@ -185,29 +162,35 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
         class_index = snapshot.compact_class_index
         if (root_indexed := next((indexed for indexed in class_index.classes_by_symbol.values() if indexed.file_path == root_file_path and indexed.simple_name == target_node.name and (abs(indexed.line - target_node.lineno) <= 5)), None)) is None:
             raise NeedsInput(f'could not resolve `{target_node.name}` in compact class index', NeededInput.PROOF)
-        if any((kw.arg == 'metaclass' for kw in target_node.keywords)):
-            raise NeedsInput(f'`{target_node.name}` already declares a custom metaclass; migrate to `DeclaredFamily` in source', NeededInput.SOURCE_CHANGE)
+        if any((kw.arg == 'metaclass' for kw in target_node.keywords)): raise NeedsInput(f'`{target_node.name}` already declares a custom metaclass; migrate to `DeclaredFamily` in source', NeededInput.SOURCE_CHANGE)
         if any((isinstance(stmt, ast.FunctionDef) and stmt.name == _INIT_SUBCLASS_NAME for stmt in target_node.body)):
             raise NeedsInput(f'`{target_node.name}` defines custom `__init_subclass__`; migrate to `DeclaredFamily` in source', NeededInput.SOURCE_CHANGE)
         if (lookup_func := next((stmt for stmt in target_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name == lookup_method_name), None)) is None:
             raise NeedsInput(f'lookup method `{target_node.name}.{lookup_method_name}` not found', NeededInput.PROOF)
         _param_name, miss_exc = _extract_raising_lookup_shape(lookup_func, key_attr)
-        if (import_module := _resolve_declared_family_module(snapshot, root_module)) is None:
-            raise NeedsInput('no `DeclaredFamily` base is declared in this repository or installed packages', NeededInput.SOURCE_CHANGE)
-        if not (descendant_symbols := sorted(class_index.descendant_symbols(root_indexed.symbol))):
-            raise NeedsInput(f'`{target_node.name}` has no scanned subclasses to migrate', NeededInput.SOURCE_CHANGE)
+        if (import_module := _resolve_declared_family_module(snapshot, root_module)) is None: raise NeedsInput('no `DeclaredFamily` base is declared in this repository or installed packages', NeededInput.SOURCE_CHANGE)
+        if not (descendant_symbols := sorted(class_index.descendant_symbols(root_indexed.symbol))): raise NeedsInput(f'`{target_node.name}` has no scanned subclasses to migrate', NeededInput.SOURCE_CHANGE)
         subclass_entries: list[tuple[CompactIndexedClass, ast.ClassDef, str, ast.stmt]] = []
         seen_keys: dict[str, str] = {}
         for sub_symbol in descendant_symbols:
             if (sub_indexed := class_index.class_for(sub_symbol)) is None: raise NeedsInput(f'subclass `{sub_symbol}` is unavailable in the class index', NeededInput.PROOF)
             if (sub_node := _class_def_for_symbol(snapshot, sub_indexed)) is None: raise NeedsInput(f'AST for subclass `{sub_symbol}` is unavailable', NeededInput.PROOF)
-            if (extracted := _extract_subclass_string_key(sub_node, key_attr)) is None:
-                raise NeedsInput(f'subclass `{sub_indexed.qualname}` does not define a literal string `{key_attr}`', NeededInput.SOURCE_CHANGE)
+            if (extracted := _extract_subclass_string_key(sub_node, key_attr)) is None: raise NeedsInput(f'subclass `{sub_indexed.qualname}` does not define a literal string `{key_attr}`', NeededInput.SOURCE_CHANGE)
             key_val, key_stmt = extracted
             if key_val in seen_keys: raise NeedsInput(f'duplicate `{key_attr}` value {key_val!r} on `{seen_keys[key_val]}` and `{sub_indexed.qualname}`', NeededInput.SOURCE_CHANGE)
             seen_keys[key_val] = sub_indexed.qualname
             subclass_entries.append((sub_indexed, sub_node, key_val, key_stmt))
-        affix = _choose_affix([(node.name, key_val) for _, node, key_val, _ in subclass_entries])
+        subclass_keys = [(node.name, key_val) for _, node, key_val, _ in subclass_entries]
+        suffix_counts: dict[str, int] = defaultdict(int)
+        for class_name, _key_val in subclass_keys:
+            if len((parts := _CAMEL_BOUNDARY_RE.split(class_name))) >= 2 and _derived_declared_name(class_name, (suffix := parts[-1])) == _key_val: suffix_counts[suffix] += 1
+        best_affix: str | None = None
+        best_hits = 1
+        for suffix, hits in sorted(suffix_counts.items()):
+            if hits > best_hits:
+                best_hits = hits
+                best_affix = suffix
+        affix = best_affix
         raw_edits_by_file: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
         root_geometry = SourceTextGeometry(root_source)
         root_header_start, root_header_end = _class_header_offsets(root_geometry, target_node)
@@ -245,8 +228,7 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
                     raise NeedsInput(f'caller in {file_path}:{node.lineno} catches `KeyError` around `{target_node.name}.{lookup_method_name}`, while `DeclaredFamily.member_named` raises `UnknownFamilyMember(ValueError)`; update the handler in source', NeededInput.SOURCE_CHANGE)
                 match node:
                     case ast.Attribute(value=ast.Name(id=recv_name), attr=attr_name) if recv_name == target_node.name and attr_name == lookup_method_name:
-                        if (offsets := mod_geometry.node_offsets(node)) is None:
-                            raise NeedsInput(f'could not locate `{target_node.name}.{lookup_method_name}` at {file_path}:{node.lineno}', NeededInput.PROOF)
+                        if (offsets := mod_geometry.node_offsets(node)) is None: raise NeedsInput(f'could not locate `{target_node.name}.{lookup_method_name}` at {file_path}:{node.lineno}', NeededInput.PROOF)
                         raw_edits_by_file[file_path].append((offsets[0], offsets[1], f'{target_node.name}.member_named'))
                     case ast.Attribute(value=ast.Name(id=recv_name), attr=attr_name) if recv_name in family_names and attr_name == key_attr:
                         raise NeedsInput(f'`{recv_name}.{key_attr}` is read at {file_path}:{node.lineno}; migrate external key reads to `.declared_name` in source', NeededInput.SOURCE_CHANGE)
@@ -258,15 +240,13 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
             final_replacements.append((file_path, tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in edits))))
         return cls(root_file_path=root_file_path, import_statement=f'from {import_module} import {_DECLARED_FAMILY_NAME}' if import_module else '', replacements_by_file=tuple(final_replacements), root_symbol=root_indexed.symbol, root_name=target_node.name, lookup_method_name=lookup_method_name, key_attr=key_attr)
     def rationale(self) -> str: return f'Migrate `{self.root_name}` from manual `__subclasses__()` scanning on `.{self.key_attr}` (`{self.lookup_method_name}`) to `DeclaredFamily` (`member_named` / `names`).'
-
 SubclassLookupToDeclaredFamilyOperation = declare_record('SubclassLookupToDeclaredFamilyOperation', [('operation_key_value', 'ClassVar[str]', 'subclass_lookup_to_declared_family'), ('target', 'SourceRewriteTarget'), ('lookup_method_name', 'str'), ('key_attr', 'str')], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := SubclassLookupToDeclaredFamilyProof.proved(snapshot, self.target, self.lookup_method_name, self.key_attr)).edits(snapshot, self.rationale_text(proof.rationale()))})
 
 class SubclassLookupFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     """Synthesize `DeclaredFamily` migration codemods for `subclass_lookup_family` findings."""
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation('subclass lookup migration needs source context and class evidence', (NeededInput.PROOF,))
-        if (match := _SUMMARY_SYMBOL_RE.match(finding.summary)) is None:
-            return self.rejected_evaluation('could not parse lookup symbol and key attribute from finding summary', (NeededInput.PROOF,))
+        if (match := _SUMMARY_SYMBOL_RE.match(finding.summary)) is None: return self.rejected_evaluation('could not parse lookup symbol and key attribute from finding summary', (NeededInput.PROOF,))
         full_symbol, key_attr = (match.group(1), match.group(2))
         if '.' not in full_symbol: return self.rejected_evaluation(f'unexpected lookup symbol `{full_symbol}`', (NeededInput.PROOF,))
         _root_name, lookup_method_name = full_symbol.rsplit('.', 1)
@@ -276,8 +256,6 @@ class SubclassLookupFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixi
             proof = SubclassLookupToDeclaredFamilyProof.proved(snapshot, target, lookup_method_name, key_attr)
             operation = SubclassLookupToDeclaredFamilyOperation(target=target, lookup_method_name=lookup_method_name, key_attr=key_attr)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('SubclassLookupFamilyFindingRecipeSynthesizer', 'SubclassLookupToDeclaredFamilyOperation', 'SubclassLookupToDeclaredFamilyProof')

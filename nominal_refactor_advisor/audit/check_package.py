@@ -10,7 +10,6 @@ Exits 1 when any check fails; lines needing review do not fail the run.
 
 from __future__ import annotations
 import argparse
-import sys
 from pathlib import Path
 from nominal_refactor_advisor.audit.plan_package import Check, PlanPackage
 

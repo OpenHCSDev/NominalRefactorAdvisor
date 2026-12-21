@@ -15,8 +15,7 @@ def main(argv: Sequence[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', type=OperationIdentity.parse)
     parser.add_argument('--receipt-home', type=Path, required=True)
-    args = parser.parse_args(argv)
-    if (journal := ReceiptJournal(args.receipt_home)).owner(args.operation) != RuntimeRef.running(): raise RuntimeError('Receipt rendering requires its recorded interpreter')
+    if (journal := ReceiptJournal((args := parser.parse_args(argv)).receipt_home)).owner(args.operation) != RuntimeRef.running(): raise RuntimeError('Receipt rendering requires its recorded interpreter')
     if journal.source(args.operation) != ChildSearchPath.package_directory(): raise RuntimeError('Receipt rendering requires its recorded source declarations')
     receipt = journal.read(args.operation)
     if (observed := json.load(sys.stdin)) is not None:
@@ -25,5 +24,4 @@ def main(argv: Sequence[str] | None=None) -> int:
         receipt = receipt.completed(record)
     sys.stdout.write(json.dumps(receipt.summary(), sort_keys=True))
     return 0
-
 if __name__ == '__main__': raise SystemExit(main())

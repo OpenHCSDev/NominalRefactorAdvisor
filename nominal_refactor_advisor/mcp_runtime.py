@@ -39,8 +39,7 @@ class McpRuntimeWorker:
         if code: print(f'NRA MCP worker {self.runtime.root} exited {code}', file=sys.stderr)
     def retire(self) -> None:
         """EOF asks the worker to finish, without terminating an admitted operation."""
-        try:
-            self.writer.close()
+        try: self.writer.close()
         except BrokenPipeError:
             # The worker has already exited; it must still be reaped.
             pass
@@ -54,15 +53,13 @@ def mcp_runtime_gateway_serve(layout: RuntimeLayout, reader: BinaryIO, writer: B
             message, eof = transport.read_message()
             if eof: return 0
             worker = worker.for_runtime(layout.current_ref())
-            try:
-                expects_response = _decode_rpc_request(message).has_id
+            try: expects_response = _decode_rpc_request(message).has_id
             except ValueError:
                 # The worker owns the malformed-request reply as well.
                 expects_response = True
             worker.send(message)
             if expects_response: transport.write_message(worker.response())
-    finally:
-        worker.retire()
+    finally: worker.retire()
 
 def main() -> int:
     defaults = RuntimeLayout.default()

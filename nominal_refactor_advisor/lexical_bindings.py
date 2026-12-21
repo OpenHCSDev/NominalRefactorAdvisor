@@ -7,7 +7,6 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
 from functools import cached_property
 from typing import ClassVar, Generic, Self, TypeVar
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
@@ -627,8 +626,7 @@ class LexicalScopeBindingAuthority:
         """Enclosing loops, eager comprehensions, and ternary tests that can run a later binding before the read at `path[-1]`."""
         containers: list[ast.AST] = []
         for index in range(scope_depth + 1, len(path) - 1):
-            if isinstance((node := path[index]), ast.For | ast.AsyncFor | ast.While | ast.ListComp | ast.SetComp | ast.DictComp):
-                containers.append(node)
+            if isinstance((node := path[index]), ast.For | ast.AsyncFor | ast.While | ast.ListComp | ast.SetComp | ast.DictComp): containers.append(node)
             elif isinstance(node, ast.IfExp) and path[index + 1] is node.body: containers.append(node.test)
         return tuple(containers)
     @staticmethod
@@ -660,8 +658,7 @@ class LexicalScopeBindingAuthority:
                     if not any((child is statement for statement in body)): continue
                     collector = ScopeBindingCollector()
                     for statement in body: collector.visit(statement)
-                    if name in collector.global_names | collector.nonlocal_names or any((isinstance(node, ast.Nonlocal) and name in node.names for statement in body for node in ast.walk(statement))):
-                        return False
+                    if name in collector.global_names | collector.nonlocal_names or any((isinstance(node, ast.Nonlocal) and name in node.names for statement in body for node in ast.walk(statement))): return False
                     bindings = collector.binding_nodes.get(name, ())
                     is_parameter = name in cls.argument_names(scope)
                     if deferred: return len(bindings) + is_parameter == 1
@@ -673,8 +670,7 @@ class LexicalScopeBindingAuthority:
                     for generator in scope.generators: collector.visit(generator.target)
                     if (target_bindings := collector.binding_nodes.get(name, ())): return len(target_bindings) == 1
                     if isinstance(scope, ast.GeneratorExp): deferred = True
-                case ast.ClassDef():
-                    return False
+                case ast.ClassDef(): return False
         return False
     @staticmethod
     def declared_annotation(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, name: str) -> ast.expr | None:

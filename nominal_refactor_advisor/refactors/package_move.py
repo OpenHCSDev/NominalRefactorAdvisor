@@ -143,8 +143,7 @@ class DestinationTable:
         unplaced: list[str] = []
         for row in self.rows:
             for name, destination in row.module_destinations():
-                if (module := flat(row, name)) is not None:
-                    chosen.setdefault(module.file_path, destination)
+                if (module := flat(row, name)) is not None: chosen.setdefault(module.file_path, destination)
                 elif destination not in packaged and (elsewhere := stray.get(name)):
                     levels = ' or '.join((f'`{level}`' if level else 'the root' for level in self.ancestors(row.package)))
                     unplaced.append(f'`{row.package}` names `{name}`, but `{elsewhere}` sits outside {levels}, where the row reads its flat modules')
@@ -161,8 +160,7 @@ class DestinationTable:
             for name, target in row.module_merges():
                 if (source := flat(row, name)) is None: continue
                 merge_sources.add(source.file_path)
-                if (target_module := flat(row, target)) is not None:
-                    chosen[source.file_path] = chosen.get(target_module.file_path, target)
+                if (target_module := flat(row, target)) is not None: chosen[source.file_path] = chosen.get(target_module.file_path, target)
                 elif declared.get(target) in packaged: chosen[source.file_path] = declared[target]
         level_by_path = {module.file_path: self.level_of(module) for module in flat_modules}
         destination_paths = {source_path: (PurePosixPath(source_path).parents[len(PurePosixPath(level_by_path[source_path]).parts)] / f'{destination}.py').as_posix() for source_path, destination in chosen.items()}
@@ -234,20 +232,16 @@ class TableDomain:
     def nested(statement: ast.stmt) -> tuple[ast.stmt, ...]:
         """The statements one statement holds, by the statement kinds that hold any."""
         match statement:
-            case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body) | ast.With(body=body) | ast.AsyncWith(body=body):
-                return tuple(body)
-            case ast.If(body=body, orelse=orelse) | ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse) | ast.While(body=body, orelse=orelse):
-                return (*body, *orelse)
+            case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body) | ast.With(body=body) | ast.AsyncWith(body=body): return tuple(body)
+            case ast.If(body=body, orelse=orelse) | ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse) | ast.While(body=body, orelse=orelse): return (*body, *orelse)
             case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
                 return (*body, *(statement for handler in handlers for statement in handler.body), *orelse, *finalbody)
-            case ast.Match(cases=cases):
-                return tuple((statement for case in cases for statement in case.body))
+            case ast.Match(cases=cases): return tuple((statement for case in cases for statement in case.body))
         return ()
     @staticmethod
     def imported_module_names(identity: PythonModulePathIdentity, node: ast.AST) -> tuple[str, ...]:
         match node:
-            case ast.Import(names=aliases):
-                return tuple(('.'.join(alias.name.split('.')[:end]) for alias in aliases for end in range(1, alias.name.count('.') + 2)))
+            case ast.Import(names=aliases): return tuple(('.'.join(alias.name.split('.')[:end]) for alias in aliases for end in range(1, alias.name.count('.') + 2)))
             case ast.ImportFrom(module=module, level=level, names=aliases):
                 return () if (resolved := identity.resolve_import_from_module(imported_module=module, level=level)) is None else (resolved, *(f'{resolved}.{alias.name}' for alias in aliases))
         return ()
@@ -384,17 +378,14 @@ class ClusterLayers:
         return self.context.retained_operation_derivation((recipe, ClusterLayers.row_refusals), lambda: self._row_refusals(recipe))
     def _row_refusals(self, recipe: RefactorRecipe) -> dict[str, CodemodOperationPreflightReport]:
         """Each row's own refusal, by the operation that produced it: an operation key names a class of operation, so two rows of one class share it."""
-        try:
-            projected = recipe.rewrite_context(self.context)
+        try: projected = recipe.rewrite_context(self.context)
         except CodemodOperationPreflightError as error:
             return {operation.target.file_path: error.report for operation in recipe.operations if self.creation_refuses(operation)} or {operation.target.file_path: error.report for operation in recipe.operations if operation.operation_key() == error.report.operation}
         return {operation.target.file_path: report for operation in recipe.operations for report in operation.preflight_reports(projected) if not report.status.is_passed}
     def creation_refuses(self, operation: RefactorRecipeOperation) -> bool:
         """Whether the files this operation creates refuse on their own; a creation that conflicts only with a peer's refuses with every row of its class."""
-        try:
-            operation.source_file_creations(self.context)
-        except CodemodOperationPreflightError:
-            return True
+        try: operation.source_file_creations(self.context)
+        except CodemodOperationPreflightError: return True
         return False
     @cached_property
     def batch_paths(self) -> tuple[str, ...]:

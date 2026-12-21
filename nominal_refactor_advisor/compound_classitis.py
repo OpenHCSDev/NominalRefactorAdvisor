@@ -20,7 +20,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 import re
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.class_overlap import ClassUseIndex
@@ -200,10 +199,8 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
                 break
         if not intermediate_ok or not _providers_are_orthogonal(providers): continue
         flat_bases = (base_class.symbol, *(p.symbol for p in providers))
-        try:
-            declared_c3.linearized_with(leaf.symbol, {leaf.symbol: flat_bases})
-        except InconsistentDeclaredC3:
-            continue
+        try: declared_c3.linearized_with(leaf.symbol, {leaf.symbol: flat_bases})
+        except InconsistentDeclaredC3: continue
         lexical_prior = min(0.5 + 0.15 * len(layers), 1.0)
         structural_score = sum(layer_scores) / len(layer_scores)
         combined_score = round(0.4 * lexical_prior + 0.6 * structural_score, 4)

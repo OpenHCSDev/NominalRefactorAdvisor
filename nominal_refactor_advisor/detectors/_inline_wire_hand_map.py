@@ -5,21 +5,16 @@ Catches non-decoder functions that construct a local wire record from raw mappin
 solely to unpack its attributes locally, evading Pattern 1 (`raw_shape`) while
 retaining hand-mapped `BOUND-1` / `BOUND-2` / `MEMB-5` boilerplate.
 """
-
 from __future__ import annotations
 import ast
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
-from pathlib import Path
-from nominal_refactor_advisor.ast_field_decoders import optional_values
+from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, collect_family_items, walk_function_body_nodes
-from nominal_refactor_advisor.detectors._base import DetectorConfig
-from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.ast_tools import ParsedModule, walk_function_body_nodes
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import FunctionNode, is_load_context, qualified
+from nominal_refactor_advisor.relocation_escape_observations import FunctionNode, qualified
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _DECODER_FUNCTION_NAMES = frozenset({'from_wire', 'from_wire_row', 'from_dict', 'from_mapping', 'from_json', 'from_row', 'from_payload', 'decode', '_decode', 'parse', 'load', 'deserialize'})
@@ -57,8 +52,7 @@ def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
     elif isinstance(expr, ast.Call):
         if isinstance((func := expr.func), ast.Attribute) and func.attr == 'get':
             mapping_src, uses_sentinel = (_fast_expr_source(expr.func.value), False) if expr.args and _is_string_literal(expr.args[0]) and isinstance(expr.func, ast.Attribute) else ('', False)
-        elif isinstance(func, ast.Name) and func.id == '_require_mapping_key':
-            mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
+        elif isinstance(func, ast.Name) and func.id == '_require_mapping_key': mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
         elif isinstance(func, ast.Attribute) and func.attr == '_require_mapping_key': mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
     if not uses_sentinel: uses_sentinel = any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(expr)))
     return (mapping_src, uses_sentinel)
@@ -79,8 +73,7 @@ def _collect_assigned_calls_and_usage(body_nodes: Sequence[ast.AST]) -> tuple[li
 
 def _iter_scoped_functions(stmts: list[ast.stmt], prefix: str) -> Iterator[tuple[str, FunctionNode]]:
     for stmt in stmts:
-        if isinstance(stmt, ast.ClassDef):
-            yield from _iter_scoped_functions(stmt.body, f'{prefix}.{stmt.name}' if prefix else stmt.name)
+        if isinstance(stmt, ast.ClassDef): yield from _iter_scoped_functions(stmt.body, f'{prefix}.{stmt.name}' if prefix else stmt.name)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             fn_symbol = qualified(prefix, stmt.name)
             yield (fn_symbol, stmt)
@@ -88,8 +81,7 @@ def _iter_scoped_functions(stmts: list[ast.stmt], prefix: str) -> Iterator[tuple
         elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
             yield from _iter_scoped_functions(stmt.body, prefix)
             if stmt.orelse: yield from _iter_scoped_functions(stmt.orelse, prefix)
-        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-            yield from _iter_scoped_functions(stmt.body, prefix)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)): yield from _iter_scoped_functions(stmt.body, prefix)
         elif isinstance(stmt, (ast.Try, ast.TryStar)):
             yield from _iter_scoped_functions(stmt.body, prefix)
             for handler in stmt.handlers: yield from _iter_scoped_functions(handler.body, prefix)
@@ -100,7 +92,6 @@ def _iter_scoped_functions(stmts: list[ast.stmt], prefix: str) -> Iterator[tuple
 
 class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """Per-module collector for inline raw-mapping constructor hand-maps."""
-    item_type = RestatingSiteModule
     focused_report_local_only = True
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -133,5 +124,4 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         callee_name, var_name, key_count, kind = sites[0].detail
         return f'`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) ({kind}) outside a boundary decoder.'
-
 __all__ = ('InlineWireHandMapDetector', 'InlineWireHandMapSiteFamily')

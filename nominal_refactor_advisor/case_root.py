@@ -35,9 +35,7 @@ class Case(ABC, metaclass=CaseMeta):
     @classmethod
     def of(cls, value: object) -> type[Self]:
         """The case ``value`` decodes to, as the enum call it replaces decoded it: a case decodes to itself, a value to the case carrying it."""
-        try:
-            found = cls._cases_by_value.get(value)
-        except TypeError:
-            found = None
+        try: found = cls._cases_by_value.get(value)
+        except TypeError: found = None
         if found is not None: return cast('type[Self]', found)
         raise ValueError(f'{value!r} is not a {cls.__name__} value')

@@ -4,9 +4,8 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cached_property
-from typing import Callable, ClassVar, Self, TypeAlias
+from typing import Callable, ClassVar, TypeAlias
 from nominal_refactor_advisor.carrier_collapse import CarrierCollapseAuthorityProof, CarrierCollapseBuilder, CarrierCollapseCallEdge, CarrierCollapseFieldBinding, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.class_index import CompactProductAuthority
 from nominal_refactor_advisor.product_flow import CompactFlowPosition
@@ -38,8 +37,7 @@ class DeclaredCarrierExpansionComponent:
         return {participant_symbol: tuple(sorted(participant_mappings)) for participant_symbol, participant_mappings in mappings.items()}
     @cached_property
     def field_mapping_by_participant(self) -> Mapping[str, tuple[tuple[str, str], ...]]:
-        if any((len(participant_mappings) != 1 for participant_mappings in self.field_mappings_by_participant.values())):
-            raise ValueError('carrier expansion has conflicting participant mappings')
+        if any((len(participant_mappings) != 1 for participant_mappings in self.field_mappings_by_participant.values())): raise ValueError('carrier expansion has conflicting participant mappings')
         return {participant_symbol: participant_mappings[0] for participant_symbol, participant_mappings in self.field_mappings_by_participant.items()}
 
 CarrierExpansionAuthorityPredicate: TypeAlias = Callable[['DeclaredCarrierExpansionAuthorityProof'], bool]

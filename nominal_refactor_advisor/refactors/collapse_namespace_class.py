@@ -83,9 +83,7 @@ class _NamespaceAstProbe:
         return (callee, None) if (callee := name_id(call.func)) else ('', _NamespaceAstProbe.simple_attr(call.func))
     @staticmethod
     def decorator_terminal(dec: ast.expr) -> tuple[str, str]:
-        call = as_ast(dec, ast.Call)
-        target = dec if call is None else call.func
-        if (bare := name_id(target)) is not None: return (bare, bare)
+        if (bare := name_id((target := (dec if (call := as_ast(dec, ast.Call)) is None else call.func)))) is not None: return (bare, bare)
         if (attr := as_ast(target, ast.Attribute)) is not None: return (attr.attr, f'{base}.{attr.attr}' if (base := name_id(attr.value)) else attr.attr)
         return ('', '')
     @staticmethod
@@ -322,10 +320,8 @@ def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspec
     is_dataclass = False
     for dec in cls_node.decorator_list:
         term, dotted = _decorator_terminal(dec)
-        if term == 'dataclass' and dotted in {'dataclass', 'dataclasses.dataclass'}:
-            is_dataclass = True
-        else:
-            return NamespaceClassInspection(False, f"has non-dataclass decorator `@{dotted or '?'}`", False, (), 0, 0)
+        if term == 'dataclass' and dotted in {'dataclass', 'dataclasses.dataclass'}: is_dataclass = True
+        else: return NamespaceClassInspection(False, f"has non-dataclass decorator `@{dotted or '?'}`", False, (), 0, 0)
     inspector = _ClassBodyInspector(is_dataclass=is_dataclass)
     for stmt in cls_node.body:
         inspector.inspect_statement(stmt)
@@ -355,12 +351,10 @@ def _module_name_inventory_collector(_root: ast.AST, excluded_node_ids: frozense
     def _visit(_node: ast.AST) -> None:
         if id(_node) in excluded_node_ids: return
         match _node:
-            case ast.Name():
-                names.add(_node.id)
+            case ast.Name(): names.add(_node.id)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 names.add(_node.name)
-                for arg in (*_node.args.posonlyargs, *_node.args.args, *_node.args.kwonlyargs, *((_node.args.vararg,) if _node.args.vararg else ()), *((_node.args.kwarg,) if _node.args.kwarg else ())):
-                    names.add(arg.arg)
+                for arg in (*_node.args.posonlyargs, *_node.args.args, *_node.args.kwonlyargs, *((_node.args.vararg,) if _node.args.vararg else ()), *((_node.args.kwarg,) if _node.args.kwarg else ())): names.add(arg.arg)
                 _visit_children(_node)
             case ast.ClassDef():
                 names.add(_node.name)
@@ -369,8 +363,7 @@ def _module_name_inventory_collector(_root: ast.AST, excluded_node_ids: frozense
                 for alias in _node.names: names.add(alias.asname or alias.name.split('.', 1)[0])
             case ast.ImportFrom():
                 for alias in _node.names: names.add(alias.asname or alias.name)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return names
 
@@ -509,8 +502,7 @@ def _receiver_removal_span(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, line
     abs_start = _char_offset(line_offsets, first_arg.lineno, first_arg.col_offset)
     abs_end = _char_offset(line_offsets, end_lineno, end_col)
     rel_start = abs_start - member_start_offset
-    cursor = abs_end - member_start_offset
-    if (comma_match := _TRAILING_COMMA_RE.match(raw_member_text, cursor)) is not None:
+    if (comma_match := _TRAILING_COMMA_RE.match(raw_member_text, (cursor := (abs_end - member_start_offset)))) is not None:
         cursor = comma_match.end()
         if (line_before_start := raw_member_text.rfind('\n', 0, rel_start)) != -1 and (not raw_member_text[line_before_start + 1:rel_start].strip()) and raw_member_text.startswith('\n', cursor):
             rel_start = line_before_start + 1
@@ -636,12 +628,9 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
         if (imp_plain := _NamespaceAstProbe().as_import(imp)) is not None:
             for alias in imp_plain.names:
                 if alias.name == source_module or alias.name.endswith(f'.{source_module}'):
-                    if alias.asname:
-                        mod_aliases.add(alias.asname)
-                    elif '.' not in alias.name:
-                        mod_aliases.add(alias.name)
-                    else:
-                        return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'dotted module import `import {alias.name}` in `{file_path}` cannot be safely rewritten for `{class_name}`')
+                    if alias.asname: mod_aliases.add(alias.asname)
+                    elif '.' not in alias.name: mod_aliases.add(alias.name)
+                    else: return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'dotted module import `import {alias.name}` in `{file_path}` cannot be safely rewritten for `{class_name}`')
     for node in ast.walk(tree):
         if (imp_from := _CollapseAstProbe().as_import_from(node)) is None or id(imp_from) in top_ids: continue
         if _import_from_matches_module(bindings, imp_from, source_module) and any((alias.name == class_name or alias.name.startswith('*') for alias in imp_from.names)):
@@ -649,8 +638,7 @@ def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: st
     if local_names:
         caller_all = _AllExportFinder()
         for top_stmt in tree.body: caller_all.visit(top_stmt)
-        if (reexported := sorted(local_names & frozenset(caller_all.all_names))):
-            return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'caller `{file_path}` re-exports `{reexported[0]}` in `__all__`')
+        if (reexported := sorted(local_names & frozenset(caller_all.all_names))): return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'caller `{file_path}` re-exports `{reexported[0]}` in `__all__`')
     return ModuleNamespaceBindings(frozenset(local_names), frozenset(mod_aliases), tuple(matching_imports))
 
 # ---------------------------------------------------------------------------
@@ -671,10 +659,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         if (descendants := snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)):
             sample = ', '.join(sorted(descendants)[:3])
             raise NeedsInput(f'`{qualname}` has {len(descendants)} subclass(es) ({sample}); not a namespace bag.', NeededInput.PROOF)
-        if not (inspection := inspect_namespace_class_node(cls_node)).ok:
-            raise NeedsInput(f'`{qualname}` is not a stateless namespace class: {inspection.reason}.', NeededInput.PROOF)
-        if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset({qualname})}, {qualname: source_path})):
-            raise NeedsInput(non_direct, NeededInput.PROOF)
+        if not (inspection := inspect_namespace_class_node(cls_node)).ok: raise NeedsInput(f'`{qualname}` is not a stateless namespace class: {inspection.reason}.', NeededInput.PROOF)
+        if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset({qualname})}, {qualname: source_path})): raise NeedsInput(non_direct, NeededInput.PROOF)
         if (string_imp := _string_import_refusal_reason(snapshot, source_module, qualname)): raise NeedsInput(string_imp, NeededInput.PROOF)
         own_names = frozenset((m.name for m in inspection.members))
         cls_start_line, cls_end_line = _class_line_bounds(cls_node)
@@ -687,8 +673,7 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
             if qualname not in (src := mod.source) and source_leaf not in src and ('import *' not in src): continue
             if (mod_bindings := collect_module_namespace_class_bindings(mod.module, module_name=mod.module_name, file_path=mod.file_path, source_module=source_module, class_name=qualname)).refusal:
                 raise NeedsInput(f'{mod_bindings.refusal}.', NeededInput.PROOF)
-            if mod_bindings.local_names or mod_bindings.module_aliases:
-                referencing_modules.append((mod, mod_bindings.local_names, mod_bindings.module_aliases, mod_bindings.matching_imports))
+            if mod_bindings.local_names or mod_bindings.module_aliases: referencing_modules.append((mod, mod_bindings.local_names, mod_bindings.module_aliases, mod_bindings.matching_imports))
         blocked_names: set[str] = set(_BUILTIN_NAMES)
         blocked_names.update(_module_name_inventory_collector(parsed_source.module, frozenset({id(cls_node)})) - {qualname})
         for member in inspection.members:
@@ -718,10 +703,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         rendered_blocks: list[str] = []
         for member in inspection.members:
             block = _render_unnested_member(member=member, new_name=name_map[member.name], class_name=qualname, own_member_names=own_names, name_map=name_map, src_lines=src_lines, line_offsets=line_offsets, full_source=src_text)
-            try:
-                ast.parse(block)
-            except SyntaxError as exc:
-                raise NeedsInput(f'un-nested `{member.name}` failed syntax check: {exc}', NeededInput.PROOF) from exc
+            try: ast.parse(block)
+            except SyntaxError as exc: raise NeedsInput(f'un-nested `{member.name}` failed syntax check: {exc}', NeededInput.PROOF) from exc
             rendered_blocks.append(block.rstrip('\n') + '\n')
         unnested_text = '\n\n'.join((block.rstrip('\n') for block in rendered_blocks)) + '\n'
         rationale = self.rationale or f'Collapse stateless namespace class `{qualname}` into module-level functions.'
@@ -738,10 +721,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
             all_start = all_node.lineno
             current_exports: list[str] = []
             for item in all_finder.all_names:
-                if item == qualname:
-                    current_exports.extend(public_new_names)
-                else:
-                    current_exports.append(item)
+                if item == qualname: current_exports.extend(public_new_names)
+                else: current_exports.append(item)
             if not (dedup_exports := tuple(dict.fromkeys(current_exports))):
                 replacement: tuple[str, ...] = ()
             else:
@@ -752,13 +733,11 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         source_bindings.collect_module(parsed_source.module)
         prune_candidates: list[str] = []
         if inspection.is_dataclass and (not _module_uses_name_outside_lines(parsed_source.module, 'dataclass', class_skip_lines)): prune_candidates.append('dataclass')
-        if any((m.classvar_slice for m in inspection.members)) and (not _module_uses_name_outside_lines(parsed_source.module, 'ClassVar', class_skip_lines)):
-            prune_candidates.append('ClassVar')
+        if any((m.classvar_slice for m in inspection.members)) and (not _module_uses_name_outside_lines(parsed_source.module, 'ClassVar', class_skip_lines)): prune_candidates.append('ClassVar')
         if prune_candidates:
             prune_set = frozenset(prune_candidates)
             for imp in source_bindings.import_nodes:
-                if not (imp_from := _CollapseAstProbe().as_import_from(imp)) or not (drop_here := frozenset((alias.name for alias in imp_from.names if alias.name in prune_set and (not alias.asname)))):
-                    continue
+                if not (imp_from := _CollapseAstProbe().as_import_from(imp)) or not (drop_here := frozenset((alias.name for alias in imp_from.names if alias.name in prune_set and (not alias.asname)))): continue
                 rem = _import_from_remaining_line(imp_from, drop_here)
                 edits.append(SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=imp_from.lineno, end_line=imp_from.end_lineno or imp_from.lineno, replacement_lines=(rem,) if rem else (), rationale=rationale))
         for mod, local_set, mod_alias_set, matching_imports in referencing_modules:

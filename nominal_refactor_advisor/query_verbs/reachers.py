@@ -216,8 +216,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
     def _resolve_target(cls, index: RepositoryQueryIndex, target: str) -> tuple[tuple[tuple[str, str, int], ...], QueryResult]:
         scopes, error = _resolve_entrypoint_scopes(index, target)
         if scopes: return (scopes, QueryResult.from_lines((), {}))
-        if len((classes := index.find_classes(target))) == 1:
-            return ((((found := classes[0]).fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {}))
+        if len((classes := index.find_classes(target))) == 1: return ((((found := classes[0]).fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {}))
         return ((), error or QueryResult.not_found('callable', target, index.root))
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult: return cls._report(index, (target,), args)

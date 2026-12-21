@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, DefinedOrAbsent
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjection, DefinedOrAbsent
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary, HandedParameter
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 DeclaringClass = declare_member('DeclaringClass', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
-from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
+from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _unique_known_symbol_by_suffix, _UniqueKnownSymbolSuffixIndex, iter_class_definitions
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
@@ -101,7 +101,6 @@ class ModuleIndexedClasses(ParsedModuleFact):
 def build_class_family_index(modules: Sequence[ParsedModule]) -> ClassFamilyIndex:
     """Build one class-family index; the caller that owns the modules holds it."""
     return ClassFamilyIndexBuilder(tuple(modules)).build()
-
 ClassFamilyIndexPredecessor = declare_record('ClassFamilyIndexPredecessor', [('index', 'ClassFamilyIndex'), ('modules_by_file_path', 'dict[str, ParsedModule]')], namespace={'resolution_of': lambda self, record, module: None if self.modules_by_file_path.get(record.file_path) is not module else self.index.classes_by_symbol.get(record.symbol)})
 
 @dataclass(frozen=True)
@@ -159,8 +158,7 @@ class ClassFamilyIndexBuilder:
         previous = self.previous
         module_by_file_path = self.module_by_file_path if previous is not None else {}
         prev_modules = previous.modules_by_file_path if previous is not None else {}
-        metaclass_records = tuple(((symbol, record) for symbol, record in classes_by_symbol.items() if record.registry_facts.metaclass_references))
-        if (need_metaclass_recheck := bool(metaclass_records)) and previous is not None:
+        if (need_metaclass_recheck := bool((metaclass_records := tuple(((symbol, record) for symbol, record in classes_by_symbol.items() if record.registry_facts.metaclass_references))))) and previous is not None:
             changed_paths = {module.file_path for module in self.modules if prev_modules.get(module.file_path) is not module}
             removed_paths = prev_modules.keys() - module_by_file_path.keys()
             changed_or_removed_classes = (*(record for module in self.modules if module.file_path in changed_paths for record in module.fact(ModuleIndexedClasses).records), *(record for path in (*changed_paths, *removed_paths) if path in prev_modules for record in prev_modules[path].fact(ModuleIndexedClasses).records))

@@ -156,8 +156,7 @@ class DiscriminatedPayloadRecord(CodemodPayloadRecord):
     @classmethod
     def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
         """Resolve a registered nominal descendant for one wire key."""
-        if (record_type := cls.__registry__.get(discriminator)) is None or not issubclass(record_type, cls):
-            raise ValueError(f'Unsupported {cls.discriminator_label}: {discriminator}')
+        if (record_type := cls.__registry__.get(discriminator)) is None or not issubclass(record_type, cls): raise ValueError(f'Unsupported {cls.discriminator_label}: {discriminator}')
         return cast(type[Self], record_type)
     @classmethod
     @abstractmethod
@@ -190,10 +189,8 @@ class _StrEnumPayloadValueCodec(PayloadValueCodec[PayloadValueT], Generic[StrEnu
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> PayloadValueT:
         if (value := payload.get(field_name)) is None: return self.value_when_missing()
         if not isinstance(value, str): raise ValueError(f'Expected string enum field {field_name!r}')
-        try:
-            return cast(PayloadValueT, self.enum_type(value))
-        except ValueError as error:
-            raise ValueError(f'Unsupported {field_name!r} value: {value!r}') from error
+        try: return cast(PayloadValueT, self.enum_type(value))
+        except ValueError as error: raise ValueError(f'Unsupported {field_name!r} value: {value!r}') from error
     def serialize(self, value: object) -> JsonValue:
         if value is None: return self.serialize_missing()
         if not isinstance(value, self.enum_type): raise TypeError(f'string-enum payload codec requires {self.enum_type.__name__}')
@@ -206,10 +203,8 @@ class CasePayloadValueCodec(PayloadValueCodec[type[Case]]):
     declared_default: type[Case]
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> type[Case]:
         if (value := payload.get(field_name)) is None: return self.declared_default
-        try:
-            return self.case_root.of(value)
-        except ValueError as error:
-            raise ValueError(f'Unsupported {field_name!r} value: {value!r}') from error
+        try: return self.case_root.of(value)
+        except ValueError as error: raise ValueError(f'Unsupported {field_name!r} value: {value!r}') from error
     def serialize(self, value: object) -> JsonValue:
         if not (isinstance(value, type) and issubclass(value, self.case_root)): raise TypeError(f'case payload codec requires a {self.case_root.__name__} case')
         return value.value
@@ -239,8 +234,7 @@ class StringArrayPayloadValueCodec(PayloadValueCodec[tuple[str, ...]]):
     """Required array-of-string payload semantics."""
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[str, ...]:
         if field_name not in payload or payload[field_name] is None: raise ValueError(f'Expected string array field {field_name!r}')
-        if not isinstance((value := payload[field_name]), (list, tuple)) or not all((isinstance(item, str) for item in value)):
-            raise ValueError(f'Expected string array field {field_name!r}')
+        if not isinstance((value := payload[field_name]), (list, tuple)) or not all((isinstance(item, str) for item in value)): raise ValueError(f'Expected string array field {field_name!r}')
         return tuple(value)
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, (list, tuple)) or not all((isinstance(item, str) for item in value)): raise TypeError('string-array payload codec requires string values')
@@ -330,16 +324,13 @@ class PayloadRecordArrayValueCodec(PayloadValueCodec[tuple[PayloadRecordT, ...]]
         if not isinstance(value, (list, tuple)): raise ValueError(f'Expected record array field {field_name!r}')
         return tuple((self.record_type.from_json_value(item) for item in value))
     def nested_records(self, value: object) -> tuple[PayloadRecordT, ...]:
-        if not isinstance(value, (list, tuple)) or not all((isinstance(item, self.record_type) for item in value)):
-            raise TypeError(f'record-array payload codec requires {self.record_type.__name__} values')
+        if not isinstance(value, (list, tuple)) or not all((isinstance(item, self.record_type) for item in value)): raise TypeError(f'record-array payload codec requires {self.record_type.__name__} values')
         return tuple(value)
     def serialize(self, value: object) -> JsonValue:
         serialized: list[JsonValue] = []
         for index, item in enumerate(self.nested_records(value)):
-            try:
-                serialized.append(json_report_object(item))
-            except (ValueError, TypeError) as exc:
-                raise type(exc)(f'[{index}] {exc}') from exc
+            try: serialized.append(json_report_object(item))
+            except (ValueError, TypeError) as exc: raise type(exc)(f'[{index}] {exc}') from exc
         return tuple(serialized)
 
 PayloadFieldDeclaration = declare_record('PayloadFieldDeclaration', [('codec', 'PayloadValueCodec[PayloadValueT]'), ('field_name', 'str | None', None)], _bases=(Generic[PayloadValueT],))
@@ -362,8 +353,7 @@ class PayloadBinding(Generic[PayloadOwnerT, PayloadValueT]):
         return {} if self.declares_default and (not any((name in payload for name in self.payload_field_names))) else {self.constructor_argument_name: self.codec.read(payload, self.field_name)}
     def payload_items(self, owner: PayloadOwnerT, *, omit_none: bool=False) -> tuple[tuple[str, JsonValue], ...]:
         value = getattr(owner, self.constructor_argument_name)
-        try:
-            return self.codec.payload_items(value, self.field_name, omit_none=omit_none)
+        try: return self.codec.payload_items(value, self.field_name, omit_none=omit_none)
         except (ValueError, TypeError) as exc:
             prefix = f'{type(owner).__name__}.{self.field_name}: '
             if str(exc).startswith(prefix): raise
@@ -411,8 +401,7 @@ class PayloadBindingSet(tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...]
         bound_field_names = frozenset((binding.constructor_argument_name for binding in self))
         missing_field_names = tuple(sorted(expected_field_names - bound_field_names))
         unexpected_field_names = tuple(sorted(bound_field_names - expected_field_names))
-        if missing_field_names or unexpected_field_names:
-            raise TypeError(f'Incomplete payload field declarations on {owner_type.__name__}: missing={missing_field_names!r}, unexpected={unexpected_field_names!r}')
+        if missing_field_names or unexpected_field_names: raise TypeError(f'Incomplete payload field declarations on {owner_type.__name__}: missing={missing_field_names!r}, unexpected={unexpected_field_names!r}')
         return self
     def constructor_kwargs(self, payload: Mapping[str, JsonValue]) -> dict[str, PayloadValueT]:
         constructor_kwargs: dict[str, PayloadValueT] = {}
@@ -427,5 +416,4 @@ class PayloadBindingSet(tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...]
     @staticmethod
     def require_unique_binding_names(bindings: tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...]) -> None:
         for name_kind, names in (('payload field', tuple((field_name for binding in bindings for field_name in binding.payload_field_names))), ('constructor argument', tuple((binding.constructor_argument_name for binding in bindings)))):
-            if (duplicate_names := tuple((name for name, count in Counter(names).items() if count > 1))):
-                raise ValueError(f"Duplicate {name_kind} binding name(s): {', '.join((repr(name) for name in duplicate_names))}")
+            if (duplicate_names := tuple((name for name, count in Counter(names).items() if count > 1))): raise ValueError(f"Duplicate {name_kind} binding name(s): {', '.join((repr(name) for name in duplicate_names))}")
