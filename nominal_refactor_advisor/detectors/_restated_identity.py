@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-import re
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -24,6 +23,7 @@ from nominal_refactor_advisor.class_identity_observations import (
     ModuleDeclarations,
 )
 from nominal_refactor_advisor.detectors._base import (
+    cached_quoted_literal_to_modules,
     CompactProjectionGroups,
     DetectorConfig,
     FocusedCompactScopeContext,
@@ -168,31 +168,9 @@ class RestatedIdentityDetector(
             return {}
         matching: set[str] = set(scope_context.target_module_names)
         if local_decl_strings:
-            quoted_literal_re = re.compile(r"""(?:'([^'\n\\]+)'|"([^"\n\\]+)")""")
-            small_needles = tuple(local_decl_strings) if len(local_decl_strings) <= 24 else None
-            needle_re = (
-                None
-                if small_needles is not None
-                else re.compile(
-                    "|".join(
-                        re.escape(tok)
-                        for tok in sorted(local_decl_strings, key=len, reverse=True)
-                    )
-                )
+            matching.update(
+                scope_context.modules_mentioning_quoted_literals(local_decl_strings)
             )
-            for mod_name, src in scope_context.sources_by_mod.items():
-                if mod_name in matching:
-                    continue
-                if small_needles is not None:
-                    if not any(tok in src for tok in small_needles):
-                        continue
-                elif needle_re is not None and needle_re.search(src) is None:
-                    continue
-                if any(
-                    (match.group(1) or match.group(2)) in local_decl_strings
-                    for match in quoted_literal_re.finditer(src)
-                ):
-                    matching.add(mod_name)
         return {
             IdentitySpellingFamily: frozenset(matching),
             DeclaredIdentityFamily: None,
@@ -253,15 +231,18 @@ class RestatedIdentityDetector(
             ]
             if local_decl_strings:
                 target_paths = frozenset(m.file_path for m in target_modules)
-                quoted_literal_re = re.compile(r"""(?:'([^'\n\\]+)'|"([^"\n\\]+)")""")
+                sources_by_mod = {m.module_name: m.source for m in modules.modules}
+                quoted_inv = cached_quoted_literal_to_modules(sources_by_mod)
+                matching_mod_names: set[str] = set()
+                for lit in local_decl_strings:
+                    mods_for_lit = quoted_inv.get(lit)
+                    if mods_for_lit is not None:
+                        matching_mod_names.update(mods_for_lit)
                 matching_site_mods = [
                     m
                     for m in modules.modules
                     if m.file_path not in target_paths
-                    and any(
-                        (match.group(1) or match.group(2)) in local_decl_strings
-                        for match in quoted_literal_re.finditer(m.source)
-                    )
+                    and m.module_name in matching_mod_names
                 ]
                 if matching_site_mods:
                     CollectedFamilyCacheContext.preload_family_batches(

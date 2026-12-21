@@ -10840,9 +10840,22 @@ class CompactClassFamilyIndexBuilder:
 
 
 @ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
+@ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
+def _compact_class_family_index_by_module_ids() -> dict[
+    tuple[int, ...],
+    tuple[tuple[ParsedModule, ...], CompactClassFamilyIndex],
+]:
+    return {}
+
+
 def _compact_class_family_index_from_modules(
     modules: tuple[ParsedModule, ...],
 ) -> CompactClassFamilyIndex:
+    mod_cache = _compact_class_family_index_by_module_ids()
+    mod_key = tuple(id(m) for m in modules)
+    cached_mod = mod_cache.get(mod_key)
+    if cached_mod is not None and cached_mod[0] == modules:
+        return cached_mod[1]
     cache_dir = ParsedModule.first_family_cache_dir(modules)
     cache_ctx = (
         nullcontext()
@@ -10850,9 +10863,11 @@ def _compact_class_family_index_from_modules(
         else InstalledModule.cached_if_unset(cache_dir)
     )
     with suspend_cyclic_gc(), cache_ctx:
-        return build_compact_class_family_index(
+        built = build_compact_class_family_index(
             CompactModuleClassHeader.from_modules(modules)
         )
+    mod_cache[mod_key] = (modules, built)
+    return built
 
 
 @ScanCache.cached_for_families(CompactModuleClassProjectionFamily)
