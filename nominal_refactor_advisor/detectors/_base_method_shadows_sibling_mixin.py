@@ -549,69 +549,6 @@ class BaseMethodShadowsSiblingMixinDetector(
         CompactModuleClassProjectionFamily,
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        classes = class_index.classes_by_symbol
-        mi_symbols = [
-            sym
-            for sym, cls in classes.items()
-            if len(cls.resolved_base_symbols) >= 2
-        ]
-        if not mi_symbols:
-            return []
-        authority = ClassMroAuthority(classes, DeclaredBases())
-        relevant_mi: list[str] = []
-        precomputed_mros: dict[str, tuple[str, ...]] = {}
-        needed_paths: set[str] = set()
-        for sym in mi_symbols:
-            if (
-                classes[sym].file_path not in in_scope_paths
-                and not any(
-                    anc in classes and classes[anc].file_path in in_scope_paths
-                    for anc in class_index.ancestor_symbols(sym)
-                )
-            ):
-                continue
-            mro_decls = authority.lookup_prefix(sym)
-            mro_syms = tuple(decl.symbol for decl in mro_decls) or (sym,)
-            if len(mro_syms) < 3:
-                continue
-            mro_paths = {
-                classes[anc].file_path
-                for anc in mro_syms
-                if anc in classes
-            }
-            if mro_paths & in_scope_paths:
-                relevant_mi.append(sym)
-                precomputed_mros[sym] = mro_syms
-                needed_paths.update(mro_paths)
-        if not relevant_mi:
-            return []
-        stub_modules = tuple(
-            item
-            for module in modules
-            if module.file_path in needed_paths
-            for item in collect_family_items(module, ClassMethodStubProjectionFamily)
-        )
-        return self._findings_from_sites(
-            _find_shadowed_sites_from_compact(
-                class_index,
-                stub_modules,
-                candidate_symbols=relevant_mi,
-                precomputed_mros=precomputed_mros,
-            )
-        )
     finding_spec = finding_spec_template(
         PatternId.BASE_METHOD_SHADOWS_SIBLING_MIXIN,
         "Base no-op hook shadows sibling mixin override in C3 MRO (IMPL-12)",

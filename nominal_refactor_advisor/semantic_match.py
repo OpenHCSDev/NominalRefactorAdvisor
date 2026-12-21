@@ -7,6 +7,7 @@ import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Collection
 from dataclasses import dataclass
+from functools import singledispatch
 from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload
 from typing import Never
 
@@ -777,3 +778,215 @@ def single_call_arg_name(node: ast.AST | None) -> str | None:
 def single_assign_target(node: ast.stmt) -> ast.AST | None:
     assignment = as_ast(node, ast.Assign)
     return None if assignment is None else single_item(assignment.targets)
+
+
+def is_ast(node: ast.AST | None, node_type: type[ast.AST]) -> bool:
+    """Whether `node` is an instance of `node_type` without allocating a visitor."""
+
+    return as_ast(node, node_type) is not None
+
+
+@singledispatch
+def _value_as_str(value: object) -> str | None:
+    del value
+    return None
+
+
+@_value_as_str.register(str)
+def _value_as_str_str(value: str) -> str | None:
+    return value
+
+
+@singledispatch
+def _value_as_bool(value: object) -> bool | None:
+    del value
+    return None
+
+
+@_value_as_bool.register(bool)
+def _value_as_bool_bool(value: bool) -> bool | None:
+    return value
+
+
+@singledispatch
+def _value_as_int(value: object) -> int | None:
+    del value
+    return None
+
+
+@_value_as_int.register(int)
+def _value_as_int_int(value: int) -> int | None:
+    return value
+
+
+@_value_as_int.register(bool)
+def _value_as_int_bool(value: bool) -> int | None:
+    del value
+    return None
+
+
+def constant_str(node: ast.AST | None) -> str | None:
+    """Return the string payload of an `ast.Constant`, or `None`."""
+
+    constant = as_ast(node, ast.Constant)
+    return None if constant is None else _value_as_str(constant.value)
+
+
+def constant_bool(node: ast.AST | None) -> bool | None:
+    """Return the boolean payload of an `ast.Constant`, or `None`."""
+
+    constant = as_ast(node, ast.Constant)
+    return None if constant is None else _value_as_bool(constant.value)
+
+
+def constant_int(node: ast.AST | None) -> int | None:
+    """Return the non-bool integer payload of an `ast.Constant`, or `None`."""
+
+    constant = as_ast(node, ast.Constant)
+    return None if constant is None else _value_as_int(constant.value)
+
+
+def is_none_constant(node: ast.AST | None) -> bool:
+    """Whether `node` is the literal `None` constant."""
+
+    constant = as_ast(node, ast.Constant)
+    return constant is not None and constant.value is None
+
+
+def is_ellipsis_constant(node: ast.AST | None) -> bool:
+    """Whether `node` is the literal `...` constant."""
+
+    constant = as_ast(node, ast.Constant)
+    return constant is not None and constant.value is Ellipsis
+
+
+def dotted_name(expr: ast.AST | None) -> str:
+    """Extract a dotted identifier chain (`a.b.c`, unwrapping subscripts) in O(depth)."""
+
+    parts: list[str] = []
+    current: ast.AST | None = expr
+    while current is not None:
+        name = as_ast(current, ast.Name)
+        if name is not None:
+            parts.append(name.id)
+            parts.reverse()
+            return ".".join(parts)
+        attr = as_ast(current, ast.Attribute)
+        if attr is not None:
+            parts.append(attr.attr)
+            current = attr.value
+            continue
+        sub = as_ast(current, ast.Subscript)
+        if sub is not None:
+            current = sub.value
+            continue
+        return ""
+    return ""
+
+
+def self_attr_name(
+    expr: ast.AST | None,
+    owner_names: frozenset[str] = frozenset({"self"}),
+) -> str | None:
+    """Return `attr` when `expr` is `<owner>.attr` for an owner in `owner_names`."""
+
+    attr = as_ast(expr, ast.Attribute)
+    if attr is None:
+        return None
+    owner = name_id(attr.value)
+    return attr.attr if owner is not None and owner in owner_names else None
+
+
+def decorator_leaf_name(decorator: ast.AST | None) -> str | None:
+    """Terminal identifier of a decorator (`@dec`, `@mod.dec`, `@mod.dec(...)`)."""
+
+    call = as_ast(decorator, ast.Call)
+    target = call.func if call is not None else decorator
+    return name_id(target) or attribute_name(target)
+
+
+def is_docstring_stmt(stmt: ast.stmt) -> bool:
+    """Whether `stmt` is a standalone string-literal expression statement."""
+
+    expr = as_ast(stmt, ast.Expr)
+    return expr is not None and constant_str(expr.value) is not None
+
+
+def statements_after_docstring(body: Sequence[ast.stmt]) -> Sequence[ast.stmt]:
+    """Return `body` without a leading docstring statement."""
+
+    if body and is_docstring_stmt(body[0]):
+        return body[1:]
+    return body
+
+
+def collect_ast_nodes(root: ast.AST, node_type: type[AstT]) -> tuple[AstT, ...]:
+    """Collect every descendant of `root` matching `node_type` without a custom visitor class."""
+
+    return tuple(
+        matched
+        for candidate in ast.walk(root)
+        if (matched := as_ast(candidate, node_type)) is not None
+    )
+
+
+@singledispatch
+def tuple_or_list_elts(node: object) -> tuple[ast.expr, ...] | None:
+    """Return `.elts` of an `ast.Tuple` or `ast.List`, else `None`."""
+
+    del node
+    return None
+
+
+@tuple_or_list_elts.register(ast.Tuple)
+@tuple_or_list_elts.register(ast.List)
+def _tuple_or_list_elts_seq(node: ast.Tuple | ast.List) -> tuple[ast.expr, ...]:
+    return tuple(node.elts)
+
+
+@singledispatch
+def sequence_elts(node: object) -> tuple[ast.expr, ...] | None:
+    """Return `.elts` of an `ast.Tuple`, `ast.List`, or `ast.Set`, else `None`."""
+
+    del node
+    return None
+
+
+@sequence_elts.register(ast.Tuple)
+@sequence_elts.register(ast.List)
+@sequence_elts.register(ast.Set)
+def _sequence_elts_seq(node: ast.Tuple | ast.List | ast.Set) -> tuple[ast.expr, ...]:
+    return tuple(node.elts)
+
+
+def is_load_context(ctx: ast.expr_context) -> bool:
+    return is_ast(ctx, ast.Load)
+
+
+def is_store_context(ctx: ast.expr_context) -> bool:
+    return is_ast(ctx, ast.Store)
+
+
+def is_write_context(ctx: ast.expr_context) -> bool:
+    return is_ast(ctx, ast.Store) or is_ast(ctx, ast.Del)
+
+
+def method_call_parts(node: ast.AST | None) -> tuple[ast.Call, ast.expr, str] | None:
+    """Return `(call, receiver, method_name)` when `node` is `receiver.method(...)`."""
+
+    call = as_ast(node, ast.Call)
+    if call is None:
+        return None
+    attr = as_ast(call.func, ast.Attribute)
+    if attr is None:
+        return None
+    return call, attr.value, attr.attr
+
+
+def call_callee_name(node: ast.AST | None) -> str | None:
+    """Return the bare or terminal attribute name called by `node`, or `None`."""
+
+    call = as_ast(node, ast.Call)
+    if call is None:
+        return None
+    return name_id(call.func) or attribute_name(call.func)

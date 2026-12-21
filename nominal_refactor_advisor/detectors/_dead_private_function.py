@@ -325,53 +325,6 @@ class DeadPrivateFunctionDetector(
         )
         return {family: matching}
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        family = self.module_projection_family
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
-        target_sites = [
-            site
-            for module in target_modules
-            for site in family.sites(module)
-        ]
-        if not target_sites:
-            return []
-        remaining = {site.group for site in target_sites}
-        referenced: set[str] = set()
-        target_paths = frozenset(module.path for module in target_modules)
-        ordered_modules = (
-            *target_modules,
-            *(module for module in modules if module.path not in target_paths),
-        )
-        for module in ordered_modules:
-            source = module.source
-            if (
-                not any(name in source for name in remaining)
-                and "\\x" not in source
-                and "\\u" not in source
-                and "\\N{" not in source
-            ):
-                continue
-            batch = module.in_memory_family_batch(family)
-            if batch is not None and batch.items:
-                names = batch.items[0].facts.names
-            else:
-                names = family.facts(module).names
-            hit = remaining & names
-            if hit:
-                referenced.update(hit)
-                remaining.difference_update(hit)
-                if not remaining:
-                    return []
-        return self.findings_from_sites(target_sites, frozenset(referenced))
-
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, PrivateNameReads]]
     ) -> frozenset[str]:

@@ -41,7 +41,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector,
     CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
@@ -696,78 +696,12 @@ def _class_ancestor_simple_names(
     return frozenset(names)
 
 
-class _NonNominalAndCodecDetector(CompactClassIndexMultiProjectionDetector):
+class _NonNominalAndCodecDetector(
+    SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],
+):
     """Shared substrate for P168, P169, and P170 detectors."""
 
-    module_projection_families = (
-        NonNominalAndCodecModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    def _focused_target_modules(
-        self,
-        modules: ParsedModuleSet,
-        in_scope_modules: tuple[ParsedModule, ...],
-    ) -> tuple[ParsedModule, ...]:
-        del in_scope_modules
-        return modules.modules
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(class_index, projections, in_scope_paths)
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = NonNominalAndCodecModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_modules = tuple(
-            module for module in modules.modules if includes_path(module.path)
-        )
-        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
-        if not in_scope_paths:
-            return []
-        target_modules = self._focused_target_modules(modules, in_scope_modules)
-        class_index = CompactClassFamilyIndex.from_modules(target_modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            target_modules,
-            NonNominalAndCodecModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(module, NonNominalAndCodecModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = NonNominalAndCodecModuleFamily
 
 
 class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):

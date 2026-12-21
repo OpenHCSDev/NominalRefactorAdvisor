@@ -225,25 +225,6 @@ class CarrierCollapseCandidateDetector(
             (CompactProductFlowModuleProjectionFamily,),
         )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        focused_modules = self._focused_product_flow_modules(
-            modules, includes_path, config
-        )
-        if not focused_modules:
-            return []
-        repository = _focused_product_flow_repository(focused_modules, modules)
-        return [
-            finding
-            for component in self._proven_components(repository)
-            for finding in (self._finding_for_candidate(component),)
-            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
-        ]
-
     def _candidate_items(
         self,
         modules: ParsedModuleSet,

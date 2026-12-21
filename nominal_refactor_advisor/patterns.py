@@ -2437,3 +2437,8 @@ class PatternId(IntEnum):
         member.witness_capabilities = witness_capabilities
         member.is_micro_split = is_micro_split
         return member
+
+    def diff_delta_key(self, finding, primary):
+        if self is PatternId.DEAD_MODULE:
+            return (finding.detector_id, str(finding.pattern_id.value), finding.title, '' if primary is None else primary.file_path)
+        return (finding.detector_id, str(finding.pattern_id.value), finding.title, '' if primary is None else primary.file_path, '' if primary is None else primary.symbol)

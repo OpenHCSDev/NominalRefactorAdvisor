@@ -62,7 +62,6 @@ from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edi
 from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     AnswerBranchPushProofABC,
     AnswerBranchSite,
-    ConstantAnswerPushConsumer,
     _contains_super_call,
     _indent_methods,
     _method_header_text,
@@ -105,6 +104,7 @@ from nominal_refactor_advisor.relocation_observations import (
     statements_after_docstring,
     takes_only_receiver,
 )
+from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
 
 
 _NON_DATACLASS_BASE_SYMBOLS = frozenset(
@@ -1757,7 +1757,7 @@ def _resolve_constant_false_ancestor(
 
 def _prove_consumer(
     snapshot: CodemodSourceSnapshot,
-    consumer: ConstantAnswerPushConsumer,
+    consumer: PushForeignAbsenceBranchOperation,
     member_name: str,
     base_owner_symbol: str,
     base_owner_target: ResolvedClassTarget,
@@ -2012,7 +2012,7 @@ class OwnStateBranchAnswerProof:
         member_name: str,
         subtype_name: str,
         subtype_docstring: str,
-        consumers: Sequence[ConstantAnswerPushConsumer],
+        consumers: Sequence[PushForeignAbsenceBranchOperation],
         *,
         factory_name: str = "classified",
         delete_if_unread: bool = True,
@@ -2492,8 +2492,8 @@ class OwnStateBranchAnswerOperation(RepositorySourceReprovedOperation):
     member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     subtype_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     subtype_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    consumers: tuple[ConstantAnswerPushConsumer, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ConstantAnswerPushConsumer)
+    consumers: tuple[PushForeignAbsenceBranchOperation, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(PushForeignAbsenceBranchOperation)
     )
     factory_name: str = codemod_payload_field(
         RequiredStringPayloadValueCodec(), default="classified"

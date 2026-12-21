@@ -221,13 +221,6 @@ class EnvironmentReadKind(StrEnum):
         _owner, separator, method_name = self.value.partition(".")
         return method_name if separator else None
 
-@dataclass(frozen=True)
-class SourceLocationZipDescriptorShape(SemanticRecord):
-    """Shared schema for zipped source-location descriptor declarations."""
-
-    line_numbers_attribute_name: str
-    symbol_names_attribute_name: str
-
 
 @dataclass(frozen=True)
 class ImpactDelta(SemanticRecord):
@@ -424,20 +417,7 @@ class FindingMetrics(SemanticRecord):
         """Stable `--diff-base` matching key for this finding across edits."""
 
         primary = finding.primary_evidence
-        if finding.pattern_id is PatternId.DEAD_MODULE:
-            return (
-                finding.detector_id,
-                str(finding.pattern_id.value),
-                finding.title,
-                "" if primary is None else primary.file_path,
-            )
-        return (
-            finding.detector_id,
-            str(finding.pattern_id.value),
-            finding.title,
-            "" if primary is None else primary.file_path,
-            "" if primary is None else primary.symbol,
-        )
+        return finding.pattern_id.diff_delta_key(finding, primary)
 
     def relocated_diff_delta_key(
         self, finding: RefactorFinding

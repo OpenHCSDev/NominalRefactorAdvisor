@@ -1139,14 +1139,17 @@ class JsonFindingPayloadMode(StrEnum):
     counts_only = "counts_only"
     semantic_boundary_evidence = "semantic_boundary_evidence"
 
+    def json_finding_payload_projection_payload(self, findings: list[RefactorFinding]) -> list[JsonObject]:
+        if self is JsonFindingPayloadMode.full:
+            return [json_report_object(finding) for finding in findings]
+        return []
+
 
 def json_finding_payload_projection_payload(
     findings: list[RefactorFinding],
     mode: JsonFindingPayloadMode,
 ) -> list[JsonObject]:
-    if mode is JsonFindingPayloadMode.full:
-        return [json_report_object(finding) for finding in findings]
-    return []
+    return mode.json_finding_payload_projection_payload(findings)
 
 
 def _full_execution_plan_payload(report: RefactorExecutionPlanReport) -> JsonObject:

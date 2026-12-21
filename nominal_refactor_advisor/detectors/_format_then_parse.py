@@ -437,69 +437,6 @@ class FormatThenParseDetector(
         site_modules = FormatThenParseProjectionFamily.modules_in(projections_by_family)
         return self._findings_from_sites(site_modules, class_projections, class_index)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        target_paths = frozenset(m.file_path for m in target_modules)
-        has_target_classes = any("class " in m.source for m in target_modules)
-        class_index: CompactClassFamilyIndex | None = None
-        target_name_tokens: tuple[str, ...] = ()
-        if has_target_classes:
-            class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-            target_class_names = {
-                indexed.simple_name
-                for indexed in class_index.classes_by_symbol.values()
-                if indexed.file_path in target_paths
-            }
-            if target_class_names:
-                target_name_tokens = tuple(
-                    sorted(
-                        target_class_names
-                        | {
-                            m.module_name.rsplit(".", 1)[-1]
-                            for m in target_modules
-                            if m.module_name
-                        }
-                    )
-                )
-        candidate_parsed: list[ParsedModule] = []
-        site_modules: list[FormatThenParseModule] = []
-        for module in modules:
-            is_target = module.file_path in target_paths
-            if not is_target and not target_name_tokens:
-                continue
-            if not any(token in module.source for token in _PARSE_CALL_TOKENS):
-                continue
-            if not is_target and not any(
-                tok in module.source for tok in target_name_tokens
-            ):
-                continue
-            items = tuple(
-                item
-                for item in collect_family_items(module, FormatThenParseProjectionFamily)
-                if item.sites
-            )
-            if items:
-                candidate_parsed.append(module)
-                site_modules.extend(items)
-        if not site_modules:
-            return []
-        if class_index is None:
-            class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        headers = CompactModuleClassHeader.from_modules(tuple(candidate_parsed))
-        findings = [
-            finding
-            for finding in self._findings_from_sites(site_modules, headers, class_index)
-            if any(loc.file_path in target_paths for loc in finding.evidence)
-        ]
-        return self._normalize_findings(findings, config)
-
 
 __all__ = (
     "FormatThenParseDetector",

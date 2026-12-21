@@ -15,6 +15,16 @@ from nominal_refactor_advisor.value_expression import (
 )
 
 
+class FunctionDefVisitorMixin(ast.NodeVisitor):
+    """Route `visit_AsyncFunctionDef` to `visit_FunctionDef` once on the base."""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.visit_FunctionDef(node)
+
+
 class ForLoopVisitor(ast.NodeVisitor, ABC):
     """Visit loop nodes in the order supplied by their scope owner."""
 

@@ -335,61 +335,6 @@ class NonExceptionExceptHandlerDetector(
             frontier = next_frontier
         return {NonExceptionExceptHandlerSiteFamily: frozenset(req_mods)}
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for site in NonExceptionExceptHandlerSiteFamily.sites(module)
-        ]
-        frontier = {
-            site.group
-            for site in target_sites
-            if site.group not in _BUILTIN_EXCEPTION_NAMES
-        }
-        if not frontier:
-            return []
-        class_modules = tuple(
-            module for module in modules if "class " in module.source
-        )
-        all_defs: dict[str, list[tuple[str, ...]]] = {}
-        resolved: set[str] = set()
-        sources_by_mod = {m.module_name: m.source for m in modules.modules}
-        class_def_inv = cached_class_def_to_modules(sources_by_mod)
-        mod_by_name = {m.module_name: m for m in class_modules}
-        while frontier:
-            resolved.update(frontier)
-            frontier_frozen = frozenset(frontier)
-            next_frontier: set[str] = set()
-            cand_mod_names: set[str] = set()
-            for name in frontier_frozen:
-                mods_for_name = class_def_inv.get(name)
-                if mods_for_name is not None:
-                    cand_mod_names.update(mods_for_name)
-            for mod_name in cand_mod_names:
-                module = mod_by_name.get(mod_name)
-                if module is None:
-                    continue
-                for cls_name, bases in _class_bases_in_module(module, frontier_frozen):
-                    all_defs.setdefault(cls_name, []).append(bases)
-                    for base in bases:
-                        if (
-                            base not in resolved
-                            and base not in _BUILTIN_EXCEPTION_NAMES
-                            and base not in _KNOWN_NON_EXCEPTION_BASES
-                        ):
-                            next_frontier.add(base)
-            frontier = next_frontier
-        return self.findings_from_sites(
-            target_sites, _provably_non_exception_class_names(all_defs)
-        )
-
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, ClassBaseHierarchyFacts]]
     ) -> frozenset[str]:

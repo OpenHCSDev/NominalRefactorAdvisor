@@ -290,33 +290,6 @@ class ImportOnlyForModuleNameDetector(
                 req_mods.add(site.target_module)
         return {ImportOnlyForModuleNameSiteFamily: frozenset(req_mods)}
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
-        if not target_modules:
-            return []
-        target_scan_modules = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(
-                module, ImportOnlyForModuleNameSiteFamily
-            )
-        )
-        if not any(mod.sites for mod in target_scan_modules):
-            return []
-        context = frozenset(module.module_name for module in modules)
-        findings = self.findings_from_sites(
-            (site for mod in target_scan_modules for site in mod.sites),
-            context,
-        )
-        return self._normalize_findings(findings, config)
-
     def joined(
         self,
         modules: Sequence[ScanModule[ModuleNameCandidateSite, str]],

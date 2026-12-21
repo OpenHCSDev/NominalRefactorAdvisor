@@ -284,54 +284,6 @@ class HotLoopDeviceSyncDetector(
                 req_mods.add(mod_name)
         return {HotLoopDeviceSyncSiteFamily: frozenset(req_mods)}
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules.modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        with suspend_cyclic_gc():
-            CollectedFamilyCacheContext.preload_family_batches(
-                target_modules, HotLoopDeviceSyncSiteFamily
-            )
-            target_sites = tuple(
-                site
-                for module in target_modules
-                for mod_rec in collect_family_items(module, HotLoopDeviceSyncSiteFamily)
-                for site in mod_rec.sites
-            )
-            if not target_sites:
-                return []
-            needed_groups = frozenset(site.group for site in target_sites if site.group)
-            siblings: dict[str, set[str]] = {}
-            if needed_groups:
-                sibling_candidates = tuple(
-                    module
-                    for module in modules.modules
-                    if "class " in module.source
-                    and any(suffix in module.source for suffix in _DEFERRED_SUFFIXES)
-                    and any(name in module.source for name in needed_groups)
-                )
-                if sibling_candidates:
-                    CollectedFamilyCacheContext.preload_family_batches(
-                        sibling_candidates, HotLoopDeviceSyncSiteFamily
-                    )
-                    for module in sibling_candidates:
-                        for mod_rec in collect_family_items(
-                            module, HotLoopDeviceSyncSiteFamily
-                        ):
-                            for method_name, sibling_label in mod_rec.facts.sibling_map:
-                                if method_name in needed_groups:
-                                    siblings.setdefault(method_name, set()).add(
-                                        sibling_label
-                                    )
-        context = {name: tuple(sorted(labels)) for name, labels in siblings.items()}
-        findings = self.findings_from_sites(target_sites, context)
-        return self._normalize_findings(findings, config)
-
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, SyncSiblingFacts]]
     ) -> dict[str, tuple[str, ...]]:

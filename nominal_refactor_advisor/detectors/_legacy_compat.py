@@ -45,7 +45,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector,
     CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
@@ -882,70 +882,12 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
 # ---------------------------------------------------------------------------
 
 
-class _LegacyCompatDetector(CompactClassIndexMultiProjectionDetector):
+class _LegacyCompatDetector(
+    SingleProjectionSpecDetector[LegacyCompatModuleProjection],
+):
     """Shared projection & focused-scope substrate for P162 and P163."""
 
-    module_projection_families = (
-        LegacyCompatModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[LegacyCompatModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[LegacyCompatModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(
-                class_index, projections, in_scope_paths
-            )
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = LegacyCompatModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            LegacyCompatModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, LegacyCompatModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = LegacyCompatModuleFamily
 
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:

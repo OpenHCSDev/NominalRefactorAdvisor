@@ -1112,6 +1112,14 @@ class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            AntiCheatSealsModuleFamily,
+        )
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            SlopFactoryModuleFamily,
+        )
         seal_mods = tuple(
             projection
             for module in modules.modules

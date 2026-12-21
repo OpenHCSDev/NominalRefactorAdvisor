@@ -106,6 +106,186 @@ def _child_private_kib(parent_rss_kib: int) -> int:
     return max(private_kib, hwm_delta_kib)
 
 
+def _terminate_forked_children(
+    children_fds_pids: Sequence[tuple[int, int]],
+    *,
+    max_child_kib: int,
+    memory_cost: WorkerMemoryCost | None,
+) -> None:
+    """Close pipes, record live private KiB peaks, terminate, and reap forked children."""
+
+    child_pids: list[int] = []
+    for fd, pid in children_fds_pids:
+        live_child_kib = _pid_private_kib(pid)
+        if live_child_kib > max_child_kib:
+            max_child_kib = live_child_kib
+        child_pids.append(pid)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if max_child_kib > 0:
+        (
+            memory_cost if memory_cost is not None else WorkerMemoryCost.here()
+        ).remember_peak(max_child_kib)
+    remaining = list(child_pids)
+    reap_deadline = time.monotonic() + 1.0
+    while remaining and time.monotonic() < reap_deadline:
+        still_alive: list[int] = []
+        for pid in remaining:
+            try:
+                waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                continue
+            if waited_pid == 0:
+                still_alive.append(pid)
+        remaining = still_alive
+        if remaining:
+            time.sleep(0.02)
+    for pid in remaining:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    for pid in remaining:
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+
+def fork_run_tasks(
+    tasks: Sequence[Callable[[], WorkResultT]],
+    *,
+    parent_task: Callable[[], None] | None = None,
+    memory_cost: WorkerMemoryCost | None = None,
+    flush_sqlite: bool = True,
+    initialize_scan_cache: bool = True,
+    worker_label: str = "forked worker",
+) -> list[WorkResultT]:
+    """Run independent callables in forked children with GC freeze, cancel checks, peak-RAM tracking, and eager reaping."""
+
+    if not tasks:
+        if parent_task is not None:
+            parent_task()
+        return []
+    if threading.current_thread() is not threading.main_thread():
+        results = [task() for task in tasks]
+        if parent_task is not None:
+            parent_task()
+        if flush_sqlite:
+            _flush_loaded_family_sqlite_stores()
+        return results
+
+    gc_was_enabled = gc.isenabled()
+    froze_here = gc_was_enabled and gc.get_freeze_count() == 0
+    if froze_here:
+        _, gen1, gen2 = gc.get_count()
+        if gen1 > 0 or gen2 > 0:
+            gc.collect()
+        gc.freeze()
+    if gc_was_enabled:
+        gc.disable()
+    parent_rss_kib = NraHostProcesses._resident_kib(os.getpid()) or 0
+    children: dict[int, tuple[int, int, bytearray]] = {}
+    ordered: list[WorkResultT | None] = [None] * len(tasks)
+    max_child_kib = 0
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        for offset, task in enumerate(tasks):
+            reader, writer = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(reader)
+                for open_fd in children:
+                    os.close(open_fd)
+                gc.disable()
+                if initialize_scan_cache and ScanCache.active() is None:
+                    ScanCache.initialize_worker()
+                try:
+                    try:
+                        value = task()
+                        if flush_sqlite:
+                            _flush_loaded_family_sqlite_stores()
+                        payload = pickle.dumps(
+                            (True, value, _child_private_kib(parent_rss_kib)),
+                            protocol=pickle.HIGHEST_PROTOCOL,
+                        )
+                    except BaseException:  # noqa: BLE001
+                        if flush_sqlite:
+                            _flush_loaded_family_sqlite_stores()
+                        payload = pickle.dumps(
+                            (False, traceback.format_exc(), 0),
+                            protocol=pickle.HIGHEST_PROTOCOL,
+                        )
+                    with os.fdopen(writer, "wb") as out:
+                        out.write(payload)
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                finally:
+                    os._exit(0)
+            os.close(writer)
+            children[reader] = (offset, pid, bytearray())
+
+        if parent_task is not None:
+            parent_task()
+        if flush_sqlite:
+            _flush_loaded_family_sqlite_stores()
+
+        with selectors.DefaultSelector() as selector:
+            for fd in children:
+                selector.register(fd, selectors.EVENT_READ)
+            while children:
+                ExecutionCancelToken.check("fork_pool")
+                events = selector.select(timeout=0.5)
+                if not events:
+                    continue
+                for sel_key, _ in events:
+                    fd = sel_key.fd
+                    offset, pid, buf = children[fd]
+                    chunk = os.read(fd, 1 << 20)
+                    if chunk:
+                        buf += chunk
+                        continue
+                    selector.unregister(fd)
+                    os.close(fd)
+                    del children[fd]
+                    _, status = os.waitpid(pid, 0)
+                    if not buf:
+                        raise RuntimeError(
+                            f"{worker_label} exited without result (wait status {status})"
+                        )
+                    ok, payload_val, child_kib = pickle.loads(bytes(buf))
+                    if not ok:
+                        raise RuntimeError(f"{worker_label} failed:\n{payload_val}")
+                    if child_kib > max_child_kib:
+                        max_child_kib = child_kib
+                    ordered[offset] = payload_val
+    except BaseException:
+        _terminate_forked_children(
+            [(fd, pid) for fd, (_offset, pid, _buf) in list(children.items())],
+            max_child_kib=max_child_kib,
+            memory_cost=memory_cost,
+        )
+        raise
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+        if froze_here:
+            gc.unfreeze()
+
+    if max_child_kib > 0:
+        (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(
+            max_child_kib
+        )
+    return [cast(WorkResultT, item) for item in ordered]
+
+
 def _fork_map_batches(
     items: Sequence[WorkItemT],
     worker_count: int,
@@ -281,48 +461,11 @@ def _fork_map_batches(
                         max_child_kib = child_kib
                     chunk_results.extend(value)
     except BaseException:
-        child_pids: list[int] = []
-        for fd, (_offset, pid, _buf) in list(children.items()):
-            live_child_kib = _pid_private_kib(pid)
-            if live_child_kib > max_child_kib:
-                max_child_kib = live_child_kib
-            child_pids.append(pid)
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        if max_child_kib > 0:
-            (
-                memory_cost if memory_cost is not None else WorkerMemoryCost.here()
-            ).remember_peak(max_child_kib)
-        remaining = list(child_pids)
-        reap_deadline = time.monotonic() + 1.0
-        while remaining and time.monotonic() < reap_deadline:
-            still_alive: list[int] = []
-            for pid in remaining:
-                try:
-                    waited_pid, _ = os.waitpid(pid, os.WNOHANG)
-                except ChildProcessError:
-                    continue
-                if waited_pid == 0:
-                    still_alive.append(pid)
-            remaining = still_alive
-            if remaining:
-                time.sleep(0.02)
-        for pid in remaining:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        for pid in remaining:
-            try:
-                os.waitpid(pid, 0)
-            except ChildProcessError:
-                pass
+        _terminate_forked_children(
+            [(fd, pid) for fd, (_offset, pid, _buf) in list(children.items())],
+            max_child_kib=max_child_kib,
+            memory_cost=memory_cost,
+        )
         raise
     finally:
         if work_r_open:

@@ -31,11 +31,7 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    CodemodPayloadRecord,
-    OptionalStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -144,6 +140,7 @@ from nominal_refactor_advisor.relocation_observations import (
     declares_abstract,
 )
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
 
 ConstantValue = bool | str
 
@@ -2086,24 +2083,6 @@ def _indent_methods(methods: Sequence[str], indent: str) -> str:
     return "\n".join(f"{indent}{line}" if line else "" for line in joined.splitlines())
 
 
-@dataclass(frozen=True)
-class ConstantAnswerPushConsumer(CodemodPayloadRecord):
-    """One consumer branch site to push onto its constant-answer family."""
-
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-
-    def __post_init__(self) -> None:
-        if self.test_line < 1:
-            raise ValueError("test_line must be a positive line number")
-        if not self.method_name.isidentifier() or keyword_module.iskeyword(self.method_name):
-            raise ValueError("method_name must be a Python identifier")
 
 
 def _iter_direct_returns(statements: Sequence[ast.stmt]) -> Iterator[ast.Return]:
@@ -2843,8 +2822,8 @@ class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
     and delete the constant answer declarations atomically when no reads remain."""
 
     member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    consumers: tuple[ConstantAnswerPushConsumer, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ConstantAnswerPushConsumer)
+    consumers: tuple[PushForeignAbsenceBranchOperation, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(PushForeignAbsenceBranchOperation)
     )
     delete_if_unread: bool = codemod_payload_field(
         BooleanPayloadValueCodec(), default=True
@@ -3191,7 +3170,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
         ]
         embedded_count = len(embedded_consumers)
         existing_dispatches = family.existing_dispatch_summary(snapshot)
-        consumers: list[ConstantAnswerPushConsumer] = []
+        consumers: list[PushForeignAbsenceBranchOperation] = []
         for consumer, consumer_target, function, _raw_site, needs_pick in resolved_consumers:
             if not needs_pick:
                 method_name = function.name
@@ -3258,7 +3237,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                     )
                 )
             consumers.append(
-                ConstantAnswerPushConsumer(
+                PushForeignAbsenceBranchOperation(
                     target=consumer_target,
                     test_line=consumer.line,
                     method_name=method_name,
@@ -3303,15 +3282,4 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-__all__ = (
-    "AnswerBranchSite",
-    "ConstantAnswerFamily",
-    "ConstantAnswerPushConsumer",
-    "ConstantAnswerPushProof",
-    "ConstantSubtypeAnswerFindingRecipeSynthesizer",
-    "DeleteConstantSubtypeAnswerOperation",
-    "OrElseGuardedStatementDispatchSite",
-    "ParsedAnswerTest",
-    "PushConstantSubtypeAnswerOperation",
-    "find_answer_dispatch_site",
-)
+__all__ = ('AnswerBranchSite', 'ConstantAnswerFamily', 'ConstantAnswerPushProof', 'ConstantSubtypeAnswerFindingRecipeSynthesizer', 'DeleteConstantSubtypeAnswerOperation', 'OrElseGuardedStatementDispatchSite', 'ParsedAnswerTest', 'PushConstantSubtypeAnswerOperation', 'find_answer_dispatch_site')

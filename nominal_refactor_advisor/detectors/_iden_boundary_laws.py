@@ -54,7 +54,8 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.dataclass_projectors import DATACLASS_PROJECTOR_CALL_NAMES
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector,
+    path_outside_scope as _path_outside_scope,
     CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
@@ -1183,77 +1184,12 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
         ]
 
 
-def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
-    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
-
-
-class _IdenBoundaryDetector(CompactClassIndexMultiProjectionDetector):
+class _IdenBoundaryDetector(
+    SingleProjectionSpecDetector[IdenBoundaryModuleProjection],
+):
     """Shared substrate for IDEN boundary law detectors."""
 
-    supports_focused_report_scope = True
-    module_projection_families = (
-        IdenBoundaryModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[IdenBoundaryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[IdenBoundaryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(class_index, projections, in_scope_paths)
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = IdenBoundaryModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    focused_scope_local_only: bool = False
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_modules = tuple(
-            module for module in modules.modules if includes_path(module.path)
-        )
-        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
-        if not in_scope_paths:
-            return []
-        target_modules = in_scope_modules if self.focused_scope_local_only else modules.modules
-        class_index = CompactClassFamilyIndex.from_modules(target_modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            target_modules,
-            IdenBoundaryModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(module, IdenBoundaryModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = IdenBoundaryModuleFamily
 
 
 class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
@@ -1652,7 +1588,14 @@ class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
     """IDEN-4: Flag comparisons, ratios, or deltas mixing distinct bare-primitive units or scopes."""
 
     detector_id = "bare_primitive_unit_scope_conflation"
-    focused_scope_local_only = True
+
+    def _focused_target_modules(
+        self,
+        modules: ParsedModuleSet,
+        in_scope_modules: tuple[ParsedModule, ...],
+    ) -> tuple[ParsedModule, ...]:
+        del modules
+        return in_scope_modules
 
     finding_spec = finding_spec_template(
         PatternId.BARE_PRIMITIVE_UNIT_SCOPE_CONFLATION,

@@ -45,8 +45,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
 )
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
+from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.implementation_identity import AnswerDeclaration
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind
+from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_families.parsed_index import (
@@ -145,7 +148,6 @@ from nominal_refactor_advisor.observation_families import (
     NumericLiteralDispatchObservationFamily,
 )
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
-from nominal_refactor_advisor.positional_forwarding import PositionalForwardingCall
 from nominal_refactor_advisor.class_index import (
     ClsRegistryMembership,
     CompactClassFamilyIndex,
@@ -168,7 +170,7 @@ from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
     sorted_tuple,
 )
-from nominal_refactor_advisor.models import CERTIFIED, STRONG_HEURISTIC, BranchCountMetrics, CertifiedFindingSpec, DispatchCountMetrics, FindingMetrics, FindingBuildContext, FindingBuildContextKwargs, FindingObligationClass, FindingSemantics, FindingSpec, HighConfidenceCertifiedFindingSpec, HighConfidenceFindingSpec, HierarchyCandidateMetrics, ImpactDelta, MappingMetrics, OrchestrationMetrics, ParameterThreadMetrics, ProbeCountMetrics, RefactorFinding, RequiredRelationDeclaration, RegistrationMetrics, RepeatedMethodMetrics, ResolutionAxisMetrics, SemanticFieldRole, SentinelSimulationMetrics, SourceLocationZipDescriptorShape, WitnessCarrierMetrics
+from nominal_refactor_advisor.models import CERTIFIED, STRONG_HEURISTIC, BranchCountMetrics, CertifiedFindingSpec, DispatchCountMetrics, FindingMetrics, FindingBuildContext, FindingBuildContextKwargs, FindingObligationClass, FindingSemantics, FindingSpec, HighConfidenceCertifiedFindingSpec, HighConfidenceFindingSpec, HierarchyCandidateMetrics, ImpactDelta, MappingMetrics, OrchestrationMetrics, ParameterThreadMetrics, ProbeCountMetrics, RefactorFinding, RequiredRelationDeclaration, RegistrationMetrics, RepeatedMethodMetrics, ResolutionAxisMetrics, SemanticFieldRole, SentinelSimulationMetrics, WitnessCarrierMetrics
 from nominal_refactor_advisor.observation_graph import (
     ObservationGraph,
     ObservationKind,
@@ -201,6 +203,74 @@ from nominal_refactor_advisor.detectors._substrate_support import (
     CLASS_INDEX_PROJECTION,
     CLASS_NODE_AUTHORITY,
 )
+
+@dataclass(frozen=True)
+class PositionalForwardingCall:
+    """A callable expression receiving named parameters in one return call."""
+
+    callee: ast.expr
+    parameter_names: tuple[str, ...]
+    argument_names: tuple[str, ...]
+
+    @classmethod
+    def from_callable(
+        cls, function: Callable[..., object]
+    ) -> PositionalForwardingCall | None:
+        """Project native source through the same positional-call contract."""
+        node = NativeDeclaration(function).node
+        if not isinstance(node, ast.FunctionDef):
+            return None
+        return cls.from_function(node)
+
+    @classmethod
+    def from_function(
+        cls, function: ast.FunctionDef
+    ) -> PositionalForwardingCall | None:
+        signature = CompactFunctionSignature.from_arguments(function.args)
+        if (
+            function.decorator_list
+            or any(
+                parameter.kind is not CompactParameterKind.POSITIONAL_OR_KEYWORD
+                for parameter in signature.parameters
+            )
+            or len(signature.required_names) != len(signature.parameters)
+        ):
+            return None
+        body = statements_without_docstring(function.body)
+        if not body or not isinstance(body[-1], ast.Return):
+            return None
+        call = body[-1].value
+        if (
+            not isinstance(call, ast.Call)
+            or call.keywords
+            or any(not isinstance(argument, ast.Name) for argument in call.args)
+        ):
+            return None
+        parameter_names = tuple(parameter.name for parameter in signature.parameters)
+        argument_names = tuple(argument.id for argument in call.args)
+        if not set(argument_names) <= set(parameter_names):
+            return None
+        prefix = body[:-1]
+        if prefix:
+            if len(prefix) != 1 or not isinstance(prefix[0], ast.Delete):
+                return None
+            targets = prefix[0].targets
+            if any(not isinstance(target, ast.Name) for target in targets):
+                return None
+            deleted_names = tuple(target.id for target in targets)
+            callable_names = {
+                name.id for name in ast.walk(call.func) if isinstance(name, ast.Name)
+            }
+            unused_parameters = (
+                set(parameter_names) - set(argument_names) - callable_names
+            )
+            if (
+                len(set(deleted_names)) != len(deleted_names)
+                or not set(deleted_names) <= unused_parameters
+            ):
+                return None
+        return cls(call.func, parameter_names, argument_names)
+
 
 _PIPELINE_ASSIGN_STAGE = "assign"
 _PIPELINE_RETURN_STAGE = "return"
@@ -1587,6 +1657,107 @@ class CompactModuleProjectionDetectorMixin(
             config,
         )
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        """Derive focused-scope detection once from `focused_context_modules_by_family`."""
+
+        if not type(self).narrows_focused_context:
+            return super().detect_focused_report_scope(modules, config, includes_path)
+        target_modules = tuple(m for m in modules.modules if includes_path(m.path))
+        if not target_modules:
+            return []
+        families = type(self).compact_projection_families()
+        target_module_names = frozenset(m.module_name for m in target_modules)
+        target_file_paths = frozenset(m.file_path for m in target_modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            CompactModuleClassProjectionFamily,
+        )
+        class_projections = cast(
+            tuple[CompactModuleClassProjection, ...],
+            tuple(
+                proj
+                for m in modules.modules
+                for proj in collect_family_items(m, CompactModuleClassProjectionFamily)
+            ),
+        )
+        class_index = CompactClassFamilyIndex.from_projection_groups(
+            {CompactModuleClassProjectionFamily: class_projections}
+        )
+        non_class_families = tuple(
+            family for family in families if family is not CompactModuleClassProjectionFamily
+        )
+        for family in non_class_families:
+            CollectedFamilyCacheContext.preload_family_batches(target_modules, family)
+        target_items_by_family: dict[type[CollectedFamily], tuple[object, ...]] = {
+            CompactModuleClassProjectionFamily: tuple(
+                proj
+                for proj in class_projections
+                if proj.module_name in target_module_names
+            ),
+            **{
+                family: tuple(
+                    item
+                    for m in target_modules
+                    for item in collect_family_items(m, family)
+                )
+                for family in non_class_families
+            },
+        }
+        scope_context = FocusedCompactScopeContext(
+            class_index=class_index,
+            class_projections=class_projections,
+            target_module_names=target_module_names,
+            target_file_paths=target_file_paths,
+            sources_by_mod={m.module_name: m.source for m in modules.modules},
+            file_path_by_mod={m.module_name: m.file_path for m in modules.modules},
+            target_items_by_family=target_items_by_family,
+            config=config,
+            roots=tuple(dict.fromkeys(m.path.parent for m in target_modules)),
+        )
+        narrowing = type(self).focused_context_modules_by_family(scope_context)
+        if narrowing is not None and len(narrowing) == 0:
+            return []
+        grouped: CompactProjectionGroups = {}
+        for family in families:
+            if family is CompactModuleClassProjectionFamily:
+                grouped[family] = class_projections
+                continue
+            req_mods = None if narrowing is None else narrowing.get(family, None)
+            if req_mods is None:
+                needed_modules = modules.modules
+            else:
+                needed_names = req_mods | target_module_names
+                needed_modules = tuple(
+                    m for m in modules.modules if m.module_name in needed_names
+                )
+            CollectedFamilyCacheContext.preload_family_batches(needed_modules, family)
+            grouped[family] = tuple(
+                item
+                for m in needed_modules
+                for item in collect_family_items(m, family)
+            )
+        shared_contexts: dict[Hashable, object] = {
+            CompactProjectionGroupContextCacheKey(
+                CompactClassFamilyIndex.from_projection_groups
+            ): class_index
+        }
+        findings = self.detect_with_prepared_projections(
+            modules,
+            grouped,
+            shared_contexts,
+            config,
+        )
+        return [
+            finding
+            for finding in findings
+            if any(loc.file_path in target_file_paths for loc in finding.evidence)
+        ]
+
     @abstractmethod
     def _findings_from_compact_projections(
         self,
@@ -1782,6 +1953,108 @@ class CompactClassIndexMultiProjectionDetector(
     compact_shared_group_context_builder = staticmethod(
         CompactClassFamilyIndex.from_projection_groups
     )
+
+
+_SpecProjectionT = TypeVar("_SpecProjectionT")
+
+
+def path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
+    """True when focused-scope filtering is active and none of `paths` is in scope."""
+    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
+
+
+class SingleProjectionSpecDetector(
+    CompactClassIndexMultiProjectionDetector,
+    Generic[_SpecProjectionT],
+):
+    """Shared compact-index substrate for detectors driven by one CollectedFamily."""
+
+    supports_focused_report_scope = True
+    primary_projection_family: ClassVar[type[CollectedFamily]]
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        primary = cls.__dict__.get("primary_projection_family")
+        if primary is not None and "module_projection_families" not in cls.__dict__:
+            cls.module_projection_families = (
+                primary,
+                CompactModuleClassProjectionFamily,
+            )
+        super().__init_subclass__(**kwargs)
+
+    def _focused_target_modules(
+        self,
+        modules: ParsedModuleSet,
+        in_scope_modules: tuple[ParsedModule, ...],
+    ) -> tuple[ParsedModule, ...]:
+        del in_scope_modules
+        return modules.modules
+
+    @abstractmethod
+    def _match_specs(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[_SpecProjectionT],
+        in_scope_paths: frozenset[str],
+    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        raise NotImplementedError
+
+    def _build_all(
+        self,
+        class_index: CompactClassFamilyIndex,
+        projections: Sequence[_SpecProjectionT],
+        in_scope_paths: frozenset[str],
+    ) -> list[RefactorFinding]:
+        return [
+            self.build_finding(summary, evidence)
+            for summary, evidence in self._match_specs(
+                class_index, projections, in_scope_paths
+            )
+        ]
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del config
+        class_index = CompactClassFamilyIndex.require(context)
+        projections = cast(
+            Sequence[_SpecProjectionT],
+            self.primary_projection_family.modules_in(projections_by_family),
+        )
+        return self._build_all(class_index, projections, frozenset())
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        in_scope_modules = tuple(
+            module for module in modules.modules if includes_path(module.path)
+        )
+        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
+        if not in_scope_paths:
+            return []
+        target_modules = self._focused_target_modules(modules, in_scope_modules)
+        class_index = CompactClassFamilyIndex.from_modules(target_modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            target_modules,
+            self.primary_projection_family,
+        )
+        projections = cast(
+            tuple[_SpecProjectionT, ...],
+            tuple(
+                projection
+                for module in target_modules
+                for projection in collect_family_items(
+                    module, self.primary_projection_family
+                )
+            ),
+        )
+        return self._build_all(class_index, projections, in_scope_paths)
 
 
 @dataclass(frozen=True)
@@ -1988,7 +2261,9 @@ class SourceLocationEvidenceProperty:
 
 
 @dataclass(frozen=True)
-class SourceLocationZipEvidenceProperty(SourceLocationZipDescriptorShape):
+class SourceLocationZipEvidenceProperty(SemanticRecord):
+    line_numbers_attribute_name: str
+    symbol_names_attribute_name: str
     def __get__(
         self,
         instance: object | None,

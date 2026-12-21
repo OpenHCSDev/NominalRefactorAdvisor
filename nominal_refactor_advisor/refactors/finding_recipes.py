@@ -19,6 +19,7 @@ from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.codemod_authority_claims import (
     ast_target_authority_claim_from_target,
 )
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
 from nominal_refactor_advisor.codemod_runtime import (
     DelegatedRecipeDeclaration,
@@ -423,6 +424,51 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
             executable_recipe=recipe,
             evaluation_declaration_type=type(self),
         )
+
+    def prove_operation_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+        operation: RefactorRecipeOperation,
+        reason: str,
+        *,
+        recipe_id: str | None = None,
+    ) -> FindingRecipeEvaluation:
+        """Prove one operation into a `RefactorRecipe`, mapping `ValueError` to `stopped_evaluation`."""
+
+        resolved_id = (
+            recipe_id
+            if recipe_id is not None
+            else f"{finding.stable_id}-{operation.operation_key()}"
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=resolved_id,
+                reason=reason,
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+    def prove_operations_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+        operations: Sequence[RefactorRecipeOperation],
+        reason: str,
+        *,
+        recipe_id: str,
+    ) -> FindingRecipeEvaluation:
+        """Prove a sequence of operations into one `RefactorRecipe`, mapping `ValueError`."""
+
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=recipe_id,
+                reason=reason,
+            ).with_proved_operations(operations, context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
 
     @staticmethod
     def primary_evidence_target(finding: RefactorFinding) -> SourceRewriteTarget:

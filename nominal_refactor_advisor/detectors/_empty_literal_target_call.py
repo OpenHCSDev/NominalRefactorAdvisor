@@ -187,35 +187,6 @@ class EmptyLiteralTargetCallDetector(
                 req_mods.add(mod_name)
         return {EmptyLiteralTargetCallSiteFamily: frozenset(req_mods)}
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_sites = tuple(
-            site
-            for module in modules
-            if includes_path(module.path)
-            for site in EmptyLiteralTargetCallSiteFamily.sites(module)
-        )
-        if not target_sites:
-            return []
-        target_methods = frozenset(site.group for site in target_sites)
-        declared: set[str] = set()
-        nonempty: set[str] = set()
-        for module in modules:
-            source = module.source
-            if not any(name in source for name in target_methods):
-                continue
-            facts = EmptyLiteralTargetCallSiteFamily.facts(module)
-            declared.update(facts.declared_methods & target_methods)
-            nonempty.update(facts.nonempty_first_arg_methods & target_methods)
-            if declared >= target_methods and nonempty >= target_methods:
-                break
-        findings = self.findings_from_sites(target_sites, frozenset(declared & nonempty))
-        return self._normalize_findings(findings, config)
-
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, TargetContextFacts]]
     ) -> frozenset[str]:

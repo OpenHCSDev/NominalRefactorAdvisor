@@ -46,7 +46,7 @@ from nominal_refactor_advisor.detectors._class_overlap import (
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryContext,
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector,
     CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
@@ -458,68 +458,12 @@ def _outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool
     return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
 
 
-class _ClassitisWrapperDetector(CompactClassIndexMultiProjectionDetector):
+class _ClassitisWrapperDetector(
+    SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],
+):
     """Shared compact-index multi-projection substrate for P171 and P172."""
 
-    module_projection_families = (
-        ClassitisWrapperModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[ClassitisWrapperModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[ClassitisWrapperModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(class_index, projections, in_scope_paths)
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = ClassitisWrapperModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules.modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            ClassitisWrapperModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, ClassitisWrapperModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = ClassitisWrapperModuleFamily
 
 
 class StatelessNamespaceClassDetector(

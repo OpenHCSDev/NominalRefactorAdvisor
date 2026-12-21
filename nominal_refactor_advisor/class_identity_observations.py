@@ -2251,13 +2251,7 @@ class ComparedWordSpelling(ClassLiteralSpelling):
     @classmethod
     def rewrite(cls, detail, identities, file_path):
         class_rw = ClassNameSpelling.rewrite(detail, identities, file_path)
-        if class_rw is not ReferenceRewrite.NONE:
-            return class_rw
-        return (
-            ReferenceRewrite.ANY_INTERPRETER
-            if identities.member_spelling_reference(detail, file_path) is not None
-            else ReferenceRewrite.NONE
-        )
+        return class_rw.rewrite(class_rw, identities, detail, file_path)
 
     @classmethod
     def rewrite_kind_for(cls, detail, identities, file_path):

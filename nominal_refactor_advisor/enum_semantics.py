@@ -49,6 +49,11 @@ class PythonEnumBaseKind(StrEnum):
                 f"{qualified_name!r} is not an exact standard-library enum base"
             ) from error
 
+    def plain_enum_declaration(self, indexed):
+        if self is PythonEnumBaseKind.ENUM:
+            return not indexed.method_names
+        return False
+
 
 class PythonEnumMemberValueABC(ABC):
     """One closed source value used by standard Enum class construction."""
@@ -216,11 +221,7 @@ class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
             ) from error
 
     def plain_enum_declaration(self, indexed):
-        match self.base:
-            case PythonEnumBaseKind.ENUM:
-                return not indexed.method_names
-            case _:
-                return False
+        return self.base.plain_enum_declaration(indexed)
 
 
 @dataclass(frozen=True)

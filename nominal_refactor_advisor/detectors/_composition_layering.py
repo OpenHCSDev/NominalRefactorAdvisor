@@ -115,21 +115,6 @@ class LayeringViolationDetector(
             config,
         )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        if not modules or not DeclaredRoot.composition_roots_for(modules[0].path):
-            return []
-        findings = self.detect(modules, config)
-        return [
-            finding
-            for finding in findings
-            if any(includes_path(Path(ev.file_path)) for ev in finding.evidence)
-        ]
-
     def _candidates_from_compact_projections(
         self,
         projections: Sequence[CompositionLayeringModuleFacts],

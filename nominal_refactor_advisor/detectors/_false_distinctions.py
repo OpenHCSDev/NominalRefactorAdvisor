@@ -184,59 +184,6 @@ class _FocusedNamedSiteDetectorMixin:
         )
         return {site_family: matched}
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        site_family = type(self).module_projection_families[0]
-        target_modules = [module for module in modules if includes_path(module.path)]
-        if not target_modules:
-            return []
-        with suspend_cyclic_gc():
-            CollectedFamilyCacheContext.preload_family_batches(
-                target_modules, site_family
-            )
-            local_items = [
-                item
-                for module in target_modules
-                for item in collect_family_items(module, site_family)
-            ]
-        watched = frozenset(
-            site.group for item in local_items for site in item.sites
-        )
-        if not watched:
-            return []
-        target_paths = frozenset(module.file_path for module in target_modules)
-        matched_modules = [
-            module
-            for module in modules
-            if module.file_path not in target_paths
-            and any(name in module.source for name in watched)
-        ]
-        all_site_items = list(local_items)
-        if matched_modules:
-            with suspend_cyclic_gc():
-                CollectedFamilyCacheContext.preload_family_batches(
-                    matched_modules, site_family
-                )
-                for module in matched_modules:
-                    all_site_items.extend(collect_family_items(module, site_family))
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
-            site_family: tuple(all_site_items),
-        }
-        builder = type(self).compact_shared_group_context_builder
-        context = (
-            builder(projections_by_family, class_index=class_index)
-            if builder is not None
-            else None
-        )
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family, context, config
-        )
-
 
 class NameOnlySubclassDetector(
     _FocusedNamedSiteDetectorMixin,

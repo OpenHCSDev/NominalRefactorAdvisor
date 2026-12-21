@@ -58,9 +58,9 @@ from nominal_refactor_advisor.codemod_cross_repo_safety import (
     require_no_uncovered_cross_repo_consumers,
 )
 from nominal_refactor_advisor.worker_plan import (
-    NraHostProcesses,
     RecipeSynthesisWorkerPlan,
-    _child_private_kib,
+    SynthesisWorkerMemoryCost,
+    fork_run_tasks,
 )
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -5687,12 +5687,6 @@ class FindingRecipePlanBuilder:
             tuple(prioritized_indices[worker_idx::num_workers])
             for worker_idx in range(num_workers)
         ]
-        gc_was_enabled = gc.isenabled()
-        froze_here = gc_was_enabled and gc.get_freeze_count() == 0
-        if froze_here:
-            gc.freeze()
-        if gc_was_enabled:
-            gc.disable()
         synth_budget = self.frontier_budget.max_synthesis_seconds
         synth_deadline = None if synth_budget is None else time.monotonic() + synth_budget
 
@@ -5712,110 +5706,54 @@ class FindingRecipePlanBuilder:
                 selector_context=snapshot,
             ).evaluate()
 
+        def _run_synthesis_bucket(
+            bucket: tuple[int, ...],
+        ) -> tuple[tuple[tuple[int, FindingRecipeSynthesisRecord], ...], dict[Hashable, object]]:
+            child_records = tuple((idx, _evaluate_or_skip(idx)) for idx in bucket)
+            child_derivs: dict[Hashable, object] = {}
+            for key, value in snapshot._operation_derivations.items():
+                if key in initial_keys:
+                    continue
+                if (
+                    isinstance(value, tuple)
+                    and all(
+                        isinstance(item, (NominalSourceEdit, TextFileChange))
+                        for item in value
+                    )
+                ) or (
+                    isinstance(value, tuple)
+                    and len(value) == 4
+                    and isinstance(value[0], bool)
+                    and isinstance(value[2], frozenset)
+                ):
+                    child_derivs[key] = value
+            return child_records, child_derivs
+
         StructuralProgress(
             f"Synthesizing codemod recipes ({len(parallel_scoped)} findings, {num_workers} workers)"
         ).publish()
-        parent_rss_kib = NraHostProcesses.current_rss_kib()
-        max_child_kib = 0
-        children: dict[int, tuple[int, bytearray]] = {}
         ordered_records: list[FindingRecipeSynthesisRecord | None] = [None] * len(scoped)
-        try:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            for bucket in buckets[1:]:
-                reader, writer = os.pipe()
-                pid = os.fork()
-                if pid == 0:
-                    os.close(reader)
-                    for fd in list(children):
-                        os.close(fd)
-                    gc.disable()
-                    try:
-                        try:
-                            child_records = tuple(
-                                (idx, _evaluate_or_skip(idx))
-                                for idx in bucket
-                            )
-                            child_derivs: dict[Hashable, object] = {}
-                            for key, value in snapshot._operation_derivations.items():
-                                if key in initial_keys:
-                                    continue
-                                if (
-                                    isinstance(value, tuple)
-                                    and all(
-                                        isinstance(item, (NominalSourceEdit, TextFileChange))
-                                        for item in value
-                                    )
-                                ) or (
-                                    isinstance(value, tuple)
-                                    and len(value) == 4
-                                    and isinstance(value[0], bool)
-                                    and isinstance(value[2], frozenset)
-                                ):
-                                    child_derivs[key] = value
-                            child_peak_kib = _child_private_kib(parent_rss_kib)
-                            payload = pickle.dumps(
-                                (True, (child_records, child_derivs, child_peak_kib))
-                            )
-                        except BaseException:  # noqa: BLE001
-                            payload = pickle.dumps((False, traceback.format_exc()))
-                        with os.fdopen(writer, "wb") as out:
-                            out.write(payload)
-                        sys.stdout.flush()
-                        sys.stderr.flush()
-                    finally:
-                        os._exit(0)
-                os.close(writer)
-                children[reader] = (pid, bytearray())
 
+        def _run_parent_bucket() -> None:
             for idx in buckets[0]:
                 ordered_records[idx] = _evaluate_or_skip(idx)
 
-            with selectors.DefaultSelector() as selector:
-                for fd in children:
-                    selector.register(fd, selectors.EVENT_READ)
-                while children:
-                    for key, _ in selector.select():
-                        fd = key.fd
-                        pid, buf = children[fd]
-                        chunk = os.read(fd, 1 << 20)
-                        if chunk:
-                            buf += chunk
-                            continue
-                        selector.unregister(fd)
-                        os.close(fd)
-                        del children[fd]
-                        os.waitpid(pid, 0)
-                        if not buf:
-                            raise RuntimeError(
-                                "parallel recipe synthesis worker exited without result"
-                            )
-                        ok, payload_val = pickle.loads(bytes(buf))
-                        if not ok:
-                            raise RuntimeError(
-                                f"parallel recipe synthesis worker failed:\n{payload_val}"
-                            )
-                        child_records, child_derivs, child_peak_kib = payload_val
-                        if child_peak_kib > max_child_kib:
-                            max_child_kib = child_peak_kib
-                        for idx, record in child_records:
-                            ordered_records[idx] = record
-                        for deriv_key, deriv_val in child_derivs.items():
-                            snapshot._operation_derivations.setdefault(deriv_key, deriv_val)
-        finally:
-            for fd, (pid, _buf) in children.items():
-                os.close(fd)
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                os.waitpid(pid, 0)
-            if gc_was_enabled:
-                gc.enable()
-            if froze_here:
-                gc.unfreeze()
-        if max_child_kib > 0:
-            synthesis_plan.memory_cost.remember_peak(max_child_kib)
+        child_batches = fork_run_tasks(
+            [
+                (lambda bucket=bucket: _run_synthesis_bucket(bucket))
+                for bucket in buckets[1:]
+            ],
+            parent_task=_run_parent_bucket,
+            memory_cost=synthesis_plan.memory_cost,
+            flush_sqlite=False,
+            initialize_scan_cache=False,
+            worker_label="parallel recipe synthesis worker",
+        )
+        for child_records, child_derivs in child_batches:
+            for idx, record in child_records:
+                ordered_records[idx] = record
+            for deriv_key, deriv_val in child_derivs.items():
+                snapshot._operation_derivations.setdefault(deriv_key, deriv_val)
         for idx in serial_indices:
             ordered_records[idx] = _evaluate_or_skip(idx)
         return tuple(cast(FindingRecipeSynthesisRecord, rec) for rec in ordered_records)
@@ -6027,141 +5965,110 @@ class CurrentSnapshotRecipeBatchEvaluation:
         budget_s = self.frontier_budget.max_simulation_seconds
         deadline = None if budget_s is None else time.monotonic() + budget_s
 
-        children: dict[int, tuple[int, bytearray]] = {}
         ordered: list[FindingRecipeSetSimulation | None] = [None] * count
-        froze_here = not gc.get_freeze_count()
-        gc_was_enabled = gc.isenabled()
-        if froze_here:
-            gc.collect()
-            gc.freeze()
-            gc.disable()
-        try:
-            for bucket in active_buckets:
-                read_fd, write_fd = os.pipe()
-                pid = os.fork()
-                if pid == 0:
-                    os.close(read_fd)
-                    for prev_fd in children:
-                        os.close(prev_fd)
-                    try:
-                        payload_items: list[
-                            tuple[
-                                int,
-                                FindingRecipeSetAssessment,
-                                tuple[
-                                    CodemodPlanDocument,
-                                    CodemodPlanPreflightReport,
-                                    CodemodSimulationReport,
-                                    ArchitectureGuardReport,
-                                    tuple[NominalSourceEdit, ...],
-                                    dict[str, str],
-                                ]
-                                | None,
-                            ]
-                        ] = []
-                        for idx in bucket:
-                            if deadline is not None and time.monotonic() >= deadline:
-                                sim = self._budget_exhausted_simulation(idx)
-                            else:
-                                sim = self._simulate_recipe_set((idx,))
-                            doc_sim = sim.document_simulation
-                            if doc_sim is None:
-                                payload_items.append((idx, sim.assessment, None))
-                            else:
-                                payload_items.append(
-                                    (
-                                        idx,
-                                        sim.assessment,
-                                        (
-                                            doc_sim.document,
-                                            doc_sim.preflight_report,
-                                            doc_sim.simulation,
-                                            doc_sim.architecture_guard_report,
-                                            doc_sim.edit_batch.edits,
-                                            dict(
-                                                doc_sim.after_snapshot_projection.source_overlay_by_file_path
-                                            ),
-                                        ),
-                                    )
-                                )
-                        data = pickle.dumps(
-                            ("ok", payload_items),
-                            protocol=pickle.HIGHEST_PROTOCOL,
-                        )
-                    except BaseException as exc:
-                        data = pickle.dumps(
-                            ("err", f"{type(exc).__name__}: {exc}"),
-                            protocol=pickle.HIGHEST_PROTOCOL,
-                        )
-                    with os.fdopen(write_fd, "wb") as stream:
-                        stream.write(data)
-                    os._exit(0)
-                os.close(write_fd)
-                children[read_fd] = (pid, bytearray())
 
-            while children:
-                ready_fds, _, _ = select.select(list(children.keys()), [], [])
-                for fd in ready_fds:
-                    chunk = os.read(fd, 1 << 20)
-                    if chunk:
-                        children[fd][1].extend(chunk)
-                    else:
-                        pid, buf = children.pop(fd)
-                        os.close(fd)
-                        _, status = os.waitpid(pid, 0)
-                        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
-                            raise RuntimeError(
-                                f"candidate simulation worker {pid} exited abnormally ({status})"
-                            )
-                        tag, payload_val = pickle.loads(bytes(buf))
-                        if tag != "ok":
-                            raise RuntimeError(
-                                f"candidate simulation worker failed: {payload_val}"
-                            )
-                        for idx, assessment, doc_tuple in payload_val:
-                            if doc_tuple is None:
-                                sim = FindingRecipeSetSimulation(assessment)
-                            else:
-                                (
-                                    doc,
-                                    preflight,
-                                    rewrite_sim,
-                                    guard_report,
-                                    edits,
-                                    overlay,
-                                ) = doc_tuple
-                                doc_sim = CodemodPlanDocumentSimulation(
-                                    document=doc,
-                                    preflight_report=preflight,
-                                    simulation=rewrite_sim,
-                                    architecture_guard_report=guard_report,
-                                    after_snapshot_projection=CodemodAfterSnapshotProjection(
-                                        base_snapshot=snapshot,
-                                        source_overlay_by_file_path=overlay,
-                                    ),
-                                    edit_batch=NominalEditBatch(
-                                        compiler=snapshot,
-                                        edits=edits,
-                                    ),
-                                )
-                                sim = FindingRecipeSetSimulation(
-                                    assessment=assessment,
-                                    document_simulation=doc_sim,
-                                )
-                            ordered[idx] = sim
-                            self.recipe_set_simulation_cache[(idx,)] = sim
-        finally:
-            for fd, (pid, _buf) in children.items():
-                os.close(fd)
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                os.waitpid(pid, 0)
-            if gc_was_enabled:
-                gc.enable()
-            if froze_here:
-                gc.unfreeze()
+        def _run_simulation_bucket(
+            bucket: Sequence[int],
+        ) -> list[
+            tuple[
+                int,
+                FindingRecipeSetAssessment,
+                tuple[
+                    CodemodPlanDocument,
+                    CodemodPlanPreflightReport,
+                    CodemodSimulationReport,
+                    ArchitectureGuardReport,
+                    tuple[NominalSourceEdit, ...],
+                    dict[str, str],
+                ]
+                | None,
+            ]
+        ]:
+            payload_items: list[
+                tuple[
+                    int,
+                    FindingRecipeSetAssessment,
+                    tuple[
+                        CodemodPlanDocument,
+                        CodemodPlanPreflightReport,
+                        CodemodSimulationReport,
+                        ArchitectureGuardReport,
+                        tuple[NominalSourceEdit, ...],
+                        dict[str, str],
+                    ]
+                    | None,
+                ]
+            ] = []
+            for idx in bucket:
+                if deadline is not None and time.monotonic() >= deadline:
+                    sim = self._budget_exhausted_simulation(idx)
+                else:
+                    sim = self._simulate_recipe_set((idx,))
+                doc_sim = sim.document_simulation
+                if doc_sim is None:
+                    payload_items.append((idx, sim.assessment, None))
+                else:
+                    payload_items.append(
+                        (
+                            idx,
+                            sim.assessment,
+                            (
+                                doc_sim.document,
+                                doc_sim.preflight_report,
+                                doc_sim.simulation,
+                                doc_sim.architecture_guard_report,
+                                doc_sim.edit_batch.edits,
+                                dict(
+                                    doc_sim.after_snapshot_projection.source_overlay_by_file_path
+                                ),
+                            ),
+                        )
+                    )
+            return payload_items
+
+        bucket_results = fork_run_tasks(
+            [
+                (lambda bucket=bucket: _run_simulation_bucket(bucket))
+                for bucket in active_buckets
+            ],
+            memory_cost=SynthesisWorkerMemoryCost.here(),
+            flush_sqlite=False,
+            initialize_scan_cache=False,
+            worker_label="candidate simulation worker",
+        )
+        for payload_val in bucket_results:
+            for idx, assessment, doc_tuple in payload_val:
+                if doc_tuple is None:
+                    sim = FindingRecipeSetSimulation(assessment)
+                else:
+                    (
+                        doc,
+                        preflight,
+                        rewrite_sim,
+                        guard_report,
+                        edits,
+                        overlay,
+                    ) = doc_tuple
+                    doc_sim = CodemodPlanDocumentSimulation(
+                        document=doc,
+                        preflight_report=preflight,
+                        simulation=rewrite_sim,
+                        architecture_guard_report=guard_report,
+                        after_snapshot_projection=CodemodAfterSnapshotProjection(
+                            base_snapshot=snapshot,
+                            source_overlay_by_file_path=overlay,
+                        ),
+                        edit_batch=NominalEditBatch(
+                            compiler=snapshot,
+                            edits=edits,
+                        ),
+                    )
+                    sim = FindingRecipeSetSimulation(
+                        assessment=assessment,
+                        document_simulation=doc_sim,
+                    )
+                ordered[idx] = sim
+                self.recipe_set_simulation_cache[(idx,)] = sim
         return tuple(cast(FindingRecipeSetSimulation, item) for item in ordered)
 
     @cached_property
