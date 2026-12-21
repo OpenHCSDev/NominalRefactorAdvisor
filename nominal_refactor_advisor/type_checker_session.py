@@ -4842,6 +4842,7 @@ def child_advance_baseline_from_anchor(
     anchor: AnchorBaselineMeta,
     max_changed: int,
     inputs: PythonModuleInputs,
+    destination_db: str | None = None,
 ) -> dict[str, tuple[str, ...]] | None:
     """Advance baseline errors from `anchor` in an isolated child, or return None on rebuild."""
     with inputs.activated(), ScanCache.isolated_scope():
@@ -4850,6 +4851,7 @@ def child_advance_baseline_from_anchor(
             Path(repo_root),
             anchor,
             max_changed=max_changed,
+            destination_db=None if destination_db is None else Path(destination_db),
         )
         return None if advanced is None else dict(advanced.by_file)
 
@@ -5163,10 +5165,13 @@ class TypeErrors:
         baseline_db: Path,
         *,
         cache_policy: IncrementalCacheBuildPolicy,
+        destination_db: Path | None = None,
     ) -> TypeErrors:
         """Build source diagnostics with an isolated writable copy of the cache."""
+        staging_parent = baseline_db.parent if destination_db is None else destination_db.parent
+        staging_parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
-            prefix="nra-mypy-head-", dir=str(baseline_db.parent)
+            prefix="nra-mypy-head-", dir=str(staging_parent)
         ) as head_dir:
             options = TypeErrors.options()
             options.cache_dir = head_dir
@@ -5176,12 +5181,17 @@ class TypeErrors:
             shutil.copyfile(baseline_db, target_db)
             os.chmod(target_db, 0o644)
             try:
-                return cls._built(
+                errors = cls._built(
                     head,
                     options=options,
                     cache_policy=cache_policy,
                     extra_plugins=_deserialized_builtins_plugins(options),
                 )
+                if destination_db is not None and target_db.is_file():
+                    _checkpoint_sqlite_cache(target_db)
+                    os.chmod(target_db, 0o644)
+                    os.replace(target_db, destination_db)
+                return errors
             except _MYPY_INCREMENTAL_ICE_ERRORS as exc:
                 _MYPY_INCREMENTAL_ICE_LOGGER.debug('mypy coarse incremental ICE: %s', exc)
                 return cls.of(head)
@@ -5194,6 +5204,7 @@ class TypeErrors:
         anchor: AnchorBaselineMeta,
         *,
         max_changed: int = 48,
+        destination_db: Path | None = None,
     ) -> TypeErrors | None:
         """Check current source against a private copy of the lineage anchor."""
         cls.require_available()
@@ -5208,7 +5219,10 @@ class TypeErrors:
             absent_paths=frozenset(path for _module, path in removed),
         )
         return cls._coarse_incremental_from_baseline(
-            base, Path(anchor.db_path), cache_policy=policy,
+            base,
+            Path(anchor.db_path),
+            cache_policy=policy,
+            destination_db=destination_db,
         )
 
     @staticmethod
@@ -5271,6 +5285,7 @@ class TypeErrors:
         anchor: AnchorBaselineMeta,
         *,
         max_changed: int = 48,
+        destination_db: Path | None = None,
     ) -> TypeErrors | None:
         """Try advancing baseline errors from `anchor` in an isolated child process."""
         cls.require_available()
@@ -5280,6 +5295,7 @@ class TypeErrors:
             anchor,
             max_changed,
             PythonModuleInputs.current(),
+            None if destination_db is None else str(destination_db),
         ))
         stdout = _run_type_errors_child(
             _TYPE_ERRORS_ANCHOR_ADVANCE_CHILD, request, "anchor baseline advance's",
