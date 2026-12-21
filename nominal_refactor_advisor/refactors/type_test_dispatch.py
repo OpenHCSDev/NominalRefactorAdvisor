@@ -640,16 +640,6 @@ class NodeOffsetsMixin:
 
 
 @dataclass(frozen=True)
-class SingleExprSpanSiteMixin(NodeOffsetsMixin):
-    """Shared span/node capability for sites replacing one expression node inline."""
-
-    node: ast.expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
-
-
-@dataclass(frozen=True)
 class PrefixGuardedTernarySiteMixin:
     """Shared prefix-guard and short-circuit expression fields for guarded ternary sites."""
 

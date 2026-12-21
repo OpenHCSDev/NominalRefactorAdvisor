@@ -78,74 +78,9 @@ from nominal_refactor_advisor.relocation_observations import (
     _IdentityCompareOpProbe,
     effective_method_statements,
 )
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    AnalysisDispatchSiteAdapter,
-    AssigningCallSiteMixin,
-    CompOffsetsMixin,
-    ComprehensionFlatteningRenderMixin,
-    CapturedArgument,
-    ClassDispatchKind,
-    DispatchKind,
-    DispatchSite,
-    ElifSiteMixin,
-    FunctionEnclosure,
-    GeneratorComprehensionRenderMixin,
-    InlineCallReplacementMixin,
-    InstanceDispatchKind,
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    MethodTargetProofABC,
-    NestedFunctionEnclosure,
-    ProofMethodTargetABC,
-    OrElseGuardedRenderMixin,
-    PrefixGuardedAndAssigningRenderMixin,
-    PrefixGuardedAndReturningSiteMixin,
-    PrefixGuardedAndStatementSiteMixin,
-    PrefixGuardedAndTernaryRenderMixin,
-    PrefixGuardedOrSiteMixin,
-    PrefixGuardedOrTernaryRenderMixin,
-    PrefixGuardedTernarySiteMixin,
-    PushableCallSiteMixin,
-    ReturningCallSiteMixin,
-    SingleExprSpanSiteMixin,
-    StatementSpanSiteMixin,
-    VoidSiteMixin,
-    VoidStatementSiteMixin,
-    _expr_call,
-    _expr_name_id,
-    _is_none_const_expr,
-    ResolvedMethodAnnotations,
-    TypeTestDispatchProof,
-    _all_returns_proved_non_none,
-    _always_terminates,
-    _always_void_terminates,
-    _analyze_arm_bodies,
-    _body_without_docstring,
-    _class_append_edits,
-    _cross_module_imports_for_body,
-    _definitely_assigns_in_block,
-    _ends_with_continue_only,
-    _expr_proved_non_none,
-    _has_any_return,
-    _has_break_or_continue,
-    _has_loop_escape,
-    _has_non_continue_loop_escape,
-    _has_value_return,
-    _is_definitely_bound_before,
-    _is_dispatchable_match_subject,
-    _is_not_none_guard_dumps,
-    _is_pure_subject,
-    _normalized_body_dumps,
-    _outer_receiver_aliases,
-    _reads_before_assign_in_block,
-    _render_method,
-    _rewrite_bare_returns_for_assigning_targets,
-    _rewrite_loop_continues_to_returns,
-    _rewrite_subject_to_receiver,
-    _statement_list_children,
-    require_non_trampoline_dispatch,
-    _trivial_pure_return,
-)
+from nominal_refactor_advisor.refactors.type_test_dispatch import AnalysisDispatchSiteAdapter, AssigningCallSiteMixin, CompOffsetsMixin, ComprehensionFlatteningRenderMixin, CapturedArgument, ClassDispatchKind, DispatchKind, DispatchSite, ElifSiteMixin, FunctionEnclosure, GeneratorComprehensionRenderMixin, InlineCallReplacementMixin, InstanceDispatchKind, LocalEscapeCheckedNonPropagatingSiteMixin, MethodTargetProofABC, NestedFunctionEnclosure, ProofMethodTargetABC, OrElseGuardedRenderMixin, PrefixGuardedAndAssigningRenderMixin, PrefixGuardedAndReturningSiteMixin, PrefixGuardedAndStatementSiteMixin, PrefixGuardedAndTernaryRenderMixin, PrefixGuardedOrSiteMixin, PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernarySiteMixin, PushableCallSiteMixin, ReturningCallSiteMixin, StatementSpanSiteMixin, VoidSiteMixin, VoidStatementSiteMixin, _expr_call, _expr_name_id, _is_none_const_expr, ResolvedMethodAnnotations, TypeTestDispatchProof, _all_returns_proved_non_none, _always_terminates, _always_void_terminates, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _definitely_assigns_in_block, _ends_with_continue_only, _expr_proved_non_none, _has_any_return, _has_break_or_continue, _has_loop_escape, _has_non_continue_loop_escape, _has_value_return, _is_definitely_bound_before, _is_dispatchable_match_subject, _is_not_none_guard_dumps, _is_pure_subject, _normalized_body_dumps, _outer_receiver_aliases, _reads_before_assign_in_block, _render_method, _rewrite_bare_returns_for_assigning_targets, _rewrite_loop_continues_to_returns, _rewrite_subject_to_receiver, _statement_list_children, require_non_trampoline_dispatch, _trivial_pure_return
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.refactors.type_test_dispatch import NodeOffsetsMixin
 
 NON_CONCRETE_OWNER_BASES = frozenset(
     (
@@ -420,9 +355,16 @@ class _StatementAbsenceBranchSite(StatementSpanSiteMixin, AbsenceBranchSite):
 
 @dataclass(frozen=True)
 class _SingleExprAbsenceBranchSite(
-    InlineCallReplacementMixin, SingleExprSpanSiteMixin, AbsenceBranchSite
+    InlineCallReplacementMixin,
+    NodeOffsetsMixin,
+    AbsenceBranchSite,
 ):
     """Shared base for absence sites replacing one expression node inline."""
+
+    node: ast.expr
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return (self.node,)
 
 
 @dataclass(frozen=True)

@@ -28,6 +28,12 @@ def iter_ast_preorder(root: ast.AST) -> Iterator[ast.AST]:
             stack.extend(reversed(children))
 
 
+def visit_children(node: ast.AST, visitor: Callable[[ast.AST], object]) -> None:
+    """Invoke `visitor` on each direct child AST node of `node`."""
+    for child in ast.iter_child_nodes(node):
+        visitor(child)
+
+
 def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
     """Depth-first pre-order AST traversal stopping at nested def/class definitions."""
 

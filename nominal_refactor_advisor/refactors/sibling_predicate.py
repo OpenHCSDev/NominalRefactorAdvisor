@@ -34,7 +34,7 @@ from nominal_refactor_advisor.refactors.converter_chain import (
     MultilineAstSpanEdit,
     coalesce_multiline_span_edits,
 )
-from nominal_refactor_advisor.refactors.enum_switch_push import _LocalBindCollector
+from nominal_refactor_advisor.refactors.enum_switch_push import _collect_bound_names_in_stmts
 from nominal_refactor_advisor.refactors.sibling_override_block import (
     MethodBindingKind,
     _StaticMethodBinding,
@@ -649,10 +649,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             )
 
         mod_bindings = {name for name, _ in CompactModuleClassHeader.from_module(parsed).import_aliases}
-        top_names = _LocalBindCollector()
-        for top_stmt in parsed.module.body:
-            top_names.visit(top_stmt)
-        global_names = _BUILTIN_NAMES | mod_bindings | top_names.names
+        global_names = _BUILTIN_NAMES | mod_bindings | _collect_bound_names_in_stmts(parsed.module.body)
 
         canonical_expr: ast.expr | None = None
         canonical_free_locals: tuple[str, ...] | None = None
@@ -710,10 +707,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             rec = class_index.class_for(sym)
             if rec is not None:
                 forbidden.update(rec.direct_declared_member_names)
-        for stmt in cls_node.body:
-            top_names_cls = _LocalBindCollector()
-            top_names_cls.visit(stmt)
-            forbidden.update(top_names_cls.names)
+        forbidden.update(_collect_bound_names_in_stmts(cls_node.body))
 
         expr_src = ast.get_source_segment(parsed.source, canonical_expr) or ast.unparse(canonical_expr)
         helper_name = _choose_helper_name(expr_src, frozenset(forbidden), self.helper_name)

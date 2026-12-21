@@ -13,7 +13,7 @@ from __future__ import annotations
 from abc import ABC
 import ast
 import builtins
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -321,388 +321,239 @@ def _unparse_trimmed(node: ast.AST) -> str:
     return ast.unparse(node).strip()
 
 
-class _ShallowNodeProbe(ast.NodeVisitor):
-    """Base for shallow AST probes that classify only the root node, never its descendants."""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-
-class _CompareOpKindProbe(_ShallowNodeProbe):
-    """Classify AST comparison / boolean operators without `isinstance`."""
-
-    def __init__(self) -> None:
-        self.kind: _CompareOpKind = _CompareOpKind.UNKNOWN
-
-    def classify(self, node: ast.AST) -> _CompareOpKind:
-        self.kind = _CompareOpKind.UNKNOWN
-        self.visit(node)
-        return self.kind
-
-    def visit_Is(self, node: ast.Is) -> None:
-        self.kind = _CompareOpKind.EQ
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        self.kind = _CompareOpKind.EQ
-
-    def visit_IsNot(self, node: ast.IsNot) -> None:
-        self.kind = _CompareOpKind.NEQ
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        self.kind = _CompareOpKind.NEQ
-
-    def visit_In(self, node: ast.In) -> None:
-        self.kind = _CompareOpKind.IN
-
-    def visit_NotIn(self, node: ast.NotIn) -> None:
-        self.kind = _CompareOpKind.NOT_IN
-
-    def visit_Or(self, node: ast.Or) -> None:
-        self.kind = _CompareOpKind.OR
-
-    def visit_And(self, node: ast.And) -> None:
-        self.kind = _CompareOpKind.AND
+def _classify_compare_op(node: ast.AST) -> _CompareOpKind:
+    match node:
+        case ast.Is() | ast.Eq():
+            return _CompareOpKind.EQ
+        case ast.IsNot() | ast.NotEq():
+            return _CompareOpKind.NEQ
+        case ast.In():
+            return _CompareOpKind.IN
+        case ast.NotIn():
+            return _CompareOpKind.NOT_IN
+        case ast.Or():
+            return _CompareOpKind.OR
+        case ast.And():
+            return _CompareOpKind.AND
+        case _:
+            return _CompareOpKind.UNKNOWN
 
 
-class _LiteralContainerItemsProbe(_ShallowNodeProbe):
-    """Extract elements of a tuple/set/list/frozenset literal without `isinstance`."""
-
-    def __init__(self) -> None:
-        self.items: tuple[ast.expr, ...] | None = None
-
-    def extract(self, node: ast.AST) -> tuple[ast.expr, ...] | None:
-        self.items = None
-        self.visit(node)
-        return self.items
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self.items = tuple(node.elts)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.items = tuple(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self.items = tuple(node.elts)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if len(node.args) != 1 or node.keywords:
-            return
-        callee = _CollapseAstProbe().name_id(node.func)
-        if callee in _CONTAINER_CALL_NAMES:
-            self.items = _LiteralContainerItemsProbe().extract(node.args[0])
-
-
-class _EnumMemberAttrProbe(_ShallowNodeProbe):
-    """Extract `(enum_local_name, member_name)` from `EnumName.MEMBER` attribute expressions."""
-
-    def __init__(self) -> None:
-        self.pair: tuple[str, str] | None = None
-
-    def extract(self, node: ast.AST) -> tuple[str, str] | None:
-        self.pair = None
-        self.visit(node)
-        return self.pair
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        owner = _CollapseAstProbe().name_id(node.value)
-        if owner is not None:
-            self.pair = (owner, node.attr)
-
-
-class _EnumTestClauseProbe(_ShallowNodeProbe):
-    """Parse an `if` test checking one subject expression against members of `enum_local_name`."""
-
-    def __init__(self, enum_local_name: str, valid_members: frozenset[str]) -> None:
-        self._enum_name = enum_local_name
-        self._valid_members = valid_members
-        self.subject_expr: str = ""
-        self.members: tuple[str, ...] = ()
-        self.negated: bool = False
-        self.matched: bool = False
-
-    def parse(self, node: ast.expr) -> tuple[str, tuple[str, ...], bool] | None:
-        self.subject_expr = ""
-        self.members = ()
-        self.negated = False
-        self.matched = False
-        self.visit(node)
-        if not self.matched:
+def _extract_literal_container_items(node: ast.AST) -> tuple[ast.expr, ...] | None:
+    match node:
+        case ast.Set(elts=elts) | ast.Tuple(elts=elts) | ast.List(elts=elts):
+            return tuple(elts)
+        case ast.Call(func=ast.Name(id=callee), args=[only_arg], keywords=[]) if callee in _CONTAINER_CALL_NAMES:
+            return _extract_literal_container_items(only_arg)
+        case _:
             return None
-        if not self.subject_expr or not self.members:
-            return None
-        return (self.subject_expr, self.members, self.negated)
 
-    def _member_of(self, expr: ast.AST) -> str | None:
-        pair = _EnumMemberAttrProbe().extract(expr)
+
+def _extract_enum_member_attr(node: ast.AST) -> tuple[str, str] | None:
+    match node:
+        case ast.Attribute(value=ast.Name(id=owner), attr=attr):
+            return (owner, attr)
+        case _:
+            return None
+
+
+def _parse_enum_test_clause(
+    node: ast.expr, enum_local_name: str, valid_members: frozenset[str]
+) -> tuple[str, tuple[str, ...], bool] | None:
+    def _member_of(expr: ast.AST) -> str | None:
+        pair = _extract_enum_member_attr(expr)
         if pair is None:
             return None
         owner, member = pair
-        if owner == self._enum_name and member in self._valid_members:
-            return member
+        return member if owner == enum_local_name and member in valid_members else None
+
+    match node:
+        case ast.Compare(left=left, ops=[op], comparators=[right]):
+            op_kind = _classify_compare_op(op)
+            if op_kind.is_equality:
+                if (right_m := _member_of(right)) is not None:
+                    return (_unparse_trimmed(left), (right_m,), op_kind.is_negated)
+                if (left_m := _member_of(left)) is not None:
+                    return (_unparse_trimmed(right), (left_m,), op_kind.is_negated)
+            elif op_kind.is_membership:
+                items = _extract_literal_container_items(right)
+                if not items:
+                    return None
+                members: list[str] = []
+                for item in items:
+                    m = _member_of(item)
+                    if m is None:
+                        return None
+                    if m not in members:
+                        members.append(m)
+                return (_unparse_trimmed(left), tuple(members), op_kind.is_negated)
+        case ast.BoolOp(op=ast.Or(), values=values):
+            subject: str | None = None
+            members = []
+            for value in values:
+                sub = _parse_enum_test_clause(value, enum_local_name, valid_members)
+                if sub is None:
+                    return None
+                sub_expr, sub_members, sub_neg = sub
+                if sub_neg:
+                    return None
+                if subject is None:
+                    subject = sub_expr
+                elif subject != sub_expr:
+                    return None
+                for m in sub_members:
+                    if m not in members:
+                        members.append(m)
+            if subject is not None and members:
+                return (subject, tuple(members), False)
+    return None
+
+
+def _extract_match_pattern(
+    pattern: ast.pattern, enum_local_name: str, valid_members: frozenset[str]
+) -> tuple[tuple[str, ...], bool] | None:
+    members: list[str] = []
+    is_wildcard = False
+    supported = True
+
+    def _visit(pat: ast.pattern) -> None:
+        nonlocal is_wildcard, supported
+        match pat:
+            case ast.MatchValue(value=val):
+                pair = _extract_enum_member_attr(val)
+                if pair is None or pair[0] != enum_local_name or pair[1] not in valid_members:
+                    supported = False
+                elif pair[1] not in members:
+                    members.append(pair[1])
+            case ast.MatchOr(patterns=subs):
+                for sub in subs:
+                    _visit(sub)
+                    if not supported or is_wildcard:
+                        supported = False
+                        return
+            case ast.MatchAs(pattern=None, name=None):
+                is_wildcard = True
+            case _:
+                supported = False
+
+    _visit(pattern)
+    if not supported:
         return None
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1 or len(node.comparators) != 1:
-            return
-        op_kind = _CompareOpKindProbe().classify(node.ops[0])
-        left = node.left
-        right = node.comparators[0]
-        if op_kind.is_equality:
-            right_m = self._member_of(right)
-            if right_m is not None:
-                self.subject_expr = _unparse_trimmed(left)
-                self.members = (right_m,)
-                self.negated = op_kind.is_negated
-                self.matched = True
-                return
-            left_m = self._member_of(left)
-            if left_m is not None:
-                self.subject_expr = _unparse_trimmed(right)
-                self.members = (left_m,)
-                self.negated = op_kind.is_negated
-                self.matched = True
-                return
-        if op_kind.is_membership:
-            items = _LiteralContainerItemsProbe().extract(right)
-            if not items:
-                return
-            members: list[str] = []
-            for item in items:
-                m = self._member_of(item)
-                if m is None:
-                    return
-                if m not in members:
-                    members.append(m)
-            self.subject_expr = _unparse_trimmed(left)
-            self.members = tuple(members)
-            self.negated = op_kind.is_negated
-            self.matched = True
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        if _CompareOpKindProbe().classify(node.op) is not _CompareOpKind.OR:
-            return
-        subject: str | None = None
-        members: list[str] = []
-        for value in node.values:
-            sub = _EnumTestClauseProbe(self._enum_name, self._valid_members).parse(value)
-            if sub is None:
-                return
-            sub_expr, sub_members, sub_neg = sub
-            if sub_neg:
-                return
-            if subject is None:
-                subject = sub_expr
-            elif subject != sub_expr:
-                return
-            for m in sub_members:
-                if m not in members:
-                    members.append(m)
-        if subject is not None and members:
-            self.subject_expr = subject
-            self.members = tuple(members)
-            self.negated = False
-            self.matched = True
+    if is_wildcard:
+        return ((), True)
+    return (tuple(members), False) if members else None
 
 
-class _MatchPatternProbe(ast.NodeVisitor):
-    """Extract matched enum members or wildcard from an `ast.pattern` without `isinstance`."""
-
-    def __init__(self, enum_local_name: str, valid_members: frozenset[str]) -> None:
-        self._enum_name = enum_local_name
-        self._valid_members = valid_members
-        self.members: list[str] = []
-        self.is_wildcard: bool = False
-        self.supported: bool = True
-
-    def extract(self, pattern: ast.pattern) -> tuple[tuple[str, ...], bool] | None:
-        self.members = []
-        self.is_wildcard = False
-        self.supported = True
-        self.visit(pattern)
-        if not self.supported:
+def _extract_dict_literal(node: ast.AST) -> ast.Dict | None:
+    match node:
+        case ast.Dict():
+            return node
+        case ast.Call(func=ast.Name(id=callee), args=[only_arg], keywords=[]) if callee in _DICT_WRAPPER_CALL_NAMES:
+            return _extract_dict_literal(only_arg)
+        case _:
             return None
-        if self.is_wildcard:
-            return ((), True)
-        if self.members:
-            return (tuple(self.members), False)
-        return None
-
-    def visit_MatchValue(self, node: ast.MatchValue) -> None:
-        pair = _EnumMemberAttrProbe().extract(node.value)
-        if pair is None:
-            self.supported = False
-            return
-        owner, member = pair
-        if owner != self._enum_name or member not in self._valid_members:
-            self.supported = False
-            return
-        if member not in self.members:
-            self.members.append(member)
-
-    def visit_MatchOr(self, node: ast.MatchOr) -> None:
-        for sub in node.patterns:
-            self.visit(sub)
-            if not self.supported or self.is_wildcard:
-                self.supported = False
-                return
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        inner_pat = node.pattern
-        bound_name = node.name
-        if inner_pat is None and bound_name is None:
-            self.is_wildcard = True
-            return
-        self.supported = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        self.supported = False
-
-
-class _StmtClassifier(_ShallowNodeProbe):
-    """Classify one statement inside a switch arm or function body without `isinstance`."""
-
-    def __init__(self) -> None:
-        self._return_value: ast.expr | None = None
-        self.assign_target: str = ""
-        self._assign_value: ast.expr | None = None
-        self._if_node: ast.If | None = None
-        self._match_node: ast.Match | None = None
-        self._raise_node: ast.Raise | None = None
-        self._dict_node: ast.Dict | None = None
-        self.dict_assign_name: str = ""
-        self.dict_value_ann: str = ""
-
-    def inspect(self, stmt: ast.stmt) -> _StmtClassifier:
-        self.visit(stmt)
-        return self
-
-    def inline_value_mode(self) -> tuple[_SwitchMode, ast.expr] | None:
-        if self._return_value is not None:
-            return (_RETURN_SWITCH_MODE, self._return_value)
-        if self._assign_value is not None:
-            return (_ASSIGN_SWITCH_MODE, self._assign_value)
-        return None
-
-    def extract_return_value(self) -> ast.expr | None:
-        return self._return_value
-
-    def extract_raise(self) -> ast.Raise | None:
-        return self._raise_node
-
-    def extract_if(self) -> ast.If | None:
-        return self._if_node
-
-    def extract_match(self) -> ast.Match | None:
-        return self._match_node
-
-    def dict_table_node(self) -> ast.Dict | None:
-        if self.dict_assign_name:
-            return self._dict_node
-        return None
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self._return_value = node.value
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        tname = _CollapseAstProbe().name_id(node.targets[0])
-        if tname is None:
-            return
-        self.assign_target = tname
-        self._assign_value = node.value
-        extracted = _DictLiteralProbe().extract(node.value)
-        if extracted is not None:
-            self._dict_node = extracted
-            self.dict_assign_name = tname
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        tname = _CollapseAstProbe().name_id(node.target)
-        val = node.value
-        if tname is None or val is None:
-            return
-        self.assign_target = tname
-        self._assign_value = val
-        extracted = _DictLiteralProbe().extract(val)
-        if extracted is not None:
-            self._dict_node = extracted
-            self.dict_assign_name = tname
-            self.dict_value_ann = _extract_mapping_value_annotation(node.annotation)
-
-    def visit_If(self, node: ast.If) -> None:
-        self._if_node = node
-
-    def visit_Match(self, node: ast.Match) -> None:
-        self._match_node = node
-
-    def visit_Raise(self, node: ast.Raise) -> None:
-        self._raise_node = node
-
-
-class _DictLiteralProbe(_ShallowNodeProbe):
-    """Unwrap `{...}` or `MappingProxyType({...})` / `dict({...})` into an `ast.Dict`."""
-
-    def __init__(self) -> None:
-        self.dict_node: ast.Dict | None = None
-
-    def extract(self, node: ast.AST) -> ast.Dict | None:
-        self.dict_node = None
-        self.visit(node)
-        return self.dict_node
-
-    def visit_Dict(self, node: ast.Dict) -> None:
-        self.dict_node = node
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if len(node.args) != 1 or node.keywords:
-            return
-        callee = _CollapseAstProbe().name_id(node.func)
-        if callee in _DICT_WRAPPER_CALL_NAMES:
-            self.visit(node.args[0])
-
-
-class _MappingAnnValueProbe(_ShallowNodeProbe):
-    """Extract `V` from `dict[K, V]` / `Mapping[K, V]` / `ClassVar[Mapping[K, V]]`."""
-
-    def __init__(self) -> None:
-        self._value_ann: str = ""
-
-    def extract(self, node: ast.AST) -> str:
-        self._value_ann = ""
-        self.visit(node)
-        return self._value_ann
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        base = _CollapseAstProbe().name_id(node.value) or ""
-        if base in _MAPPING_WRAPPER_NAMES:
-            self.visit(node.slice)
-            return
-        if base not in _MAPPING_TYPE_NAMES:
-            return
-        pair_items = _LiteralContainerItemsProbe().extract(node.slice)
-        if pair_items is not None and len(pair_items) == 2:
-            self._value_ann = _unparse_trimmed(pair_items[1])
 
 
 def _extract_mapping_value_annotation(annotation: ast.AST) -> str:
-    return _MappingAnnValueProbe().extract(annotation)
+    match annotation:
+        case ast.Subscript(value=ast.Name(id=base), slice=slc) if base in _MAPPING_WRAPPER_NAMES:
+            return _extract_mapping_value_annotation(slc)
+        case ast.Subscript(value=ast.Name(id=base), slice=slc) if base in _MAPPING_TYPE_NAMES:
+            pair_items = _extract_literal_container_items(slc)
+            if pair_items is not None and len(pair_items) == 2:
+                return _unparse_trimmed(pair_items[1])
+    return ""
 
 
-class _ExprShapeProbe(_ShallowNodeProbe):
-    """Detect inline enum switch expressions (`IfExp`, inline dict subscript/get, bool test)."""
+def _extract_bool_constant(expr: ast.AST) -> bool | None:
+    match expr:
+        case ast.Constant(value=True):
+            return True
+        case ast.Constant(value=False):
+            return False
+        case _:
+            return None
 
-    def __init__(self, enum_local_name: str, valid_members: frozenset[str]) -> None:
-        self._enum_name = enum_local_name
-        self._valid_members = valid_members
-        self.if_exp: ast.IfExp | None = None
-        self.inline_dict: ast.Dict | None = None
-        self.inline_dict_subj: ast.expr | None = None
-        self.inline_dict_default: ast.expr | None = None
-        self.bool_clause: tuple[str, tuple[str, ...], bool] | None = None
 
-    def inspect(self, expr: ast.expr) -> _ExprShapeProbe:
-        self.visit(expr)
-        return self
+def _is_load_ctx(ctx: ast.expr_context) -> bool:
+    match ctx:
+        case ast.Load():
+            return True
+        case _:
+            return False
+
+
+@dataclass(frozen=True)
+class _StmtInfo:
+    return_value: ast.expr | None = None
+    assign_target: str = ""
+    assign_value: ast.expr | None = None
+    if_node: ast.If | None = None
+    match_node: ast.Match | None = None
+    raise_node: ast.Raise | None = None
+    dict_node: ast.Dict | None = None
+    dict_assign_name: str = ""
+    dict_value_ann: str = ""
+
+    def inline_value_mode(self) -> tuple[_SwitchMode, ast.expr] | None:
+        if self.return_value is not None:
+            return (_RETURN_SWITCH_MODE, self.return_value)
+        if self.assign_value is not None:
+            return (_ASSIGN_SWITCH_MODE, self.assign_value)
+        return None
+
+    def extract_return_value(self) -> ast.expr | None:
+        return self.return_value
+
+    def extract_raise(self) -> ast.Raise | None:
+        return self.raise_node
+
+    def extract_if(self) -> ast.If | None:
+        return self.if_node
+
+    def extract_match(self) -> ast.Match | None:
+        return self.match_node
+
+    def dict_table_node(self) -> ast.Dict | None:
+        return self.dict_node if self.dict_assign_name else None
+
+
+def _inspect_stmt(stmt: ast.stmt) -> _StmtInfo:
+    match stmt:
+        case ast.Return(value=val):
+            return _StmtInfo(return_value=val)
+        case ast.Assign(targets=[ast.Name(id=tname)], value=val):
+            extracted = _extract_dict_literal(val)
+            return _StmtInfo(
+                assign_target=tname, assign_value=val,
+                dict_node=extracted, dict_assign_name=tname if extracted is not None else "",
+            )
+        case ast.AnnAssign(target=ast.Name(id=tname), annotation=ann, value=val) if val is not None:
+            extracted = _extract_dict_literal(val)
+            return _StmtInfo(
+                assign_target=tname, assign_value=val,
+                dict_node=extracted, dict_assign_name=tname if extracted is not None else "",
+                dict_value_ann=_extract_mapping_value_annotation(ann) if extracted is not None else "",
+            )
+        case ast.If():
+            return _StmtInfo(if_node=stmt)
+        case ast.Match():
+            return _StmtInfo(match_node=stmt)
+        case ast.Raise():
+            return _StmtInfo(raise_node=stmt)
+        case _:
+            return _StmtInfo()
+
+
+@dataclass(frozen=True)
+class _ExprShapeInfo:
+    enum_local_name: str
+    valid_members: frozenset[str]
+    if_exp: ast.IfExp | None = None
+    inline_dict: ast.Dict | None = None
+    inline_dict_subj: ast.expr | None = None
+    inline_dict_default: ast.expr | None = None
+    bool_clause: tuple[str, tuple[str, ...], bool] | None = None
 
     def inline_dict_lookup(self) -> tuple[ast.Dict, ast.expr, ast.expr | None] | None:
         if self.inline_dict is not None and self.inline_dict_subj is not None:
@@ -711,228 +562,124 @@ class _ExprShapeProbe(_ShallowNodeProbe):
 
     def matches_inline_switch_expr(self) -> bool:
         if self.if_exp is not None:
-            return _EnumTestClauseProbe(self._enum_name, self._valid_members).parse(self.if_exp.test) is not None
+            return _parse_enum_test_clause(self.if_exp.test, self.enum_local_name, self.valid_members) is not None
         return self.inline_dict_lookup() is not None or self.bool_clause is not None
 
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        self.if_exp = node
 
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        extracted = _DictLiteralProbe().extract(node.value)
-        if extracted is not None:
-            self.inline_dict = extracted
-            self.inline_dict_subj = node.slice
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.keywords or len(node.args) not in {1, 2}:
-            return
-        attr_node = _AttrAccessProbe().extract(node.func)
-        if attr_node is None or attr_node.attr != "get":
-            return
-        extracted = _DictLiteralProbe().extract(attr_node.value)
-        if extracted is None:
-            return
-        self.inline_dict = extracted
-        self.inline_dict_subj = node.args[0]
-        self.inline_dict_default = node.args[1] if len(node.args) == 2 else None
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        self.bool_clause = _EnumTestClauseProbe(self._enum_name, self._valid_members).parse(node)
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        self.bool_clause = _EnumTestClauseProbe(self._enum_name, self._valid_members).parse(node)
+def _inspect_expr_shape(
+    expr: ast.expr, enum_local_name: str, valid_members: frozenset[str]
+) -> _ExprShapeInfo:
+    match expr:
+        case ast.IfExp():
+            return _ExprShapeInfo(enum_local_name, valid_members, if_exp=expr)
+        case ast.Subscript(value=val, slice=slc) if (extracted := _extract_dict_literal(val)) is not None:
+            return _ExprShapeInfo(enum_local_name, valid_members, inline_dict=extracted, inline_dict_subj=slc)
+        case ast.Call(func=ast.Attribute(value=val, attr="get"), args=args, keywords=[]) if len(args) in {1, 2} and (extracted := _extract_dict_literal(val)) is not None:
+            return _ExprShapeInfo(
+                enum_local_name, valid_members, inline_dict=extracted,
+                inline_dict_subj=args[0], inline_dict_default=args[1] if len(args) == 2 else None,
+            )
+        case ast.Compare() | ast.BoolOp():
+            return _ExprShapeInfo(
+                enum_local_name, valid_members,
+                bool_clause=_parse_enum_test_clause(expr, enum_local_name, valid_members),
+            )
+        case _:
+            return _ExprShapeInfo(enum_local_name, valid_members)
 
 
-class _AttrAccessProbe(_ShallowNodeProbe):
-    """Return `node` iff it is an `ast.Attribute`."""
+def _scan_arm_safety_and_deps(nodes: Iterable[ast.AST]) -> tuple[list[str], set[str], str]:
+    """Collect `(loaded_names, stored_names, forbidden_reason)` across AST arm expressions."""
+    loaded_names: list[str] = []
+    loaded_seen: set[str] = set()
+    stored_names: set[str] = set()
+    forbidden_reason = ""
 
-    def __init__(self) -> None:
-        self.node: ast.Attribute | None = None
+    def _flag(reason: str) -> None:
+        nonlocal forbidden_reason
+        if not forbidden_reason:
+            forbidden_reason = reason
 
-    def extract(self, expr: ast.AST) -> ast.Attribute | None:
-        self.node = None
-        self.visit(expr)
-        return self.node
+    def _merge_sub(sub_node: ast.AST, bound: set[str]) -> None:
+        sub_loaded, _sub_stored, sub_forb = _scan_arm_safety_and_deps((sub_node,))
+        if sub_forb:
+            _flag(sub_forb)
+        for name in sub_loaded:
+            if name not in bound and name not in loaded_seen:
+                loaded_seen.add(name)
+                loaded_names.append(name)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.node = node
-
-
-class _BoolConstantProbe(_ShallowNodeProbe):
-    """Check whether an expression is literally `True` or `False`."""
-
-    def __init__(self) -> None:
-        self.value: bool | None = None
-
-    def extract(self, expr: ast.AST) -> bool | None:
-        self.value = None
-        self.visit(expr)
-        return self.value
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is True:
-            self.value = True
-        elif node.value is False:
-            self.value = False
-
-
-class _ArmSafetyAndDepsCollector(ast.NodeVisitor):
-    """Collect free variable loads, local writes, and forbidden control flow in arm expressions."""
-
-    def __init__(self) -> None:
-        self.loaded_names: list[str] = []
-        self._loaded_seen: set[str] = set()
-        self.stored_names: set[str] = set()
-        self.forbidden_reason: str = ""
-
-    def scan(self, node: ast.AST) -> None:
-        self.visit(node)
-
-    def _flag(self, reason: str) -> None:
-        if not self.forbidden_reason:
-            self.forbidden_reason = reason
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if _CtxKindProbe().is_load_ctx(node.ctx):
-            if node.id not in self._loaded_seen:
-                self._loaded_seen.add(node.id)
-                self.loaded_names.append(node.id)
-        else:
-            self.stored_names.add(node.id)
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        self._flag("arm contains `yield`")
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self._flag("arm contains `yield from`")
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self._flag("arm contains `await`")
-
-    def visit_Break(self, node: ast.Break) -> None:
-        self._flag("arm contains `break`")
-
-    def visit_Continue(self, node: ast.Continue) -> None:
-        self._flag("arm contains `continue`")
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self._flag("arm contains `nonlocal`")
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self._flag("arm contains `global`")
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = _CollapseAstProbe().name_id(node.func)
-        if callee == "super":
-            self._flag("arm calls `super()`")
-        self.generic_visit(node)
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._scan_comprehension_elt(node.generators, node.elt)
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._scan_comprehension_elt(node.generators, node.elt)
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._scan_comprehension_elt(node.generators, node.elt)
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._scan_comprehension_parts(node.generators, (node.key, node.value))
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        bound = _arg_names(node.args)
-        sub = _ArmSafetyAndDepsCollector()
-        sub.scan(node.body)
-        if sub.forbidden_reason:
-            self._flag(sub.forbidden_reason)
-        for name in sub.loaded_names:
-            if name not in bound and name not in self._loaded_seen:
-                self._loaded_seen.add(name)
-                self.loaded_names.append(name)
-
-    def _scan_comprehension_elt(
-        self,
-        generators: Sequence[ast.comprehension],
-        elt: ast.AST,
-    ) -> None:
-        self._scan_comprehension_parts(generators, (elt,))
-
-    def _scan_comprehension_parts(
-        self,
-        generators: Sequence[ast.comprehension],
-        elts: Sequence[ast.AST],
-    ) -> None:
+    def _scan_comp(generators: Sequence[ast.comprehension], elts: Sequence[ast.AST]) -> None:
         bound: set[str] = set()
         for gen in generators:
-            sub_iter = _ArmSafetyAndDepsCollector()
-            sub_iter.scan(gen.iter)
-            if sub_iter.forbidden_reason:
-                self._flag(sub_iter.forbidden_reason)
-            for name in sub_iter.loaded_names:
-                if name not in bound and name not in self._loaded_seen:
-                    self._loaded_seen.add(name)
-                    self.loaded_names.append(name)
-            tgt = _ArmSafetyAndDepsCollector()
-            tgt.scan(gen.target)
-            bound.update(tgt.stored_names)
+            _merge_sub(gen.iter, bound)
+            _l, sub_stored, _f = _scan_arm_safety_and_deps((gen.target,))
+            bound.update(sub_stored)
             for cond in gen.ifs:
-                sub_if = _ArmSafetyAndDepsCollector()
-                sub_if.scan(cond)
-                if sub_if.forbidden_reason:
-                    self._flag(sub_if.forbidden_reason)
-                for name in sub_if.loaded_names:
-                    if name not in bound and name not in self._loaded_seen:
-                        self._loaded_seen.add(name)
-                        self.loaded_names.append(name)
+                _merge_sub(cond, bound)
         for elt in elts:
-            sub_elt = _ArmSafetyAndDepsCollector()
-            sub_elt.scan(elt)
-            if sub_elt.forbidden_reason:
-                self._flag(sub_elt.forbidden_reason)
-            for name in sub_elt.loaded_names:
-                if name not in bound and name not in self._loaded_seen:
-                    self._loaded_seen.add(name)
-                    self.loaded_names.append(name)
+            _merge_sub(elt, bound)
 
+    def _visit(node: ast.AST) -> None:
+        match node:
+            case ast.Name(id=name, ctx=ctx):
+                if _is_load_ctx(ctx):
+                    if name not in loaded_seen:
+                        loaded_seen.add(name)
+                        loaded_names.append(name)
+                else:
+                    stored_names.add(name)
+            case ast.Yield():
+                _flag("arm contains `yield`")
+            case ast.YieldFrom():
+                _flag("arm contains `yield from`")
+            case ast.Await():
+                _flag("arm contains `await`")
+            case ast.Break():
+                _flag("arm contains `break`")
+            case ast.Continue():
+                _flag("arm contains `continue`")
+            case ast.Nonlocal():
+                _flag("arm contains `nonlocal`")
+            case ast.Global():
+                _flag("arm contains `global`")
+            case ast.Call(func=ast.Name(id="super")):
+                _flag("arm calls `super()`")
+                for child in ast.iter_child_nodes(node):
+                    _visit(child)
+            case ast.ListComp(generators=gens, elt=elt) | ast.SetComp(generators=gens, elt=elt) | ast.GeneratorExp(generators=gens, elt=elt):
+                _scan_comp(gens, (elt,))
+            case ast.DictComp(generators=gens, key=key, value=val):
+                _scan_comp(gens, (key, val))
+            case ast.Lambda(args=args, body=body):
+                _merge_sub(body, _arg_names(args))
+            case _:
+                for child in ast.iter_child_nodes(node):
+                    _visit(child)
 
-class _CtxKindProbe(_ShallowNodeProbe):
-    """Distinguish `ast.Load` from store/del contexts without `isinstance`."""
-
-    def __init__(self) -> None:
-        self._is_load: bool = False
-
-    def is_load_ctx(self, ctx: ast.expr_context) -> bool:
-        self._is_load = False
-        self.visit(ctx)
-        return self._is_load
-
-    def visit_Load(self, node: ast.Load) -> None:
-        self._is_load = True
+    for root in nodes:
+        _visit(root)
+    return loaded_names, stored_names, forbidden_reason
 
 
 def _arg_names(args: ast.arguments) -> set[str]:
-    names: set[str] = {
-        arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    }
-    vararg = args.vararg
-    if vararg is not None:
-        names.add(vararg.arg)
-    kwarg = args.kwarg
-    if kwarg is not None:
-        names.add(kwarg.arg)
+    names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
     return names
 
 
 def _arg_annotations(args: ast.arguments) -> dict[str, str]:
-    anns: dict[str, str] = {}
-    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-        ann = arg.annotation
-        if ann is not None:
-            anns[arg.arg] = _unparse_trimmed(ann)
-    return anns
+    return {
+        arg.arg: _unparse_trimmed(arg.annotation)
+        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
+        if arg.annotation is not None
+    }
 
 
-class _EnclosingScopeFinder(ast.NodeVisitor):
+class _EnclosingScopeFinder:
     """Locate the statement (and enclosing function/body list) at `target_line`."""
 
     def __init__(self, target_line: int) -> None:
@@ -950,27 +697,16 @@ class _EnclosingScopeFinder(ast.NodeVisitor):
 
     def locate_body(self, tree: ast.Module) -> tuple[list[ast.stmt], int] | None:
         self._scan_body(tree.body)
-        if self.body_list is None or self.stmt_index < 0:
-            return None
-        return (self.body_list, self.stmt_index)
+        return (self.body_list, self.stmt_index) if self.body_list is not None and self.stmt_index >= 0 else None
 
     def is_in_function(self) -> bool:
         return self.enclosing_fn is not None
 
     def enclosing_fn_name(self) -> str:
-        fn = self.enclosing_fn
-        return fn.name if fn is not None else ""
+        return self.enclosing_fn.name if self.enclosing_fn is not None else ""
 
-    def spans_whole_enclosing_fn(
-        self,
-        body: list[ast.stmt],
-        start_idx: int,
-        end_idx: int,
-    ) -> bool:
-        fn = self.enclosing_fn
-        if fn is None or body is not fn.body:
-            return False
-        return start_idx == 0 and end_idx == len(body) - 1
+    def spans_whole_enclosing_fn(self, body: list[ast.stmt], start_idx: int, end_idx: int) -> bool:
+        return self.enclosing_fn is not None and body is self.enclosing_fn.body and start_idx == 0 and end_idx == len(body) - 1
 
     def _scan_body(self, body: list[ast.stmt]) -> bool:
         for idx, stmt in enumerate(body):
@@ -985,146 +721,80 @@ class _EnclosingScopeFinder(ast.NodeVisitor):
                     self.is_async_fn = is_async
                     self.fn_param_anns = _arg_annotations(fn.args)
                     self.fn_local_names = _collect_function_local_names(fn)
-                    ret_node = fn.returns
-                    if ret_node is not None:
-                        self.fn_return_ann = _unparse_trimmed(ret_node)
+                    if fn.returns is not None:
+                        self.fn_return_ann = _unparse_trimmed(fn.returns)
                 if self._class_stack:
                     self.enclosing_class = self._class_stack[-1]
                 return True
-            if s_start <= self._target_line <= s_end:
-                if self._descend(stmt):
-                    return True
+            if s_start <= self._target_line <= s_end and self._descend(stmt):
+                return True
         return False
 
     def _descend(self, stmt: ast.stmt) -> bool:
-        desc = _body_descender(stmt, self)
-        return desc
-
-
-def _body_descender(_root: ast.AST, finder: _EnclosingScopeFinder):
-    _finder = finder
-    found: bool = False
-
-    def _visit_children(_cur: ast.AST) -> None:
-        for _ch in ast.iter_child_nodes(_cur):
-            _visit(_ch)
-
-    def _visit(_node: ast.AST) -> None:
-        nonlocal found
-        match _node:
-            case ast.FunctionDef():
-                _finder._fn_stack.append((_node, False))
-                found = _finder._scan_body(_node.body)
-                _finder._fn_stack.pop()
-            case ast.AsyncFunctionDef():
-                _finder._fn_stack.append((_node, True))
-                found = _finder._scan_body(_node.body)
-                _finder._fn_stack.pop()
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                self._fn_stack.append((stmt, isinstance(stmt, ast.AsyncFunctionDef)))
+                found = self._scan_body(stmt.body)
+                self._fn_stack.pop()
+                return found
             case ast.ClassDef():
-                _finder._class_stack.append(_node)
-                found = _finder._scan_body(_node.body)
-                _finder._class_stack.pop()
-            case ast.If():
-                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
-            case ast.For():
-                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
-            case ast.AsyncFor():
-                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
-            case ast.While():
-                found = _finder._scan_body(_node.body) or _finder._scan_body(_node.orelse)
-            case ast.With():
-                found = _finder._scan_body(_node.body)
-            case ast.AsyncWith():
-                found = _finder._scan_body(_node.body)
-            case ast.Try():
-                if _finder._scan_body(_node.body):
-                    found = True
-                    return
-                for handler in _node.handlers:
-                    if _finder._scan_body(handler.body):
-                        found = True
-                        return
-                found = _finder._scan_body(_node.orelse) or _finder._scan_body(_node.finalbody)
-            case ast.TryStar():
-                if _finder._scan_body(_node.body):
-                    found = True
-                    return
-                for handler in _node.handlers:
-                    if _finder._scan_body(handler.body):
-                        found = True
-                        return
-                found = _finder._scan_body(_node.orelse) or _finder._scan_body(_node.finalbody)
-            case ast.Match():
-                for case in _node.cases:
-                    if _finder._scan_body(case.body):
-                        found = True
-                        return
+                self._class_stack.append(stmt)
+                found = self._scan_body(stmt.body)
+                self._class_stack.pop()
+                return found
+            case ast.If(body=body, orelse=orelse) | ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse) | ast.While(body=body, orelse=orelse):
+                return self._scan_body(body) or self._scan_body(orelse)
+            case ast.With(body=body) | ast.AsyncWith(body=body):
+                return self._scan_body(body)
+            case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                return (
+                    self._scan_body(body)
+                    or any(self._scan_body(h.body) for h in handlers)
+                    or self._scan_body(orelse)
+                    or self._scan_body(finalbody)
+                )
+            case ast.Match(cases=cases):
+                return any(self._scan_body(c.body) for c in cases)
             case _:
-                _visit_children(_node)
-    _visit(_root)
-    return found
+                return False
 
 
-class _LocalBindCollector(NonNestedScopeVisitor):
-    """Collect names bound locally inside one function without entering nested scopes."""
+def _collect_bound_names_in_stmts(stmts: Iterable[ast.stmt]) -> set[str]:
+    names: set[str] = set()
 
-    def __init__(self) -> None:
-        self.names: set[str] = set()
+    def _visit(node: ast.AST) -> None:
+        match node:
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+                names.add(name)
+            case ast.Name(id=name, ctx=ctx) if not _is_load_ctx(ctx):
+                names.add(name)
+            case ast.ExceptHandler(name=name):
+                if name:
+                    names.add(name)
+                for child in ast.iter_child_nodes(node):
+                    _visit(child)
+            case _:
+                for child in ast.iter_child_nodes(node):
+                    _visit(child)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.names.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.names.add(node.name)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.names.add(node.name)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if not _CtxKindProbe().is_load_ctx(node.ctx):
-            self.names.add(node.id)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-
-def _collect_function_local_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    names = _arg_names(fn.args)
-    col = _LocalBindCollector()
-    for stmt in fn.body:
-        col.visit(stmt)
-    names.update(col.names)
+    for stmt in stmts:
+        _visit(stmt)
     return names
 
 
-class _EnumMembersCollector(NonNestedScopeVisitor):
-    """Extract declared Enum member names from a `class E(Enum):` body."""
+def _collect_function_local_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    return _arg_names(fn.args) | _collect_bound_names_in_stmts(fn.body)
 
-    def __init__(self) -> None:
-        self.members: list[str] = []
 
-    def collect(self, class_node: ast.ClassDef) -> tuple[str, ...]:
-        self.members = []
-        for stmt in class_node.body:
-            self.visit(stmt)
-        return tuple(self.members)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = _CollapseAstProbe().name_id(node.targets[0])
-        if name is not None and not name.startswith("_"):
-            self.members.append(name)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        val = node.value
-        if val is None:
-            return
-        name = _CollapseAstProbe().name_id(node.target)
-        if name is not None and not name.startswith("_"):
-            self.members.append(name)
+def _collect_enum_members(class_node: ast.ClassDef) -> tuple[str, ...]:
+    members: list[str] = []
+    for stmt in class_node.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=name)]) if not name.startswith("_"):
+                members.append(name)
+            case ast.AnnAssign(target=ast.Name(id=name), value=val) if val is not None and not name.startswith("_"):
+                members.append(name)
+    return tuple(members)
 
 
 @dataclass(frozen=True)
@@ -1183,8 +853,8 @@ class _EnumSwitchSpec:
         def_val = self.default_expr
         if arm_val is None or def_val is None:
             return None
-        arm_bool = _BoolConstantProbe().extract(arm_val)
-        def_bool = _BoolConstantProbe().extract(def_val)
+        arm_bool = _extract_bool_constant(arm_val)
+        def_bool = _extract_bool_constant(def_val)
         if arm_bool is True and def_bool is False:
             return _render_enum_condition(enum_name, self.arms[0].members, self.arms[0].negated)
         if arm_bool is False and def_bool is True:
@@ -1255,7 +925,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
         match _node:
             case ast.Subscript():
                 owner = _CollapseAstProbe().name_id(_node.value)
-                if owner == _table_name and _CtxKindProbe().is_load_ctx(_node.ctx):
+                if owner == _table_name and _is_load_ctx(_node.ctx):
                     _handled_name_ids.add(id(_node.value))
                     subj = _unparse_trimmed(_node.slice)
                     _visit(_node.slice)
@@ -1269,7 +939,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
                 if len(_node.args) != 1 or _node.keywords:
                     _visit_children(_node)
                     return
-                attr_node = _AttrAccessProbe().extract(_node.func)
+                attr_node = _node.func if isinstance(_node.func, ast.Attribute) else None
                 if attr_node is None or attr_node.attr != 'get':
                     _visit_children(_node)
                     return
@@ -1350,7 +1020,7 @@ def _extract_dict_arms(
     for key, val in zip(dict_node.keys, dict_node.values, strict=True):
         if key is None:
             return None
-        pair = _EnumMemberAttrProbe().extract(key)
+        pair = _extract_enum_member_attr(key)
         if pair is None:
             return None
         owner, member = pair
@@ -1371,7 +1041,7 @@ def _extract_single_arm_outcome(
     """Check that a branch body is a single `return <expr>`, `target = <expr>`, or `raise ...`."""
     if len(body) != 1:
         return None
-    cls = _StmtClassifier().inspect(body[0])
+    cls = _inspect_stmt(body[0])
     val_pair = cls.inline_value_mode()
     if val_pair is not None:
         mode, val_expr = val_pair
@@ -1398,12 +1068,12 @@ def _extract_inline_expr_switch(
     finder: _EnclosingScopeFinder,
     is_whole: bool,
 ) -> _EnumSwitchSpec | None:
-    shape = _ExprShapeProbe(enum_local_name, valid_members).inspect(expr)
+    shape = _inspect_expr_shape(expr, enum_local_name, valid_members)
     start_ln = statement_start_line(stmt)
     end_ln = stmt.end_lineno or stmt.lineno
     if_exp = shape.if_exp
     if if_exp is not None:
-        parsed = _EnumTestClauseProbe(enum_local_name, valid_members).parse(if_exp.test)
+        parsed = _parse_enum_test_clause(if_exp.test, enum_local_name, valid_members)
         if parsed is not None:
             subj, members, negated = parsed
             return _build_switch_spec(
@@ -1485,7 +1155,7 @@ def _extract_switch_spec(
     src_lines = consumer_parsed.source.splitlines()
     indent = _line_indent(src_lines, statement_start_line(stmt))
 
-    cls = _StmtClassifier().inspect(stmt)
+    cls = _inspect_stmt(stmt)
 
     # Case 1: Module-level enum-keyed constant dict declaration.
     dict_node = cls.dict_table_node()
@@ -1587,7 +1257,7 @@ def _extract_match_switch(
                 f"`match` case at line {match_node.lineno} has a guard; cannot push mechanically.",
                 NeededInput.PROOF,
             )
-        parsed = _MatchPatternProbe(enum_local_name, valid_members).extract(case.pattern)
+        parsed = _extract_match_pattern(case.pattern, enum_local_name, valid_members)
         if parsed is None:
             raise NeedsInput(
                 f"`match` case at line {match_node.lineno} does not match pure `{enum_local_name}` members.",
@@ -1650,12 +1320,12 @@ def _fold_consecutive_early_returns(
     default_raise: ast.Raise | None = None
     cursor = start_idx + 1
     while cursor < len(body):
-        next_cls = _StmtClassifier().inspect(body[cursor])
+        next_cls = _inspect_stmt(body[cursor])
         next_if = next_cls.extract_if()
         if next_if is not None:
             if next_if.orelse:
                 break
-            parsed = _EnumTestClauseProbe(enum_local_name, valid_members).parse(next_if.test)
+            parsed = _parse_enum_test_clause(next_if.test, enum_local_name, valid_members)
             if parsed is None or parsed[0] != subject:
                 break
             outcome = _extract_single_arm_outcome(next_if.body, _RETURN_SWITCH_MODE, "")
@@ -1707,7 +1377,7 @@ def _extract_if_switch(
     cur: ast.If | None = first_if
     has_orelse_default = False
     while cur is not None:
-        parsed = _EnumTestClauseProbe(enum_local_name, valid_members).parse(cur.test)
+        parsed = _parse_enum_test_clause(cur.test, enum_local_name, valid_members)
         if parsed is None:
             raise NeedsInput(
                 f"`if` condition at line {cur.lineno} is not a pure `{enum_local_name}` comparison.",
@@ -1740,7 +1410,7 @@ def _extract_if_switch(
             cur = None
         else:
             nested_if = (
-                _StmtClassifier().inspect(cur.orelse[0]).extract_if()
+                _inspect_stmt(cur.orelse[0]).extract_if()
                 if len(cur.orelse) == 1
                 else None
             )
@@ -1928,13 +1598,11 @@ def _resolve_arm_dependencies(
     enum_local_name: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Classify every free name in arm expressions into `(captured_params, needed_import_lines)`."""
-    collector = _ArmSafetyAndDepsCollector()
-    for node in spec.all_body_nodes():
-        collector.scan(node)
+    loaded_names, stored_names, forbidden_reason = _scan_arm_safety_and_deps(spec.all_body_nodes())
 
-    if collector.forbidden_reason:
+    if forbidden_reason:
         raise NeedsInput(
-            f"Cannot push enum switch at line {spec.start_line}: {collector.forbidden_reason}.",
+            f"Cannot push enum switch at line {spec.start_line}: {forbidden_reason}.",
             NeededInput.PROOF,
         )
 
@@ -1944,11 +1612,11 @@ def _resolve_arm_dependencies(
     same_file = consumer_parsed.file_path == enum_cls.file_path
     ignored_names = _BUILTIN_NAMES | {enum_local_name, enum_cls.facts.simple_name}
 
-    for name in collector.loaded_names:
+    for name in loaded_names:
         if name in ignored_names:
             continue
         if name in spec.fn_local_names:
-            if name in collector.stored_names:
+            if name in stored_names:
                 raise NeedsInput(
                     f"Switch arm mutates enclosing local `{name}`; cannot push cleanly.",
                     NeededInput.PROOF,
@@ -2035,9 +1703,8 @@ def _annotation_is_bound_in_enum_module(
         expr = ast.parse(ann_text, mode="eval").body
     except SyntaxError:
         return False
-    col = _ArmSafetyAndDepsCollector()
-    col.scan(expr)
-    for name in col.loaded_names:
+    loaded_names, _stored_names, _forb = _scan_arm_safety_and_deps((expr,))
+    for name in loaded_names:
         if name not in _BUILTIN_NAMES and name not in enum_bindings.all_bound:
             return False
     return True
@@ -2180,7 +1847,7 @@ class PushEnumSwitchToOwnerOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
 
-        valid_members = frozenset(_EnumMembersCollector().collect(enum_cls.node))
+        valid_members = frozenset(_collect_enum_members(enum_cls.node))
         if len(valid_members) < 2:
             raise NeedsInput(
                 f"`{enum_cls.qualname}` declares fewer than 2 enum members.",
@@ -2394,14 +2061,14 @@ class _FunctionSwitchLineCollector(ast.NodeVisitor):
             self.lines.append(line)
 
     def visit_If(self, node: ast.If) -> None:
-        if _EnumTestClauseProbe(self._enum_name, self._valid_members).parse(node.test) is not None:
+        if _parse_enum_test_clause(node.test, self._enum_name, self._valid_members) is not None:
             self._add(node.lineno)
             return
         self.generic_visit(node)
 
     def visit_Match(self, node: ast.Match) -> None:
         for case in node.cases:
-            if _MatchPatternProbe(self._enum_name, self._valid_members).extract(case.pattern) is not None:
+            if _extract_match_pattern(case.pattern, self._enum_name, self._valid_members) is not None:
                 self._add(node.lineno)
                 return
         self.generic_visit(node)
@@ -2410,7 +2077,7 @@ class _FunctionSwitchLineCollector(ast.NodeVisitor):
         ret_val = node.value
         if ret_val is None:
             return
-        shape = _ExprShapeProbe(self._enum_name, self._valid_members).inspect(ret_val)
+        shape = _inspect_expr_shape(ret_val, self._enum_name, self._valid_members)
         if shape.matches_inline_switch_expr():
             self._add(node.lineno)
 
@@ -2425,7 +2092,7 @@ def evaluate_enum_switch_finding(
     enum_cls = _find_enum_target_for_finding(snapshot, finding)
     if enum_cls is None:
         return None
-    valid_members = frozenset(_EnumMembersCollector().collect(enum_cls.node))
+    valid_members = frozenset(_collect_enum_members(enum_cls.node))
     if len(valid_members) < 2:
         return None
 
@@ -2597,7 +2264,7 @@ class _ModuleEnumSwitchLeadCollector(ast.NodeVisitor):
 
     def scan(self) -> None:
         for stmt in self._tree.body:
-            cls = _StmtClassifier().inspect(stmt)
+            cls = _inspect_stmt(stmt)
             dict_node = cls.dict_table_node()
             if dict_node is not None:
                 if _extract_dict_arms(dict_node, self._enum_name, self._valid_members) is not None:
@@ -2635,14 +2302,14 @@ class _ModuleEnumSwitchLeadCollector(ast.NodeVisitor):
             )
 
     def visit_If(self, node: ast.If) -> None:
-        if _EnumTestClauseProbe(self._enum_name, self._valid_members).parse(node.test) is not None:
+        if _parse_enum_test_clause(node.test, self._enum_name, self._valid_members) is not None:
             self._add_candidate(node.lineno)
             return
         self.generic_visit(node)
 
     def visit_Match(self, node: ast.Match) -> None:
         for case in node.cases:
-            if _MatchPatternProbe(self._enum_name, self._valid_members).extract(case.pattern) is not None:
+            if _extract_match_pattern(case.pattern, self._enum_name, self._valid_members) is not None:
                 self._add_candidate(node.lineno)
                 return
         self.generic_visit(node)

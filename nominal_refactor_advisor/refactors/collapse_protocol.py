@@ -308,7 +308,7 @@ def _base_generic_typevar_items(
     typevar_names: frozenset[str],
 ) -> tuple[str, ...]:
     """Return ordered generic type-variable parameter items carried by `base` (e.g. `('T',)` or `('*Ts',)`)."""
-    return _ProtocolAstChecks.subscript_typevar_items(base, typevar_names)
+    return subscript_typevar_items(base, typevar_names)
 
 
 def _base_is_direct_typevar_passthrough(
@@ -316,7 +316,7 @@ def _base_is_direct_typevar_passthrough(
     typevar_names: frozenset[str],
 ) -> bool:
     """True when `base` subscripts its contract with distinct bare (or `*`-unpacked) TypeVars 1:1."""
-    return _ProtocolAstChecks.subscript_is_direct_typevar_passthrough(base, typevar_names)
+    return subscript_is_direct_typevar_passthrough(base, typevar_names)
 
 
 def _module_scoped_typevar_names(
@@ -364,7 +364,7 @@ def _direct_abstract_method_nodes(
     class_node: ast.ClassDef,
 ) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
     """Collect direct `@abstractmethod` function definitions in a class body."""
-    return _ProtocolAstChecks.direct_abstract_methods(class_node)
+    return direct_abstract_methods(class_node)
 
 
 _TYPEVAR_CONSTRUCTOR_NAMES: frozenset[str] = frozenset(
@@ -374,12 +374,12 @@ _TYPEVAR_CONSTRUCTOR_NAMES: frozenset[str] = frozenset(
 
 def _module_typevar_names(tree_mod: ast.Module) -> frozenset[str]:
     """Collect module-level `T = TypeVar(...)` / `ParamSpec(...)` / `TypeVarTuple(...)` names."""
-    return _ProtocolAstChecks.module_typevar_names(tree_mod)
+    return module_typevar_names(tree_mod)
 
 
 def _type_param_names(params: Sequence[ast.type_param]) -> frozenset[str]:
     """Collect PEP 695 type parameter names without `isinstance`."""
-    return _ProtocolAstChecks.type_param_names(params)
+    return type_param_names(params)
 
 
 def _collect_allowed_name_nodes(
@@ -387,7 +387,7 @@ def _collect_allowed_name_nodes(
     allowed: frozenset[str],
 ) -> tuple[ast.Name, ...]:
     """Collect every `ast.Name` whose `id` is in `allowed`."""
-    return _ProtocolAstChecks.collect_allowed_name_nodes(root, allowed)
+    return collect_allowed_name_nodes(root, allowed)
 
 
 def _collect_names_excluding_subtrees(
@@ -396,12 +396,12 @@ def _collect_names_excluding_subtrees(
     excluded_ids: frozenset[int],
 ) -> frozenset[str]:
     """Collect `ast.Name` IDs in `allowed`, skipping subtrees whose `id(node)` is excluded."""
-    return _ProtocolAstChecks.collect_names_excluding_subtrees(root, allowed, excluded_ids)
+    return collect_names_excluding_subtrees(root, allowed, excluded_ids)
 
 
 def _annotation_mentions_name(ann: ast.expr, target_name: str) -> bool:
     """True when type annotation `ann` references `target_name` directly or as a string annotation."""
-    return _ProtocolAstChecks.annotation_mentions_name(ann, target_name)
+    return annotation_mentions_name(ann, target_name)
 
 
 def _owner_wraps_contract_field(
@@ -416,7 +416,7 @@ def _owner_wraps_contract_field(
         if sym not in index.classes_by_symbol:
             continue
         cls_obj = OverlapClass.for_symbol(snapshot, sym)
-        wrapped = _ProtocolAstChecks.class_wrapped_contract_field(cls_obj.node, contract_name)
+        wrapped = class_wrapped_contract_field(cls_obj.node, contract_name)
         if wrapped:
             return wrapped
     return ""
@@ -927,228 +927,205 @@ class _AtomicUnwrapExprProbe(_AtomExprProbe):
         return probe.is_atom
 
 
-class _ProtocolAstChecks:
-    """Stateless AST structural checks backed by `semantic_match` (zero visitor allocations)."""
+def self_attr_name(node: ast.AST) -> str:
+    return _self_attr_name(node) or ""
 
-    @classmethod
-    def self_attr_name(cls, node: ast.AST) -> str:
-        return _self_attr_name(node) or ""
+def subscript_typevar_items(
+    base: ast.expr,
+    typevar_names: frozenset[str],
+) -> tuple[str, ...]:
+    if not typevar_names:
+        return ()
+    sub = as_ast(base, ast.Subscript)
+    if sub is None:
+        return ()
+    starred_ids = {
+        sid
+        for st in iter_ast_nodes(sub.slice, ast.Starred)
+        if (sid := name_id(st.value)) is not None and sid in typevar_names
+    }
+    items: list[str] = []
+    seen: set[str] = set()
+    for name_node in iter_ast_nodes(sub.slice, ast.Name):
+        if name_node.id not in typevar_names or name_node.id in seen:
+            continue
+        seen.add(name_node.id)
+        prefix = "*" if name_node.id in starred_ids else ""
+        items.append(f"{prefix}{name_node.id}")
+    return tuple(items)
 
-    @classmethod
-    def subscript_typevar_items(
-        cls,
-        base: ast.expr,
-        typevar_names: frozenset[str],
-    ) -> tuple[str, ...]:
-        if not typevar_names:
-            return ()
-        sub = as_ast(base, ast.Subscript)
-        if sub is None:
-            return ()
-        starred_ids = {
-            sid
-            for st in iter_ast_nodes(sub.slice, ast.Starred)
-            if (sid := name_id(st.value)) is not None and sid in typevar_names
-        }
-        items: list[str] = []
-        seen: set[str] = set()
-        for name_node in iter_ast_nodes(sub.slice, ast.Name):
-            if name_node.id not in typevar_names or name_node.id in seen:
-                continue
-            seen.add(name_node.id)
-            prefix = "*" if name_node.id in starred_ids else ""
-            items.append(f"{prefix}{name_node.id}")
-        return tuple(items)
-
-    @classmethod
-    def subscript_is_direct_typevar_passthrough(
-        cls,
-        base: ast.expr,
-        typevar_names: frozenset[str],
-    ) -> bool:
-        if not typevar_names:
-            return False
-        sub = as_ast(base, ast.Subscript)
-        if sub is None:
-            return False
-        elts = tuple_or_list_elts(sub.slice) or (sub.slice,)
-        seen: set[str] = set()
-        for elt in elts:
-            starred = as_ast(elt, ast.Starred)
-            tv_id = name_id(starred.value) if starred is not None else name_id(elt)
-            if tv_id is None or tv_id not in typevar_names or tv_id in seen:
-                return False
-            seen.add(tv_id)
-        return True
-
-    @classmethod
-    def direct_abstract_methods(
-        cls, class_node: ast.ClassDef
-    ) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
-        out: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        for stmt in class_node.body:
-            fn = as_ast(stmt, ast.FunctionDef) or as_ast(stmt, ast.AsyncFunctionDef)
-            if fn is not None and _is_abstract_method(fn):
-                out.append(fn)
-        return tuple(out)
-
-    @classmethod
-    def module_typevar_names(cls, tree_mod: ast.Module) -> frozenset[str]:
-        names: set[str] = set()
-        for stmt in tree_mod.body:
-            assign = as_ast(stmt, ast.Assign)
-            if assign is None or len(assign.targets) != 1:
-                continue
-            target_name = name_id(assign.targets[0])
-            if target_name is not None and cls.direct_call_name(assign.value) in _TYPEVAR_CONSTRUCTOR_NAMES:
-                names.add(target_name)
-        return frozenset(names)
-
-    @classmethod
-    def type_param_names(cls, params: Sequence[ast.type_param]) -> frozenset[str]:
-        if not params:
-            return frozenset()
-        out: set[str] = set()
-        for param in params:
-            tv = (
-                as_ast(param, ast.TypeVar)
-                or as_ast(param, ast.ParamSpec)
-                or as_ast(param, ast.TypeVarTuple)
-            )
-            if tv is not None:
-                out.add(tv.name)
-        return frozenset(out)
-
-    @classmethod
-    def collect_allowed_name_nodes(
-        cls, root: ast.AST, allowed: frozenset[str]
-    ) -> tuple[ast.Name, ...]:
-        if not allowed:
-            return ()
-        return tuple(n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed)
-
-    @classmethod
-    def collect_names_excluding_subtrees(
-        cls,
-        root: ast.AST,
-        allowed: frozenset[str],
-        excluded_ids: frozenset[int],
-    ) -> frozenset[str]:
-        if not allowed:
-            return frozenset()
-        found: set[str] = set()
-        stack: list[ast.AST] = [root]
-        while stack:
-            cur = stack.pop()
-            if excluded_ids and id(cur) in excluded_ids:
-                continue
-            nm = as_ast(cur, ast.Name)
-            if nm is not None and nm.id in allowed:
-                found.add(nm.id)
-            stack.extend(reversed(tuple(ast.iter_child_nodes(cur))))
-        return frozenset(found)
-
-    @classmethod
-    def annotation_mentions_name(cls, ann: ast.expr, target_name: str) -> bool:
-        word_re = re.compile(rf"\b{re.escape(target_name)}\b")
-        for cur in iter_ast_nodes(ann, ast.AST):
-            nm = as_ast(cur, ast.Name)
-            if nm is not None and nm.id == target_name:
-                return True
-            attr = as_ast(cur, ast.Attribute)
-            if attr is not None and attr.attr == target_name:
-                return True
-            text = constant_str(cur)
-            if text and word_re.search(text):
-                return True
+def subscript_is_direct_typevar_passthrough(
+    base: ast.expr,
+    typevar_names: frozenset[str],
+) -> bool:
+    if not typevar_names:
         return False
-
-    @classmethod
-    def class_wrapped_contract_field(cls, class_node: ast.ClassDef, contract_name: str) -> str:
-        for stmt in class_node.body:
-            ann_assign = as_ast(stmt, ast.AnnAssign)
-            if ann_assign is not None:
-                if cls.annotation_mentions_name(ann_assign.annotation, contract_name):
-                    attr_name = name_id(ann_assign.target)
-                    if attr_name:
-                        return attr_name
-                continue
-            fn = as_ast(stmt, ast.FunctionDef)
-            if fn is None or fn.name != "__init__":
-                continue
-            all_params = (
-                *fn.args.posonlyargs,
-                *fn.args.args,
-                *fn.args.kwonlyargs,
-                *vararg_parameters(fn.args),
-                *kwarg_parameters(fn.args),
-            )
-            for param in all_params:
-                for ann in declared_annotations(param):
-                    if cls.annotation_mentions_name(ann, contract_name):
-                        return param.arg
-            for init_stmt in fn.body:
-                init_ann = as_ast(init_stmt, ast.AnnAssign)
-                if init_ann is not None and cls.annotation_mentions_name(init_ann.annotation, contract_name):
-                    attr_pair = _self_attr_name(init_ann.target)
-                    if attr_pair:
-                        return attr_pair
-        return ""
-
-    @classmethod
-    def is_bitor_binop(cls, node: ast.expr) -> bool:
-        binop = as_ast(node, ast.BinOp)
-        return binop is not None and is_ast(binop.op, ast.BitOr)
-
-    @classmethod
-    def cast_arg_matches_bare_target(cls, arg: ast.expr, target_name: str) -> bool:
-        if name_id(arg) == target_name:
-            return True
-        sub = as_ast(arg, ast.Subscript)
-        if sub is not None and name_id(sub.value) == target_name:
-            return True
-        text = constant_str(arg)
-        if text:
-            stripped = text.strip()
-            return stripped == target_name or stripped.startswith(f"{target_name}[")
+    sub = as_ast(base, ast.Subscript)
+    if sub is None:
         return False
+    elts = tuple_or_list_elts(sub.slice) or (sub.slice,)
+    seen: set[str] = set()
+    for elt in elts:
+        starred = as_ast(elt, ast.Starred)
+        tv_id = name_id(starred.value) if starred is not None else name_id(elt)
+        if tv_id is None or tv_id not in typevar_names or tv_id in seen:
+            return False
+        seen.add(tv_id)
+    return True
 
-    @classmethod
-    def cast_attr_module_alias(cls, func: ast.expr) -> str:
-        attr = as_ast(func, ast.Attribute)
-        if attr is not None and attr.attr == "cast":
-            return name_id(attr.value) or ""
-        return ""
+def direct_abstract_methods(
+    class_node: ast.ClassDef
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
+    out: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for stmt in class_node.body:
+        fn = as_ast(stmt, ast.FunctionDef) or as_ast(stmt, ast.AsyncFunctionDef)
+        if fn is not None and _is_abstract_method(fn):
+            out.append(fn)
+    return tuple(out)
 
-    @classmethod
-    def direct_call_name(cls, expr: ast.expr) -> str:
-        call = as_ast(expr, ast.Call)
-        return (name_id(call.func) or "") if call is not None else ""
+def module_typevar_names(tree_mod: ast.Module) -> frozenset[str]:
+    names: set[str] = set()
+    for stmt in tree_mod.body:
+        assign = as_ast(stmt, ast.Assign)
+        if assign is None or len(assign.targets) != 1:
+            continue
+        target_name = name_id(assign.targets[0])
+        if target_name is not None and direct_call_name(assign.value) in _TYPEVAR_CONSTRUCTOR_NAMES:
+            names.add(target_name)
+    return frozenset(names)
 
-    @classmethod
-    def as_type_checking_if(cls, stmt: ast.stmt) -> ast.If | None:
-        if_node = as_ast(stmt, ast.If)
-        if if_node is not None and name_id(if_node.test) == "TYPE_CHECKING" and not if_node.orelse:
-            return if_node
-        return None
-
-    @classmethod
-    def collect_typing_import_aliases(cls, imp: ast.stmt) -> tuple[str, ...]:
-        imp_node = as_ast(imp, ast.Import)
-        if imp_node is None:
-            return ()
-        return tuple(
-            alias.asname or alias.name
-            for alias in imp_node.names
-            if alias.name in _TYPING_MODULE_NAMES
+def type_param_names(params: Sequence[ast.type_param]) -> frozenset[str]:
+    if not params:
+        return frozenset()
+    out: set[str] = set()
+    for param in params:
+        tv = (
+            as_ast(param, ast.TypeVar)
+            or as_ast(param, ast.ParamSpec)
+            or as_ast(param, ast.TypeVarTuple)
         )
+        if tv is not None:
+            out.add(tv.name)
+    return frozenset(out)
 
-    @classmethod
-    def imports_typing_any(cls, stmt: ast.stmt) -> bool:
-        imp_from = as_ast(stmt, ast.ImportFrom)
-        if imp_from is None or imp_from.module not in _TYPING_MODULE_NAMES:
-            return False
-        return any((alias.asname or alias.name) == "Any" for alias in imp_from.names)
+def collect_allowed_name_nodes(
+    root: ast.AST, allowed: frozenset[str]
+) -> tuple[ast.Name, ...]:
+    if not allowed:
+        return ()
+    return tuple(n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed)
+
+def collect_names_excluding_subtrees(
+    root: ast.AST,
+    allowed: frozenset[str],
+    excluded_ids: frozenset[int],
+) -> frozenset[str]:
+    if not allowed:
+        return frozenset()
+    found: set[str] = set()
+    stack: list[ast.AST] = [root]
+    while stack:
+        cur = stack.pop()
+        if excluded_ids and id(cur) in excluded_ids:
+            continue
+        nm = as_ast(cur, ast.Name)
+        if nm is not None and nm.id in allowed:
+            found.add(nm.id)
+        stack.extend(reversed(tuple(ast.iter_child_nodes(cur))))
+    return frozenset(found)
+
+def annotation_mentions_name(ann: ast.expr, target_name: str) -> bool:
+    word_re = re.compile(rf"\b{re.escape(target_name)}\b")
+    for cur in iter_ast_nodes(ann, ast.AST):
+        nm = as_ast(cur, ast.Name)
+        if nm is not None and nm.id == target_name:
+            return True
+        attr = as_ast(cur, ast.Attribute)
+        if attr is not None and attr.attr == target_name:
+            return True
+        text = constant_str(cur)
+        if text and word_re.search(text):
+            return True
+    return False
+
+def class_wrapped_contract_field(class_node: ast.ClassDef, contract_name: str) -> str:
+    for stmt in class_node.body:
+        ann_assign = as_ast(stmt, ast.AnnAssign)
+        if ann_assign is not None:
+            if annotation_mentions_name(ann_assign.annotation, contract_name):
+                attr_name = name_id(ann_assign.target)
+                if attr_name:
+                    return attr_name
+            continue
+        fn = as_ast(stmt, ast.FunctionDef)
+        if fn is None or fn.name != "__init__":
+            continue
+        all_params = (
+            *fn.args.posonlyargs,
+            *fn.args.args,
+            *fn.args.kwonlyargs,
+            *vararg_parameters(fn.args),
+            *kwarg_parameters(fn.args),
+        )
+        for param in all_params:
+            for ann in declared_annotations(param):
+                if annotation_mentions_name(ann, contract_name):
+                    return param.arg
+        for init_stmt in fn.body:
+            init_ann = as_ast(init_stmt, ast.AnnAssign)
+            if init_ann is not None and annotation_mentions_name(init_ann.annotation, contract_name):
+                attr_pair = _self_attr_name(init_ann.target)
+                if attr_pair:
+                    return attr_pair
+    return ""
+
+def is_bitor_binop(node: ast.expr) -> bool:
+    binop = as_ast(node, ast.BinOp)
+    return binop is not None and is_ast(binop.op, ast.BitOr)
+
+def cast_arg_matches_bare_target(arg: ast.expr, target_name: str) -> bool:
+    if name_id(arg) == target_name:
+        return True
+    sub = as_ast(arg, ast.Subscript)
+    if sub is not None and name_id(sub.value) == target_name:
+        return True
+    text = constant_str(arg)
+    if text:
+        stripped = text.strip()
+        return stripped == target_name or stripped.startswith(f"{target_name}[")
+    return False
+
+def cast_attr_module_alias(func: ast.expr) -> str:
+    attr = as_ast(func, ast.Attribute)
+    if attr is not None and attr.attr == "cast":
+        return name_id(attr.value) or ""
+    return ""
+
+def direct_call_name(expr: ast.expr) -> str:
+    call = as_ast(expr, ast.Call)
+    return (name_id(call.func) or "") if call is not None else ""
+
+def as_type_checking_if(stmt: ast.stmt) -> ast.If | None:
+    if_node = as_ast(stmt, ast.If)
+    if if_node is not None and name_id(if_node.test) == "TYPE_CHECKING" and not if_node.orelse:
+        return if_node
+    return None
+
+def collect_typing_import_aliases(imp: ast.stmt) -> tuple[str, ...]:
+    imp_node = as_ast(imp, ast.Import)
+    if imp_node is None:
+        return ()
+    return tuple(
+        alias.asname or alias.name
+        for alias in imp_node.names
+        if alias.name in _TYPING_MODULE_NAMES
+    )
+
+def imports_typing_any(stmt: ast.stmt) -> bool:
+    imp_from = as_ast(stmt, ast.ImportFrom)
+    if imp_from is None or imp_from.module not in _TYPING_MODULE_NAMES:
+        return False
+    return any((alias.asname or alias.name) == "Any" for alias in imp_from.names)
 
 
 class _ProtocolRefCollector(_ScopedRefCollectorBase):
@@ -1328,7 +1305,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self.visit(target)
-        if self._is_module_level_simple_target(node.targets) and _ProtocolAstChecks.is_bitor_binop(
+        if self._is_module_level_simple_target(node.targets) and is_bitor_binop(
             node.value
         ):
             self._visit_eager_type_expr(node.value)
@@ -1341,14 +1318,14 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
     def _is_redundant_owner_cast_value(self, expr: ast.expr) -> bool:
         if self._in_owner_class_body and _CollapseAstProbe().name_id(expr) == "self":
             return True
-        return _ProtocolAstChecks.direct_call_name(expr) == self._owner_name
+        return direct_call_name(expr) == self._owner_name
 
     def _can_unwrap_cast_call(self, node: ast.Call) -> bool:
         if len(node.args) != 2 or node.keywords:
             return False
         if not self._source_lines_bytes:
             return False
-        if not _ProtocolAstChecks.cast_arg_matches_bare_target(node.args[0], self._target):
+        if not cast_arg_matches_bare_target(node.args[0], self._target):
             return False
         return self._unwrap_bare_cast or self._is_redundant_owner_cast_value(node.args[1])
 
@@ -1418,7 +1395,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         super()._visit_cast_call(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        mod_alias = _ProtocolAstChecks.cast_attr_module_alias(node.func)
+        mod_alias = cast_attr_module_alias(node.func)
         if mod_alias in self._typing_module_aliases and len(node.args) >= 2:
             self._visit_cast_call(node)
             return
@@ -1893,7 +1870,7 @@ def _import_from_remaining_line(
 def _type_checking_if_blocks(tree_mod: ast.Module) -> list[ast.If]:
     blocks: list[ast.If] = []
     for stmt in tree_mod.body:
-        if_block = _ProtocolAstChecks.as_type_checking_if(stmt)
+        if_block = as_type_checking_if(stmt)
         if if_block is not None:
             blocks.append(if_block)
     return blocks
@@ -1971,14 +1948,14 @@ def _has_local_contract_import(
 def _typing_module_aliases_from_bindings(bindings: _TopLevelBindingsCollector) -> frozenset[str]:
     aliases: set[str] = set(_TYPING_MODULE_NAMES)
     for imp in bindings.import_nodes:
-        aliases.update(_ProtocolAstChecks.collect_typing_import_aliases(imp))
+        aliases.update(collect_typing_import_aliases(imp))
     return frozenset(aliases)
 
 
 def _typing_any_bound_in_type_checking(tree_mod: ast.Module) -> bool:
     for if_block in _type_checking_if_blocks(tree_mod):
         for stmt in if_block.body:
-            if _ProtocolAstChecks.imports_typing_any(stmt):
+            if imports_typing_any(stmt):
                 return True
     return False
 

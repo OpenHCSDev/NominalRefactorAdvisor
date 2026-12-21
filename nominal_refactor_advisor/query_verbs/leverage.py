@@ -61,7 +61,7 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import (
     screen_single_caller_wrapper_candidate,
 )
 from nominal_refactor_advisor.refactors.enum_switch_push import (
-    _EnumMembersCollector,
+    _collect_enum_members,
     discover_pushable_enum_switches_in_module,
 )
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
@@ -1395,83 +1395,74 @@ def _find_dead_classes(
     return rows
 
 
-class _DispatchExprProbe:
-    """Stateless dispatch-expression classifier backed by `semantic_match`."""
+def _literal_kind(node: ast.expr, enum_names: frozenset[str]) -> str:
+    if constant_str(node) is not None:
+        return "IMPL-1"
+    attr = as_ast(node, ast.Attribute)
+    if attr is not None:
+        owner = name_id(attr.value)
+        if owner and (owner in enum_names or (owner[:1].isupper() and attr.attr.isupper())):
+            return "IMPL-2"
+    return ""
 
-    @staticmethod
-    def _literal_kind(node: ast.expr, enum_names: frozenset[str]) -> str:
-        if constant_str(node) is not None:
-            return "IMPL-1"
-        attr = as_ast(node, ast.Attribute)
-        if attr is not None:
-            owner = name_id(attr.value)
-            if owner and (owner in enum_names or (owner[:1].isupper() and attr.attr.isupper())):
-                return "IMPL-2"
-        return ""
-
-    @classmethod
-    def classify_if_test(
-        cls,
-        test: ast.expr,
-        enum_names: frozenset[str],
-    ) -> tuple[str, str] | None:
-        call = as_ast(test, ast.Call)
-        if call is not None:
-            if len(call.args) == 2 and not call.keywords and name_id(call.func) == "isinstance":
-                return ("IMPL-3", ast.unparse(call.args[0]))
-            return None
-        cmp = as_ast(test, ast.Compare)
-        if cmp is not None:
-            if len(cmp.ops) != 1 or len(cmp.comparators) != 1:
-                return None
-            op, comp = cmp.ops[0], cmp.comparators[0]
-            if is_ast(op, (ast.Eq, ast.Is)):
-                kind = cls._literal_kind(comp, enum_names)
-                return (kind, ast.unparse(cmp.left)) if kind else None
-            if is_ast(op, ast.In):
-                elts = sequence_elts(comp)
-                if not elts:
-                    return None
-                kinds = {cls._literal_kind(e, enum_names) for e in elts}
-                if len(kinds) == 1 and "" not in kinds:
-                    return (next(iter(kinds)), ast.unparse(cmp.left))
-            return None
-        bop = as_ast(test, ast.BoolOp)
-        if bop is not None and is_ast(bop.op, ast.Or) and bop.values:
-            first = cls.classify_if_test(bop.values[0], enum_names)
-            if first is not None and all(
-                cls.classify_if_test(val, enum_names) == first for val in bop.values[1:]
-            ):
-                return first
+def classify_if_test(
+    test: ast.expr,
+    enum_names: frozenset[str],
+) -> tuple[str, str] | None:
+    call = as_ast(test, ast.Call)
+    if call is not None:
+        if len(call.args) == 2 and not call.keywords and name_id(call.func) == "isinstance":
+            return ("IMPL-3", ast.unparse(call.args[0]))
         return None
+    cmp = as_ast(test, ast.Compare)
+    if cmp is not None:
+        if len(cmp.ops) != 1 or len(cmp.comparators) != 1:
+            return None
+        op, comp = cmp.ops[0], cmp.comparators[0]
+        if is_ast(op, (ast.Eq, ast.Is)):
+            kind = _literal_kind(comp, enum_names)
+            return (kind, ast.unparse(cmp.left)) if kind else None
+        if is_ast(op, ast.In):
+            elts = sequence_elts(comp)
+            if not elts:
+                return None
+            kinds = {_literal_kind(e, enum_names) for e in elts}
+            if len(kinds) == 1 and "" not in kinds:
+                return (next(iter(kinds)), ast.unparse(cmp.left))
+        return None
+    bop = as_ast(test, ast.BoolOp)
+    if bop is not None and is_ast(bop.op, ast.Or) and bop.values:
+        first = classify_if_test(bop.values[0], enum_names)
+        if first is not None and all(
+            classify_if_test(val, enum_names) == first for val in bop.values[1:]
+        ):
+            return first
+    return None
 
-    @classmethod
-    def classify_match_pattern(
-        cls,
-        pattern: ast.pattern,
-        enum_names: frozenset[str],
-    ) -> str:
-        if is_ast(pattern, ast.MatchClass):
-            return "IMPL-3"
-        mv = as_ast(pattern, ast.MatchValue)
-        if mv is not None:
-            return cls._literal_kind(mv.value, enum_names)
-        ma = as_ast(pattern, ast.MatchAs)
-        if ma is not None and ma.pattern is not None:
-            return cls.classify_match_pattern(ma.pattern, enum_names)
-        mo = as_ast(pattern, ast.MatchOr)
-        if mo is not None and mo.patterns:
-            first = cls.classify_match_pattern(mo.patterns[0], enum_names)
-            if first and all(
-                cls.classify_match_pattern(pat, enum_names) == first for pat in mo.patterns[1:]
-            ):
-                return first
-        return ""
+def classify_match_pattern(
+    pattern: ast.pattern,
+    enum_names: frozenset[str],
+) -> str:
+    if is_ast(pattern, ast.MatchClass):
+        return "IMPL-3"
+    mv = as_ast(pattern, ast.MatchValue)
+    if mv is not None:
+        return _literal_kind(mv.value, enum_names)
+    ma = as_ast(pattern, ast.MatchAs)
+    if ma is not None and ma.pattern is not None:
+        return classify_match_pattern(ma.pattern, enum_names)
+    mo = as_ast(pattern, ast.MatchOr)
+    if mo is not None and mo.patterns:
+        first = classify_match_pattern(mo.patterns[0], enum_names)
+        if first and all(
+            classify_match_pattern(pat, enum_names) == first for pat in mo.patterns[1:]
+        ):
+            return first
+    return ""
 
-    @classmethod
-    def sole_elif(cls, orelse: Sequence[ast.stmt], enum_names: frozenset[str]) -> ast.If | None:
-        del enum_names
-        return as_ast(orelse[0], ast.If) if len(orelse) == 1 else None
+def sole_elif(orelse: Sequence[ast.stmt], enum_names: frozenset[str]) -> ast.If | None:
+    del enum_names
+    return as_ast(orelse[0], ast.If) if len(orelse) == 1 else None
 
 
 class _DispatchSwitchScanner(ast.NodeVisitor):
@@ -1543,10 +1534,10 @@ class _DispatchSwitchScanner(ast.NodeVisitor):
             while cur is not None:
                 if cur.end_lineno and cur.end_lineno > end_line:
                     end_line = cur.end_lineno
-                classified = _DispatchExprProbe.classify_if_test(cur.test, self._enum_names)
+                classified = classify_if_test(cur.test, self._enum_names)
                 if classified is not None:
                     counts[classified] = counts.get(classified, 0) + 1
-                nxt = _DispatchExprProbe.sole_elif(cur.orelse, self._enum_names)
+                nxt = sole_elif(cur.orelse, self._enum_names)
                 if nxt is not None:
                     self._consumed_if_ids.add(id(nxt))
                 cur = nxt
@@ -1566,7 +1557,7 @@ class _DispatchSwitchScanner(ast.NodeVisitor):
     def visit_Match(self, node: ast.Match) -> None:
         counts: dict[str, int] = {}
         for case_node in node.cases:
-            pid = _DispatchExprProbe.classify_match_pattern(case_node.pattern, self._enum_names)
+            pid = classify_match_pattern(case_node.pattern, self._enum_names)
             if pid:
                 counts[pid] = counts.get(pid, 0) + 1
         if counts:
@@ -3143,7 +3134,7 @@ def _find_enum_switch_pushes(
         enum_node = nodes_by_line.get(cls_rec.start_line)
         if enum_node is None:
             continue
-        members = frozenset(_EnumMembersCollector().collect(enum_node))
+        members = frozenset(_collect_enum_members(enum_node))
         if len(members) < 2:
             continue
         enum_records[cls_rec.fqn] = (cls_rec, members, enum_abs)
