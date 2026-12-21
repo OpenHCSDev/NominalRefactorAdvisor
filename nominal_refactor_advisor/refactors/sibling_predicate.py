@@ -26,11 +26,6 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion
@@ -47,6 +42,9 @@ from nominal_refactor_advisor.refactors.sibling_override_block import (
 )
 from nominal_refactor_advisor.relocation_observations import function_nodes
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import iter_ast_non_nested
+from collections.abc import Iterable
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _IDENT_WORDS_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9]*")
@@ -250,43 +248,36 @@ class _OuterNotStripper(ShallowAstNodeProbe):
         return probe.result
 
 
-class _ComprehensionProbe(_AstMatchProbe):
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        del node
-        self.matched = True
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        del node
-        self.matched = True
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        del node
-        self.matched = True
+def _comprehension_probe(_node: ast.AST):
+    matched: bool = False
+    match _node:
+        case ast.GeneratorExp():
+            matched = True
+        case ast.ListComp():
+            matched = True
+        case ast.SetComp():
+            matched = True
+    return matched
 
 
-class _NontrivialPredicateProbe(_AstMatchProbe):
-    """Classify non-trivial boolean predicates: quantifier comps, compound BoolOps, rich Compares."""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        fn_name = _NameOnlyProbe.extract(node.func)
-        if fn_name in _QUANTIFIER_BUILTINS and len(node.args) == 1:
-            self.matched = _ComprehensionProbe.matches_ast(node.args[0])
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        if len(node.values) < 2:
-            return
-        if _expr_node_count(node) < _MIN_BOOLOP_EXPR_NODES:
-            return
-        self.matched = any(
-            not _TrivialGuardTermProbe.matches_ast(value) for value in node.values
-        )
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if _contains_none_identity_compare(node):
-            return
-        self.matched = (
-            len(node.ops) >= 2 or _expr_node_count(node) >= _MIN_COMPARE_EXPR_NODES
-        )
+def _nontrivial_predicate_probe(_node: ast.AST):
+    matched: bool = False
+    match _node:
+        case ast.Call():
+            fn_name = _NameOnlyProbe.extract(_node.func)
+            if fn_name in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
+                matched = _comprehension_probe(_node.args[0])
+        case ast.BoolOp():
+            if len(_node.values) < 2:
+                return matched
+            if _expr_node_count(_node) < _MIN_BOOLOP_EXPR_NODES:
+                return matched
+            matched = any((not _TrivialGuardTermProbe.matches_ast(value) for value in _node.values))
+        case ast.Compare():
+            if _contains_none_identity_compare(_node):
+                return matched
+            matched = len(_node.ops) >= 2 or _expr_node_count(_node) >= _MIN_COMPARE_EXPR_NODES
+    return matched
 
 
 class _TargetBinder(ast.NodeTransformer):
@@ -372,42 +363,34 @@ def _normalize_predicate_key(expr: ast.expr) -> str:
     return ast.unparse(normalized)
 
 
-class _PredicateTestProbe(ShallowAstNodeProbe):
-    """Extract non-trivial boolean predicate from control-flow/assertion nodes."""
+def _predicate_test_probe(_roots: Iterable[ast.AST]):
+    hits: list[tuple[int, str, str]] = []
 
-    def __init__(self) -> None:
-        self.hits: list[tuple[int, str, str]] = []
-
-    def _record(self, lineno: int, test: ast.expr) -> None:
+    def _record(lineno: int, test: ast.expr) -> None:
         candidate = _OuterNotStripper.strip(test)
-        if _NontrivialPredicateProbe.matches_ast(candidate):
-            self.hits.append(
-                (lineno, _normalize_predicate_key(candidate), ast.unparse(candidate))
-            )
-
-    def visit_If(self, node: ast.If) -> None:
-        self._record(node.lineno, node.test)
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        self._record(node.lineno, node.test)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._record(node.lineno, node.test)
-
-    def visit_Assert(self, node: ast.Assert) -> None:
-        self._record(node.lineno, node.test)
+        if _nontrivial_predicate_probe(candidate):
+            hits.append((lineno, _normalize_predicate_key(candidate), ast.unparse(candidate)))
+    for _node in _roots:
+        match _node:
+            case ast.If():
+                _record(_node.lineno, _node.test)
+            case ast.IfExp():
+                _record(_node.lineno, _node.test)
+            case ast.While():
+                _record(_node.lineno, _node.test)
+            case ast.Assert():
+                _record(_node.lineno, _node.test)
+    return hits
 
 
 def _iter_method_predicates(
     method: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> Iterator[tuple[int, str, str]]:
-    probe = _PredicateTestProbe()
-    for node in function_nodes(method):
-        probe.visit(node)
-    yield from probe.hits
+    probe = _predicate_test_probe(function_nodes(method))
+    yield from probe
 
 
-class _DirectMethodCollector(ShallowAstNodeProbe):
+class _DirectMethodCollector(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     def __init__(self, target: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
         self._target = target
 
@@ -418,11 +401,8 @@ class _DirectMethodCollector(ShallowAstNodeProbe):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._add(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._add(node)
 
-
-class _ClassBodyCollector(ast.NodeVisitor):
+class _ClassBodyCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every class in a module along with its direct non-dunder methods."""
 
     def __init__(self) -> None:
@@ -448,41 +428,26 @@ class _ClassBodyCollector(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         del node
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
 
-
-class _UnsafeExprProbe(ast.NodeVisitor):
-    """Detect side-effectful/control-flow expressions forbidden inside extracted predicates."""
-
-    def __init__(self) -> None:
-        self.unsafe_reason = ""
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        del node
-        self.unsafe_reason = "contains walrus assignment (`:=`)"
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        del node
-        self.unsafe_reason = "contains `yield`"
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        del node
-        self.unsafe_reason = "contains `yield from`"
-
-    def visit_Await(self, node: ast.Await) -> None:
-        del node
-        self.unsafe_reason = "contains `await`"
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
-        self.unsafe_reason = "contains nested `lambda`"
-
-    @classmethod
-    def check(cls, expr: ast.AST) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.unsafe_reason
+def _unsafe_expr_probe_fn(expr: ast.AST) -> str:
+    unsafe_reason = ''
+    match expr:
+        case ast.NamedExpr() as node:
+            del node
+            unsafe_reason = 'contains walrus assignment (`:=`)'
+        case ast.Yield() as node:
+            del node
+            unsafe_reason = 'contains `yield`'
+        case ast.YieldFrom() as node:
+            del node
+            unsafe_reason = 'contains `yield from`'
+        case ast.Await() as node:
+            del node
+            unsafe_reason = 'contains `await`'
+        case ast.Lambda() as node:
+            del node
+            unsafe_reason = 'contains nested `lambda`'
+    return unsafe_reason
 
 
 class _TargetNameCollector(ast.NodeVisitor):
@@ -542,34 +507,27 @@ class _FreeVarCollector(ast.NodeVisitor):
         return tuple(collector.free_names)
 
 
-class _PredicateOccurrenceCollector(NonNestedScopeVisitor):
-    """Collect exact AST test expressions inside one method matching `target_key`."""
+def _predicate_occurrence_collector(_roots: Iterable[ast.AST], target_key: str):
+    _target_key = target_key
+    matches: list[ast.expr] = []
 
-    def __init__(self, target_key: str) -> None:
-        self._target_key = target_key
-        self.matches: list[ast.expr] = []
-
-    def _check_test(self, test: ast.expr) -> None:
+    def _check_test(test: ast.expr) -> None:
         candidate = _OuterNotStripper.strip(test)
-        if _NontrivialPredicateProbe.matches_ast(candidate):
-            if _normalize_predicate_key(candidate) == self._target_key:
-                self.matches.append(candidate)
-
-    def visit_If(self, node: ast.If) -> None:
-        self._check_test(node.test)
-        self.generic_visit(node)
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        self._check_test(node.test)
-        self.generic_visit(node)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._check_test(node.test)
-        self.generic_visit(node)
-
-    def visit_Assert(self, node: ast.Assert) -> None:
-        self._check_test(node.test)
-        self.generic_visit(node)
+        if _nontrivial_predicate_probe(candidate):
+            if _normalize_predicate_key(candidate) == _target_key:
+                matches.append(candidate)
+    for _root in _roots:
+        for _node in iter_ast_non_nested(_root):
+            match _node:
+                case ast.If():
+                    _check_test(_node.test)
+                case ast.IfExp():
+                    _check_test(_node.test)
+                case ast.While():
+                    _check_test(_node.test)
+                case ast.Assert():
+                    _check_test(_node.test)
+    return matches
 
 
 class _ClassNodeLocator(ast.NodeVisitor):
@@ -625,14 +583,8 @@ def _choose_helper_name(
 class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
     """Extract a non-trivial boolean predicate repeated across >=3 sibling methods on one class."""
 
-    predicate_key: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
-    helper_name: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    predicate_key: str = ""
+    helper_name: str | None = None
 
     def source_edits_from_snapshot(
         self,
@@ -686,11 +638,9 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             tuple[ast.FunctionDef | ast.AsyncFunctionDef, MethodBindingKind, list[ast.expr]]
         ] = []
         for method in methods:
-            occ = _PredicateOccurrenceCollector(target_key)
-            for stmt in method.body:
-                occ.visit(stmt)
-            if occ.matches:
-                matched_by_method.append((method, _method_binding_kind(method), occ.matches))
+            occ = _predicate_occurrence_collector(method.body, target_key)
+            if occ:
+                matched_by_method.append((method, _method_binding_kind(method), occ))
 
         if len(matched_by_method) < 3:
             raise NeedsInput(
@@ -716,7 +666,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             pos_args = tuple(a.arg for a in (*method.args.posonlyargs, *method.args.args))
             first_param = binding.receiver_from_params(pos_args) if pos_args else ""
             for expr in exprs:
-                unsafe = _UnsafeExprProbe.check(expr)
+                unsafe = _unsafe_expr_probe_fn(expr)
                 if unsafe:
                     raise NeedsInput(
                         f"`{class_qualname}.{method.name}` predicate {unsafe}",

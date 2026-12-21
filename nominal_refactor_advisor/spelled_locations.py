@@ -37,6 +37,9 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.string_identity import TextSite, TextSiteFinding
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 ENVIRONMENT_MAPPINGS = frozenset({"os.environ", "environ"})
 """The process environment as a mapping."""
@@ -85,7 +88,7 @@ class _PathChain(ShallowAstNodeProbe):
         self.segments: list[str] = []
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        if _DivideOperator.of(node.op):
+        if is_ast(node.op, ast.Div):
             self.visit(node.left)
             self.segments.extend(_constant_str_values(node.right)[:1] or ("",))
 
@@ -102,37 +105,10 @@ class _PathChain(ShallowAstNodeProbe):
         return Location(chain.base, leading) if chain.base and named else None
 
 
-class _DivideOperator(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.divides = False
-
-    def visit_Div(self, node: ast.Div) -> None:
-        self.divides = True
-
-    @classmethod
-    def of(cls, node: ast.operator) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.divides
 
 
-class _StoredContext(ShallowAstNodeProbe):
-    """Whether a subscript's context stores or deletes rather than loads."""
-
-    def __init__(self) -> None:
-        self.writes = False
-
-    def visit_Store(self, node: ast.Store) -> None:
-        self.writes = True
-
-    def visit_Del(self, node: ast.Del) -> None:
-        self.writes = True
-
-    @classmethod
-    def of(cls, node: ast.expr_context) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.writes
+def _stored_context_probe(node: ast.AST) -> bool:
+    return is_ast(node, (ast.Store, ast.Del))
 
 
 @dataclass(frozen=True)
@@ -144,7 +120,7 @@ class EnvironmentUse:
     writes: bool
 
 
-class SpelledLocationSites(ast.NodeVisitor):
+class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Path locations and environment keys one module spells."""
 
     def __init__(self, path: str, module: ParsedModule) -> None:
@@ -184,7 +160,7 @@ class SpelledLocationSites(ast.NodeVisitor):
     def visit_Subscript(self, node: ast.Subscript) -> None:
         mapping = ExpressionReference.decoded(node.value).qualified_name or ""
         if mapping in ENVIRONMENT_MAPPINGS:
-            self._use(node, _constant_str_values(node.slice), _StoredContext.of(node.ctx))
+            self._use(node, _constant_str_values(node.slice), _stored_context_probe(node.ctx))
         self.generic_visit(node)
 
     def _named_scope(self, name: str, node: ast.AST) -> None:
@@ -194,9 +170,6 @@ class SpelledLocationSites(ast.NodeVisitor):
         self._environment_scope -= named
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._named_scope(node.name, node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._named_scope(node.name, node)
 
     def visit_keyword(self, node: ast.keyword) -> None:

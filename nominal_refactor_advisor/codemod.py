@@ -146,6 +146,9 @@ from nominal_refactor_advisor.refactors.classitis_codemods import (
     CollapseStatefulLeavesToEnumOperation as CollapseStatefulLeavesToEnumOperation,
     collapse_stateful_leaves_to_enum_operation as collapse_stateful_leaves_to_enum_operation,
 )
+from nominal_refactor_advisor.refactors.collapse_ast_probe import (
+    CollapseShallowAstProbeOperation as CollapseShallowAstProbeOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
     CollapseWrapperTowerOperation as CollapseWrapperTowerOperation,
@@ -589,12 +592,6 @@ from nominal_refactor_advisor.codemod_paths import (
 from nominal_refactor_advisor.codemod_paths import (
     _source_path_candidate_set as _source_path_candidate_set,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    CasePayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError as CodemodOperationPreflightError,
 )
@@ -882,11 +879,8 @@ class RecipeCallReplacement(SourceRewriteTargetReference, SourceTextReplacement)
 class ReplaceTargetOperation(SourceReprovedOperation):
     """Replace one exact declaration while preserving its nominal identity."""
 
-    replacement_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    contributors: tuple[SourceRewriteContributor, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteContributor),
-        default=(),
-    )
+    replacement_source: str
+    contributors: tuple[SourceRewriteContributor, ...] = ()
 
     decorator_policy: ClassVar[type[SourceNodeDecoratorPolicy]] = Exclude
 
@@ -971,9 +965,7 @@ class PatchTargetOperation(SourceReprovedOperation, SourceTextPatch):
     `decorators: "include"` widens the patched region to the declaration's
     decorators, so a patch can edit a decorator's arguments."""
 
-    decorators: type[SourceNodeDecoratorPolicy] = codemod_payload_field(
-        CasePayloadValueCodec(SourceNodeDecoratorPolicy, Exclude), default=Exclude
-    )
+    decorators: type[SourceNodeDecoratorPolicy] = Exclude
 
     def source_edits_from_snapshot(
         self,

@@ -57,6 +57,7 @@ from nominal_refactor_advisor.type_checker_session import (
     _repo_relative_path,
 )
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 logger = logging.getLogger(__name__)
 
@@ -389,9 +390,7 @@ class ForkPointBaselineCache:
     def for_key(cls, key: ForkPointKey) -> ForkPointBaselineCache:
         return cls(key=key, root=advisor_cache_layout.type_baseline_cache_dir())
 
-    @property
-    def digest(self) -> str:
-        return self.key.cache_digest
+    digest = AliasProperty[str]('key.cache_digest')
 
     @property
     def db_path(self) -> Path:

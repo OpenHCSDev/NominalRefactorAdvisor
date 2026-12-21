@@ -41,6 +41,7 @@ from nominal_refactor_advisor.query_records import (
     normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -142,13 +143,9 @@ class ClassQueryEvidence:
     def tag_text(self) -> str:
         return f" [{' '.join(self.tags)}]" if self.tags else ""
 
-    @property
-    def constructor_requiredness(self) -> str:
-        return "unproved"
+    constructor_requiredness = ConstantProperty[str]('unproved')
 
-    @property
-    def requiredness_reason(self) -> str:
-        return "indexed field values are not a constructor signature"
+    requiredness_reason = ConstantProperty[str]('indexed field values are not a constructor signature')
 
     def lines(self) -> list[str]:
         lines = [

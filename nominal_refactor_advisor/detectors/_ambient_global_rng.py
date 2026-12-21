@@ -12,10 +12,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import (
@@ -64,31 +61,22 @@ def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return _takes_cli_namespace(fn)
 
 
-class _ContextTargetProbe(ShallowAstNodeProbe):
-    """Extract the dotted callable target of a `with` item's context expression."""
-
-    def __init__(self) -> None:
-        self.target = ""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.target = ExpressionReference.decoded(node.func).qualified_name or ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.target = ExpressionReference.decoded(node).qualified_name or ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.target = node.id
-
-    @classmethod
-    def target_of(cls, expr: ast.expr) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.target
+def _context_target_probe(node: ast.AST):
+    match node:
+        case ast.Call():
+            return ExpressionReference.decoded(node.func).qualified_name or ''
+        case ast.Attribute():
+            return ExpressionReference.decoded(node).qualified_name or ''
+        case ast.Name():
+            return node.id
+        case _:
+            del node
+            return ''
 
 
 def _is_scoped_rng_context(node: ast.With | ast.AsyncWith) -> bool:
     for item in node.items:
-        target = _ContextTargetProbe.target_of(item.context_expr)
+        target = _context_target_probe(item.context_expr)
         if any(token in target for token in _SCOPED_RNG_TOKENS):
             return True
     return False

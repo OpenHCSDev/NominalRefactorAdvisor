@@ -19,9 +19,6 @@ from nominal_refactor_advisor.refactors.class_member_authority import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -45,6 +42,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -112,8 +110,8 @@ class CarrierFieldDeclaration:
 class CarrierFieldProjection(CodemodPayloadRecord):
     """One explicit primitive-field to carrier-attribute relation."""
 
-    source_field: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    carrier_attribute: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    source_field: str
+    carrier_attribute: str
 
     def __post_init__(self) -> None:
         if not self.source_field.isidentifier():
@@ -131,20 +129,14 @@ class CarrierFieldProjection(CodemodPayloadRecord):
 class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     """Replace projected primitive fields with one existing carrier field."""
 
-    field_projections: tuple[CarrierFieldProjection, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(CarrierFieldProjection)
-    )
-    carrier_field_declaration: str = codemod_payload_field(
-        RequiredStringPayloadValueCodec()
-    )
+    field_projections: tuple[CarrierFieldProjection, ...]
+    carrier_field_declaration: str
 
     @property
     def carrier_field(self) -> CarrierFieldDeclaration:
         return CarrierFieldDeclaration(self.carrier_field_declaration)
 
-    @property
-    def carrier_field_name(self) -> str:
-        return self.carrier_field.field_name
+    carrier_field_name = AliasProperty[str]('carrier_field.field_name')
 
     @property
     def field_projection_map(self) -> Mapping[str, str]:

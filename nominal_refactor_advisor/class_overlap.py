@@ -570,9 +570,7 @@ class ClassUse:
     tested_subclass: str | None
     """For an `issubclass` test, the scanned class it asks about."""
 
-    @property
-    def consumer(self) -> str:
-        return self.reference.consumer
+    consumer = AliasProperty[str]('reference.consumer')
 
     @property
     def location(self) -> SourceLocation:
@@ -1540,9 +1538,7 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         return CompactRepositoryPublicExposureIndex(self.projections)
 
-    @property
-    def creation(self) -> ClassCreationOrderProof:
-        return self.class_index.creation
+    creation = AliasProperty[ClassCreationOrderProof]('class_index.creation')
 
     def ancestor(self, qualified_name: str) -> CompactIndexedClass | None:
         """The class a base names: the scan's, or else one an installed module

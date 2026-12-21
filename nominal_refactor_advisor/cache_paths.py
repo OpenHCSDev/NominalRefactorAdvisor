@@ -19,6 +19,32 @@ from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 
 
+def open_wal_sqlite(
+    db_path: Path,
+    *,
+    timeout: float = 30.0,
+    busy_timeout_ms: int = 30_000,
+    isolation_level: str | None = None,
+    synchronous: str = "NORMAL",
+    ensure_wal: bool = True,
+) -> sqlite3.Connection:
+    """Open a SQLite connection with shared WAL and busy-timeout pragmas."""
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(
+        db_path,
+        timeout=timeout,
+        isolation_level=isolation_level,
+    )
+    connection.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+    if ensure_wal:
+        mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+        if mode_row is None or str(mode_row[0]).lower() != "wal":
+            connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute(f"PRAGMA synchronous={synchronous}")
+    return connection
+
+
 @dataclass(frozen=True, kw_only=True)
 class ParseCachePolicy:
     """Boolean policy controlling parse-cache use."""

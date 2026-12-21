@@ -22,11 +22,6 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -48,6 +43,8 @@ from nominal_refactor_advisor.refactors.severed_cooperative_super import (
     _MethodBodyDefaultProbe,
 )
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _IMPORT_ERROR_NAMES: frozenset[str] = frozenset({"ImportError", "ModuleNotFoundError"})
 _REFLECTION_CALL_NAMES: frozenset[str] = frozenset({"getattr", "hasattr", "setattr", "delattr"})
@@ -146,8 +143,8 @@ def _statement_deletion_edit(
 class DeleteShadowedClassDeclarationOperation(RepositorySourceReprovedOperation):
     """Delete an earlier straight-line duplicate `class` statement rebound by an identical one."""
 
-    shadowed_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    live_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    shadowed_line: int
+    live_line: int
 
     def source_edits_from_snapshot(
         self,
@@ -224,7 +221,7 @@ class _PureArgumentProbe(ast.NodeVisitor):
         self.pure = False
 
 
-class _HookCallAndReflectionScanner(ast.NodeVisitor):
+class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect removable pure bare hook calls and count unsafe attribute/reflection uses."""
 
     def __init__(
@@ -274,9 +271,6 @@ class _HookCallAndReflectionScanner(ast.NodeVisitor):
         self._scan_block(node.body)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
     def visit_If(self, node: ast.If) -> None:
@@ -406,7 +400,7 @@ def _is_pure_expr(expr: ast.expr) -> bool:
 class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
     """Delete an unoverridden inert no-op hook method and its proved pure bare-statement calls."""
 
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str
 
     def source_edits_from_snapshot(
         self,
@@ -538,23 +532,15 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-class _ImportErrorHandlerProbe(ast.NodeVisitor):
-    """True when an `except` type expression catches only `ImportError` / `ModuleNotFoundError`."""
-
-    def __init__(self) -> None:
-        self.only_import_error = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.only_import_error = node.id in _IMPORT_ERROR_NAMES
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.only_import_error = bool(node.elts) and all(
-            ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES
-            for elt in node.elts
-        )
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+def _import_error_handler_probe(node: ast.AST):
+    match node:
+        case ast.Name():
+            return node.id in _IMPORT_ERROR_NAMES
+        case ast.Tuple():
+            return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
+        case _:
+            del node
+            return False
 
 
 def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
@@ -563,9 +549,7 @@ def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
     exc_type = handlers[0].type
     if exc_type is None:
         return False
-    probe = _ImportErrorHandlerProbe()
-    probe.visit(exc_type)
-    return probe.only_import_error
+    return _import_error_handler_probe(exc_type)
 
 
 class _FirstPartyImportBodyProbe(ast.NodeVisitor):
@@ -652,17 +636,13 @@ def _flatten_isinstance_types(node: ast.expr) -> tuple[tuple[ast.expr, ...], boo
     return (tuple(probe.members), probe.is_union)
 
 
-class _CallCalleeCollector(ast.NodeVisitor):
-    """Collect terminal callee names of every `ast.Call` in a module."""
-
-    def __init__(self) -> None:
-        self.callees: set[str] = set()
-
-    def visit_Call(self, node: ast.Call) -> None:
+def _call_callee_collector(root: ast.AST) -> set[str]:
+    _result: set[str] = set()
+    for node in iter_ast_nodes(root, ast.Call):
         callee = ExpressionReference.decoded(node.func).terminal_name
         if callee:
-            self.callees.add(callee)
-        self.generic_visit(node)
+            _result.add(callee)
+    return _result
 
 
 def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
@@ -682,43 +662,34 @@ def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str
         if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
             continue
         mod_node = snapshot.module_nodes_by_file_path[parsed.file_path]
-        collector = _CallCalleeCollector()
-        collector.visit(mod_node)
-        for callee in collector.callees:
+        collector = _call_callee_collector(mod_node)
+        for callee in collector:
             if callee in by_simple_name:
                 produced.update(by_simple_name[callee])
     return frozenset(produced)
 
 
-class _GuardSiteLocator(ast.NodeVisitor):
-    """Locate `try` statements and `isinstance(...)` calls anchored at `target_line`."""
-
-    def __init__(self, target_line: int) -> None:
-        self._target_line = target_line
-        self.try_nodes: list[ast.Try] = []
-        self.isinstance_calls: list[ast.Call] = []
-
-    def visit_Try(self, node: ast.Try) -> None:
-        if node.lineno == self._target_line:
-            if not node.orelse and not node.finalbody:
-                self.try_nodes.append(node)
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.lineno == self._target_line and not node.keywords:
-            if (
-                len(node.args) == 2
-                and ExpressionReference.decoded(node.func).identifier == "isinstance"
-            ):
-                self.isinstance_calls.append(node)
-        self.generic_visit(node)
+def _guard_site_locator_fn(_target: ast.AST, target_line: int) -> tuple[list[ast.Try], list[ast.Call]]:
+    try_nodes: list[ast.Try] = []
+    isinstance_calls: list[ast.Call] = []
+    for _ast_node in iter_ast_nodes(_target):
+        match _ast_node:
+            case ast.Try() as node:
+                if node.lineno == target_line:
+                    if not node.orelse and (not node.finalbody):
+                        try_nodes.append(node)
+            case ast.Call() as node:
+                if node.lineno == target_line and (not node.keywords):
+                    if len(node.args) == 2 and ExpressionReference.decoded(node.func).identifier == 'isinstance':
+                        isinstance_calls.append(node)
+    return (try_nodes, isinstance_calls)
 
 
 @dataclass(frozen=True, kw_only=True)
 class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation):
     """Remove a proved first-party `try/except ImportError` guard or dead `isinstance` union arm."""
 
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    line: int
 
     def source_edits_from_snapshot(
         self,
@@ -729,11 +700,10 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
         module_node = snapshot.module_nodes_by_file_path[source_path]
         geometry = SourceTextGeometry(source)
 
-        locator = _GuardSiteLocator(self.line)
-        locator.visit(module_node)
+        _locator_try_nodes, _locator_isinstance_calls = _guard_site_locator_fn(module_node, self.line)
 
         # Form A: first-party `try: from pkg import X except ImportError: ...`
-        for try_node in locator.try_nodes:
+        for try_node in _locator_try_nodes:
             if not _catches_only_import_error(try_node.handlers):
                 continue
             if not _FirstPartyImportBodyProbe(snapshot).proves_all(try_node.body):
@@ -766,12 +736,12 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
             )
 
         # Form B: `isinstance(x, Live | Dead)` or `isinstance(x, (Live, Dead))`
-        if locator.isinstance_calls:
+        if _locator_isinstance_calls:
             parsed = snapshot.parsed_module_for_source_path(source_path)
             proof = snapshot.module_binding_proof
             classes = snapshot.compact_class_index.classes_by_symbol
             produced = _produced_concrete_symbols(snapshot)
-            for call_node in locator.isinstance_calls:
+            for call_node in _locator_isinstance_calls:
                 types_arg = call_node.args[1]
                 members, is_union = _flatten_isinstance_types(types_arg)
                 if len(members) < 2:

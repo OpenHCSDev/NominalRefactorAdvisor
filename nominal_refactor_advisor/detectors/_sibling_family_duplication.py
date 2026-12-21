@@ -88,6 +88,8 @@ from nominal_refactor_advisor.role_suffixes import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from collections.abc import Iterable
 
 _MIN_SIBLING_METHOD_COUNT = 3
 _MIN_SHARED_UNROOTED_METHODS = 2
@@ -740,34 +742,34 @@ class _BoundedByteCacheClassScanner(ast.NodeVisitor):
         return all((self.has_table, self.has_byte_counter, self.has_byte_cap))
 
 
-class _BoundedByteCacheModuleCollector(ast.NodeVisitor):
-    """Collect classes carrying a bounded-byte host cache state shape."""
+def _bounded_byte_cache_module_collector(_roots: Iterable[ast.AST], parsed_module: ParsedModule):
+    _module = parsed_module
+    _class_prefix: list[str] = []
+    sites: list[RestatingSite] = []
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._module = parsed_module
-        self._class_prefix: list[str] = []
-        self.sites: list[RestatingSite] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_prefix.append(node.name)
-        qualname = ".".join(self._class_prefix)
-        symbol = f"{self._module.module_name}.{qualname}"
-        scanner = _BoundedByteCacheClassScanner()
-        for stmt in node.body:
-            scanner.visit(stmt)
-        if scanner.is_bounded_byte_cache:
-            self.sites.append(
-                RestatingSite(
-                    file_path=self._module.file_path,
-                    lineno=node.lineno,
-                    symbol=qualname,
-                    group=symbol,
-                    detail=("bounded_byte_cache",),
-                )
-            )
-        for child in node.body:
-            self.visit(child)
-        self._class_prefix.pop()
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ClassDef():
+                _class_prefix.append(_node.name)
+                qualname = '.'.join(_class_prefix)
+                symbol = f'{_module.module_name}.{qualname}'
+                scanner = _BoundedByteCacheClassScanner()
+                for stmt in _node.body:
+                    scanner.visit(stmt)
+                if scanner.is_bounded_byte_cache:
+                    sites.append(RestatingSite(file_path=_module.file_path, lineno=_node.lineno, symbol=qualname, group=symbol, detail=('bounded_byte_cache',)))
+                for child in _node.body:
+                    _visit(child)
+                _class_prefix.pop()
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return sites
 
 
 class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
@@ -782,10 +784,8 @@ class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
             return
         if "bytes" not in parsed_module.source.lower():
             return
-        collector = _BoundedByteCacheModuleCollector(parsed_module)
-        for stmt in parsed_module.module.body:
-            collector.visit(stmt)
-        yield from collector.sites
+        collector = _bounded_byte_cache_module_collector(parsed_module.module.body, parsed_module)
+        yield from collector
 
 
 class ParallelUnrootedFamilyDetector(
@@ -843,86 +843,6 @@ class ParallelUnrootedFamilyDetector(
         (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY),
         (ObservationTag.MRO_HIERARCHY, ObservationTag.METHOD_ROLE),
     )
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not target_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        target_unrooted = [
-            decl
-            for decl in class_index.classes_by_symbol.values()
-            if decl.file_path in target_paths
-            and _is_unrooted_concrete_class(decl, class_index)
-        ]
-        if not target_unrooted:
-            return []
-        target_suffixes = frozenset(
-            suffix
-            for decl in target_unrooted
-            if (suffix := trailing_role_suffix(decl.simple_name)) is not None
-        )
-        target_bounded_sites = [
-            site
-            for module in modules
-            if module.file_path in target_paths
-            and "bytes" in module.source.lower()
-            for item in collect_family_items(module, BoundedByteCacheStateSiteFamily)
-            for site in item.sites
-        ]
-        bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
-        if target_bounded_sites:
-            bounded_symbols = frozenset(
-                site.group
-                for module in modules
-                if "bytes" in module.source.lower()
-                for item in collect_family_items(module, BoundedByteCacheStateSiteFamily)
-                for site in item.sites
-            )
-            unrooted_bounded = [
-                class_index.classes_by_symbol[sym]
-                for sym in sorted(bounded_symbols)
-                if sym in class_index.classes_by_symbol
-                and _is_unrooted_concrete_class(
-                    class_index.classes_by_symbol[sym], class_index
-                )
-            ]
-            if len({cls.module_name for cls in unrooted_bounded}) >= 2:
-                for cls in unrooted_bounded:
-                    peers = tuple(
-                        other
-                        for other in unrooted_bounded
-                        if other.symbol != cls.symbol
-                        and other.module_name != cls.module_name
-                    )
-                    if peers:
-                        bounded_peer_map[cls.symbol] = peers
-        return [
-            finding
-            for finding in self._findings_from_index_and_bounded(
-                class_index,
-                bounded_peer_map,
-                candidate_symbols=frozenset(
-                    sym
-                    for sym, decl in class_index.classes_by_symbol.items()
-                    if sym in bounded_peer_map
-                    or decl.file_path in target_paths
-                    or (
-                        target_suffixes
-                        and trailing_role_suffix(decl.simple_name) in target_suffixes
-                    )
-                ),
-            )
-            if any(loc.file_path in target_paths for loc in finding.evidence)
-        ]
 
     def _findings_from_index_and_bounded(
         self,
@@ -1058,10 +978,10 @@ class _HalvingOpProbe(ShallowAstNodeProbe):
         self.matched = False
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        rhs = _NumericConstantProbe.value_of(node.right)
+        rhs = _numeric_constant_probe_fn(node.right)
         if rhs is None:
             return
-        op_kind = _HalvingOperatorKind.kind_of(node.op)
+        op_kind = _halving_operator_kind_probe(node.op)
         expected = _HALVING_RHS_BY_OP.get(op_kind)
         if expected is not None and rhs == expected:
             self.matched = True
@@ -1072,52 +992,34 @@ class _HalvingOpProbe(ShallowAstNodeProbe):
         return self.matched
 
 
-class _NumericConstantProbe(ShallowAstNodeProbe):
-    """Extract a halving numeric constant (`2`, `0.5`, `1`) without type tests."""
-
+def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
     _HALVING_VALUES: tuple[int | float, ...] = (2, 0.5, 1)
-
-    def __init__(self) -> None:
-        self.number: int | float | None = None
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is True or node.value is False:
-            return
-        for candidate in self._HALVING_VALUES:
-            if node.value == candidate:
-                self.number = candidate
-                return
-
-    @classmethod
-    def value_of(cls, node: ast.AST) -> int | float | None:
-        probe = cls()
-        probe.visit(node)
-        return probe.number
+    number: int | float | None = None
+    match node:
+        case ast.Constant() as node:
+            if node.value is True or node.value is False:
+                return number
+            for candidate in _HALVING_VALUES:
+                if node.value == candidate:
+                    number = candidate
+                    return number
+    return number
 
 
-class _HalvingOperatorKind(ShallowAstNodeProbe):
-    """Classify `//`, `*`, `>>` operators without `isinstance` chains."""
-
-    def __init__(self) -> None:
-        self.kind = ""
-
-    def visit_FloorDiv(self, node: ast.FloorDiv) -> None:
-        del node
-        self.kind = "floordiv"
-
-    def visit_Mult(self, node: ast.Mult) -> None:
-        del node
-        self.kind = "mult"
-
-    def visit_RShift(self, node: ast.RShift) -> None:
-        del node
-        self.kind = "rshift"
-
-    @classmethod
-    def kind_of(cls, node: ast.AST) -> str:
-        probe = cls()
-        probe.visit(node)
-        return probe.kind
+def _halving_operator_kind_probe(node: ast.AST):
+    match node:
+        case ast.FloorDiv():
+            del node
+            return 'floordiv'
+        case ast.Mult():
+            del node
+            return 'mult'
+        case ast.RShift():
+            del node
+            return 'rshift'
+        case _:
+            del node
+            return ''
 
 
 def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
@@ -1127,7 +1029,7 @@ def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
     return any(token in text for token in _OOM_EXCEPTION_TOKENS)
 
 
-class _OomRetryHandlerVisitor(ast.NodeVisitor):
+class _OomRetryHandlerVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find OOM `except` handlers performing backoff/retry inside one function."""
 
     def __init__(self, func_name: str) -> None:
@@ -1145,9 +1047,6 @@ class _OomRetryHandlerVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
 
@@ -1315,62 +1214,43 @@ class RepeatedOomRetryLoopDetector(
 # ---------------------------------------------------------------------------
 
 
-class _AttrTargetProbe(ShallowAstNodeProbe):
-    """Extract `(receiver_text, attr_name)` from an `ast.Attribute` node."""
-
-    def __init__(self) -> None:
-        self.receiver_text = ""
-        self.attr_name = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver_text = ast.unparse(node.value)
-        self.attr_name = node.attr
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> tuple[str, str]:
-        probe = cls()
-        probe.visit(node)
-        return probe.receiver_text, probe.attr_name
+def _attr_target_probe_fn(node: ast.AST) -> tuple[str, str]:
+    receiver_text = ''
+    attr_name = ''
+    match node:
+        case ast.Attribute() as node:
+            receiver_text = ast.unparse(node.value)
+            attr_name = node.attr
+    return (receiver_text, attr_name)
 
 
-class _ZeroArgAttrCallProbe(ShallowAstNodeProbe):
-    """Match zero-arg `<receiver>.<attr>()` calls and return `(receiver_text, attr)`."""
-
-    def __init__(self) -> None:
-        self.receiver_text = ""
-        self.attr_name = ""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.args or node.keywords:
-            return
-        self.receiver_text, self.attr_name = _AttrTargetProbe.extract(node.func)
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> tuple[str, str]:
-        probe = cls()
-        probe.visit(node)
-        return probe.receiver_text, probe.attr_name
+def _zero_arg_attr_call_probe_fn(node: ast.AST) -> tuple[str, str]:
+    receiver_text = ''
+    attr_name = ''
+    match node:
+        case ast.Call() as node:
+            if node.args or node.keywords:
+                return (receiver_text, attr_name)
+            receiver_text, attr_name = _attr_target_probe_fn(node.func)
+    return (receiver_text, attr_name)
 
 
-class _ManualNbytesVisitor(ast.NodeVisitor):
+class _ManualNbytesVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find `<x>.numel() * <x>.element_size()` multiplications."""
 
     def __init__(self) -> None:
         self.hits: list[tuple[ast.BinOp, str]] = []
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        if _HalvingOperatorKind.kind_of(node.op) == "mult":
-            left_recv, left_attr = _ZeroArgAttrCallProbe.extract(node.left)
-            right_recv, right_attr = _ZeroArgAttrCallProbe.extract(node.right)
+        if _halving_operator_kind_probe(node.op) == "mult":
+            left_recv, left_attr = _zero_arg_attr_call_probe_fn(node.left)
+            right_recv, right_attr = _zero_arg_attr_call_probe_fn(node.right)
             if left_recv and left_recv == right_recv:
                 if {left_attr, right_attr} == {"numel", "element_size"}:
                     self.hits.append((node, left_recv))
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
 

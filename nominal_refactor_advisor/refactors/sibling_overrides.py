@@ -57,11 +57,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -131,6 +126,9 @@ from nominal_refactor_advisor.refactors.restated_overrides import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
+from nominal_refactor_advisor.declared_c3 import c3_merge as _c3_merge
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -856,17 +854,6 @@ def _is_property_statement(statement: ast.stmt) -> bool:
                 return True
             case ast.Attribute(attr="property" | "cached_property"):
                 return True
-    return False
-
-
-def _is_classvar_annotation(annotation: ast.expr) -> bool:
-    match annotation:
-        case ast.Name(id="ClassVar") | ast.Attribute(attr="ClassVar"):
-            return True
-        case ast.Subscript(
-            value=ast.Name(id="ClassVar") | ast.Attribute(attr="ClassVar")
-        ):
-            return True
     return False
 
 
@@ -1946,7 +1933,7 @@ class LiftSiblingOverrideOperation(RepositorySourceReprovedOperation):
     """Lift one identically overridden member onto the shared ancestor that owns it
     and delete the sibling copies."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(
@@ -1959,31 +1946,6 @@ class LiftSiblingOverrideOperation(RepositorySourceReprovedOperation):
     ) -> tuple[NominalSourceEdit, ...]:
         lift = SiblingOverrideLift.proved(snapshot, self.target, self.member_name)
         return lift.edits(snapshot, self.rationale_text(lift.rationale()))
-
-
-def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
-    """Python C3 linearization merge; returns None if no consistent MRO exists."""
-
-    pending = [list(seq) for seq in sequences if seq]
-    result: list[str] = []
-    while pending:
-        head = next(
-            (
-                seq[0]
-                for seq in pending
-                if all(seq[0] not in other[1:] for other in pending)
-            ),
-            None,
-        )
-        if head is None:
-            return None
-        result.append(head)
-        pending = [
-            seq[1:] if seq[0] == head else seq
-            for seq in pending
-            if len(seq) > 1 or seq[0] != head
-        ]
-    return tuple(result)
 
 
 def _module_top_level_bound_names(module: ast.Module) -> frozenset[str]:
@@ -3095,13 +3057,9 @@ class SameModuleBeforeFirstSibling(NewBasePlacement):
 
     first_sibling: OverlapClass
 
-    @property
-    def file_path(self) -> str:
-        return self.first_sibling.file_path
+    file_path = AliasProperty[str]('first_sibling.file_path')
 
-    @property
-    def anchor(self) -> OverlapClass:
-        return self.first_sibling
+    anchor = AliasProperty[OverlapClass]('first_sibling')
 
     def _placement_lines(self) -> tuple[int, int]:
         first_line = statement_start_line(self.first_sibling.node)
@@ -3155,13 +3113,9 @@ class ParentModuleAfterParent(NewBasePlacement):
 
     parent: OverlapClass
 
-    @property
-    def file_path(self) -> str:
-        return self.parent.file_path
+    file_path = AliasProperty[str]('parent.file_path')
 
-    @property
-    def anchor(self) -> OverlapClass:
-        return self.parent
+    anchor = AliasProperty[OverlapClass]('parent')
 
     def _placement_lines(self) -> tuple[int, int]:
         end_line = self.parent.node.end_lineno or self.parent.node.lineno
@@ -3536,12 +3490,10 @@ class ExtractSiblingOverrideBaseOperation(RepositorySourceReprovedOperation):
     """Declare a new intermediate base beneath `target` holding one identically
     overridden member and rebase the answering sibling classes onto it."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sibling_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
+    sibling_targets: tuple[SourceRewriteTarget, ...]
+    base_name: str
+    docstring: str
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(
@@ -3760,10 +3712,8 @@ class RebaseSiblingOverrideOntoHolderOperation(RepositorySourceReprovedOperation
     """Rebase the other siblings of one identically overridden member onto the sibling
     `target` that is already exactly the parent plus the member, and delete their copies."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sibling_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    member_name: str
+    sibling_targets: tuple[SourceRewriteTarget, ...]
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(

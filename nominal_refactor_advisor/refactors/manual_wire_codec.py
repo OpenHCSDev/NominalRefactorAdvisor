@@ -29,11 +29,6 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -668,10 +663,8 @@ class DeriveWireRecordOperation(RepositorySourceReprovedOperation):
     """Replace a provably-redundant manual dataclass wire method with `WireRecord`/`CoercedWireRecord`."""
 
     operation_key_value: ClassVar[str] = "derive_wire_record"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    method_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

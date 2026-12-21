@@ -20,10 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Self
 
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -47,9 +43,7 @@ class ExtractMixinOperation(CreateMixinOperation):
     mixin's dataclass shape even on the first step, which composes nobody yet.
     """
 
-    extracted_from: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    extracted_from: tuple[SourceRewriteTarget, ...]
 
     @classmethod
     def from_sources(

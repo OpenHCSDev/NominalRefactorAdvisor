@@ -18,10 +18,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
 )
 from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -110,7 +106,7 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
     rewritten to test ``None``.  An override or reader this proof cannot
     rewrite refuses, naming the site."""
 
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot,

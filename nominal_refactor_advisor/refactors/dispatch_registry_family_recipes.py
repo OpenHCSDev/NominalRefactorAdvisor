@@ -32,6 +32,7 @@ from nominal_refactor_advisor.refactors.subclass_lookup_family import (
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     OwnTypeTestFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 class OwnedDispatchStandaloneSynthesizer(OwnedSingleDispatchFindingRecipeSynthesizer):
@@ -190,7 +191,7 @@ def _adapt_constant_discriminant_finding(
     return replace(finding, metrics=adapted_metrics)
 
 
-class _EnclosingCallableFinder(ast.NodeVisitor):
+class _EnclosingCallableFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find the innermost top-level function or method qualname covering a target line."""
 
     def __init__(self, target_line: int) -> None:
@@ -216,9 +217,6 @@ class _EnclosingCallableFinder(ast.NodeVisitor):
             self.best = (span, qualname)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_callable(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_callable(node)
 
     def resolved_qualname(self) -> str | None:

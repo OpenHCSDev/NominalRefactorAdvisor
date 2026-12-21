@@ -17,7 +17,7 @@ import copy
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
@@ -34,7 +34,6 @@ from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthorit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -62,7 +61,6 @@ from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edi
 from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     AnswerBranchPushProofABC,
     AnswerBranchSite,
-    ConstantAnswerPushConsumer,
     _contains_super_call,
     _indent_methods,
     _method_header_text,
@@ -73,7 +71,6 @@ from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     find_answer_dispatch_site,
 )
 from nominal_refactor_advisor.local_dataflow import (
-    FunctionNode,
     escaping_local_stores,
 )
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
@@ -83,7 +80,6 @@ from nominal_refactor_advisor.refactors.threaded_absence import (
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     CapturedArgument,
-    FunctionEnclosure,
     InstanceDispatchKind,
     OuterReceiverAlias,
     ResolvedMethodAnnotations,
@@ -105,6 +101,7 @@ from nominal_refactor_advisor.relocation_observations import (
     statements_after_docstring,
     takes_only_receiver,
 )
+from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
 
 
 _NON_DATACLASS_BASE_SYMBOLS = frozenset(
@@ -825,87 +822,55 @@ class _RewriteToFactoryCtor(_CalleeCtorRewrite):
         return True
 
 
-@singledispatch
 def _call_type_arg_index(func: ast.AST) -> int | None:
-    del func
-    return None
+    match func:
+        case ast.Name():
+            if func.id in {'isinstance', 'issubclass'}:
+                return 1
+            if func.id == 'cast':
+                return 0
+            return None
+        case ast.Attribute():
+            return 0 if func.attr == 'cast' else None
+        case _:
+            del func
+            return None
 
 
-@_call_type_arg_index.register
-def _(func: ast.Name) -> int | None:
-    if func.id in {"isinstance", "issubclass"}:
-        return 1
-    if func.id == "cast":
-        return 0
-    return None
-
-
-@_call_type_arg_index.register
-def _(func: ast.Attribute) -> int | None:
-    return 0 if func.attr == "cast" else None
-
-
-@singledispatch
-def _parent_type_position(
-    parent: ast.AST,
-    child: ast.AST,
-    in_subscript_slice: bool,
-) -> bool | None:
+def _parent_type_position(parent: ast.AST, child: ast.AST, in_subscript_slice: bool) -> bool | None:
     """Return True if `child` is in a type-only position, False to mark subscript-slice descent, else None."""
-    del parent, child, in_subscript_slice
-    return None
-
-
-@_parent_type_position.register
-def _(parent: ast.AnnAssign, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.annotation is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.arg, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.annotation is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.FunctionDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.returns is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.AsyncFunctionDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.returns is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.TypeAlias, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.value is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.Call, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    arg_index = _call_type_arg_index(parent.func)
-    if arg_index is None or len(parent.args) != 2:
-        return None
-    return True if parent.args[arg_index] is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.Subscript, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return False if parent.slice is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.ClassDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    if in_subscript_slice and any(base is child for base in parent.bases):
-        return True
-    return None
+    match parent:
+        case ast.AnnAssign():
+            del in_subscript_slice
+            return True if parent.annotation is child else None
+        case ast.arg():
+            del in_subscript_slice
+            return True if parent.annotation is child else None
+        case ast.FunctionDef():
+            del in_subscript_slice
+            return True if parent.returns is child else None
+        case ast.AsyncFunctionDef():
+            del in_subscript_slice
+            return True if parent.returns is child else None
+        case ast.TypeAlias():
+            del in_subscript_slice
+            return True if parent.value is child else None
+        case ast.Call():
+            del in_subscript_slice
+            arg_index = _call_type_arg_index(parent.func)
+            if arg_index is None or len(parent.args) != 2:
+                return None
+            return True if parent.args[arg_index] is child else None
+        case ast.Subscript():
+            del in_subscript_slice
+            return False if parent.slice is child else None
+        case ast.ClassDef():
+            if in_subscript_slice and any((base is child for base in parent.bases)):
+                return True
+            return None
+        case _:
+            del parent, child, in_subscript_slice
+            return None
 
 
 def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> bool:
@@ -936,24 +901,19 @@ def _(node: ast.Name) -> str | None:
     return node.id
 
 
-@singledispatch
 def _assigned_attr_name(stmt: ast.AST, value: ast.AST) -> str | None:
-    del stmt, value
-    return None
-
-
-@_assigned_attr_name.register
-def _(stmt: ast.Assign, value: ast.AST) -> str | None:
-    if stmt.value is value and len(stmt.targets) == 1:
-        return _simple_name_id(stmt.targets[0])
-    return None
-
-
-@_assigned_attr_name.register
-def _(stmt: ast.AnnAssign, value: ast.AST) -> str | None:
-    if stmt.value is value:
-        return _simple_name_id(stmt.target)
-    return None
+    match stmt:
+        case ast.Assign():
+            if stmt.value is value and len(stmt.targets) == 1:
+                return _simple_name_id(stmt.targets[0])
+            return None
+        case ast.AnnAssign():
+            if stmt.value is value:
+                return _simple_name_id(stmt.target)
+            return None
+        case _:
+            del stmt, value
+            return None
 
 
 @singledispatch
@@ -1757,7 +1717,7 @@ def _resolve_constant_false_ancestor(
 
 def _prove_consumer(
     snapshot: CodemodSourceSnapshot,
-    consumer: ConstantAnswerPushConsumer,
+    consumer: PushForeignAbsenceBranchOperation,
     member_name: str,
     base_owner_symbol: str,
     base_owner_target: ResolvedClassTarget,
@@ -2012,7 +1972,7 @@ class OwnStateBranchAnswerProof:
         member_name: str,
         subtype_name: str,
         subtype_docstring: str,
-        consumers: Sequence[ConstantAnswerPushConsumer],
+        consumers: Sequence[PushForeignAbsenceBranchOperation],
         *,
         factory_name: str = "classified",
         delete_if_unread: bool = True,
@@ -2489,12 +2449,10 @@ def _can_delete_own_state_member(
 class OwnStateBranchAnswerOperation(RepositorySourceReprovedOperation):
     """Split a frozen record's derived bool state into a subtype and push consumer branches onto it."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    subtype_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    subtype_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    consumers: tuple[ConstantAnswerPushConsumer, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ConstantAnswerPushConsumer)
-    )
+    member_name: str
+    subtype_name: str
+    subtype_docstring: str
+    consumers: tuple[PushForeignAbsenceBranchOperation, ...]
     factory_name: str = codemod_payload_field(
         RequiredStringPayloadValueCodec(), default="classified"
     )

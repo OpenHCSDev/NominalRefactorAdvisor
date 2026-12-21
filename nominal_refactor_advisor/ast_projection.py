@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Final, Generic, Self, TypeVar, cast
 
@@ -13,6 +13,44 @@ from nominal_refactor_advisor.value_expression import (
     CompactValueExpression,
     UnassignedValueExpression,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+
+
+def iter_ast_preorder(root: ast.AST) -> Iterator[ast.AST]:
+    """Depth-first pre-order AST traversal matching `ast.NodeVisitor` order."""
+
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        children = list(ast.iter_child_nodes(node))
+        if children:
+            stack.extend(reversed(children))
+
+
+def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
+    """Depth-first pre-order AST traversal stopping at nested def/class definitions."""
+
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                continue
+        yield node
+        children = list(ast.iter_child_nodes(node))
+        if children:
+            stack.extend(reversed(children))
+
+
+class FunctionDefVisitorMixin(ast.NodeVisitor):
+    """Route `visit_AsyncFunctionDef` to `visit_FunctionDef` once on the base."""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.generic_visit(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.visit_FunctionDef(node)
 
 
 class ForLoopVisitor(ast.NodeVisitor, ABC):
@@ -193,59 +231,22 @@ class LoadContextProbe(ShallowAstNodeProbe):
         return probe.is_load
 
 
-class StatementBodyProbe(ShallowAstNodeProbe):
-    """Primary `body` statement suite of one AST node, or empty when none exists."""
+def statement_body_probe(node: ast.AST) -> tuple[ast.stmt, ...]:
+    statements: tuple[ast.stmt, ...] = ()
 
-    def __init__(self) -> None:
-        self.statements: tuple[ast.stmt, ...] = ()
-
-    def _record_body(
-        self,
-        node: (
-            ast.Module
-            | ast.FunctionDef
-            | ast.AsyncFunctionDef
-            | ast.ClassDef
-            | ast.For
-            | ast.AsyncFor
-            | ast.While
-            | ast.If
-            | ast.With
-            | ast.AsyncWith
-            | ast.Try
-            | ast.TryStar
-            | ast.ExceptHandler
-            | ast.match_case
-        ),
-    ) -> None:
-        self.statements = tuple(node.body)
-
-    visit_Module = _record_body
-    visit_FunctionDef = _record_body
-    visit_AsyncFunctionDef = _record_body
-    visit_ClassDef = _record_body
-    visit_For = _record_body
-    visit_AsyncFor = _record_body
-    visit_While = _record_body
-    visit_If = _record_body
-    visit_With = _record_body
-    visit_AsyncWith = _record_body
-    visit_Try = _record_body
-    visit_TryStar = _record_body
-    visit_ExceptHandler = _record_body
-    visit_match_case = _record_body
-
-    @classmethod
-    def body_of(cls, node: ast.AST) -> tuple[ast.stmt, ...]:
-        probe = cls()
-        probe.visit(node)
-        return probe.statements
+    def _record_body(node: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.For | ast.AsyncFor | ast.While | ast.If | ast.With | ast.AsyncWith | ast.Try | ast.TryStar | ast.ExceptHandler | ast.match_case) -> None:
+        nonlocal statements
+        statements = tuple(node.body)
+    match node:
+        case ast.Module() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.For() | ast.AsyncFor() | ast.While() | ast.If() | ast.With() | ast.AsyncWith() | ast.Try() | ast.TryStar() | ast.ExceptHandler() | ast.match_case():
+            _record_body(node)
+    return statements
 
 
 def ast_body_statements(node: ast.AST) -> tuple[ast.stmt, ...]:
     """Return the primary `body` suite of `node`, or empty when `node` carries none."""
 
-    return StatementBodyProbe.body_of(node)
+    return statement_body_probe(node)
 
 
 class ExpressionReference(ForeignAdapter):
@@ -262,11 +263,7 @@ class ExpressionReference(ForeignAdapter):
 
         return cast(Self, super().decoded(node))
 
-    @property
-    def identifier(self) -> str | None:
-        """A bare-name identifier; attribute access does not answer."""
-
-        return None
+    identifier = ConstantProperty[str | None](None)
 
     @property
     def name_nodes(self) -> tuple[ast.Name, ...]:
@@ -307,17 +304,9 @@ class ExpressionReference(ForeignAdapter):
         """Values a selecting expression can return without changing their type."""
         return ()
 
-    @property
-    def qualified_name(self) -> str | None:
-        """The complete spelling of a name or attribute expression."""
+    qualified_name = ConstantProperty[str | None](None)
 
-        return None
-
-    @property
-    def terminal_name(self) -> str | None:
-        """The terminal name, unwrapping subscription expressions."""
-
-        return None
+    terminal_name = ConstantProperty[str | None](None)
 
     @property
     def referenced(self) -> ast.expr:
@@ -325,17 +314,9 @@ class ExpressionReference(ForeignAdapter):
 
         return cast(ast.expr, self.node)
 
-    @property
-    def attribute_chain(self) -> tuple[str, ...] | None:
-        """Every component of a name or attribute expression."""
+    attribute_chain = ConstantProperty[tuple[str, ...] | None](None)
 
-        return None
-
-    @property
-    def attribute_projection(self) -> tuple[str, str] | None:
-        """An attribute's owner source and terminal field name."""
-
-        return None
+    attribute_projection = ConstantProperty[tuple[str, str] | None](None)
 
     @property
     def callee(self) -> ExpressionReference:
@@ -361,10 +342,7 @@ class ExpressionReference(ForeignAdapter):
 
         return ()
 
-    @property
-    def mapping_items(self) -> tuple[ast.expr, ...] | None:
-        """The component expressions of a dictionary display, if this is one."""
-        return None
+    mapping_items = ConstantProperty[tuple[ast.expr, ...] | None](None)
 
 
 class MappingReference(ExpressionReference):
@@ -408,9 +386,7 @@ class NameReference(SpelledReference):
     adapts = ast.Name
     node: ast.Name
 
-    @property
-    def identifier(self) -> str | None:
-        return self.node.id
+    identifier = AliasProperty[str | None]('node.id')
 
     @property
     def name_nodes(self) -> tuple[ast.Name, ...]:
@@ -419,9 +395,7 @@ class NameReference(SpelledReference):
     def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
         return self.node.id not in external_names
 
-    @property
-    def terminal_name(self) -> str | None:
-        return self.node.id
+    terminal_name = AliasProperty[str | None]('node.id')
 
     @property
     def attribute_chain(self) -> tuple[str, ...] | None:
@@ -438,9 +412,7 @@ class AttributeReference(SpelledReference):
     def attribute_owners(self) -> tuple[ast.expr, ...]:
         return (self.node.value,)
 
-    @property
-    def terminal_name(self) -> str | None:
-        return self.node.attr
+    terminal_name = AliasProperty[str | None]('node.attr')
 
     @property
     def attribute_chain(self) -> tuple[str, ...] | None:
@@ -461,17 +433,11 @@ class SubscriptReference(ExpressionReference):
     def subscripted(self) -> ExpressionReference:
         return ExpressionReference.decoded(self.node.value)
 
-    @property
-    def referenced(self) -> ast.expr:
-        return self.subscripted.referenced
+    referenced = AliasProperty[ast.expr]('subscripted.referenced')
 
-    @property
-    def terminal_name(self) -> str | None:
-        return self.subscripted.terminal_name
+    terminal_name = AliasProperty[str | None]('subscripted.terminal_name')
 
-    @property
-    def attribute_chain(self) -> tuple[str, ...] | None:
-        return self.subscripted.attribute_chain
+    attribute_chain = AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain')
 
 
 class CallReference(ExpressionReference):
@@ -570,9 +536,7 @@ class CallKeyword(ABC):
             return KeywordSplat(keyword)
         return NamedKeyword(keyword, keyword.arg)
 
-    @property
-    def value(self) -> ast.expr:
-        return self.node.value
+    value = AliasProperty[ast.expr]('node.value')
 
     @property
     @abstractmethod
@@ -601,9 +565,7 @@ class NamedKeyword(CallKeyword):
     node: ast.keyword
     name: str
 
-    @property
-    def spelled_name(self) -> str:
-        return self.name
+    spelled_name = AliasProperty[str]('name')
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -622,9 +584,7 @@ class NamedKeyword(CallKeyword):
 class KeywordSplat(CallKeyword):
     node: ast.keyword
 
-    @property
-    def spelled_name(self) -> str:
-        return "**"
+    spelled_name = ConstantProperty[str]('**')
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -800,9 +760,7 @@ class NoStatementValue(StatementValue):
     def walk(self) -> Iterable[ast.AST]:
         return ()
 
-    @property
-    def value_kind_name(self) -> str:
-        return "None"
+    value_kind_name = ConstantProperty[str]('None')
 
     def compact_value(self) -> CompactValueExpression:
         return UnassignedValueExpression()

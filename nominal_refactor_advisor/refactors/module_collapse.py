@@ -30,7 +30,6 @@ from nominal_refactor_advisor.codemod_paths import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -72,6 +71,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
     TestCollection,
     UnreachedModules,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 
 _PACKAGE_ENTRY_FILENAMES: frozenset[str] = frozenset({"__init__.py", "__main__.py"})
@@ -88,7 +89,7 @@ _MODULE_IDENTITY_ATTRS: frozenset[str] = frozenset({"__module__"})
 _METACLASS_ROOT_BASES: frozenset[str] = frozenset({"type", "ABCMeta"})
 
 
-class _ModuleIdentityDependencyProbe(ast.NodeVisitor):
+class _ModuleIdentityDependencyProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect class-creation hooks for `.__module__` reads and declarations for module globals."""
 
     def __init__(
@@ -103,9 +104,6 @@ class _ModuleIdentityDependencyProbe(ast.NodeVisitor):
         self.matched = ""
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_hook_or_body(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_hook_or_body(node)
 
     def _visit_hook_or_body(
@@ -339,25 +337,21 @@ def _snapshot_unreached_modules(snapshot: CodemodSourceSnapshot) -> UnreachedMod
     )
 
 
-class _TypeCheckingTestVisitor(ast.NodeVisitor):
-    """Identify `TYPE_CHECKING` / `typing.TYPE_CHECKING` test expressions."""
-
-    def __init__(self) -> None:
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id == "TYPE_CHECKING"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.matched = node.attr == "TYPE_CHECKING"
+def _type_checking_test_visitor_fn(_target: ast.AST):
+    matched = False
+    match _target:
+        case ast.Name() as node:
+            matched = node.id == 'TYPE_CHECKING'
+        case ast.Attribute() as node:
+            matched = node.attr == 'TYPE_CHECKING'
+    return matched
 
 
 def _is_type_checking_guard(stmt: ast.If) -> bool:
     if stmt.orelse:
         return False
-    visitor = _TypeCheckingTestVisitor()
-    visitor.visit(stmt.test)
-    return visitor.matched
+    _visitor_matched = _type_checking_test_visitor_fn(stmt.test)
+    return _visitor_matched
 
 
 class _AllExportVisitor(ast.NodeVisitor):
@@ -439,20 +433,15 @@ def _partition_import_statements(
     return tuple(collector.plain_imports), tuple(collector.from_imports)
 
 
-class _FutureImportDetector(ast.NodeVisitor):
-    """Detect `from __future__ import ...` statements without `isinstance` switches."""
-
-    def __init__(self) -> None:
-        self.is_future = False
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.is_future = node.level == 0 and node.module == "__future__"
+def _future_import_detector(root: ast.AST):
+    _result = False
+    for node in iter_ast_nodes(root, ast.ImportFrom):
+        _result = node.level == 0 and node.module == '__future__'
+    return _result
 
 
 def _is_future_import_stmt(stmt: ast.Import | ast.ImportFrom) -> bool:
-    detector = _FutureImportDetector()
-    detector.visit(stmt)
-    return detector.is_future
+    return _future_import_detector(stmt)
 
 
 class _ModuleDocstringDetector(ast.NodeVisitor):
@@ -478,7 +467,7 @@ def _is_module_docstring(stmt: ast.stmt) -> bool:
     return detector.is_docstring
 
 
-class _TopLevelStatementClassifier(ast.NodeVisitor):
+class _TopLevelStatementClassifier(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Classify one top-level module statement into imports, declarations, or side effects."""
 
     def __init__(self, *, allow_docstring: bool) -> None:
@@ -530,10 +519,6 @@ class _TopLevelStatementClassifier(ast.NodeVisitor):
         self.declarations.append(node)
         self.declared_names.append(node.name)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.declarations.append(node)
-        self.declared_names.append(node.name)
-
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
         self.declarations.append(node)
         self.declared_names.append(node.name.id)
@@ -574,54 +559,50 @@ def module_is_declaration_empty(module: ast.Module) -> bool:
     return not classifier.declarations and not classifier.side_effect_lines
 
 
-class _ReferencedIdentifierCollector(ast.NodeVisitor):
-    """Collect every identifier name read by AST `Name` nodes or string annotations."""
+def _referenced_identifier_collector(_roots: Iterable[ast.AST], *, defer_function_bodies: bool=False, defer_annotations: bool=False):
+    names: set[str] = set()
+    _defer_function_bodies = defer_function_bodies
+    _defer_annotations = defer_annotations
 
-    def __init__(
-        self,
-        *,
-        defer_function_bodies: bool = False,
-        defer_annotations: bool = False,
-    ) -> None:
-        self.names: set[str] = set()
-        self._defer_function_bodies = defer_function_bodies
-        self._defer_annotations = defer_annotations
-
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not self._defer_function_bodies:
-            self.generic_visit(node)
+    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not _defer_function_bodies:
+            _visit_children(node)
             return
         skip_ids = {id(stmt) for stmt in node.body}
-        if self._defer_annotations:
+        if _defer_annotations:
             skip_ids.add(id(node.returns))
         for child in ast.iter_child_nodes(node):
             if id(child) not in skip_ids:
-                self.visit(child)
+                _visit(child)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_arg(self, node: ast.arg) -> None:
-        if not self._defer_annotations:
-            self.generic_visit(node)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        if not self._defer_function_bodies:
-            self.generic_visit(node)
-            return
-        self.visit(node.args)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.add(node.id)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try:
-            self.names.update(_IDENT_RE.findall(node.value))  # type: ignore[arg-type]
-        except TypeError:
-            pass
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _visit_function(_node)
+            case ast.arg():
+                if not _defer_annotations:
+                    _visit_children(_node)
+            case ast.Lambda():
+                if not _defer_function_bodies:
+                    _visit_children(_node)
+                    return
+                _visit(_node.args)
+            case ast.Name():
+                names.add(_node.id)
+            case ast.Constant():
+                try:
+                    names.update(_IDENT_RE.findall(_node.value))
+                except TypeError:
+                    pass
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return names
 
 
 def _referenced_names_in_nodes(
@@ -632,13 +613,8 @@ def _referenced_names_in_nodes(
 ) -> frozenset[str]:
     """All identifier names read by AST `Name` nodes or string forward annotations."""
 
-    collector = _ReferencedIdentifierCollector(
-        defer_function_bodies=defer_function_bodies,
-        defer_annotations=defer_annotations,
-    )
-    for root in nodes:
-        collector.visit(root)
-    return frozenset(collector.names)
+    collector = _referenced_identifier_collector(nodes, defer_function_bodies=defer_function_bodies, defer_annotations=defer_annotations)
+    return frozenset(collector)
 
 
 class _NonImportTopLevelCollector(ast.NodeVisitor):
@@ -780,36 +756,26 @@ def newly_unused_import_names(
     return tuple(dict.fromkeys(prunable))
 
 
-class _ImportSignatureFormatter(ast.NodeVisitor):
-    """Canonical signature and absolute rendering for one top-level import alias."""
-
-    def __init__(self, parsed: ParsedModule, alias: ast.alias) -> None:
-        self.parsed = parsed
-        self.alias = alias
-        self.signature: tuple[str, str, str] = ("", "", "")
-        self.rendered: str = ""
-        self.targets: tuple[str, ...] = ()
-
-    def visit_Import(self, node: ast.Import) -> None:
-        del node
-        as_suffix = f" as {self.alias.asname}" if self.alias.asname else ""
-        self.signature = ("import", self.alias.name, "")
-        self.rendered = f"import {self.alias.name}{as_suffix}"
-        self.targets = (self.alias.name,)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        resolved = self.parsed.module_path_identity.resolve_import_from_module(
-            imported_module=node.module,
-            level=node.level,
-        )
-        as_suffix = f" as {self.alias.asname}" if self.alias.asname else ""
-        self.signature = ("from", resolved or (node.module or ""), self.alias.name)
-        if resolved is None:
-            raise ValueError(
-                f"{self.parsed.file_path!r}:{node.lineno} has an unresolvable relative import"
-            )
-        self.rendered = f"from {resolved} import {self.alias.name}{as_suffix}"
-        self.targets = (resolved, f"{resolved}.{self.alias.name}")
+def _import_signature_formatter_fn(_target: ast.AST, parsed: ParsedModule, alias: ast.alias) -> tuple[tuple[str, str, str], str, tuple[str, ...]]:
+    signature: tuple[str, str, str] = ('', '', '')
+    rendered: str = ''
+    targets: tuple[str, ...] = ()
+    match _target:
+        case ast.Import() as node:
+            del node
+            as_suffix = f' as {alias.asname}' if alias.asname else ''
+            signature = ('import', alias.name, '')
+            rendered = f'import {alias.name}{as_suffix}'
+            targets = (alias.name,)
+        case ast.ImportFrom() as node:
+            resolved = parsed.module_path_identity.resolve_import_from_module(imported_module=node.module, level=node.level)
+            as_suffix = f' as {alias.asname}' if alias.asname else ''
+            signature = ('from', resolved or (node.module or ''), alias.name)
+            if resolved is None:
+                raise ValueError(f'{parsed.file_path!r}:{node.lineno} has an unresolvable relative import')
+            rendered = f'from {resolved} import {alias.name}{as_suffix}'
+            targets = (resolved, f'{resolved}.{alias.name}')
+    return (signature, rendered, targets)
 
 
 def _canonical_import_binding_signature(
@@ -819,9 +785,8 @@ def _canonical_import_binding_signature(
 ) -> tuple[str, str, str]:
     """Normalized `(kind, resolved_module, imported_name)` for binding-equality checks."""
 
-    formatter = _ImportSignatureFormatter(parsed, alias)
-    formatter.visit(stmt)
-    return formatter.signature
+    _formatter_signature, _formatter_rendered, _formatter_targets = _import_signature_formatter_fn(stmt, parsed, alias)
+    return _formatter_signature
 
 
 def _render_absolute_import_for_alias(
@@ -831,9 +796,8 @@ def _render_absolute_import_for_alias(
 ) -> tuple[str, tuple[str, ...]]:
     """Render one absolute import statement for `alias` plus its referenced module targets."""
 
-    formatter = _ImportSignatureFormatter(parsed, alias)
-    formatter.visit(stmt)
-    return formatter.rendered, formatter.targets
+    _formatter_signature, _formatter_rendered, _formatter_targets = _import_signature_formatter_fn(stmt, parsed, alias)
+    return _formatter_rendered, _formatter_targets
 
 
 def _top_level_import_signatures(
@@ -1261,14 +1225,8 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
 
     deletion_action_label: ClassVar[str] = "Inline thin module"
 
-    destination_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    allow_internal: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(),
-        default=False,
-    )
+    destination_path: str | None = None
+    allow_internal: bool = False
 
     def _resolve_destination_path(
         self,
@@ -1771,10 +1729,7 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
         BooleanPayloadValueCodec(),
         default=True,
     )
-    destination_owner: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    destination_owner: str | None = None
 
     @staticmethod
     def _resolve_module_or_file(

@@ -92,6 +92,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetNodeKind,
 )
 from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 def _unparsed_lines(statements: Iterable[ast.stmt]) -> tuple[str, ...]:
@@ -3067,13 +3068,9 @@ class ModuleFunctionDispatchHost(DispatchPolymorphismHost):
         del target_digest, module
         return cls(node)
 
-    @property
-    def insertion_anchor(self) -> ast.stmt:
-        return self.node
+    insertion_anchor = AliasProperty[ast.stmt]('node')
 
-    @property
-    def strategy_name_source(self) -> str:
-        return self.node.name
+    strategy_name_source = AliasProperty[str]('node.name')
 
 
 class _ClassCellCaseRewriter(ast.NodeTransformer):
@@ -3333,9 +3330,7 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
                 names.add(child.name)
         return frozenset(names)
 
-    @property
-    def insertion_anchor(self) -> ast.stmt:
-        return self.owner
+    insertion_anchor = AliasProperty[ast.stmt]('owner')
 
     @property
     def strategy_name_source(self) -> str:
@@ -3373,9 +3368,7 @@ class DispatchPolymorphismSource:
             existing_module_names=existing_module_names,
         )
 
-    @property
-    def extraction(self) -> DispatchPolymorphismExtraction:
-        return self.dispatch_function.extraction
+    extraction = AliasProperty[DispatchPolymorphismExtraction]('dispatch_function.extraction')
 
     @cached_property
     def base_name(self) -> str:

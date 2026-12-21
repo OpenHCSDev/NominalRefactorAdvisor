@@ -19,13 +19,11 @@ from typing import (
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
     FlattenedPayloadRecordValueCodec,
     IntegerPayloadValueCodec,
     OptionalStringArrayPayloadValueCodec,
     OptionalStringPayloadValueCodec,
     PayloadRecordValueCodec,
-    PayloadRecordArrayValueCodec,
     PayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -52,23 +50,15 @@ class SourceRewriteTarget(
 ):
     """Source-index target selector for a planned rewrite."""
 
-    target_id: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    target_id: str | None = None
     qualname: str | None = codemod_payload_field(
         OptionalStringPayloadValueCodec(),
         field_name="target_qualname",
         default=None,
     )
-    file_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    file_path: str | None = None
 
-    source_inputs: tuple[SourceOperandOrigin, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceOperandOrigin), default=()
-    )
+    source_inputs: tuple[SourceOperandOrigin, ...] = ()
 
     def __post_init__(self) -> None:
         if self.file_path is not None:
@@ -218,9 +208,7 @@ class SourceRewriteReferences(CodemodPayloadRecord):
 class SourceRewriteTargetPreflightDetail(CodemodPayloadRecord):
     """Typed source target retained by a failed operation preflight."""
 
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    target: SourceRewriteTarget
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -237,10 +225,7 @@ class SourceRewriteTargetReference(SourceRewriteReferences):
 class SourceRewritePlanItem(SourceRewriteTargetReference):
     """Common target and rationale state for source rewrite plan items."""
 
-    rationale: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    rationale: str = ""
 
     def rationale_text(self, default: str) -> str:
         if self.rationale:
@@ -285,10 +270,7 @@ class SelectionCountExpectation(CodemodPayloadRecord):
         field_name="max",
         default=None,
     )
-    exact: int | None = codemod_payload_field(
-        IntegerPayloadValueCodec(),
-        default=None,
-    )
+    exact: int | None = None
 
     @classmethod
     def from_json_value(cls, value: JsonValue) -> SelectionCountExpectation:

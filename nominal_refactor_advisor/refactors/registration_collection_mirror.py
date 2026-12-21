@@ -27,10 +27,6 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -66,6 +62,7 @@ from nominal_refactor_advisor.semantic_descent import (
     AutoRegisterClassAuthority,
     SemanticAuthorityKind,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -74,9 +71,9 @@ _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]
 class FamilyCollectionProjectionSpec(CodemodPayloadRecord):
     """One literal collection/dict assignment site mirroring a closed class family."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    symbol: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    symbol: str
 
 
 _INLINE_PROJECTION_SUFFIXES = frozenset((":for", ":return", ":if"))
@@ -290,13 +287,9 @@ class _ClosedFamilyModel(ABC):
                 )
         return None
 
-    @property
-    def keys_already_tuple(self) -> bool:
-        return False
+    keys_already_tuple = ConstantProperty[bool](False)
 
-    @property
-    def classes_already_tuple(self) -> bool:
-        return False
+    classes_already_tuple = ConstantProperty[bool](False)
 
     @abstractmethod
     def keys_expr(self) -> str:
@@ -362,18 +355,14 @@ class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
 class _DeclaredFamilyBaseModel(_ClosedFamilyModel):
     """Base for `DeclaredFamily`-backed models whose `.members_with(...)` returns a tuple."""
 
-    @property
-    def classes_already_tuple(self) -> bool:
-        return True
+    classes_already_tuple = ConstantProperty[bool](True)
 
 
 @dataclass(frozen=True, kw_only=True)
 class _DeclaredFamilyModel(_DeclaredFamilyBaseModel):
     """Root or intermediate `DeclaredFamily` subclass (both inherit `.names()` and `.members_with()`)."""
 
-    @property
-    def keys_already_tuple(self) -> bool:
-        return True
+    keys_already_tuple = ConstantProperty[bool](True)
 
     def keys_expr(self) -> str:
         return f"{self.authority_name}.names()"
@@ -1373,12 +1362,8 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
     """Derive a literal collection or uniform-constant dict directly from a closed class family."""
 
     operation_key_value: ClassVar[str] = "derive_family_collection"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    projection: FamilyCollectionProjectionSpec = codemod_payload_field(
-        PayloadRecordValueCodec(FamilyCollectionProjectionSpec)
-    )
+    target: SourceRewriteTarget
+    projection: FamilyCollectionProjectionSpec
 
     def source_edits_from_snapshot(
         self,

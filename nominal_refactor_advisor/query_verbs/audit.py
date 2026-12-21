@@ -37,6 +37,7 @@ from nominal_refactor_advisor.role_suffixes import (
 from typing import ClassVar
 from string import Template
 import html
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -170,9 +171,7 @@ class Declares(Adoption):
     style = "declares"
     meaning = "declared by the consumer itself: a class only this consumer owns"
 
-    @property
-    def mark(self) -> str:
-        return "declares"
+    mark = ConstantProperty[str]('declares')
 
     def admits(self, name: str, reach: UnitReach) -> bool:
         return name in reach.declared
@@ -184,9 +183,7 @@ class Inherits(Adoption):
     style = "inherits"
     meaning = "in the MRO of a class the consumer declares"
 
-    @property
-    def mark(self) -> str:
-        return "inherits"
+    mark = ConstantProperty[str]('inherits')
 
     def admits(self, name: str, reach: UnitReach) -> bool:
         return name in reach.held_by_hop[0]
@@ -216,9 +213,7 @@ class ByHand(Adoption):
         "(same names and parameters)"
     )
 
-    @property
-    def mark(self) -> str:
-        return "by hand"
+    mark = ConstantProperty[str]('by hand')
 
     def admits(self, name: str, reach: UnitReach) -> bool:
         return bool(reach.hand_sites_for(name))
@@ -230,9 +225,7 @@ class Absent(Adoption):
     style = "absent"
     meaning = "in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)"
 
-    @property
-    def mark(self) -> str:
-        return "–"
+    mark = ConstantProperty[str]('–')
 
     def admits(self, name: str, reach: UnitReach) -> bool:
         return True

@@ -39,6 +39,7 @@ from nominal_refactor_advisor.audit.gate import (
     RosterPosition,
 )
 from nominal_refactor_advisor.audit.repository import ChangedSource
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 class MetadataKeys(ast.NodeVisitor):
@@ -113,7 +114,7 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
                         break
 
 
-class OwnInstanceWrites(ast.NodeVisitor):
+class OwnInstanceWrites(FunctionDefVisitorMixin, ast.NodeVisitor):
     """A method body's object.__setattr__ calls on its own instance; nested scopes own theirs."""
 
     def __init__(self, instance: str) -> None:
@@ -121,9 +122,6 @@ class OwnInstanceWrites(ast.NodeVisitor):
         self.found: list[ast.Call] = []
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        """A nested scope's writes are its own."""
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         """A nested scope's writes are its own."""
 
     def visit_Lambda(self, node: ast.Lambda) -> None:

@@ -18,10 +18,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import (
@@ -68,8 +64,8 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
     member the old base's MRO answered is answered by the new base's MRO, and
     every other member keeps the class that answered it."""
 
-    old_base: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_base: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    old_base: str
+    new_base: str
 
     def current_source_authority_claims(
         self,
@@ -346,9 +342,9 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
     changes previously resolved to an abstract or no-op/default stub.
     """
 
-    shadowing_base: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    shadowed_mixin: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    shadowing_base: str
+    shadowed_mixin: str
+    method_name: str
 
     def current_source_authority_claims(
         self,

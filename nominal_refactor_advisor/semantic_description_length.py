@@ -26,6 +26,7 @@ from nominal_refactor_advisor.semantic_algebra import (
     ceil_log2_cardinality,
     structural_key,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 ObjectT = TypeVar("ObjectT")
 KeyT = TypeVar("KeyT", bound=Hashable)
@@ -238,17 +239,11 @@ class CompressionCertificate(SemanticDescription):
     def description_cost(self) -> SemanticCostVector:
         return self.after_cost + self.margin_cost
 
-    @property
-    def before_description_length(self) -> int:
-        return self.before_cost.description_length
+    before_description_length = AliasProperty[int]('before_cost.description_length')
 
-    @property
-    def after_description_length(self) -> int:
-        return self.after_cost.description_length
+    after_description_length = AliasProperty[int]('after_cost.description_length')
 
-    @property
-    def margin_description_length(self) -> int:
-        return self.margin_cost.description_length
+    margin_description_length = AliasProperty[int]('margin_cost.description_length')
 
     @property
     def description_length_savings(self) -> int:
@@ -328,9 +323,7 @@ class ClassFamilyCompressionProfile(SemanticDescription):
             provenance_object_count=self.provenance_object_count,
         )
 
-    @property
-    def description_cost(self) -> SemanticCostVector:
-        return self.compression_certificate.description_cost
+    description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
 
 
 @dataclass(frozen=True)
@@ -357,9 +350,7 @@ class MethodCompressionProfile(SemanticDescription):
             independent_source_count=self.class_count,
         )
 
-    @property
-    def description_cost(self) -> SemanticCostVector:
-        return self.compression_certificate.description_cost
+    description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
 
 
 @dataclass(frozen=True)

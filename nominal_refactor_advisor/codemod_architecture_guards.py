@@ -29,16 +29,9 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
     DiscriminatedPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
     PayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     ResolvableCodemodPayloadRecord,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import (
@@ -52,6 +45,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     SourceIndex,
 )
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
 @dataclass(frozen=True)
@@ -112,7 +106,7 @@ class ArchitectureGuardConstraint(
 class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
     """Shared declared source names for call and attribute constraints."""
 
-    names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    names: tuple[str, ...]
 
     def may_match_source(self, source: str) -> bool:
         return any(name.rsplit(".", 1)[-1] in source for name in self.names)
@@ -269,75 +263,33 @@ class ArchitectureGuardDispatchSiteKind(StrEnum):
         return f"Forbidden {self.value} dispatch over {subject.source!r}"
 
 
-class _ForbiddenDispatchCollector(ast.NodeVisitor):
-    """AST-native dispatch over syntax leaves for one forbidden semantic axis."""
+def _forbidden_dispatch_collector(_root: ast.AST, constraint: ForbiddenDispatchArchitectureGuardConstraint):
+    subjects = tuple((ArchitectureGuardDispatchSubject(item) for item in constraint.subjects))
+    matches: list[ArchitectureGuardMatch] = []
 
-    def __init__(
-        self,
-        constraint: ForbiddenDispatchArchitectureGuardConstraint,
-    ) -> None:
-        self.constraint = constraint
-        self.subjects = tuple(
-            ArchitectureGuardDispatchSubject(item) for item in constraint.subjects
-        )
-        self.matches: list[ArchitectureGuardMatch] = []
-
-    def _append(
-        self,
-        node: ast.expr | ast.stmt,
-        subject: ArchitectureGuardDispatchSubject,
-        site_kind: ArchitectureGuardDispatchSiteKind,
-    ) -> None:
-        self.matches.append(
-            self.constraint.match(
-                node,
-                subject.source,
-                site_kind.message(subject),
-            )
-        )
-
-    def visit_If(self, node: ast.If) -> None:
-        for subject in self.subjects:
-            if subject.conditional_matches(node.test):
-                self._append(
-                    node,
-                    subject,
-                    ArchitectureGuardDispatchSiteKind.CONDITIONAL,
-                )
-        self.generic_visit(node)
-
-    def visit_Match(self, node: ast.Match) -> None:
-        for subject in self.subjects:
-            if subject.matches_dispatch_expression(node.subject):
-                self._append(node, subject, ArchitectureGuardDispatchSiteKind.MATCH)
-        self.generic_visit(node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if isinstance(node.value, ast.Dict):
-            for subject in self.subjects:
-                if subject.matches(node.slice):
-                    self._append(
-                        node,
-                        subject,
-                        ArchitectureGuardDispatchSiteKind.INLINE_MAPPING,
-                    )
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "get"
-            and isinstance(node.func.value, ast.Dict)
-            and node.args
-        ):
-            for subject in self.subjects:
-                if subject.matches(node.args[0]):
-                    self._append(
-                        node,
-                        subject,
-                        ArchitectureGuardDispatchSiteKind.INLINE_MAPPING,
-                    )
-        self.generic_visit(node)
+    def _append(node: ast.expr | ast.stmt, subject: ArchitectureGuardDispatchSubject, site_kind: ArchitectureGuardDispatchSiteKind) -> None:
+        matches.append(constraint.match(node, subject.source, site_kind.message(subject)))
+    for _node in iter_ast_preorder(_root):
+        match _node:
+            case ast.If():
+                for subject in subjects:
+                    if subject.conditional_matches(_node.test):
+                        _append(_node, subject, ArchitectureGuardDispatchSiteKind.CONDITIONAL)
+            case ast.Match():
+                for subject in subjects:
+                    if subject.matches_dispatch_expression(_node.subject):
+                        _append(_node, subject, ArchitectureGuardDispatchSiteKind.MATCH)
+            case ast.Subscript():
+                if isinstance(_node.value, ast.Dict):
+                    for subject in subjects:
+                        if subject.matches(_node.slice):
+                            _append(_node, subject, ArchitectureGuardDispatchSiteKind.INLINE_MAPPING)
+            case ast.Call():
+                if isinstance(_node.func, ast.Attribute) and _node.func.attr == 'get' and isinstance(_node.func.value, ast.Dict) and _node.args:
+                    for subject in subjects:
+                        if subject.matches(_node.args[0]):
+                            _append(_node, subject, ArchitectureGuardDispatchSiteKind.INLINE_MAPPING)
+    return matches
 
 
 @dataclass(frozen=True)
@@ -345,7 +297,7 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
     """Forbid downstream case recovery for declared semantic subjects."""
 
     constraint_key_value: ClassVar[str] = "forbidden_dispatch"
-    subjects: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    subjects: tuple[str, ...]
 
     @cached_property
     def _required_tokens_per_subject(self) -> tuple[tuple[str, ...], ...]:
@@ -367,9 +319,8 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
         )
 
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
-        collector = _ForbiddenDispatchCollector(self)
-        collector.visit(module)
-        return tuple(collector.matches)
+        collector = _forbidden_dispatch_collector(module, self)
+        return tuple(collector)
 
 
 @dataclass(frozen=True)
@@ -378,11 +329,8 @@ class ArchitectureGuardTargetScope(
 ):
     """One source path and optional nominal target guarded as a unit."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    target_qualname: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    file_path: str
+    target_qualname: str | None = None
 
     def resolve(
         self,
@@ -430,19 +378,10 @@ class ArchitectureGuardRule(
 ):
     """Caller-supplied invariant for a completed authority-boundary refactor."""
 
-    rule_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    constraints: tuple[ArchitectureGuardConstraint, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ArchitectureGuardConstraint),
-        default=(),
-    )
-    scopes: tuple[ArchitectureGuardTargetScope, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ArchitectureGuardTargetScope),
-        default=(),
-    )
-    reason: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    rule_id: str
+    constraints: tuple[ArchitectureGuardConstraint, ...] = ()
+    scopes: tuple[ArchitectureGuardTargetScope, ...] = ()
+    reason: str = ""
 
     def resolve(
         self,

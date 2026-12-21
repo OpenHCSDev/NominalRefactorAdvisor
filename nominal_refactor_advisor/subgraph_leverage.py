@@ -29,6 +29,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _is_property_decorator
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _SEAM_BASE_NAMES = frozenset({"Protocol", "ABC", "ABCMeta"})
 _SEAM_SUFFIXES = ("Adapter", "Hook", "Bridge", "Port", "Protocol", "Proxy", "Shim", "Wrapper")
@@ -363,19 +364,16 @@ def _extract_base_name(expr: ast.expr) -> str:
     return ast.unparse(expr).split("[", 1)[0].rsplit(".", 1)[-1]
 
 
-class _ExprKindProbe(ShallowAstNodeProbe):
-    """Classify a single top-level expression without descending into nested expressions."""
-
-    def __init__(self) -> None:
-        self.is_constant = False
-        self.call_nodes: list[ast.Call] = []
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        del node
-        self.is_constant = True
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.call_nodes.append(node)
+def _expr_kind_probe(_roots: Iterable[ast.AST]):
+    is_constant = False
+    call_nodes: list[ast.Call] = []
+    for _node in _roots:
+        match _node:
+            case ast.Constant():
+                is_constant = True
+            case ast.Call():
+                call_nodes.append(_node)
+    return (call_nodes, is_constant)
 
 
 class _SelfAttrReadProbe(ast.NodeVisitor):
@@ -400,16 +398,13 @@ class _ForwardingBodyCheck(ShallowAstNodeProbe):
         self.call_nodes: list[ast.Call] = []
 
     def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _ExprKindProbe()
-        probe.visit(node.value)
-        self.is_docstring = probe.is_constant
-        self.call_nodes.extend(probe.call_nodes)
+        _probe_call_nodes, _probe_is_constant = _expr_kind_probe((node.value,))
+        self.is_docstring = _probe_is_constant
+        self.call_nodes.extend(_probe_call_nodes)
 
     def visit_Return(self, node: ast.Return) -> None:
-        probe = _ExprKindProbe()
-        for value in optional_values(node):
-            probe.visit(value)
-        self.call_nodes.extend(probe.call_nodes)
+        _probe_call_nodes, _probe_is_constant = _expr_kind_probe(optional_values(node))
+        self.call_nodes.extend(_probe_call_nodes)
 
 
 def _single_forwarding_call(body: Sequence[ast.stmt]) -> tuple[ast.Call, ...]:
@@ -452,7 +447,7 @@ def _is_owner_state_projection(
     return probe.reads_receiver_attr
 
 
-class _SeamCollector(ast.NodeVisitor):
+class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect Protocol/ABC/Adapter classes and genuine passthrough forwarding methods/functions."""
 
     def __init__(self) -> None:
@@ -472,9 +467,6 @@ class _SeamCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_func(node)
 
     def _record_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:

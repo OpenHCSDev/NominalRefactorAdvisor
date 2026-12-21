@@ -34,11 +34,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -79,25 +74,21 @@ _LIFECYCLE_MEMBER_NAMES = frozenset(
 _MIN_PURE_MIXIN_MEMBERS = 2
 
 
-class _PlainBaseExprCheck(ast.NodeVisitor):
-    """Verify a base expression is a plain name or dotted attribute chain."""
-
-    def __init__(self) -> None:
-        self.is_plain = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        del node
-        self.is_plain = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        del node
-        self.is_plain = True
+def _plain_base_expr_check_fn(_target: ast.AST):
+    is_plain = False
+    match _target:
+        case ast.Name() as node:
+            del node
+            is_plain = True
+        case ast.Attribute() as node:
+            del node
+            is_plain = True
+    return is_plain
 
 
 def _is_plain_base_expression(node: ast.expr) -> bool:
-    check = _PlainBaseExprCheck()
-    check.visit(node)
-    return check.is_plain
+    _check_is_plain = _plain_base_expr_check_fn(node)
+    return _check_is_plain
 
 
 def _class_member_names(indexed: CompactIndexedClass) -> frozenset[str]:
@@ -1369,12 +1360,8 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
     import cycle would otherwise form)."""
 
     proof_type: ClassVar[type[RepeatedLeafMixinHoistProof]] = RepeatedLeafMixinHoistProof
-    mixin_target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    covered_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    mixin_target: SourceRewriteTarget
+    covered_targets: tuple[SourceRewriteTarget, ...]
 
     def source_edits_from_snapshot(
         self,

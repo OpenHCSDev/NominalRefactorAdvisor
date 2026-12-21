@@ -265,25 +265,6 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     """Inline `WireClass(k=d.get('k', ...), ...)` hand-map bypassing a boundary decoder."""
 
     module_projection_family = InlineWireHandMapSiteFamily
-    supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for item in collect_family_items(module, InlineWireHandMapSiteFamily)
-            for site in item.sites
-        ]
-        if not sites:
-            return []
-        return self.findings_from_sites(sites, None)
     restated = RestatedFact(
         fact="The consumer hand-constructs a local wire record from raw mapping `.get(...)`/`['key']` reads (or `_MISSING_KEY`/`_require_mapping_key`) only to unpack its fields immediately, duplicating the record's boundary schema outside its decoder.",
         owner="The owner is the wire record class itself (`.from_wire(...)` / `.from_mapping(...)` / `FieldCodec.decode(...)`), which should decode once at the ingestion boundary.",

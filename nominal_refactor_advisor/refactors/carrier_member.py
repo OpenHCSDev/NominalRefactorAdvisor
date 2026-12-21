@@ -13,25 +13,14 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
-    SourceReproofDiagnostic,
 )
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
@@ -178,25 +167,9 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
     operation does not see the codec; naming `family` asserts it.
     """
 
-    family: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    family: SourceRewriteTarget
 
-    def preflight_reports(
-        self, context: CodemodSelectorContext
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Every write carries a family member and every read is rewritten",
-                detail=SourceReproofDiagnostic(self.target, ()),
-            ),
-        )
+    preflight_passed_message = 'Every write carries a family member and every read is rewritten'
 
     def carrier(self, snapshot: CodemodSourceSnapshot) -> CarrierField:
         source_path = self.required_source_path(snapshot, self.operation_key())

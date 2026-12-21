@@ -11,11 +11,9 @@ from typing import (
 
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
     ClassNamedDiscriminatorMixin,
     DiscriminatedPayloadRecord,
     OptionalStringArrayPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -85,18 +83,9 @@ class FindingEvidenceTargetSelector(CodemodTargetSelector):
 class TargetSetExpressionSelector(CodemodTargetSelector):
     """Compose selectors with union, intersection, and exclusion."""
 
-    include: tuple[CodemodTargetSelector, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(CodemodTargetSelector),
-        default=(),
-    )
-    require: tuple[CodemodTargetSelector, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(CodemodTargetSelector),
-        default=(),
-    )
-    exclude: tuple[CodemodTargetSelector, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(CodemodTargetSelector),
-        default=(),
-    )
+    include: tuple[CodemodTargetSelector, ...] = ()
+    require: tuple[CodemodTargetSelector, ...] = ()
+    exclude: tuple[CodemodTargetSelector, ...] = ()
 
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         if not (self.include or self.require or self.exclude):
@@ -125,26 +114,11 @@ class SourceIndexTargetSelector(CodemodTargetSelector):
         NodeKindArrayPayloadValueCodec(),
         default=(),
     )
-    file_paths: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
-    qualnames: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
-    file_path_patterns: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
-    name_patterns: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
-    qualname_patterns: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
+    file_paths: tuple[str, ...] = ()
+    qualnames: tuple[str, ...] = ()
+    file_path_patterns: tuple[str, ...] = ()
+    name_patterns: tuple[str, ...] = ()
+    qualname_patterns: tuple[str, ...] = ()
 
     @classmethod
     def for_function_or_method(
@@ -200,18 +174,9 @@ class ClassFamilyTargetSelector(CodemodTargetSelector):
     class_symbols: tuple[str, ...] = codemod_payload_field(
         OptionalStringArrayPayloadValueCodec()
     )
-    include_self: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(declared_default=True),
-        default=True,
-    )
-    include_ancestors: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(),
-        default=False,
-    )
-    include_descendants: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(),
-        default=False,
-    )
+    include_self: bool = True
+    include_ancestors: bool = False
+    include_descendants: bool = False
 
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         class_index = context.required_class_family_index
@@ -250,22 +215,10 @@ class ClassFamilyTargetSelector(CodemodTargetSelector):
 class InheritanceEdgeTargetSelector(CodemodTargetSelector):
     """Select class targets participating in resolved inheritance edges."""
 
-    parent_symbols: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
-    child_symbols: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
-    include_parents: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(declared_default=True),
-        default=True,
-    )
-    include_children: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(declared_default=True),
-        default=True,
-    )
+    parent_symbols: tuple[str, ...] = ()
+    child_symbols: tuple[str, ...] = ()
+    include_parents: bool = True
+    include_children: bool = True
 
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         class_index = context.required_class_family_index

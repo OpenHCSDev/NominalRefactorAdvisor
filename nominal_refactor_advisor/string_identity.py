@@ -51,6 +51,7 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import ValueExpressionShapeABC
+from nominal_refactor_advisor.semantic_match import as_ast
 
 DECLARED_NAME_ATTRIBUTES = frozenset({"declared_name", "family_name"})
 """Attributes that answer a declaration's own identity name."""
@@ -246,7 +247,7 @@ class StringIdentitySites(ast.NodeVisitor):
         if isinstance(node.value, ast.Call):
             root = _call_root_name(node.value.func)
             for target in node.targets:
-                for key in _SubscriptKey.of(target):
+                for key in _subscript_key_probe(target):
                     self.keyed.append(
                         KeyedValueSite(
                             key,
@@ -311,11 +312,11 @@ class StringIdentitySites(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        if _EqualityOperator.any_of(node.ops):
+        if _equality_operator(node.ops):
             for left, operator, right in zip(
                 (node.left, *node.comparators), node.ops, node.comparators
             ):
-                if not _EqualityOperator.any_of((operator,)):
+                if not _equality_operator((operator,)):
                     continue
                 for literal_operand, value_operand in ((left, right), (right, left)):
                     name = AssignmentTargetNameProjection(value_operand).direct_name
@@ -404,7 +405,7 @@ class StringIdentitySites(ast.NodeVisitor):
         dict-literal key or value, a subscript key, or a comparison operand, the places a string
         serves as an identity. Messages and paths built the same way are not keys."""
         for slot in slots:
-            for joined in _JoinedString.of(slot):
+            for joined in _joined_string_probe(slot):
                 probe = _FlattenedName()
                 probe.visit(joined)
                 if probe.joins_declared_name:
@@ -419,56 +420,25 @@ class StringIdentitySites(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _JoinedString(ShallowAstNodeProbe):
-    """The f-string an expression is, if it is one."""
-
-    def __init__(self) -> None:
-        self.joined: tuple[ast.JoinedStr, ...] = ()
-
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        self.joined = (node,)
-
-    @classmethod
-    def of(cls, node: ast.expr) -> tuple[ast.JoinedStr, ...]:
-        probe = cls()
-        probe.visit(node)
-        return probe.joined
+def _joined_string_probe(node: ast.AST) -> tuple[ast.JoinedStr, ...]:
+    node = as_ast(node, ast.JoinedStr)
+    return () if node is None else ((node,))
 
 
-class _SubscriptKey(ShallowAstNodeProbe):
-    """The literal key of a `target["key"]` assignment target."""
-
-    def __init__(self) -> None:
-        self.keys: tuple[str, ...] = ()
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.keys = _constant_str_values(node.slice)
-
-    @classmethod
-    def of(cls, target: ast.expr) -> tuple[str, ...]:
-        probe = cls()
-        probe.visit(target)
-        return probe.keys
+def _subscript_key_probe(node: ast.AST) -> tuple[str, ...]:
+    node = as_ast(node, ast.Subscript)
+    return () if node is None else (_constant_str_values(node.slice))
 
 
-class _EqualityOperator(ShallowAstNodeProbe):
-    """Whether a comparison operator tests equality."""
-
-    def __init__(self) -> None:
-        self.equality = False
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        self.equality = True
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        self.equality = True
-
-    @classmethod
-    def any_of(cls, operators: Iterable[ast.cmpop]) -> bool:
-        probe = cls()
-        for operator in operators:
-            probe.visit(operator)
-        return probe.equality
+def _equality_operator(operators: Iterable[ast.cmpop]) -> bool:
+    equality = False
+    for _node in operators:
+        match _node:
+            case ast.Eq():
+                equality = True
+            case ast.NotEq():
+                equality = True
+    return equality
 
 
 class TextSiteFinding(DiffGateFinding):

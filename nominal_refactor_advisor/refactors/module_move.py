@@ -20,10 +20,7 @@ from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import LiteralSequence
 from nominal_refactor_advisor.refactors.module_move_redirects import (
@@ -109,13 +106,7 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    CasePayloadValueCodec,
     CodemodPayloadRecord,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -167,6 +158,9 @@ from nominal_refactor_advisor.public_exports import (
     module_public_export_contract,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -207,10 +201,8 @@ class PromoteGuardedImportOperation(RefactorRecipeOperation):
     against the repository's runtime import graph that the import closes no cycle,
     and refuses (naming the module that reaches back) when it would."""
 
-    module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    import_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    module_name: str
+    import_names: tuple[str, ...]
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
         CodemodSourceDependencyScope.REPOSITORY
     )
@@ -318,9 +310,7 @@ class SourceTopLevelSymbolClosureMoveRequest:
     maximum_moved_symbol_count: int | None
     rationale: str = ""
 
-    @property
-    def source_path(self) -> str:
-        return self.selection.source_path
+    source_path = AliasProperty[str]('selection.source_path')
 
 
 def _stranded_noqa_f401_imports(
@@ -380,64 +370,48 @@ def _accessed_dotted_prefixes_on(
     return frozenset(prefixes)
 
 
-class _ExternalSourceExportUsageProbe(ast.NodeVisitor):
-    """Detect whether another module star-imports or reads `__all__` of `source_module`."""
+def _external_source_export_usage_probe(_root: ast.AST, source_file: SourceFileDigest, source_module_name: str, parsed: ParsedModule):
+    _source_file = source_file
+    _source_module_name = source_module_name
+    _source_namespace_imported = any((True for node in parsed.fact(ModuleImportStatements).imports for _chain in _SourceModuleObjectReads._chains_of(node, source_file.module_path_identity, tuple(source_module_name.split('.')))))
+    blocker: str = ''
 
-    def __init__(
-        self,
-        source_file: SourceFileDigest,
-        source_module_name: str,
-        parsed: ParsedModule,
-    ) -> None:
-        self._source_file = source_file
-        self._source_module_name = source_module_name
-        self._source_namespace_imported = any(
-            True
-            for node in parsed.fact(ModuleImportStatements).imports
-            for _chain in _SourceModuleObjectReads._chains_of(
-                node, source_file.module_path_identity, tuple(source_module_name.split("."))
-            )
-        )
-        self.blocker: str = ""
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if self.blocker:
-            return
-        resolved = self._source_file.module_path_identity.resolve_import_from_module(
-            imported_module=node.module,
-            level=node.level,
-        )
-        if resolved != self._source_module_name:
-            return
-        imported_names = {alias.name for alias in node.names}
-        if "*" in imported_names:
-            self.blocker = (
-                f"`{self._source_file.module_name}` uses `from {self._source_module_name} import *`"
-            )
-            return
-        if "__all__" in imported_names:
-            self.blocker = (
-                f"`{self._source_file.module_name}` imports `{self._source_module_name}.__all__`"
-            )
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.blocker or not self._source_namespace_imported:
-            return
-        if node.attr == "__all__":
-            self.blocker = (
-                f"`{self._source_file.module_name}` reads `.__all__` while importing `{self._source_module_name}`"
-            )
-            return
-        self.generic_visit(node)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if self.blocker or not self._source_namespace_imported:
-            return
-        if node.value == "__all__":
-            self.blocker = (
-                f"`{self._source_file.module_name}` references `'__all__'` while importing `{self._source_module_name}`"
-            )
-            return
+    def _visit(_node: ast.AST) -> None:
+        nonlocal blocker
+        match _node:
+            case ast.ImportFrom():
+                if blocker:
+                    return
+                resolved = _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
+                if resolved != _source_module_name:
+                    return
+                imported_names = {alias.name for alias in _node.names}
+                if '*' in imported_names:
+                    blocker = f'`{_source_file.module_name}` uses `from {_source_module_name} import *`'
+                    return
+                if '__all__' in imported_names:
+                    blocker = f'`{_source_file.module_name}` imports `{_source_module_name}.__all__`'
+            case ast.Attribute():
+                if blocker or not _source_namespace_imported:
+                    return
+                if _node.attr == '__all__':
+                    blocker = f'`{_source_file.module_name}` reads `.__all__` while importing `{_source_module_name}`'
+                    return
+                _visit_children(_node)
+            case ast.Constant():
+                if blocker or not _source_namespace_imported:
+                    return
+                if _node.value == '__all__':
+                    blocker = f"`{_source_file.module_name}` references `'__all__'` while importing `{_source_module_name}`"
+                    return
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return blocker
 
 
 def _source_export_prune_blocker(
@@ -458,12 +432,9 @@ def _source_export_prune_blocker(
             source_file.module_name, frozenset()
         ):
             continue
-        probe = _ExternalSourceExportUsageProbe(
-            source_file, source_module_name, context.parsed_module_for_source_path(source_file.file_path)
-        )
-        probe.visit(module_node)
-        if probe.blocker:
-            return probe.blocker
+        probe = _external_source_export_usage_probe(module_node, source_file, source_module_name, context.parsed_module_for_source_path(source_file.file_path))
+        if probe:
+            return probe
     return ""
 
 
@@ -2036,19 +2007,11 @@ class NewModuleCreationOperationABC(DestinationModuleOperationABC):
 class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
     """Repository-proved destination contract for module-symbol moves."""
 
-    batch: tuple[BatchModuleMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(BatchModuleMove), default=()
-    )
+    batch: tuple[BatchModuleMove, ...] = ()
     """The other moves of the same stage. Every move derives from the stage's
     starting state, so the code this one carries names each batch module at its
     new home, and this move leaves the batch's sources to their own moves."""
-    registration_wiring: type[DestinationRegistrationWiring] = codemod_payload_field(
-        CasePayloadValueCodec(
-            DestinationRegistrationWiring,
-            declared_default=NoDestinationRegistrationWiring,
-        ),
-        default=NoDestinationRegistrationWiring,
-    )
+    registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring
     """Runtime registration import wiring for the moved destination module."""
     registration_anchors: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
@@ -2390,9 +2353,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
 class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
     """Operation whose payload explicitly selects every moved declaration."""
 
-    symbol_qualnames: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    symbol_qualnames: tuple[str, ...]
 
     def moved_symbol_count_limit(self) -> None:
         return None
@@ -2413,12 +2374,8 @@ class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
 class DependencyClosureModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
     """Operation deriving a complete movable closure from semantic roots."""
 
-    root_symbol_qualnames: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
-    maximum_moved_symbol_count: int = codemod_payload_field(
-        RequiredIntegerPayloadValueCodec()
-    )
+    root_symbol_qualnames: tuple[str, ...]
+    maximum_moved_symbol_count: int
     stop_at_source_symbols: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(),
         default=(),
@@ -2523,14 +2480,8 @@ class NewModuleSymbolMoveOperationABC(
             return super().text_file_changes(context)
         return (*super().text_file_changes(context), *self.sibling_data(context).carry(context, self))
 
-    destination_source: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    destination_docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    destination_source: str | None = None
+    destination_docstring: str | None = None
 
     def _initial_destination_source_for(
         self, context: CodemodSelectorContext, source_path: str
@@ -2983,10 +2934,7 @@ class SourceBindingPreservingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
 class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
     """Move declarations only when their former bindings can be removed."""
 
-    prune_source_exports: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(),
-        default=False,
-    )
+    prune_source_exports: bool = False
 
     def text_file_changes(
         self,
@@ -4493,10 +4441,7 @@ class DissolveModuleOperation(RetainedCallOperation):
     module otherwise for its import side effect, or imports a name the module took
     from outside the index, is refused: it has no owner to follow."""
 
-    successor_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    successor_path: str | None = None
     peer_paths: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(),
         default=(),
@@ -4729,8 +4674,8 @@ class RetargetModuleMentionsOperation(RetainedCallOperation):
     successor: the cleanup a dissolve does, for a module removed before the
     dissolve could see the mention (prose, embedded program text)."""
 
-    retired_module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    retired_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    retired_module_name: str
+    retired_path: str
     successor_path: str = codemod_payload_field(SourcePathPayloadValueCodec())
 
     def preflight_reports(
@@ -4908,21 +4853,6 @@ class _MovedImports:
         return f"from {parents.pop()} import {names}"
 
 
-class _StoreContextProbe(ShallowAstNodeProbe):
-    """Detect whether an AST expression context node is ``ast.Store``."""
-
-    def __init__(self) -> None:
-        self._is_store = False
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self._is_store = True
-
-    @classmethod
-    def matches(cls, ctx: ast.expr_context) -> bool:
-        probe = cls()
-        probe.visit(ctx)
-        return probe._is_store
 
 
 @dataclass(frozen=True)
@@ -4945,123 +4875,82 @@ class _MovedScopeBindings:
         )
 
 
-class _MovedScopeBindingCollector(ast.NodeVisitor):
-    """Collect direct non-import bindings and local imports within one scope."""
+def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> _MovedScopeBindings:
+    _v__root = root
+    _non_import_names: set[str] = set()
+    _local_import_identities: dict[str, list[ModuleImportBindingIdentity]] = {}
 
-    def __init__(
-        self,
-        root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    ) -> None:
-        self._root = root
-        self._non_import_names: set[str] = set()
-        self._local_import_identities: dict[str, list[ModuleImportBindingIdentity]] = {}
-
-    @classmethod
-    def collect(
-        cls,
-        root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    ) -> _MovedScopeBindings:
-        collector = cls(root)
-        collector.visit(root)
-        return _MovedScopeBindings(
-            non_import_names=frozenset(collector._non_import_names),
-            local_import_identities={
-                name: tuple(identities)
-                for name, identities in collector._local_import_identities.items()
-            },
-        )
-
-    def _collect_function_root(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        for arg in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-        ):
-            self._non_import_names.add(arg.arg)
+    def _collect_function_root(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            _non_import_names.add(arg.arg)
         for extra in (node.args.vararg, node.args.kwarg):
             if extra is not None:
-                self._non_import_names.add(extra.arg)
+                _non_import_names.add(extra.arg)
         for statement in node.body:
-            self.visit(statement)
+            _visit(statement)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node is self._root:
-            self._collect_function_root(node)
-        else:
-            self._non_import_names.add(node.name)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if node is self._root:
-            self._collect_function_root(node)
-        else:
-            self._non_import_names.add(node.name)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node is self._root:
-            for statement in node.body:
-                self.visit(statement)
-        else:
-            self._non_import_names.add(node.name)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if _StoreContextProbe.matches(node.ctx):
-            self._non_import_names.add(node.id)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self._non_import_names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self._non_import_names.update(node.names)
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self._non_import_names.update(node.names)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.name:
-            self._non_import_names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node: ast.MatchStar) -> None:
-        if node.name:
-            self._non_import_names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        if node.rest:
-            self._non_import_names.add(node.rest)
-        self.generic_visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            bound_name = alias.asname or alias.name.partition(".")[0]
-            self._local_import_identities.setdefault(bound_name, []).append(
-                DirectModuleImportBindingIdentity(module_name=alias.name)
-            )
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        module_name = node.module
-        if node.level != 0 or not module_name:
-            return
-        for alias in node.names:
-            if alias.name == "*":
-                continue
-            bound_name = alias.asname or alias.name
-            self._local_import_identities.setdefault(bound_name, []).append(
-                FromModuleImportBindingIdentity(
-                    module_name=module_name,
-                    member_name=alias.name,
-                )
-            )
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                if _node is _v__root:
+                    _collect_function_root(_node)
+                else:
+                    _non_import_names.add(_node.name)
+            case ast.ClassDef():
+                if _node is _v__root:
+                    for statement in _node.body:
+                        _visit(statement)
+                else:
+                    _non_import_names.add(_node.name)
+            case ast.Lambda():
+                pass
+            case ast.Name():
+                if is_ast(_node.ctx, ast.Store):
+                    _non_import_names.add(_node.id)
+            case ast.ExceptHandler():
+                if _node.name:
+                    _non_import_names.add(_node.name)
+                _visit_children(_node)
+            case ast.Global():
+                _non_import_names.update(_node.names)
+            case ast.Nonlocal():
+                _non_import_names.update(_node.names)
+            case ast.MatchAs():
+                if _node.name:
+                    _non_import_names.add(_node.name)
+                _visit_children(_node)
+            case ast.MatchStar():
+                if _node.name:
+                    _non_import_names.add(_node.name)
+                _visit_children(_node)
+            case ast.MatchMapping():
+                if _node.rest:
+                    _non_import_names.add(_node.rest)
+                _visit_children(_node)
+            case ast.Import():
+                for alias in _node.names:
+                    bound_name = alias.asname or alias.name.partition('.')[0]
+                    _local_import_identities.setdefault(bound_name, []).append(DirectModuleImportBindingIdentity(module_name=alias.name))
+            case ast.ImportFrom():
+                module_name = _node.module
+                if _node.level != 0 or not module_name:
+                    return
+                for alias in _node.names:
+                    if alias.name == '*':
+                        continue
+                    bound_name = alias.asname or alias.name
+                    _local_import_identities.setdefault(bound_name, []).append(FromModuleImportBindingIdentity(module_name=module_name, member_name=alias.name))
+            case _:
+                _visit_children(_node)
+    _visit(root)
+    return _MovedScopeBindings(non_import_names=frozenset(_non_import_names), local_import_identities={name: tuple(identities) for name, identities in _local_import_identities.items()})
 
 
-class _RedundantLocalImportVisitor(ast.NodeVisitor):
+class _RedundantLocalImportVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find local import statements inside moved declarations already bound at
     the destination module's runtime top level."""
 
@@ -5088,7 +4977,7 @@ class _RedundantLocalImportVisitor(ast.NodeVisitor):
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
     ) -> None:
-        self._scope_stack.append(_MovedScopeBindingCollector.collect(node))
+        self._scope_stack.append(_moved_scope_binding_collector(node))
         try:
             self._visit_suite(node.body)
         finally:
@@ -5098,9 +4987,6 @@ class _RedundantLocalImportVisitor(ast.NodeVisitor):
         self._visit_suite(node.body)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_scoped(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_scoped(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

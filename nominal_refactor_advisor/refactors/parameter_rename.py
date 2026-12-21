@@ -25,10 +25,6 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -57,6 +53,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from collections.abc import Iterable
 
 
 class ParameterMethodCalls(AnsweredMethod):
@@ -224,91 +221,87 @@ def _comprehension_bound_names(generators: list[ast.comprehension]) -> frozenset
     return frozenset(names)
 
 
-class _ParameterBodyNameVisitor(ast.NodeVisitor):
-    """Collects every lexical `ast.Name` in a function body referring to `parameter_name`."""
+def _parameter_body_name_visitor(_roots: Iterable[ast.AST], parameter_name: str):
+    matches: list[ast.Name] = []
 
-    def __init__(self, parameter_name: str) -> None:
-        self.parameter_name = parameter_name
-        self.matches: list[ast.Name] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.parameter_name:
-            self.matches.append(node)
-
-    def _visit_nested_function(self, node: FunctionNode) -> None:
+    def _visit_nested_function(node: FunctionNode) -> None:
         for dec in node.decorator_list:
-            self.visit(dec)
+            _visit(dec)
         for default in node.args.defaults:
-            self.visit(default)
+            _visit(default)
         for kw_default in node.args.kw_defaults:
             if kw_default is not None:
-                self.visit(kw_default)
+                _visit(kw_default)
         for ann in declared_annotations(node):
-            self.visit(ann)
+            _visit(ann)
         nested_params = all_parameter_names(node.args)
         nested_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-        if self.parameter_name not in nested_params and self.parameter_name not in nested_bound:
+        if parameter_name not in nested_params and parameter_name not in nested_bound:
             for stmt in node.body:
-                self.visit(stmt)
+                _visit(stmt)
 
-    visit_FunctionDef = _visit_nested_function
-    visit_AsyncFunctionDef = _visit_nested_function
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        for default in node.args.defaults:
-            self.visit(default)
-        for kw_default in node.args.kw_defaults:
-            if kw_default is not None:
-                self.visit(kw_default)
-        if self.parameter_name not in all_parameter_names(node.args):
-            self.visit(node.body)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for dec in node.decorator_list:
-            self.visit(dec)
-        for base in node.bases:
-            self.visit(base)
-        for kw in node.keywords:
-            self.visit(kw)
-
-    def _visit_sequence_comp(
-        self,
-        node: ast.ListComp | ast.SetComp | ast.GeneratorExp,
-    ) -> None:
+    def _visit_sequence_comp(node: ast.ListComp | ast.SetComp | ast.GeneratorExp) -> None:
         gens = node.generators
         if gens:
-            self.visit(gens[0].iter)
-        if self.parameter_name not in _comprehension_bound_names(gens):
-            self.visit(node.elt)
+            _visit(gens[0].iter)
+        if parameter_name not in _comprehension_bound_names(gens):
+            _visit(node.elt)
             for idx, gen in enumerate(gens):
                 if idx > 0:
-                    self.visit(gen.iter)
+                    _visit(gen.iter)
                 for cond in gen.ifs:
-                    self.visit(cond)
+                    _visit(cond)
 
-    visit_ListComp = _visit_sequence_comp
-    visit_SetComp = _visit_sequence_comp
-    visit_GeneratorExp = _visit_sequence_comp
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        gens = node.generators
-        if gens:
-            self.visit(gens[0].iter)
-        if self.parameter_name not in _comprehension_bound_names(gens):
-            self.visit(node.key)
-            self.visit(node.value)
-            for idx, gen in enumerate(gens):
-                if idx > 0:
-                    self.visit(gen.iter)
-                for cond in gen.ifs:
-                    self.visit(cond)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Name():
+                if _node.id == parameter_name:
+                    matches.append(_node)
+            case ast.Lambda():
+                for default in _node.args.defaults:
+                    _visit(default)
+                for kw_default in _node.args.kw_defaults:
+                    if kw_default is not None:
+                        _visit(kw_default)
+                if parameter_name not in all_parameter_names(_node.args):
+                    _visit(_node.body)
+            case ast.ClassDef():
+                for dec in _node.decorator_list:
+                    _visit(dec)
+                for base in _node.bases:
+                    _visit(base)
+                for kw in _node.keywords:
+                    _visit(kw)
+            case ast.DictComp():
+                gens = _node.generators
+                if gens:
+                    _visit(gens[0].iter)
+                if parameter_name not in _comprehension_bound_names(gens):
+                    _visit(_node.key)
+                    _visit(_node.value)
+                    for idx, gen in enumerate(gens):
+                        if idx > 0:
+                            _visit(gen.iter)
+                        for cond in gen.ifs:
+                            _visit(cond)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _visit_nested_function(_node)
+            case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
+                _visit_sequence_comp(_node)
+            case _:
+                _visit_children(_node)
+    for _root_item in _roots:
+        _visit(_root_item)
+    return matches
 
 
 def parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name]:
-    visitor = _ParameterBodyNameVisitor(parameter_name)
-    for stmt in fn.body:
-        visitor.visit(stmt)
-    return visitor.matches
+    visitor = _parameter_body_name_visitor(fn.body, parameter_name)
+    return visitor
 
 
 def require_free_parameter_name(
@@ -338,23 +331,21 @@ def require_free_parameter_name(
         )
 
 
-class _FunctionDefProbe(ShallowAstNodeProbe):
-    """Narrows a single AST node to `FunctionDef | AsyncFunctionDef`."""
+def _function_def_probe(_node: ast.AST):
+    found: FunctionNode | None = None
 
-    def __init__(self) -> None:
-        self.found: FunctionNode | None = None
-
-    def _record(self, node: FunctionNode) -> None:
-        self.found = node
-
-    visit_FunctionDef = _record
-    visit_AsyncFunctionDef = _record
+    def _record(node: FunctionNode) -> None:
+        nonlocal found
+        found = node
+    match _node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            _record(_node)
+    return found
 
 
 def as_function_node(node: ast.AST) -> FunctionNode | None:
-    probe = _FunctionDefProbe()
-    probe.visit(node)
-    return probe.found
+    probe = _function_def_probe(node)
+    return probe
 
 
 def _method_in_class_body(
@@ -697,8 +688,8 @@ class RenameFunctionParameterOperation(
     call site in the repository. Optionally updates the parameter's annotation and adds
     its companion import."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter_name: str
+    new_name: str
 
     def source_edits_from_snapshot(
         self,

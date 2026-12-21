@@ -13,10 +13,6 @@ from nominal_refactor_advisor.ast_projection import (
     LoadContextProbe,
 )
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -39,6 +35,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_names
 from nominal_refactor_advisor.relocation_observations import spells_none
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 _NO_DEFAULT: ast.expr = ast.Constant(value=Ellipsis)
@@ -50,27 +47,19 @@ class _IdentityOperator(ForeignAdapter):
 
     __registry_key__ = "adapts"
 
-    @property
-    def absent_when_true(self) -> bool | None:
-        """True for `is`, False for `is not`, None for any other operator."""
-
-        return None
+    absent_when_true = ConstantProperty[bool | None](None)
 
 
 class _IsOperator(_IdentityOperator):
     adapts = ast.Is
 
-    @property
-    def absent_when_true(self) -> bool | None:
-        return True
+    absent_when_true = ConstantProperty[bool | None](True)
 
 
 class _IsNotOperator(_IdentityOperator):
     adapts = ast.IsNot
 
-    @property
-    def absent_when_true(self) -> bool | None:
-        return False
+    absent_when_true = ConstantProperty[bool | None](False)
 
 
 class _OtherOperator(_IdentityOperator):
@@ -329,7 +318,7 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
     when a positional parameter after it keeps a default; or, for a method, when an
     override declares it too."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter_name: str
 
     def source_edits_from_snapshot(
         self,

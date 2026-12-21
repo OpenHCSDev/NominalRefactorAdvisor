@@ -23,6 +23,7 @@ from typing import Self, cast
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceTextLayout
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 class ReadSource(ABC):
@@ -63,9 +64,7 @@ class ModuleSource(ReadSource):
 
     parsed_module: ParsedModule
 
-    @property
-    def file_path(self) -> str:
-        return self.parsed_module.file_path
+    file_path = AliasProperty[str]('parsed_module.file_path')
 
     def file_offset(self, offset: int) -> int:
         return offset
@@ -89,9 +88,7 @@ class EmbeddedSource(ReadSource):
     literal: ast.Constant
     positions: tuple[int, ...]
 
-    @property
-    def file_path(self) -> str:
-        return self.holder.file_path
+    file_path = AliasProperty[str]('holder.file_path')
 
     def file_offset(self, offset: int) -> int:
         if not self.positions:

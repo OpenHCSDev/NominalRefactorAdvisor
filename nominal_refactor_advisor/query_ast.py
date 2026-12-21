@@ -77,6 +77,10 @@ from nominal_refactor_advisor.query_records import (
     QuerySymbolRecord,
     TypeAliasDecl,
 )
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
+from collections.abc import Iterable
 
 
 def _node_end_line(node: ast.stmt) -> int:
@@ -102,20 +106,19 @@ def _expr_label(expr: ast.expr) -> str:
     return ast.unparse(expr)
 
 
-class _AsyncFnPrefixProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.prefix = "def "
-        self.decl_kind = FunctionDecl.label
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.prefix = "async def "
-        self.decl_kind = AsyncFunctionDecl.label
+def _async_fn_prefix_probe_fn(_target: ast.AST):
+    prefix = 'def '
+    decl_kind = FunctionDecl.label
+    match _target:
+        case ast.AsyncFunctionDef() as node:
+            del node
+            prefix = 'async def '
+            decl_kind = AsyncFunctionDecl.label
+    return (prefix, decl_kind)
 
 
 def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    probe = _AsyncFnPrefixProbe()
-    probe.visit(node)
+    _probe_prefix, _probe_decl_kind = _async_fn_prefix_probe_fn(node)
     args_src = ast.unparse(node.args)
     ret_anns = declared_annotations(node)
     ret_src = f" -> {ast.unparse(ret_anns[0])}" if ret_anns else ""
@@ -123,25 +126,19 @@ def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
         f"[{', '.join(ast.unparse(parameter) for parameter in node.type_params)}]"
         if node.type_params else ""
     )
-    return f"{probe.prefix}{node.name}{type_params}({args_src}){ret_src}"
+    return f"{_probe_prefix}{node.name}{type_params}({args_src}){ret_src}"
 
 
-class _DecoratorLabelProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.label = ""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        dotted = _dotted_name(node.func)
-        self.label = f"{dotted}(...)" if dotted else ast.unparse(node)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
+def _decorator_label_probe(node: ast.AST):
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return ''
+    dotted = _dotted_name(node.func)
+    return f'{dotted}(...)' if dotted else ast.unparse(node)
 
 
 def _decorator_label(decorator: ast.expr) -> str:
-    probe = _DecoratorLabelProbe()
-    probe.visit(decorator)
-    return probe.label or _expr_label(decorator)
+    return _decorator_label_probe(decorator) or _expr_label(decorator)
 
 
 class _FalseKeywordProbe(ShallowAstNodeProbe):
@@ -154,49 +151,47 @@ class _FalseKeywordProbe(ShallowAstNodeProbe):
             self._matched.add(self._keyword_name)
 
 
-class _DataclassDecoratorProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_dataclass = False
-        self.is_frozen = False
-        self.kw_only_default = False
-        self.init_enabled = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_dataclass = node.id == "dataclass"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_dataclass = node.attr == "dataclass"
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if _name_or_attr_tail(node.func) != "dataclass":
-            return
-        true_kw_args: set[str] = set()
-        false_kw_args: set[str] = set()
-        for kw in node.keywords:
-            if kw.arg:
-                _TrueKeywordProbe(kw.arg, true_kw_args).visit(kw.value)
-                _FalseKeywordProbe(kw.arg, false_kw_args).visit(kw.value)
-        self.is_dataclass = True
-        self.is_frozen = "frozen" in true_kw_args
-        self.kw_only_default = "kw_only" in true_kw_args
-        self.init_enabled = "init" not in false_kw_args
+def _dataclass_decorator_probe_fn(_target: ast.AST):
+    is_dataclass = False
+    is_frozen = False
+    kw_only_default = False
+    init_enabled = True
+    match _target:
+        case ast.Name() as node:
+            is_dataclass = node.id == 'dataclass'
+        case ast.Attribute() as node:
+            is_dataclass = node.attr == 'dataclass'
+        case ast.Call() as node:
+            if _name_or_attr_tail(node.func) != 'dataclass':
+                return (is_dataclass, is_frozen, kw_only_default, init_enabled)
+            true_kw_args: set[str] = set()
+            false_kw_args: set[str] = set()
+            for kw in node.keywords:
+                if kw.arg:
+                    _TrueKeywordProbe(kw.arg, true_kw_args).visit(kw.value)
+                    _FalseKeywordProbe(kw.arg, false_kw_args).visit(kw.value)
+            is_dataclass = True
+            is_frozen = 'frozen' in true_kw_args
+            kw_only_default = 'kw_only' in true_kw_args
+            init_enabled = 'init' not in false_kw_args
+    return (is_dataclass, is_frozen, kw_only_default, init_enabled)
 
 
 def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool, bool]:
     """Return `(is_dataclass, is_frozen, kw_only_default, init_enabled)` for one decorator."""
 
-    probe = _DataclassDecoratorProbe()
-    probe.visit(decorator)
-    return probe.is_dataclass, probe.is_frozen, probe.kw_only_default, probe.init_enabled
+    _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled = _dataclass_decorator_probe_fn(decorator)
+    return _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled
 
 
-class _SingleDispatchAttrProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.owner = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == "register":
-            self.owner = _bare_name_id(node.value)
+def _single_dispatch_attr_probe(node: ast.AST):
+    node = as_ast(node, ast.Attribute)
+    if node is None:
+        return ''
+    _result = ''
+    if node.attr == 'register':
+        _result = _bare_name_id(node.value)
+    return _result
 
 
 def _singledispatch_register_owner(decorator: ast.expr) -> str:
@@ -205,47 +200,33 @@ def _singledispatch_register_owner(decorator: ast.expr) -> str:
     unwrap = _CallFuncUnwrapProbe()
     unwrap.visit(decorator)
     target = unwrap.funcs[0] if unwrap.funcs else decorator
-    probe = _SingleDispatchAttrProbe()
-    probe.visit(target)
-    return probe.owner
+    return _single_dispatch_attr_probe(target)
 
 
 def _is_abstractmethod_decorator(decorator: ast.expr) -> bool:
     return _name_or_attr_tail(decorator) == "abstractmethod"
 
 
-class _NamedAnnotationProbe(ShallowAstNodeProbe):
-    def __init__(self, target_name: str, *, allow_string: bool = False) -> None:
-        self._target_name = target_name
-        self._allow_string = allow_string
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id == self._target_name
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.matched = node.attr == self._target_name
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.matched = _name_or_attr_tail(node.value) == self._target_name
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if not self._allow_string:
-            return
-        text = str(node.value).strip()
-        self.matched = text.startswith((self._target_name, f"typing.{self._target_name}"))
-
-
-def _is_classvar_annotation(annotation: ast.expr) -> bool:
-    probe = _NamedAnnotationProbe("ClassVar", allow_string=True)
-    probe.visit(annotation)
-    return probe.matched
+def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_string: bool=False):
+    matched = False
+    match _target:
+        case ast.Name() as node:
+            matched = node.id == target_name
+        case ast.Attribute() as node:
+            matched = node.attr == target_name
+        case ast.Subscript() as node:
+            matched = _name_or_attr_tail(node.value) == target_name
+        case ast.Constant() as node:
+            if not allow_string:
+                return matched
+            text = str(node.value).strip()
+            matched = text.startswith((target_name, f'typing.{target_name}'))
+    return matched
 
 
 def _is_initvar_annotation(annotation: ast.expr) -> bool:
-    probe = _NamedAnnotationProbe("InitVar", allow_string=False)
-    probe.visit(annotation)
-    return probe.matched
+    _probe_matched = _named_annotation_probe_fn(annotation, "InitVar", allow_string=False)
+    return _probe_matched
 
 
 _DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
@@ -362,7 +343,7 @@ def _extract_dataclass_fields(
     return tuple(items), tuple(factories), tuple(init_vars), tuple(class_vars)
 
 
-class _ClassMemberStmtProbe(ShallowAstNodeProbe):
+class _ClassMemberStmtProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     def __init__(self, members: list[ClassMemberTuple]) -> None:
         self._members = members
 
@@ -393,9 +374,6 @@ class _ClassMemberStmtProbe(ShallowAstNodeProbe):
         )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_function(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -432,33 +410,27 @@ def _method_digests(class_node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
     fields/attributes: full annotation and value AST): equal digests are one declaration written
     twice (`nra query shared-members`)."""
 
-    probe = _MethodDigestProbe()
-    for stmt in class_node.body:
-        probe.visit(stmt)
-    return tuple(probe.digests)
+    probe = _method_digest_probe(class_node.body)
+    return tuple(probe)
 
 
-class _MethodDigestProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.digests: list[tuple[str, str]] = []
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.digests.append((node.name, _implementation_digest(node)))
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.digests.append((node.name, _implementation_digest(node)))
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        attr_name = _bare_name_id(node.target)
-        if attr_name:
-            self.digests.append((attr_name, _field_declaration_digest(node)))
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        digest = _assign_declaration_digest(node.value)
-        for target in node.targets:
-            attr_name = _bare_name_id(target)
-            if attr_name:
-                self.digests.append((attr_name, digest))
+def _method_digest_probe(_roots: Iterable[ast.AST]):
+    digests: list[tuple[str, str]] = []
+    for _node in _roots:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                digests.append((_node.name, _implementation_digest(_node)))
+            case ast.AnnAssign():
+                attr_name = _bare_name_id(_node.target)
+                if attr_name:
+                    digests.append((attr_name, _field_declaration_digest(_node)))
+            case ast.Assign():
+                digest = _assign_declaration_digest(_node.value)
+                for target in _node.targets:
+                    attr_name = _bare_name_id(target)
+                    if attr_name:
+                        digests.append((attr_name, digest))
+    return digests
 
 
 def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -508,35 +480,31 @@ _CONSTANT_TYPE_NAMES: dict[type[object], str] = {
 }
 
 
-class _ValueMeaningProbe(ShallowAstNodeProbe):
-    """Best-effort compact type/value meaning for an instance attribute RHS."""
-
-    def __init__(self) -> None:
-        self.meaning = ""
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.meaning = _CONSTANT_TYPE_NAMES.get(type(node.value), "")
-
-    def visit_List(self, node: ast.List) -> None:
-        self.meaning = "list"
-
-    def visit_Dict(self, node: ast.Dict) -> None:
-        self.meaning = "dict"
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self.meaning = "set"
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.meaning = "tuple"
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.meaning = ast.unparse(node.func)
+def _value_meaning_probe(node: ast.AST):
+    match node:
+        case ast.Constant():
+            return _CONSTANT_TYPE_NAMES.get(type(node.value), '')
+        case ast.List():
+            del node
+            return 'list'
+        case ast.Dict():
+            del node
+            return 'dict'
+        case ast.Set():
+            del node
+            return 'set'
+        case ast.Tuple():
+            del node
+            return 'tuple'
+        case ast.Call():
+            return ast.unparse(node.func)
+        case _:
+            del node
+            return ''
 
 
 def _read_value_meaning(node: ast.AST) -> str:
-    probe = _ValueMeaningProbe()
-    probe.visit(node)
-    return probe.meaning
+    return _value_meaning_probe(node)
 
 
 class _MethodStmtFieldProbe(ShallowAstNodeProbe):
@@ -619,18 +587,13 @@ class _MethodStmtFieldProbe(ShallowAstNodeProbe):
             self.pending.extend(case.body)
 
 
-class _ClassInstanceFieldProbe(ShallowAstNodeProbe):
-    """Extract instance attribute writes from a class body method."""
+def _class_instance_field_probe(_node: ast.AST):
+    writes: list[InstanceFieldTuple] = []
 
-    def __init__(self) -> None:
-        self.writes: list[InstanceFieldTuple] = []
-
-    def _visit_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        decorators = {
-            ast.unparse(d).rsplit(".", 1)[-1]
-            for d in node.decorator_list
-        }
-        if "staticmethod" in decorators or "classmethod" in decorators:
+    def _visit_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal writes
+        decorators = {ast.unparse(d).rsplit('.', 1)[-1] for d in node.decorator_list}
+        if 'staticmethod' in decorators or 'classmethod' in decorators:
             return
         probe = _MethodStmtFieldProbe(node.name)
         probe.pending.extend(node.body)
@@ -638,22 +601,19 @@ class _ClassInstanceFieldProbe(ShallowAstNodeProbe):
         while idx < len(probe.pending):
             probe.visit(probe.pending[idx])
             idx += 1
-        self.writes = probe.writes
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_method(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_method(node)
+        writes = probe.writes
+    match _node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            _visit_method(_node)
+    return writes
 
 
 def _extract_instance_fields(cls_node: ast.ClassDef) -> tuple[InstanceFieldTuple, ...]:
     """Extract ``self.<attr>`` writes across all instance methods on ``cls_node``."""
     out: list[InstanceFieldTuple] = []
     for stmt in cls_node.body:
-        probe = _ClassInstanceFieldProbe()
-        probe.visit(stmt)
-        out.extend(probe.writes)
+        probe = _class_instance_field_probe(stmt)
+        out.extend(probe)
     return tuple(out)
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
@@ -664,38 +624,39 @@ def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, 
     return tuple(members)
 
 
-class _FamilyBodyNameProbe(ShallowAstNodeProbe):
-    """Extract `declared_name = '...'` or `value = '...'` from a class body statement."""
+def _family_body_name_probe(node: ast.AST):
+    match node:
+        case ast.Assign():
+            _result = ''
+            if len(node.targets) == 1 and _bare_name_id(node.targets[0]) in _MEMBER_ROSTER_ATTR_NAMES:
+                for raw in _constant_str_values(node.value):
+                    _result = raw
+            return _result
+        case ast.AnnAssign():
+            _result = ''
+            if _bare_name_id(node.target) in _MEMBER_ROSTER_ATTR_NAMES:
+                for val in optional_values(node):
+                    for raw in _constant_str_values(val):
+                        _result = raw
+            return _result
+        case _:
+            del node
+            return ''
 
-    def __init__(self) -> None:
-        self.explicit_name = ""
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and _bare_name_id(node.targets[0]) in _MEMBER_ROSTER_ATTR_NAMES:
-            for raw in _constant_str_values(node.value):
-                self.explicit_name = raw
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if _bare_name_id(node.target) in _MEMBER_ROSTER_ATTR_NAMES:
-            for val in optional_values(node):
-                for raw in _constant_str_values(val):
-                    self.explicit_name = raw
-
-
-class _EnumMemberAssignProbe(ShallowAstNodeProbe):
-    """Extract `MEMBER = 'value'` from an Enum class body statement."""
-
-    def __init__(self) -> None:
-        self.entries: list[tuple[str, str]] = []
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        member_name = _bare_name_id(node.targets[0])
-        if not member_name or member_name.startswith("_"):
-            return
-        for raw in _constant_str_values(node.value):
-            self.entries.append((member_name, raw))
+def _enum_member_assign_probe(node: ast.AST) -> list[tuple[str, str]]:
+    node = as_ast(node, ast.Assign)
+    if node is None:
+        return []
+    _result: list[tuple[str, str]] = []
+    if len(node.targets) != 1:
+        return _result
+    member_name = _bare_name_id(node.targets[0])
+    if not member_name or member_name.startswith('_'):
+        return _result
+    for raw in _constant_str_values(node.value):
+        _result.append((member_name, raw))
+    return _result
 
 
 def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
@@ -717,10 +678,9 @@ def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
         is_unnamed = kw_probe.is_unnamed
     if not explicit_name and not is_unnamed:
         for stmt in class_node.body:
-            body_probe = _FamilyBodyNameProbe()
-            body_probe.visit(stmt)
-            if body_probe.explicit_name:
-                explicit_name = body_probe.explicit_name
+            body_probe = _family_body_name_probe(stmt)
+            if body_probe:
+                explicit_name = body_probe
                 break
     return (affix, explicit_name, is_unnamed)
 
@@ -733,9 +693,7 @@ def _extract_enum_member_values(
         return ()
     entries: list[tuple[str, str]] = []
     for stmt in class_node.body:
-        probe = _EnumMemberAssignProbe()
-        probe.visit(stmt)
-        entries.extend(probe.entries)
+        entries.extend(_enum_member_assign_probe(stmt))
     return tuple(entries)
 
 
@@ -909,28 +867,28 @@ class _DeclarationFreeNames:
 _STMT_CONTAINER_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 
 
-class _TypeCheckingGuardTestProbe(ShallowAstNodeProbe):
-    """Detect `if TYPE_CHECKING:` or `if typing.TYPE_CHECKING:` guard tests."""
-
-    def __init__(self) -> None:
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == "TYPE_CHECKING":
-            self.matched = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == "TYPE_CHECKING":
-            self.matched = True
+def _type_checking_guard_test_probe(node: ast.AST):
+    match node:
+        case ast.Name():
+            _result = False
+            if node.id == 'TYPE_CHECKING':
+                _result = True
+            return _result
+        case ast.Attribute():
+            _result = False
+            if node.attr == 'TYPE_CHECKING':
+                _result = True
+            return _result
+        case _:
+            del node
+            return False
 
 
 def _is_type_checking_guard_expr(expr: ast.expr) -> bool:
-    probe = _TypeCheckingGuardTestProbe()
-    probe.visit(expr)
-    return probe.matched
+    return _type_checking_guard_test_probe(expr)
 
 
-class _NestedImportCollector(AstNodeVisitor):
+class _NestedImportCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
         self._recorder = recorder
         self._enclosing_symbol = ""
@@ -951,13 +909,6 @@ class _NestedImportCollector(AstNodeVisitor):
         self._enclosing_symbol = prev
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        prev = self._enclosing_symbol
-        if not prev:
-            self._enclosing_symbol = node.name
-        self.generic_visit(node)
-        self._enclosing_symbol = prev
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         prev = self._enclosing_symbol
         if not prev:
             self._enclosing_symbol = node.name
@@ -1126,75 +1077,42 @@ def _classify_import_roots(
     )
 
 
-class _GuardTestProbe(ShallowAstNodeProbe):
-    """Detect `TYPE_CHECKING` and `__name__ == '__main__'` branch guards."""
-
-    _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(
-        ("__name__ == '__main__'", "'__main__' == __name__")
-    )
-
-    def __init__(self) -> None:
-        self.is_guard = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_guard = node.id == "TYPE_CHECKING"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_guard = node.attr == "TYPE_CHECKING"
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        self.is_guard = ast.unparse(node) in self._MAIN_COMPARE_TEXTS
+def _guard_test_probe_fn(_target: ast.AST):
+    _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(("__name__ == '__main__'", "'__main__' == __name__"))
+    is_guard = False
+    match _target:
+        case ast.Name() as node:
+            is_guard = node.id == 'TYPE_CHECKING'
+        case ast.Attribute() as node:
+            is_guard = node.attr == 'TYPE_CHECKING'
+        case ast.Compare() as node:
+            is_guard = ast.unparse(node) in _MAIN_COMPARE_TEXTS
+    return is_guard
 
 
 def _is_guard_test(test: ast.expr) -> bool:
-    probe = _GuardTestProbe()
-    probe.visit(test)
-    return probe.is_guard
+    _probe_is_guard = _guard_test_probe_fn(test)
+    return _probe_is_guard
 
 
-class _PureDeclarationStmtProbe(ShallowAstNodeProbe):
-    """Whether a statement inside a top-level `if` is a pure declaration."""
-
-    def __init__(self) -> None:
-        self.is_pure = False
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-        self.is_pure = True
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-        self.is_pure = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.is_pure = True
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        del node
-        self.is_pure = True
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        del node
-        self.is_pure = True
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.is_pure = bool(_bare_name_id(node.target))
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.is_pure = bool(node.targets) and all(
-            bool(name := _bare_name_id(target)) and name != "__all__"
-            for target in node.targets
-        )
-
-    def visit_If(self, node: ast.If) -> None:
-        self.is_pure = _is_pure_declaration_if(node)
+def _pure_declaration_stmt_probe(node: ast.AST):
+    match node:
+        case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.TypeAlias() | ast.Pass():
+            del node
+            return True
+        case ast.AnnAssign():
+            return bool(_bare_name_id(node.target))
+        case ast.Assign():
+            return bool(node.targets) and all((bool((name := _bare_name_id(target))) and name != '__all__' for target in node.targets))
+        case ast.If():
+            return _is_pure_declaration_if(node)
+        case _:
+            del node
+            return False
 
 
 def _is_pure_declaration_stmt(stmt: ast.stmt) -> bool:
-    probe = _PureDeclarationStmtProbe()
-    probe.visit(stmt)
-    return probe.is_pure
+    return _pure_declaration_stmt_probe(stmt)
 
 
 def _is_pure_declaration_if(stmt: ast.If) -> bool:
@@ -1248,7 +1166,7 @@ def _iter_top_level_declaration_statements(
     return tuple(flattener.declarations)
 
 
-class _TopLevelNameProbe(ShallowAstNodeProbe):
+class _TopLevelNameProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     def __init__(self, names: set[str]) -> None:
         self._names = names
 
@@ -1256,9 +1174,6 @@ class _TopLevelNameProbe(ShallowAstNodeProbe):
         self._names.add(node.name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._names.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._names.add(node.name)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -1286,7 +1201,7 @@ class _ClassDefListProbe(ShallowAstNodeProbe):
         self.class_defs.append(node)
 
 
-class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
+class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, ShallowAstNodeProbe):
     """One declaration emitter for module statements and captured lexical nodes."""
 
     def __init__(
@@ -1399,21 +1314,17 @@ class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
         if qual in self._seen:
             return
         self._seen.add(qual)
-        kind_probe = _AsyncFnPrefixProbe()
-        kind_probe.visit(stmt)
+        _kind_probe_prefix, _kind_probe_decl_kind = _async_fn_prefix_probe_fn(stmt)
         self._append_symbol(
             stmt,
             qual,
             free_names=self._free_names,
-            decl_kind=kind_probe.decl_kind,
+            decl_kind=_kind_probe_decl_kind,
             call_sig=_function_signature(stmt),
             registered_owner=reg_owner,
         )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_function(node)
 
     def _ignores_binding(self, name: str) -> bool:
@@ -1471,7 +1382,7 @@ class _LexicalSymbolProbe(SourceLineSegmentAuthority, ShallowAstNodeProbe):
             )
 
 
-class _MemberSourceSpanVisitor(SourceLineSegmentAuthority, AstNodeVisitor):
+class _MemberSourceSpanVisitor(FunctionDefVisitorMixin, SourceLineSegmentAuthority, AstNodeVisitor):
     """Index declaration ranges once over their admitted text and syntax."""
 
     def __init__(self, source: str) -> None:
@@ -1490,9 +1401,6 @@ class _MemberSourceSpanVisitor(SourceLineSegmentAuthority, AstNodeVisitor):
         self._record_decorated(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_decorated(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_decorated(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:

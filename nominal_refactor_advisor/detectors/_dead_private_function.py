@@ -12,15 +12,12 @@ from __future__ import annotations
 import ast
 from typing import cast
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from functools import singledispatch
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
-    ParsedModuleSet,
 )
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
@@ -36,7 +33,6 @@ from nominal_refactor_advisor.codemod_target_selectors import (
     TargetSetExpressionSelector,
 )
 from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -94,24 +90,15 @@ _TRIVIAL_BASE_NAMES: frozenset[str] = frozenset(
 )
 
 
-@singledispatch
 def _base_class_simple_name(expr: ast.AST) -> str:
-    return ""
-
-
-@_base_class_simple_name.register
-def _(expr: ast.Name) -> str:
-    return expr.id
-
-
-@_base_class_simple_name.register
-def _(expr: ast.Attribute) -> str:
-    return expr.attr
-
-
-@_base_class_simple_name.register
-def _(expr: ast.Subscript) -> str:
-    return _base_class_simple_name(expr.value)
+    match expr:
+        case ast.Name():
+            return expr.id
+        case ast.Attribute():
+            return expr.attr
+        case ast.Subscript():
+            return _base_class_simple_name(expr.value)
+    return ''
 
 
 def _non_trivial_base_names(bases: Sequence[ast.expr]) -> tuple[str, ...]:
@@ -324,53 +311,6 @@ class DeadPrivateFunctionDetector(
             if search(src) is not None
         )
         return {family: matching}
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        family = self.module_projection_family
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
-        target_sites = [
-            site
-            for module in target_modules
-            for site in family.sites(module)
-        ]
-        if not target_sites:
-            return []
-        remaining = {site.group for site in target_sites}
-        referenced: set[str] = set()
-        target_paths = frozenset(module.path for module in target_modules)
-        ordered_modules = (
-            *target_modules,
-            *(module for module in modules if module.path not in target_paths),
-        )
-        for module in ordered_modules:
-            source = module.source
-            if (
-                not any(name in source for name in remaining)
-                and "\\x" not in source
-                and "\\u" not in source
-                and "\\N{" not in source
-            ):
-                continue
-            batch = module.in_memory_family_batch(family)
-            if batch is not None and batch.items:
-                names = batch.items[0].facts.names
-            else:
-                names = family.facts(module).names
-            hit = remaining & names
-            if hit:
-                referenced.update(hit)
-                remaining.difference_update(hit)
-                if not remaining:
-                    return []
-        return self.findings_from_sites(target_sites, frozenset(referenced))
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, PrivateNameReads]]

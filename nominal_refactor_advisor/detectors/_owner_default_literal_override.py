@@ -52,6 +52,8 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from collections.abc import Iterable
 
 
 @dataclass(frozen=True)
@@ -80,76 +82,62 @@ class OwnerDefaultProjectionModule(RestatingSiteModule):
     sites: tuple[OwnerDefaultProjectionSite, ...]
 
 
-class _OwnerDefaultCollector(ast.NodeVisitor):
-    """Collect owner default constants and scalar-kwarg calls without type-switching AST nodes."""
+def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
+    _module = module
+    _class_prefix: list[str] = []
+    _scope_parts: list[str] = []
+    _enclosing_classes: list[str] = []
+    owner_defaults: list[OwnerDefaultConstant] = []
+    literal_calls: list[CompactLiteralKwargCall] = []
 
-    def __init__(self, module: ParsedModule) -> None:
-        self._module = module
-        self._class_prefix: list[str] = []
-        self._scope_parts: list[str] = []
-        self._enclosing_classes: list[str] = []
-        self.owner_defaults: list[OwnerDefaultConstant] = []
-        self.literal_calls: list[CompactLiteralKwargCall] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_prefix.append(node.name)
-        qualname = ".".join(self._class_prefix)
-        symbol = f"{self._module.module_name}.{qualname}"
-        if not self._scope_parts or len(self._scope_parts) == len(self._class_prefix) - 1:
-            extracted = _extract_class_owner_defaults(
-                node,
-                owner_symbol=symbol,
-                owner_qualname=qualname,
-                owner_file_path=self._module.file_path,
-            )
-            self.owner_defaults.extend(extracted.values())
-        self._scope_parts.append(node.name)
-        scope_symbol = f"{self._module.module_name}.{'.'.join(self._scope_parts)}"
-        self._enclosing_classes.append(scope_symbol)
+    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        _scope_parts.append(node.name)
         for child in node.body:
-            self.visit(child)
-        self._enclosing_classes.pop()
-        self._scope_parts.pop()
-        self._class_prefix.pop()
+            _visit(child)
+        _scope_parts.pop()
 
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope_parts.append(node.name)
-        for child in node.body:
-            self.visit(child)
-        self._scope_parts.pop()
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        parts = _reference_parts(node.func)
-        if parts and node.keywords:
-            decoded_kwargs: list[tuple[str, int | float | bool, str]] = []
-            for kw in node.keywords:
-                if not kw.arg:
-                    continue
-                decoded = _decode_scalar_literal(kw.value)
-                if decoded:
-                    decoded_kwargs.append((kw.arg, decoded[0], decoded[1]))
-            if decoded_kwargs:
-                caller_label = ".".join(self._scope_parts) or "<module>"
-                self.literal_calls.append(
-                    CompactLiteralKwargCall(
-                        file_path=self._module.file_path,
-                        lineno=node.lineno,
-                        symbol=caller_label,
-                        group=caller_label,
-                        detail=parts,
-                        enclosing_classes=tuple(self._enclosing_classes),
-                        col_offset=node.col_offset,
-                        func_parts=parts,
-                        literal_kwargs=tuple(decoded_kwargs),
-                    )
-                )
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ClassDef():
+                _class_prefix.append(_node.name)
+                qualname = '.'.join(_class_prefix)
+                symbol = f'{_module.module_name}.{qualname}'
+                if not _scope_parts or len(_scope_parts) == len(_class_prefix) - 1:
+                    extracted = _extract_class_owner_defaults(_node, owner_symbol=symbol, owner_qualname=qualname, owner_file_path=_module.file_path)
+                    owner_defaults.extend(extracted.values())
+                _scope_parts.append(_node.name)
+                scope_symbol = f"{_module.module_name}.{'.'.join(_scope_parts)}"
+                _enclosing_classes.append(scope_symbol)
+                for child in _node.body:
+                    _visit(child)
+                _enclosing_classes.pop()
+                _scope_parts.pop()
+                _class_prefix.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _visit_function(_node)
+            case ast.Call():
+                parts = _reference_parts(_node.func)
+                if parts and _node.keywords:
+                    decoded_kwargs: list[tuple[str, int | float | bool, str]] = []
+                    for kw in _node.keywords:
+                        if not kw.arg:
+                            continue
+                        decoded = _decode_scalar_literal(kw.value)
+                        if decoded:
+                            decoded_kwargs.append((kw.arg, decoded[0], decoded[1]))
+                    if decoded_kwargs:
+                        caller_label = '.'.join(_scope_parts) or '<module>'
+                        literal_calls.append(CompactLiteralKwargCall(file_path=_module.file_path, lineno=_node.lineno, symbol=caller_label, group=caller_label, detail=parts, enclosing_classes=tuple(_enclosing_classes), col_offset=_node.col_offset, func_parts=parts, literal_kwargs=tuple(decoded_kwargs)))
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return (literal_calls, owner_defaults)
 
 
 def _collect_owner_default_projection(
@@ -157,10 +145,8 @@ def _collect_owner_default_projection(
 ) -> Iterator[OwnerDefaultProjectionSite]:
     if _is_test_path(module.file_path):
         return
-    collector = _OwnerDefaultCollector(module)
-    for stmt in module.module.body:
-        collector.visit(stmt)
-    if collector.owner_defaults or collector.literal_calls:
+    _collector_literal_calls, _collector_owner_defaults = _owner_default_collector(module.module.body, module)
+    if _collector_owner_defaults or _collector_literal_calls:
         yield OwnerDefaultProjectionSite(
             file_path=module.file_path,
             lineno=1,
@@ -168,8 +154,8 @@ def _collect_owner_default_projection(
             group=module.module_name,
             detail=(),
             module_name=module.module_name,
-            owner_defaults=tuple(collector.owner_defaults),
-            literal_calls=tuple(collector.literal_calls),
+            owner_defaults=tuple(_collector_owner_defaults),
+            literal_calls=tuple(_collector_literal_calls),
         )
 
 
@@ -257,95 +243,6 @@ class OwnerDefaultLiteralOverrideDetector(
             OwnerDefaultLiteralOverrideProjectionFamily: frozenset(needed_mods)
         }
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(
-            m for m in modules if includes_path(m.path) and not _is_test_path(m.file_path)
-        )
-        if not target_modules:
-            return []
-        CollectedFamilyCacheContext.preload_family_batches(
-            target_modules, OwnerDefaultLiteralOverrideProjectionFamily
-        )
-        local_projs = [
-            item
-            for m in target_modules
-            for item in collect_family_items(m, OwnerDefaultLiteralOverrideProjectionFamily)
-        ]
-        local_calls = [
-            (proj.module_name, call)
-            for item in local_projs
-            for proj in item.sites
-            for call in proj.literal_calls
-        ]
-        local_owner_names = frozenset(
-            default.owner_qualname.rsplit(".", 1)[-1]
-            for item in local_projs
-            for proj in item.sites
-            for default in proj.owner_defaults
-        )
-        if not local_calls and not local_owner_names:
-            return []
-        class_headers = CompactModuleClassHeader.from_modules(modules.modules)
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        class_resolver = CompactClassReferenceResolver.from_index(
-            class_headers, class_index
-        )
-        target_paths = frozenset(m.file_path for m in target_modules)
-        callee_owner_paths: set[str] = set()
-        for mod_name, call in local_calls:
-            resolved = class_resolver.symbol_for(
-                module_name=mod_name,
-                reference_parts=call.func_parts,
-            )
-            if not resolved or resolved in call.enclosing_classes:
-                continue
-            indexed = class_index.classes_by_symbol.get(resolved)
-            if indexed is not None and indexed.file_path not in target_paths:
-                callee_owner_paths.add(indexed.file_path)
-        owner_pattern = (
-            re.compile(
-                "|".join(re.escape(name) for name in sorted(local_owner_names))
-            )
-            if local_owner_names
-            else None
-        )
-        extra_modules = tuple(
-            m
-            for m in modules
-            if m.file_path not in target_paths
-            and not _is_test_path(m.file_path)
-            and (
-                m.file_path in callee_owner_paths
-                or (owner_pattern is not None and owner_pattern.search(m.source) is not None)
-            )
-        )
-        if extra_modules:
-            CollectedFamilyCacheContext.preload_family_batches(
-                extra_modules, OwnerDefaultLiteralOverrideProjectionFamily
-            )
-        proj_modules = list(local_projs)
-        for m in extra_modules:
-            proj_modules.extend(
-                collect_family_items(m, OwnerDefaultLiteralOverrideProjectionFamily)
-            )
-        defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
-        for mod in proj_modules:
-            for proj in mod.sites:
-                for default in proj.owner_defaults:
-                    defaults_by_symbol.setdefault(default.owner_symbol, {})[
-                        default.param_name
-                    ] = default
-        if not defaults_by_symbol:
-            return []
-        return self._findings_from_defaults_and_modules(
-            defaults_by_symbol, proj_modules, class_resolver
-        )
     finding_spec = finding_spec_template(
         PatternId.OWNER_DEFAULT_LITERAL_OVERRIDE,
         "Call site passes bare scalar literal for owner-defaulted parameter (TIME-7)",

@@ -10,12 +10,17 @@ from dataclasses import fields as dataclass_fields
 from enum import StrEnum
 from functools import lru_cache
 from nominal_refactor_advisor.case_root import Case
+from types import NoneType, UnionType
 from typing import (
     ClassVar,
     Generic,
     Self,
     TypeVar,
+    Union,
     cast,
+    get_args,
+    get_origin,
+    get_type_hints,
 )
 
 from nominal_refactor_advisor.json_reports import (
@@ -846,6 +851,72 @@ class PayloadBinding(Generic[PayloadOwnerT, PayloadValueT]):
         return self.codec.payload_field_names(self.field_name)
 
 
+def _derive_codec_for_annotation(
+    annotation: object,
+    default: object,
+) -> PayloadValueCodec[object] | None:
+    """Derive the canonical payload codec directly from a dataclass field annotation."""
+
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin in (Union, UnionType):
+        non_none = tuple(arg for arg in args if arg is not NoneType)
+        if len(non_none) == 1 and len(non_none) < len(args):
+            inner = non_none[0]
+            if inner is str:
+                return OptionalStringPayloadValueCodec()
+            if inner is int:
+                return IntegerPayloadValueCodec()
+            if isinstance(inner, type) and issubclass(inner, StrEnum):
+                return OptionalStrEnumPayloadValueCodec(inner)
+        return None
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        elem = args[0]
+        if elem is str:
+            return (
+                OptionalStringArrayPayloadValueCodec()
+                if default == ()
+                else StringArrayPayloadValueCodec()
+            )
+        if elem is int:
+            return LineArrayPayloadValueCodec()
+        if isinstance(elem, type) and issubclass(elem, CodemodPayloadRecord):
+            return PayloadRecordArrayValueCodec(elem)
+        return None
+    if annotation is str:
+        if default is MISSING:
+            return RequiredStringPayloadValueCodec()
+        if default == "":
+            return EmptyDefaultStringPayloadValueCodec()
+        if isinstance(default, str):
+            return DefaultedStringPayloadValueCodec(default)
+        return None
+    if annotation is bool:
+        return BooleanPayloadValueCodec(
+            declared_default=default if isinstance(default, bool) else False
+        )
+    if annotation is int:
+        return RequiredIntegerPayloadValueCodec()
+    if annotation is SourceLineReference:
+        return SourceLinePayloadValueCodec()
+    if isinstance(annotation, type) and issubclass(annotation, StrEnum):
+        if default is not MISSING and isinstance(default, annotation):
+            return StrEnumPayloadValueCodec(annotation, default)
+        return RequiredStrEnumPayloadValueCodec(annotation)
+    if isinstance(annotation, type) and issubclass(annotation, CodemodPayloadRecord):
+        return PayloadRecordValueCodec(annotation)
+    if origin is type and len(args) == 1:
+        inner_case = args[0]
+        if (
+            isinstance(inner_case, type)
+            and issubclass(inner_case, Case)
+            and isinstance(default, type)
+            and issubclass(default, Case)
+        ):
+            return CasePayloadValueCodec(inner_case, default)
+    return None
+
+
 class PayloadBindingSet(
     tuple[PayloadBinding[PayloadOwnerT, PayloadValueT], ...],
     Generic[PayloadOwnerT, PayloadValueT],
@@ -867,11 +938,20 @@ class PayloadBindingSet(
     ) -> Self:
         """Derive wire bindings from the owner's declared dataclass fields."""
 
+        resolved_hints: dict[str, object] | None = None
         bindings = []
         for record_field in dataclass_fields(owner_type):
             declaration = record_field.metadata.get(_PAYLOAD_FIELD_DECLARATION)
             if declaration is None:
-                continue
+                if resolved_hints is None:
+                    resolved_hints = get_type_hints(owner_type)
+                derived_codec = _derive_codec_for_annotation(
+                    resolved_hints.get(record_field.name),
+                    record_field.default,
+                )
+                if derived_codec is None:
+                    continue
+                declaration = PayloadFieldDeclaration(codec=derived_codec)
             if not isinstance(declaration, PayloadFieldDeclaration):
                 raise TypeError(
                     f"Invalid payload field declaration on {owner_type.__name__}."

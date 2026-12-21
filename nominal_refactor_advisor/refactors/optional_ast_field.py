@@ -46,10 +46,6 @@ from nominal_refactor_advisor.codemod_foreign_family_source import (
     FunctionRewriteAuthority,
     ImportedClassReference,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_runtime import (
@@ -81,6 +77,7 @@ from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
 from nominal_refactor_advisor.registry_identity import DEFAULT_REGISTRY_KEY_ATTRIBUTE
 from nominal_refactor_advisor.source_index import AstTargetDigest
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -130,10 +127,7 @@ class ProbeSite(ABC):
     ) -> tuple[SourceTextSpanReplacement, ...]:
         raise NotImplementedError
 
-    @property
-    def anchor(self) -> ast.AST:
-        """The node whose span identifies the site when two probes share it."""
-        return self.probe
+    anchor = AliasProperty[ast.AST]('probe')
 
     @staticmethod
     def probed(
@@ -925,9 +919,7 @@ class SpliceProbeSite(SingleNodeProbeSite):
             isinstance(authority.parents.get(expression), ast.Starred),
         )
 
-    @property
-    def node(self) -> ast.AST:
-        return self.expression
+    node = AliasProperty[ast.AST]('expression')
 
     def replacements(self, authority):
         decoded = self.decoder.single(authority.source_of(self.subject))
@@ -1079,9 +1071,7 @@ class EarlyExitAbsentProbeSite(SingleNodeProbeSite):
     prefix_guards: tuple[ast.expr, ...] = ()
     suffix_guards: tuple[ast.expr, ...] = ()
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.statement
+    anchor = AliasProperty[ast.AST]('statement')
 
     @classmethod
     def at(cls, probe, authority):
@@ -1329,9 +1319,7 @@ class FallbackTernaryProbeSite(SingleNodeProbeSite):
             guards,
         )
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.expression
+    anchor = AliasProperty[ast.AST]('expression')
 
     def replacements(self, authority):
         geometry = authority.geometry
@@ -1405,9 +1393,7 @@ class SingleNodeComprehensionFilterProbeSite(SingleNodeProbeSite):
     pre_guards: tuple[ast.expr, ...]
     post_guards: tuple[ast.expr, ...]
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.comprehension_node
+    anchor = AliasProperty[ast.AST]('comprehension_node')
 
     @classmethod
     def at(cls, probe, authority):
@@ -1567,9 +1553,7 @@ class DisjunctiveAbsentProbeSite(SingleNodeProbeSite):
     probe_index: int
     rest: tuple[ast.expr, ...]
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.or_node
+    anchor = AliasProperty[ast.AST]('or_node')
 
     @classmethod
     def at(cls, probe, authority):
@@ -1841,9 +1825,7 @@ class PairedProbeSite(SingleNodeProbeSite):
     joined: str
     adjacent_pair: bool = True
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.first
+    anchor = AliasProperty[ast.AST]('first')
 
     @classmethod
     def at(cls, probe, authority):
@@ -2003,9 +1985,7 @@ class PairedIfPresentProbeSite(SingleNodeProbeSite):
     first_field: str
     second_field: str
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.first_stmt
+    anchor = AliasProperty[ast.AST]('first_stmt')
 
     @classmethod
     def at(cls, probe, authority):
@@ -2141,9 +2121,7 @@ class PairedAnyPresentProbeSite(SingleNodeProbeSite):
     first_field: str
     second_field: str
 
-    @property
-    def anchor(self) -> ast.AST:
-        return self.first_branch
+    anchor = AliasProperty[ast.AST]('first_branch')
 
     @classmethod
     def at(cls, probe, authority):
@@ -2708,9 +2686,7 @@ class NamedOwnerDeclaration(ABC):
     node: ast.ClassDef | ast.FunctionDef
     owner: NativeDeclaration
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
     @staticmethod
     def decoded(
@@ -3904,7 +3880,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
 class RouteOptionalAstFieldProbesOperation(SourceReprovedOperation):
     """Rewrite one function's probes of an optional ast field onto its decoder."""
 
-    decoder: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    decoder: str
 
     @property
     def decoder_type(self) -> type[OptionalAstFieldDecoder]:

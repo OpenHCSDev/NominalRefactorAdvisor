@@ -23,6 +23,8 @@ from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.semantic_description_length import (
     CompressionCertificate,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
     PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT,
@@ -1079,21 +1081,16 @@ def _classify_added_abstraction(cls_node: ast.ClassDef) -> str:
     return ""
 
 
-class _AddedAbstractionCollector(ast.NodeVisitor):
-    """Collect newly added Protocol/ABC/Generic bases or adapter wrappers in a module."""
-
-    def __init__(self, target_names: frozenset[str]) -> None:
-        self._targets = target_names
-        self.found: list[tuple[str, int, str, int]] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name in self._targets:
+def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:
+    _result: list[tuple[str, int, str, int]] = []
+    for node in iter_ast_nodes(root, ast.ClassDef):
+        if node.name in target_names:
             kind = _classify_added_abstraction(node)
             if kind:
                 end_line = node.end_lineno or node.lineno
                 cls_loc = max(1, end_line - node.lineno + 1)
-                self.found.append((node.name, node.lineno, kind, cls_loc))
-        self.generic_visit(node)
+                _result.append((node.name, node.lineno, kind, cls_loc))
+    return _result
 
 
 class _ConsumerCounterVisitor(ast.NodeVisitor):
@@ -1173,9 +1170,8 @@ def detect_generalization_tax(
         rel = relative_posix_path(mod.resolved_file_path, repo_root)
         if rel not in changed_set or rel not in added_by_rel:
             continue
-        collector = _AddedAbstractionCollector(frozenset(added_by_rel[rel]))
-        collector.visit(mod.module)
-        for cls_name, lineno, kind, cls_loc in collector.found:
+        collector = _added_abstraction_collector(mod.module, frozenset(added_by_rel[rel]))
+        for cls_name, lineno, kind, cls_loc in collector:
             candidates.append((rel, cls_name, lineno, kind, cls_loc))
 
     if not candidates:
@@ -1285,79 +1281,52 @@ class _ClassShape:
         return self.is_abc or self.non_trivial_method_count > 0
 
 
-class _TrivialReturnExprVisitor(ast.NodeVisitor):
-    """Check whether a return expression is a simple literal/name/attribute/constant tuple."""
-
-    def __init__(self) -> None:
-        self.trivial = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.trivial = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.trivial = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.trivial = True
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if not node.elts:
-            self.trivial = True
-            return
-        for elt in node.elts:
-            sub = _TrivialReturnExprVisitor()
-            sub.visit(elt)
-            if not sub.trivial:
-                self.trivial = False
-            return
-        self.trivial = True
+def _trivial_return_expr_visitor_fn(_target: ast.AST):
+    match _target:
+        case ast.Constant() | ast.Name() | ast.Attribute():
+            return True
+        case ast.Tuple(elts=elts):
+            return all(_trivial_return_expr_visitor_fn(elt) for elt in elts)
+    return False
 
 
-class _TrivialStmtVisitor(ast.NodeVisitor):
-    """Classify a single method-body statement as trivial or behavioral."""
-
-    def __init__(self) -> None:
-        self.trivial = False
-        self.is_docstring = False
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self.trivial = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _TrivialReturnExprVisitor()
-        probe.visit(node.value)
-        if probe.trivial:
-            self.trivial = True
-            self.is_docstring = True
-
-    def visit_Return(self, node: ast.Return) -> None:
-        children = list(ast.iter_child_nodes(node))
-        if not children:
-            self.trivial = True
-            return
-        probe = _TrivialReturnExprVisitor()
-        probe.visit(children[0])
-        self.trivial = probe.trivial
+def _trivial_stmt_visitor_fn(_target: ast.AST):
+    trivial = False
+    is_docstring = False
+    match _target:
+        case ast.Pass() as node:
+            trivial = True
+        case ast.Expr() as node:
+            _probe_trivial = _trivial_return_expr_visitor_fn(node.value)
+            if _probe_trivial:
+                trivial = True
+                is_docstring = True
+        case ast.Return() as node:
+            children = list(ast.iter_child_nodes(node))
+            if not children:
+                trivial = True
+                return (trivial, is_docstring)
+            _probe_trivial = _trivial_return_expr_visitor_fn(children[0])
+            trivial = _probe_trivial
+    return (trivial, is_docstring)
 
 
 def _is_trivial_method_body(body: Sequence[ast.stmt]) -> bool:
     meaningful: list[ast.stmt] = []
     for idx, stmt in enumerate(body):
-        v = _TrivialStmtVisitor()
-        v.visit(stmt)
-        if idx == 0 and v.is_docstring:
+        _v_trivial, _v_is_docstring = _trivial_stmt_visitor_fn(stmt)
+        if idx == 0 and _v_is_docstring:
             continue
         meaningful.append(stmt)
     if not meaningful:
         return True
     if len(meaningful) > 1:
         return False
-    only = _TrivialStmtVisitor()
-    only.visit(meaningful[0])
-    return only.trivial
+    _only_trivial, _only_is_docstring = _trivial_stmt_visitor_fn(meaningful[0])
+    return _only_trivial
 
 
-class _ClassBodyShapeVisitor(ast.NodeVisitor):
+class _ClassBodyShapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect direct body statements of one class without descending into nested classes."""
 
     def __init__(self) -> None:
@@ -1377,15 +1346,11 @@ class _ClassBodyShapeVisitor(ast.NodeVisitor):
         if not _is_trivial_method_body(node.body):
             self.non_trivial_method_count += 1
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if not _is_trivial_method_body(node.body):
-            self.non_trivial_method_count += 1
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         return
 
 
-class StatementBlockWalker(ShallowAstNodeProbe):
+class StatementBlockWalker(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Walk statement blocks of a module while tracking nested class/function scopes."""
 
     def __init__(self) -> None:
@@ -1403,9 +1368,6 @@ class StatementBlockWalker(ShallowAstNodeProbe):
         self._enter_class_scope(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._on_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._on_function(node)
 
     def _walk_body_and_orelse(

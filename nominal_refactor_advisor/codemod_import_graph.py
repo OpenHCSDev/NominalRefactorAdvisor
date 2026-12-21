@@ -88,32 +88,25 @@ class _TopLevelRuntimeImportSpec:
     submodule_candidate: str
 
 
-class _RuntimeImportSpecsVisitor(ShallowAstNodeProbe):
-    """Collect per-module top-level runtime import specs for one statement."""
-
-    def __init__(self, identity: PythonModulePathIdentity, lineno: int) -> None:
-        self._identity = identity
-        self._lineno = lineno
-        self.specs: list[_TopLevelRuntimeImportSpec] = []
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.specs.append(_TopLevelRuntimeImportSpec(self._lineno, alias.name, ""))
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        resolved_module = self._identity.resolve_import_from_module(
-            imported_module=node.module,
-            level=node.level,
-        )
-        if resolved_module is None:
-            return
-        for alias in node.names:
-            submodule_candidate = (
-                f"{resolved_module}.{alias.name}" if alias.name != "*" else ""
-            )
-            self.specs.append(
-                _TopLevelRuntimeImportSpec(self._lineno, resolved_module, submodule_candidate)
-            )
+def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
+    match node:
+        case ast.Import():
+            _result: list[_TopLevelRuntimeImportSpec] = []
+            for alias in node.names:
+                _result.append(_TopLevelRuntimeImportSpec(lineno, alias.name, ''))
+            return _result
+        case ast.ImportFrom():
+            _result: list[_TopLevelRuntimeImportSpec] = []
+            resolved_module = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
+            if resolved_module is None:
+                return _result
+            for alias in node.names:
+                submodule_candidate = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
+                _result.append(_TopLevelRuntimeImportSpec(lineno, resolved_module, submodule_candidate))
+            return _result
+        case _:
+            del node, identity, lineno
+            return []
 
 
 class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeImportSpec]):
@@ -126,9 +119,7 @@ class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeIm
         identity = parsed_module.module_path_identity
         specs: list[_TopLevelRuntimeImportSpec] = []
         for statement in parsed_module.module.body:
-            visitor = _RuntimeImportSpecsVisitor(identity, statement.lineno)
-            visitor.visit(statement)
-            specs.extend(visitor.specs)
+            specs.extend(_runtime_import_specs_visitor_probe(statement, identity, statement.lineno))
         return specs
 
 
@@ -148,56 +139,27 @@ class _LazyParsedModuleAstMap(Mapping[str, ast.Module]):
         return len(self._by_path)
 
 
-class _RuntimeStatementEdgesVisitor(ShallowAstNodeProbe):
-    """Collect top-level runtime import dependencies for one statement via AST dispatch."""
-
-    def __init__(
-        self,
-        graph: SourceModuleImportGraph,
-        source_file: SourceFileDigest,
-    ) -> None:
-        self._graph = graph
-        self._source_file = source_file
-        self._importer = source_file.module_name
-        self._ancestors = _strict_ancestor_packages(self._importer)
-        self.edges: set[str] = set()
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.edges.update(
-                self._graph._runtime_targets_for_reference(
-                    importer_module=self._importer,
-                    importer_ancestors=self._ancestors,
-                    target_module=alias.name,
-                )
-            )
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        resolved_module = (
-            self._source_file.module_path_identity.resolve_import_from_module(
-                imported_module=node.module,
-                level=node.level,
-            )
-        )
-        if resolved_module is None:
-            return
-        known = self._graph.known_module_names
-        for alias in node.names:
-            submodule_target = (
-                f"{resolved_module}.{alias.name}" if alias.name != "*" else ""
-            )
-            explicit_target = (
-                submodule_target
-                if submodule_target and submodule_target in known
-                else resolved_module
-            )
-            self.edges.update(
-                self._graph._runtime_targets_for_reference(
-                    importer_module=self._importer,
-                    importer_ancestors=self._ancestors,
-                    target_module=explicit_target,
-                )
-            )
+def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceModuleImportGraph, source_file: SourceFileDigest):
+    _graph = graph
+    _source_file = source_file
+    _importer = source_file.module_name
+    _ancestors = _strict_ancestor_packages(_importer)
+    edges: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.Import():
+                for alias in _node.names:
+                    edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=alias.name))
+            case ast.ImportFrom():
+                resolved_module = _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
+                if resolved_module is None:
+                    return
+                known = _graph.known_module_names
+                for alias in _node.names:
+                    submodule_target = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
+                    explicit_target = submodule_target if submodule_target and submodule_target in known else resolved_module
+                    edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=explicit_target))
+    return edges
 
 
 @dataclass(frozen=True)
@@ -354,10 +316,8 @@ class SourceModuleImportGraph:
         module_node = self.module_nodes_by_file_path.get(source_file.file_path)
         if module_node is None:
             return frozenset()
-        visitor = _RuntimeStatementEdgesVisitor(self, source_file)
-        for statement in module_node.body:
-            visitor.visit(statement)
-        return frozenset(visitor.edges)
+        visitor = _runtime_statement_edges_visitor(module_node.body, self, source_file)
+        return frozenset(visitor)
 
     def statement_edges(
         self,
@@ -812,9 +772,8 @@ class SourceModuleImportGraph:
     ) -> frozenset[str]:
         """Top-level runtime import dependencies for one statement without false ancestor loops."""
 
-        visitor = _RuntimeStatementEdgesVisitor(self, source_file)
-        visitor.visit(statement)
-        return frozenset(visitor.edges)
+        visitor = _runtime_statement_edges_visitor((statement,), self, source_file)
+        return frozenset(visitor)
 
     @cached_property
     def _cached_runtime_edges_and_lines(

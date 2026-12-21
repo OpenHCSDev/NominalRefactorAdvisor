@@ -49,10 +49,6 @@ from nominal_refactor_advisor.codemod_architecture_guards import (
     ForbiddenAttributeArchitectureGuardConstraint,
 )
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -78,6 +74,7 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class Question(ABC):
@@ -103,21 +100,15 @@ class GroupName(Question):
 
 
 class MethodName(Question):
-    @property
-    def prompt(self) -> str:
-        return "name of the method this branch becomes on the family"
+    prompt = ConstantProperty[str]('name of the method this branch becomes on the family')
 
 
 class ReceiverName(Question):
-    @property
-    def prompt(self) -> str:
-        return "parameter name for the object the branch was read from"
+    prompt = ConstantProperty[str]('parameter name for the object the branch was read from')
 
 
 class TailName(Question):
-    @property
-    def prompt(self) -> str:
-        return "name of the method holding the branch's fall-through"
+    prompt = ConstantProperty[str]("name of the method holding the branch's fall-through")
 
 
 @dataclass
@@ -286,9 +277,7 @@ class EnumDeclaration:
             (argument.arg, default) for argument, default in zip(positional, defaults)
         )
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
     @property
     def symbol(self) -> str:
@@ -908,9 +897,7 @@ def _loaded_names(tree: ast.AST) -> frozenset[str]:
 class Descent(RepositorySourceReprovedOperation):
     """Re-prove from current source where a restated fact goes, then move it there."""
 
-    names: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
+    names: tuple[str, ...] = ()
 
     def current_source_authority_claims(
         self, context: CodemodSelectorContext
@@ -1256,13 +1243,9 @@ class Holder:
     node: ast.ClassDef
     field: ast.AnnAssign
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
-    @property
-    def field_name(self) -> str:
-        return self.field.target.id
+    field_name = AliasProperty[str]('field.target.id')
 
 
 class Outcome(ABC):
@@ -1333,9 +1316,7 @@ class Branch(ABC):
             member for member in members if self.outcome(family, member) is arm
         )
 
-    @property
-    def method_name(self) -> str:
-        return self.function.name
+    method_name = AliasProperty[str]('function.name')
 
     @property
     def parameters(self) -> list[str]:
@@ -1421,9 +1402,7 @@ class External(Branch):
     receiver: str = field(kw_only=True)
     tail_method: str = field(kw_only=True)
 
-    @property
-    def method_name(self) -> str:
-        return self.method
+    method_name = AliasProperty[str]('method')
 
     def receiver_arguments(self) -> list[str]:
         return [f"{self.receiver}: {self.owner.name}"]
@@ -1491,56 +1470,40 @@ def _signature(name: str, function: ast.FunctionDef, leading: list[str]) -> str:
     return f"def {name}({', '.join(arguments)}){returns}:"
 
 
-class _TopLevelEnumImportVisitor(ast.NodeVisitor):
-    """Collect local names bound to ``enum_name`` imported from ``enum_module_name``."""
+def _top_level_enum_import_visitor(_roots: Iterable[ast.AST], module: ParsedModule, enum_module_name: str, enum_name: str):
+    _module = module
+    _enum_module_name = enum_module_name
+    _enum_name = enum_name
+    names: set[str] = set()
 
-    def __init__(
-        self,
-        module: ParsedModule,
-        enum_module_name: str,
-        enum_name: str,
-    ) -> None:
-        self._module = module
-        self._enum_module_name = enum_module_name
-        self._enum_name = enum_name
-        self.names: set[str] = set()
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        source = self._module.module_path_identity.resolve_import_from_module(
-            imported_module=node.module, level=node.level
-        )
-        if source != self._enum_module_name:
-            return
-        projection = ImportBoundNameProjection(node)
-        for alias in node.names:
-            if alias.name == self._enum_name:
-                self.names.add(projection.alias_bound_name(alias))
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ImportFrom():
+                source = _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
+                if source != _enum_module_name:
+                    return
+                projection = ImportBoundNameProjection(_node)
+                for alias in _node.names:
+                    if alias.name == _enum_name:
+                        names.add(projection.alias_bound_name(alias))
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return names
 
 
-class _EnumMemberAttrVisitor(ast.NodeVisitor):
-    """Extract the enum member name from ``<Enum>.<MEMBER>`` when matched."""
-
-    def __init__(
-        self, enum_names: frozenset[str], members_by_name: dict[str, Member]
-    ) -> None:
-        self._enum_names = enum_names
-        self._members_by_name = members_by_name
-        self._member_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _is_any_name(node.value, self._enum_names) and node.attr in self._members_by_name:
-            self._member_name = node.attr
-
-    @classmethod
-    def extract(
-        cls,
-        node: ast.AST,
-        enum_names: frozenset[str],
-        members_by_name: dict[str, Member],
-    ) -> str:
-        visitor = cls(enum_names, members_by_name)
-        visitor.visit(node)
-        return visitor._member_name
+def _enum_member_attr_visitor_fn(node: ast.AST, enum_names: frozenset[str], members_by_name: dict[str, Member]) -> str:
+    _member_name: str = ''
+    match node:
+        case ast.Attribute() as node:
+            if _is_any_name(node.value, enum_names) and node.attr in members_by_name:
+                _member_name = node.attr
+    return _member_name
 
 
 def _drop_call_argument(
@@ -1592,11 +1555,9 @@ class Fold(Cases):
         for module in snapshot.parsed_modules:
             if module is enum.module or PythonSourcePathPolicy.is_test_path(module.path):
                 continue
-            visitor = _TopLevelEnumImportVisitor(module, enum_module_name, enum.node.name)
-            for statement in module.module.body:
-                visitor.visit(statement)
-            if visitor.names:
-                enum_names_by_module.append((module, frozenset(visitor.names)))
+            visitor = _top_level_enum_import_visitor(module.module.body, module, enum_module_name, enum.node.name)
+            if visitor:
+                enum_names_by_module.append((module, frozenset(visitor)))
         holders = [
             Holder(module, statement, member)
             for module, local_enum_names in enum_names_by_module
@@ -2118,7 +2079,7 @@ class Fold(Cases):
             (index, member_name)
             for index, argument in enumerate(call.args)
             if (
-                member_name := _EnumMemberAttrVisitor.extract(
+                member_name := _enum_member_attr_visitor_fn(
                     argument, names.enum, enum.members_by_name
                 )
             )
@@ -2128,7 +2089,7 @@ class Fold(Cases):
             for index, kw in enumerate(call.keywords)
             if kw.arg == holder.field_name
             and (
-                member_name := _EnumMemberAttrVisitor.extract(
+                member_name := _enum_member_attr_visitor_fn(
                     kw.value, names.enum, enum.members_by_name
                 )
             )

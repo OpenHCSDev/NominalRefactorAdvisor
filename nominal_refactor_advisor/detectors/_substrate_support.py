@@ -28,6 +28,7 @@ from nominal_refactor_advisor.class_families.parsed_index import (
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA, ClassNameAlgebra
+from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 
 ProjectionT = TypeVar("ProjectionT")
 
@@ -145,15 +146,6 @@ def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(
         (
             ExpressionReference.decoded(decorator).terminal_name == "abstractmethod"
-            for decorator in node.decorator_list
-        )
-    )
-
-
-def _is_dataclass_class(node: ast.ClassDef) -> bool:
-    return any(
-        (
-            CLASS_NODE_AUTHORITY.is_dataclass_decorator(decorator)
             for decorator in node.decorator_list
         )
     )

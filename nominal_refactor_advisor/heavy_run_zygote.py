@@ -78,6 +78,7 @@ from nominal_refactor_advisor.fork_point_types import (
 from nominal_refactor_advisor.result_reuse import ProducedReuse, ResultReuse
 from nominal_refactor_advisor.type_checker_session import SourceState, TextState, TypeErrors
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory, WorkerMemoryBudget
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 def resident_kib(pid: int) -> int:
@@ -196,9 +197,7 @@ class NonBlockingConnection:
         self._inbox = bytearray()
         self._closed = False
 
-    @property
-    def raw(self) -> Connection:
-        return self._conn
+    raw = AliasProperty[Connection]('_conn')
 
     def fileno(self) -> int:
         return self._fd
@@ -291,9 +290,7 @@ class RunningJob[Request]:
     current_kib: int = 0
     leases: dict[ForkPointKey, WarmBuildLease] = field(default_factory=dict)
 
-    @property
-    def pid(self) -> int:
-        return self.owner.pid
+    pid = AliasProperty[int]('owner.pid')
 
     @property
     def channel(self) -> str:

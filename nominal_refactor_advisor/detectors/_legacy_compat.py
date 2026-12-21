@@ -22,11 +22,9 @@ from __future__ import annotations
 
 import ast
 import re
-from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
@@ -35,30 +33,27 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     AstFreeCollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
+    SingleProjectionSpecDetector,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._dispatch_tables import (
     _CaughtExceptionNamesProbe,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<!^)(?=[A-Z])")
 _SCHEMA_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
@@ -259,9 +254,7 @@ class _UnionTypeNamesCollector(ast.NodeVisitor):
             self.visit(elt)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        op_probe = _BitOrProbe()
-        op_probe.visit(node.op)
-        if op_probe.matched:
+        if is_ast(node.op, ast.BitOr):
             self.saw_union = True
             self.visit(node.left)
             self.visit(node.right)
@@ -275,12 +268,6 @@ class _UnionTypeNamesCollector(ast.NodeVisitor):
             self.names.append(node.attr)
 
 
-class _BitOrProbe(ShallowAstNodeProbe):
-    matched: bool = False
-
-    def visit_BitOr(self, node: ast.BitOr) -> None:
-        del node
-        self.matched = True
 
 
 class _OrOpProbe(ShallowAstNodeProbe):
@@ -421,18 +408,18 @@ class _StubModuleClassifier(ShallowAstNodeProbe):
         self.has_non_stub_stmt = True
 
 
-class _SubscriptKeyProbe(ShallowAstNodeProbe):
-    """Extract `(var_name, literal_key)` from `var["key"]`."""
-
-    var_name: str = ""
-    key: str = ""
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        var_name = _bare_identifier(node.value)
-        key = _extract_str_key(node.slice)
-        if var_name and key:
-            self.var_name = var_name
-            self.key = key
+def _subscript_key_probe(node: ast.AST):
+    node = as_ast(node, ast.Subscript)
+    if node is None:
+        return ('', '')
+    _r_var_name: str = ''
+    _r_key: str = ''
+    var_name = _bare_identifier(node.value)
+    key = _extract_str_key(node.slice)
+    if var_name and key:
+        _r_var_name = var_name
+        _r_key = key
+    return (_r_var_name, _r_key)
 
 
 class _MatchCaseStringCollector(ShallowAstNodeProbe):
@@ -455,15 +442,18 @@ class _MatchCaseStringCollector(ShallowAstNodeProbe):
             self.visit(node.pattern)
 
 
-class _ClassFieldProbe(ShallowAstNodeProbe):
-    field_name: str = ""
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.field_name = _bare_identifier(node.target)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            self.field_name = _bare_identifier(node.targets[0])
+def _class_field_probe(node: ast.AST) -> str:
+    match node:
+        case ast.AnnAssign():
+            return _bare_identifier(node.target)
+        case ast.Assign():
+            _result: str = ''
+            if len(node.targets) == 1:
+                _result = _bare_identifier(node.targets[0])
+            return _result
+        case _:
+            del node
+            return ''
 
 
 @dataclass(slots=True)
@@ -485,7 +475,7 @@ class _FunctionScopeState:
             self.variant_branches[subject_text][lit] = lineno
 
 
-class _ModuleCompatCollector(ast.NodeVisitor):
+class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Single-pass module visitor collecting writers, readers, imports, producers, and shims."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -584,10 +574,9 @@ class _ModuleCompatCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def _record_class_field(self, stmt: ast.stmt) -> None:
-        field_probe = _ClassFieldProbe()
-        field_probe.visit(stmt)
-        if field_probe.field_name:
-            self.written_dict_keys.add(field_probe.field_name)
+        field_probe = _class_field_probe(stmt)
+        if field_probe:
+            self.written_dict_keys.add(field_probe)
 
     def visit_Dict(self, node: ast.Dict) -> None:
         for key_expr, val_expr in zip(node.keys, node.values, strict=True):
@@ -604,10 +593,9 @@ class _ModuleCompatCollector(ast.NodeVisitor):
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
-            sub_probe = _SubscriptKeyProbe()
-            sub_probe.visit(target)
-            if sub_probe.key:
-                self.written_dict_keys.add(sub_probe.key)
+            _, _sub_probe_key = _subscript_key_probe(target)
+            if _sub_probe_key:
+                self.written_dict_keys.add(_sub_probe_key)
         val_text = _extract_str_key(node.value)
         if val_text:
             self.written_variant_values.add(val_text)
@@ -827,9 +815,6 @@ class _ModuleCompatCollector(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._scan_function(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._scan_function(node)
-
 
 def _detect_reexport_stub(parsed_module: ParsedModule) -> ReexportStubRecord | None:
     if is_test_module_path(parsed_module.file_path):
@@ -882,70 +867,12 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
 # ---------------------------------------------------------------------------
 
 
-class _LegacyCompatDetector(CompactClassIndexMultiProjectionDetector):
+class _LegacyCompatDetector(
+    SingleProjectionSpecDetector[LegacyCompatModuleProjection],
+):
     """Shared projection & focused-scope substrate for P162 and P163."""
 
-    module_projection_families = (
-        LegacyCompatModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[LegacyCompatModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[LegacyCompatModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(
-                class_index, projections, in_scope_paths
-            )
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = LegacyCompatModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            LegacyCompatModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, LegacyCompatModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = LegacyCompatModuleFamily
 
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:

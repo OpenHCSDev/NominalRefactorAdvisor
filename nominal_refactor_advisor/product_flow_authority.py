@@ -127,6 +127,7 @@ from nominal_refactor_advisor.source_execution import SourceInitializerSignature
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.value_expression import LexicalValueReference
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 # Hooks through which a class or module answers any attribute name.
 @dataclass(frozen=True)
@@ -357,9 +358,7 @@ class ResolvedCompactFunctionTarget(CompactCallTargetResolution):
     resolved_declaration: CompactFunctionDeclaration
     descriptor_access: CompactDescriptorAccess = CompactDescriptorAccess.DIRECT
 
-    @property
-    def declaration(self) -> CompactFunctionDeclaration:
-        return self.resolved_declaration
+    declaration = AliasProperty[CompactFunctionDeclaration]('resolved_declaration')
 
     def instance_access_or(
         self, unknown: CompactCallTargetResolution
@@ -456,9 +455,7 @@ class OpenCompactFunctionTarget(CompactCallTargetResolution):
     candidate_symbols: tuple[str, ...]
     violation: CompactFunctionTargetResolutionViolation
 
-    @property
-    def possible_symbols(self) -> tuple[str, ...]:
-        return self.candidate_symbols
+    possible_symbols = AliasProperty[tuple[str, ...]]('candidate_symbols')
 
     def through_alias(
         self, alias: CompactExactValueAlias, context: CompactFlowContext
@@ -718,13 +715,9 @@ class CompactOpenFunctionCall(CompactFunctionCallResolution):
     call: CompactFunctionCall
     open_target_resolution: CompactCallTargetResolution
 
-    @property
-    def target_resolution(self) -> CompactCallTargetResolution:
-        return self.open_target_resolution
+    target_resolution = AliasProperty[CompactCallTargetResolution]('open_target_resolution')
 
-    @property
-    def resolved_call(self) -> None:
-        return None
+    resolved_call = ConstantProperty[None](None)
 
 
 @dataclass(frozen=True)

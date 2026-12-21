@@ -46,6 +46,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetNodeKind,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -197,9 +198,7 @@ class SemanticMirrorOperationTargets:
             projection_module=projection_module,
         )
 
-    @property
-    def projection_path(self) -> str:
-        return self.projection_module.file_path
+    projection_path = AliasProperty[str]('projection_module.file_path')
 
 
 @dataclass(frozen=True)

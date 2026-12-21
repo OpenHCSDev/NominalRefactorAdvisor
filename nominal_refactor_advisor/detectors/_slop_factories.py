@@ -15,33 +15,26 @@ from __future__ import annotations
 
 import ast
 import re
-from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Mapping, Callable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import singledispatch
 from enum import Enum, IntEnum, StrEnum
-from pathlib import Path
 from typing import Protocol
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import (
     NoDataclassDeclaration,
     CompactClassFamilyIndex,
     CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
+    SingleProjectionSpecDetector,
+    path_outside_scope as _path_outside_scope,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -51,9 +44,6 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
-from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
-    evaluate_inline_delegating_wrapper_finding,
-)
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     evaluate_collapse_mixin_finding,
 )
@@ -63,13 +53,14 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
 )
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
 
 _MAX_CEREMONY_CALL_SITES = 2
 _MAX_CEREMONY_METHODS = 3
@@ -123,17 +114,6 @@ class SlopFactoryModuleProjection(FastSlottedState):
     substantive_class_symbols: tuple[str, ...] = ()
 
 
-def _base_simple_name(base: ast.expr) -> str:
-    current: ast.expr = base
-    if isinstance(current, ast.Subscript):
-        current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
-    return ""
-
-
 def _annotation_simple_name(annotation: ast.expr) -> str:
     if isinstance(annotation, ast.Name):
         return annotation.id
@@ -185,14 +165,11 @@ def _is_str_literal_value_str(_value: str) -> bool:
     return True
 
 
-@singledispatch
-def _is_str_constant_expr(_expr: ast.expr) -> bool:
+def _is_str_constant_expr(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Constant():
+            return _is_str_literal_value(expr.value)
     return False
-
-
-@_is_str_constant_expr.register(ast.Constant)
-def _is_str_constant_expr_const(expr: ast.Constant) -> bool:
-    return _is_str_literal_value(expr.value)
 
 
 @singledispatch
@@ -205,28 +182,8 @@ def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
     return _is_str_constant_expr(stmt.value)
 
 
-@singledispatch
 def _node_is_control_or_comprehension(_node: ast.AST) -> bool:
-    return False
-
-
-@_node_is_control_or_comprehension.register(ast.If)
-@_node_is_control_or_comprehension.register(ast.For)
-@_node_is_control_or_comprehension.register(ast.AsyncFor)
-@_node_is_control_or_comprehension.register(ast.While)
-@_node_is_control_or_comprehension.register(ast.Try)
-@_node_is_control_or_comprehension.register(ast.TryStar)
-@_node_is_control_or_comprehension.register(ast.Match)
-@_node_is_control_or_comprehension.register(ast.With)
-@_node_is_control_or_comprehension.register(ast.AsyncWith)
-@_node_is_control_or_comprehension.register(ast.ListComp)
-@_node_is_control_or_comprehension.register(ast.DictComp)
-@_node_is_control_or_comprehension.register(ast.SetComp)
-@_node_is_control_or_comprehension.register(ast.GeneratorExp)
-@_node_is_control_or_comprehension.register(ast.FunctionDef)
-@_node_is_control_or_comprehension.register(ast.AsyncFunctionDef)
-def _node_is_control_or_comprehension_hit(_node: ast.AST) -> bool:
-    return True
+    return is_ast(_node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef))
 
 
 def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -248,15 +205,11 @@ def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef)
     )
 
 
-@singledispatch
-def _stmt_is_substantive_method(_stmt: ast.stmt) -> bool:
+def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
+    match stmt:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            return _method_has_substantive_body(stmt)
     return False
-
-
-@_stmt_is_substantive_method.register(ast.FunctionDef)
-@_stmt_is_substantive_method.register(ast.AsyncFunctionDef)
-def _stmt_is_substantive_method_fn(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return _method_has_substantive_body(stmt)
 
 
 def _class_has_substantive_method(cls_node: ast.ClassDef) -> bool:
@@ -414,7 +367,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
         direct_refs: set[tuple[str, str]] = set()
         module_name = parsed_module.module_name
 
-        class _RuntimeClassRefVisitor(ast.NodeVisitor):
+        class _RuntimeClassRefVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
             def __init__(self) -> None:
                 self._class_stack: list[str] = []
 
@@ -490,9 +443,6 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                     self.visit(stmt)
 
             def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                self._visit_func(node)
-
-            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
                 self._visit_func(node)
 
             def visit_Call(self, node: ast.Call) -> None:
@@ -610,75 +560,12 @@ def _is_single_consumer_mixin_candidate(
     return "Mixin" in cls.simple_name
 
 
-def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
-    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
-
-
-class _SlopFactoryDetector(CompactClassIndexMultiProjectionDetector):
+class _SlopFactoryDetector(
+    SingleProjectionSpecDetector[SlopFactoryModuleProjection],
+):
     """Shared substrate for anti-slop-factory detectors."""
 
-    supports_focused_report_scope = True
-    module_projection_families = (
-        SlopFactoryModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(
-                class_index, projections, in_scope_paths
-            )
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = SlopFactoryModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            SlopFactoryModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, SlopFactoryModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = SlopFactoryModuleFamily
 
 
 class SingleConsumerMixinDetector(

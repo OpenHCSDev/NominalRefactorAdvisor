@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import singledispatch, cached_property
+from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
@@ -35,7 +35,6 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
-    LoadContextProbe,
     ShallowAstNodeProbe,
     StatementValues,
 )
@@ -64,6 +63,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_ast
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +114,7 @@ class DeclaredClass:
     stored_keywords: tuple[str, ...] = ()
 
 
-class _NameBindingsNodeProbe(ShallowAstNodeProbe):
+class _NameBindingsNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Single-pass AST collector for `NameBindings.derive` without type switches."""
 
     def __init__(self, qualified_names: QualifiedNames) -> None:
@@ -173,10 +174,6 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
         self._record_non_from_bound(node.name)
         self._record_annotation(node.returns)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_non_from_bound(node.name)
-        self._record_annotation(node.returns)
-
     def visit_arg(self, node: ast.arg) -> None:
         self._record_non_from_bound(node.arg)
         self._record_annotation(node.annotation)
@@ -185,89 +182,43 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
         self._record_annotation(node.annotation)
 
 
-class _TopLevelUniformImportProbe(ShallowAstNodeProbe):
-    """Classify one top-level statement for `NameBindings` uniform-from-import tracking."""
-
-    def __init__(
-        self,
-        index: int,
-        uniform_map: dict[str, str],
-        uniform_names: frozenset[str],
-        top_from: dict[str, tuple[int, str]],
-        bound_in_stmt: list[tuple[int, frozenset[str]]],
-    ) -> None:
-        self._index = index
-        self._uniform_map = uniform_map
-        self._uniform_names = uniform_names
-        self._top_from = top_from
-        self._bound_in_stmt = bound_in_stmt
-        self.handled = False
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.handled = True
-        if node.level == 0 and node.module:
-            for alias in node.names:
-                if alias.asname:
-                    continue
-                if alias.name in self._uniform_map and alias.name not in self._top_from:
-                    self._top_from[alias.name] = (
-                        self._index,
-                        f"{node.module}.{alias.name}",
-                    )
-        stmt_bound = frozenset(
-            b
-            for b in ImportBoundNameProjection(node).names()
-            if b in self._uniform_names
-        )
-        if stmt_bound:
-            self._bound_in_stmt.append((self._index, stmt_bound))
-
-    def visit_Import(self, node: ast.Import) -> None:
-        self.handled = True
-        stmt_bound = frozenset(
-            b
-            for b in ModuleReferenceScope.bound_names(node)
-            if b in self._uniform_names
-        )
-        if stmt_bound:
-            self._bound_in_stmt.append((self._index, stmt_bound))
+def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
+    match node:
+        case ast.ImportFrom():
+            _result = False
+            _result = True
+            if node.level == 0 and node.module:
+                for alias in node.names:
+                    if alias.asname:
+                        continue
+                    if alias.name in uniform_map and alias.name not in top_from:
+                        top_from[alias.name] = (index, f'{node.module}.{alias.name}')
+            stmt_bound = frozenset((b for b in ImportBoundNameProjection(node).names() if b in uniform_names))
+            if stmt_bound:
+                bound_in_stmt.append((index, stmt_bound))
+            return _result
+        case ast.Import():
+            _result = False
+            _result = True
+            stmt_bound = frozenset((b for b in ModuleReferenceScope.bound_names(node) if b in uniform_names))
+            if stmt_bound:
+                bound_in_stmt.append((index, stmt_bound))
+            return _result
+        case _:
+            del node, index, uniform_map, uniform_names, top_from, bound_in_stmt
+            return False
 
 
-class _InstalledTopLevelClassCollector(ShallowAstNodeProbe):
-    """Build top-level `DeclaredClass` summaries for an installed module."""
-
-    def __init__(self, names: QualifiedNames, *, has_name_attr: bool) -> None:
-        self._names = names
-        self._has_name_attr = has_name_attr
-        self.declared: list[DeclaredClass] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        methods = [member for member in FunctionDefinition.within(node.body)]
-        self.declared.append(
-            DeclaredClass(
-                name=node.name,
-                line=node.lineno,
-                base_names=(),
-                keywords=DeclaredIdentityFamily._class_keywords(node),
-                consumed_keywords=(),
-                slots=(),
-                constants=tuple(DeclaredIdentityFamily.constants(node)),
-                instance_attributes=(),
-                lookups=(),
-                defines=DeclaredIdentityFamily._class_defines(node, methods),
-                top_level=True,
-                decorators=tuple(
-                    self._names.qualified(decorator)
-                    for decorator in node.decorator_list
-                ),
-                origins=DeclaredIdentityFamily._class_origins(node, self._names),
-                writes_name=(
-                    DeclaredIdentityFamily.writes_name(node)
-                    if self._has_name_attr
-                    else False
-                ),
-            )
-        )
+def _installed_top_level_class_collector(_roots: Iterable[ast.AST], names: QualifiedNames, *, has_name_attr: bool):
+    _names = names
+    _has_name_attr = has_name_attr
+    declared: list[DeclaredClass] = []
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef():
+                methods = [member for member in FunctionDefinition.within(_node.body)]
+                declared.append(DeclaredClass(name=_node.name, line=_node.lineno, base_names=(), keywords=DeclaredIdentityFamily._class_keywords(_node), consumed_keywords=(), slots=(), constants=tuple(DeclaredIdentityFamily.constants(_node)), instance_attributes=(), lookups=(), defines=DeclaredIdentityFamily._class_defines(_node, methods), top_level=True, decorators=tuple((_names.qualified(decorator) for decorator in _node.decorator_list)), origins=DeclaredIdentityFamily._class_origins(_node, _names), writes_name=DeclaredIdentityFamily.writes_name(_node) if _has_name_attr else False))
+    return declared
 
 
 @dataclass(frozen=True)
@@ -348,11 +299,7 @@ class NameBindings(ParsedModuleFact):
         if uniform_map:
             uniform_names = frozenset(uniform_map)
             for index, statement in enumerate(parsed_module.module.body):
-                stmt_probe = _TopLevelUniformImportProbe(
-                    index, uniform_map, uniform_names, top_from, bound_in_stmt
-                )
-                stmt_probe.visit(statement)
-                if stmt_probe.handled:
+                if _top_level_uniform_import_probe(statement, index, uniform_map, uniform_names, top_from, bound_in_stmt):
                     continue
                 raw_stmt_counts = probe.stmt_from_counts.get(index)
                 stmt_counts = (
@@ -510,24 +457,15 @@ class ModuleDeclarations:
 
 
 
-@singledispatch
 def _is_ast_store(_ctx: ast.expr_context) -> bool:
-    return False
+    return is_ast(_ctx, ast.Store)
 
 
-@_is_ast_store.register(ast.Store)
-def _is_ast_store_true(_ctx: ast.Store) -> bool:
-    return True
-
-
-@singledispatch
-def _bare_name_id(_expr: ast.expr) -> str:
-    return ""
-
-
-@_bare_name_id.register(ast.Name)
-def _bare_name_id_name(expr: ast.Name) -> str:
-    return expr.id
+def _bare_name_id(expr: ast.expr) -> str:
+    match expr:
+        case ast.Name():
+            return expr.id
+    return ''
 
 
 class _ModuleNameWriteScanner(ast.NodeVisitor):
@@ -1127,12 +1065,8 @@ class InstalledDeclaredIdentityFamily(DeclaredIdentityFamily):
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
         names = parsed_module.fact(QualifiedNames)
         has_name_attr = cls.NAME in parsed_module.source
-        class_collector = _InstalledTopLevelClassCollector(
-            names, has_name_attr=has_name_attr
-        )
-        for statement in parsed_module.module.body:
-            class_collector.visit(statement)
-        classes = class_collector.declared
+        class_collector = _installed_top_level_class_collector(parsed_module.module.body, names, has_name_attr=has_name_attr)
+        classes = class_collector
         renamed: tuple[str, ...] = ()
         if has_name_attr:
             renamed = tuple(
@@ -2251,13 +2185,7 @@ class ComparedWordSpelling(ClassLiteralSpelling):
     @classmethod
     def rewrite(cls, detail, identities, file_path):
         class_rw = ClassNameSpelling.rewrite(detail, identities, file_path)
-        if class_rw is not ReferenceRewrite.NONE:
-            return class_rw
-        return (
-            ReferenceRewrite.ANY_INTERPRETER
-            if identities.member_spelling_reference(detail, file_path) is not None
-            else ReferenceRewrite.NONE
-        )
+        return class_rw.rewrite(class_rw, identities, detail, file_path)
 
     @classmethod
     def rewrite_kind_for(cls, detail, identities, file_path):

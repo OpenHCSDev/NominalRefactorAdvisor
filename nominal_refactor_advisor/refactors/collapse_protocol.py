@@ -38,10 +38,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -54,6 +50,15 @@ from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceFileDeletion,
     SourceSpanEdit,
+)
+from nominal_refactor_advisor.semantic_match import (
+    as_ast,
+    constant_str,
+    is_ast,
+    iter_ast_nodes,
+    name_id,
+    self_attr_name as _self_attr_name,
+    tuple_or_list_elts,
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -77,6 +82,8 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
 from nominal_refactor_advisor.refactors.expression_pattern import _AtomExprProbe
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 _PROTOCOL_BASE_NAME = "Protocol"
 _PROTECTED_FILENAMES = frozenset({"__init__.py", "__main__.py"})
@@ -197,7 +204,7 @@ def _is_protocol_class(
     return any(base.rsplit(".", 1)[-1] == _PROTOCOL_BASE_NAME for base in cls.declared_base_names)
 
 
-class _ContractBodyInspector(ast.NodeVisitor):
+class _ContractBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect a class body to classify contract methods, properties, and concrete code."""
 
     def __init__(self) -> None:
@@ -220,9 +227,6 @@ class _ContractBodyInspector(ast.NodeVisitor):
             self.required_methods.add(node.name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -749,26 +753,24 @@ class _AnyReferenceFinder(ast.NodeVisitor):
                 return
 
 
-class _StringSequenceProbe(_SingleValueAstProbe[tuple[str, ...]]):
-    """Extract string literal elements from a list or tuple expression."""
+def _string_sequence_probe(_node: ast.AST):
+    value = ()
 
-    def __init__(self) -> None:
-        self.value = ()
-
-    def _collect(self, elts: Sequence[ast.expr]) -> None:
+    def _collect(elts: Sequence[ast.expr]) -> None:
+        nonlocal value
         names: list[str] = []
         for elt in elts:
             text = _StringLiteralProbe.of(elt)
             if not text:
                 return
             names.append(text)
-        self.value = tuple(names)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._collect(node.elts)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._collect(node.elts)
+        value = tuple(names)
+    match _node:
+        case ast.List():
+            _collect(_node.elts)
+        case ast.Tuple():
+            _collect(_node.elts)
+    return value
 
 
 class _StringLiteralProbe(_SingleValueAstProbe[str]):
@@ -800,12 +802,12 @@ class _AllExportFinder(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) == 1 and _CollapseAstProbe().name_id(node.targets[0]) == "__all__":
             self._all_node = node
-            self.all_names = _StringSequenceProbe.of(node.value)
+            self.all_names = _string_sequence_probe(node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if _CollapseAstProbe().name_id(node.target) == "__all__" and node.value is not None:
             self._all_node = node
-            self.all_names = _StringSequenceProbe.of(node.value)
+            self.all_names = _string_sequence_probe(node.value)
 
     def generic_visit(self, node: ast.AST) -> None:
         return
@@ -925,200 +927,12 @@ class _AtomicUnwrapExprProbe(_AtomExprProbe):
         return probe.is_atom
 
 
-class _ProtocolAstChecks(ast.NodeVisitor):
-    """Shallow AST structural checks avoiding foreign class-pattern type switches."""
-
-    def __init__(self) -> None:
-        self.bit_or = False
-        self.bare_target = False
-        self.target_name = ""
-        self.cast_attr_alias = ""
-        self.call_name = ""
-        self.type_checking_if: ast.If | None = None
-        self.typing_aliases: list[str] = []
-        self.has_typing_any = False
-        self._walk_deep = False
-        self._excluded_ids: frozenset[int] = frozenset()
-        self._allowed_names: frozenset[str] = frozenset()
-        self._word_re: re.Pattern[str] | None = None
-        self._slice_node: ast.expr | None = None
-        self._has_slice = False
-        self._tuple_elts: tuple[ast.expr, ...] = ()
-        self._abstract_methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        self._typevar_names: set[str] = set()
-        self._type_param_names: set[str] = set()
-        self._matched_name_nodes: list[ast.Name] = []
-        self._matched_name_ids: set[str] = set()
-        self._starred_name_ids: set[str] = set()
-        self._ann_mentioned = False
-        self._wrapped_field = ""
-        self._self_attr = ""
-        self._in_init_body = False
-
-    def visit(self, node: ast.AST) -> None:
-        if self._excluded_ids and id(node) in self._excluded_ids:
-            return
-        super().visit(node)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_BitOr(self, node: ast.BitOr) -> None:
-        del node
-        self.bit_or = True
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        self.visit(node.op)
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.target_name:
-            self.bare_target = True
-            self._ann_mentioned = True
-        if node.id in self._allowed_names:
-            self._matched_name_nodes.append(node)
-            self._matched_name_ids.add(node.id)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if _CollapseAstProbe().name_id(node.value) == self.target_name:
-            self.bare_target = True
-        if self._slice_node is None:
-            self._slice_node = node.slice
-            self._has_slice = True
-            elt_probe = _ProtocolAstChecks()
-            elt_probe.visit(node.slice)
-            self._tuple_elts = elt_probe._tuple_elts
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._tuple_elts = tuple(node.elts)
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        starred_id = _CollapseAstProbe().name_id(node.value)
-        if starred_id is not None and starred_id in self._allowed_names:
-            self._starred_name_ids.add(starred_id)
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        text = _StringLiteralProbe.of(node)
-        if not text:
-            return
-        if self._word_re is not None and self._word_re.search(text):
-            self._ann_mentioned = True
-        stripped = text.strip()
-        if stripped == self.target_name or stripped.startswith(f"{self.target_name}["):
-            self.bare_target = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        recv_name = _CollapseAstProbe().name_id(node.value)
-        if node.attr == "cast" and recv_name is not None:
-            self.cast_attr_alias = recv_name
-        if recv_name == "self":
-            self._self_attr = node.attr
-        if node.attr == self.target_name:
-            self._ann_mentioned = True
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if _is_abstract_method(node):
-            self._abstract_methods.append(node)
-        if node.name != "__init__" or not self.target_name:
-            return
-        if self._wrapped_field:
-            return
-        all_params = (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-            *vararg_parameters(node.args),
-            *kwarg_parameters(node.args),
-        )
-        for param in all_params:
-            for ann in declared_annotations(param):
-                if _ProtocolAstChecks.annotation_mentions_name(ann, self.target_name):
-                    self._wrapped_field = param.arg
-                    return
-        prev = self._in_init_body
-        self._in_init_body = True
-        try:
-            for init_stmt in node.body:
-                if self._wrapped_field:
-                    return
-                self.visit(init_stmt)
-        finally:
-            self._in_init_body = prev
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if _is_abstract_method(node):
-            self._abstract_methods.append(node)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        target_name = _CollapseAstProbe().name_id(node.targets[0])
-        if target_name is None:
-            return
-        if _ProtocolAstChecks.direct_call_name(node.value) in _TYPEVAR_CONSTRUCTOR_NAMES:
-            self._typevar_names.add(target_name)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not self.target_name or self._wrapped_field:
-            return
-        if not _ProtocolAstChecks.annotation_mentions_name(node.annotation, self.target_name):
-            return
-        if self._in_init_body:
-            attr_pair = _ProtocolAstChecks.self_attr_name(node.target)
-            if attr_pair:
-                self._wrapped_field = attr_pair
-        else:
-            attr_name = _CollapseAstProbe().name_id(node.target)
-            if attr_name:
-                self._wrapped_field = attr_name
-
-    def visit_TypeVar(self, node: ast.TypeVar) -> None:
-        self._type_param_names.add(node.name)
-
-    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
-        self._type_param_names.add(node.name)
-
-    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
-        self._type_param_names.add(node.name)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        name = _CollapseAstProbe().name_id(node.func)
-        if name is not None:
-            self.call_name = name
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        if _CollapseAstProbe().name_id(node.test) == "TYPE_CHECKING" and not node.orelse:
-            self.type_checking_if = node
-        if self._walk_deep:
-            super().generic_visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            if alias.name in _TYPING_MODULE_NAMES:
-                self.typing_aliases.append(alias.asname or alias.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.module in _TYPING_MODULE_NAMES:
-            if any((alias.asname or alias.name) == "Any" for alias in node.names):
-                self.has_typing_any = True
+class _ProtocolAstChecks:
+    """Stateless AST structural checks backed by `semantic_match` (zero visitor allocations)."""
 
     @classmethod
     def self_attr_name(cls, node: ast.AST) -> str:
-        probe = cls()
-        probe.visit(node)
-        return probe._self_attr
+        return _self_attr_name(node) or ""
 
     @classmethod
     def subscript_typevar_items(
@@ -1128,22 +942,21 @@ class _ProtocolAstChecks(ast.NodeVisitor):
     ) -> tuple[str, ...]:
         if not typevar_names:
             return ()
-        slice_probe = cls()
-        slice_probe.visit(base)
-        slice_node = slice_probe._slice_node
-        if slice_node is None:
+        sub = as_ast(base, ast.Subscript)
+        if sub is None:
             return ()
-        walk = cls()
-        walk._walk_deep = True
-        walk._allowed_names = typevar_names
-        walk.visit(slice_node)
+        starred_ids = {
+            sid
+            for st in iter_ast_nodes(sub.slice, ast.Starred)
+            if (sid := name_id(st.value)) is not None and sid in typevar_names
+        }
         items: list[str] = []
         seen: set[str] = set()
-        for name_node in walk._matched_name_nodes:
-            if name_node.id in seen:
+        for name_node in iter_ast_nodes(sub.slice, ast.Name):
+            if name_node.id not in typevar_names or name_node.id in seen:
                 continue
             seen.add(name_node.id)
-            prefix = "*" if name_node.id in walk._starred_name_ids else ""
+            prefix = "*" if name_node.id in starred_ids else ""
             items.append(f"{prefix}{name_node.id}")
         return tuple(items)
 
@@ -1155,23 +968,15 @@ class _ProtocolAstChecks(ast.NodeVisitor):
     ) -> bool:
         if not typevar_names:
             return False
-        probe = cls()
-        probe.visit(base)
-        if probe._slice_node is None:
+        sub = as_ast(base, ast.Subscript)
+        if sub is None:
             return False
-        elts = probe._tuple_elts or (probe._slice_node,)
+        elts = tuple_or_list_elts(sub.slice) or (sub.slice,)
         seen: set[str] = set()
         for elt in elts:
-            item_probe = cls()
-            item_probe._allowed_names = typevar_names
-            item_probe.visit(elt)
-            if item_probe._starred_name_ids:
-                tv_id = next(iter(item_probe._starred_name_ids))
-            elif len(item_probe._matched_name_nodes) == 1:
-                tv_id = item_probe._matched_name_nodes[0].id
-            else:
-                return False
-            if tv_id in seen:
+            starred = as_ast(elt, ast.Starred)
+            tv_id = name_id(starred.value) if starred is not None else name_id(elt)
+            if tv_id is None or tv_id not in typevar_names or tv_id in seen:
                 return False
             seen.add(tv_id)
         return True
@@ -1180,26 +985,39 @@ class _ProtocolAstChecks(ast.NodeVisitor):
     def direct_abstract_methods(
         cls, class_node: ast.ClassDef
     ) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]:
-        probe = cls()
+        out: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         for stmt in class_node.body:
-            probe.visit(stmt)
-        return tuple(probe._abstract_methods)
+            fn = as_ast(stmt, ast.FunctionDef) or as_ast(stmt, ast.AsyncFunctionDef)
+            if fn is not None and _is_abstract_method(fn):
+                out.append(fn)
+        return tuple(out)
 
     @classmethod
     def module_typevar_names(cls, tree_mod: ast.Module) -> frozenset[str]:
-        probe = cls()
+        names: set[str] = set()
         for stmt in tree_mod.body:
-            probe.visit(stmt)
-        return frozenset(probe._typevar_names)
+            assign = as_ast(stmt, ast.Assign)
+            if assign is None or len(assign.targets) != 1:
+                continue
+            target_name = name_id(assign.targets[0])
+            if target_name is not None and cls.direct_call_name(assign.value) in _TYPEVAR_CONSTRUCTOR_NAMES:
+                names.add(target_name)
+        return frozenset(names)
 
     @classmethod
     def type_param_names(cls, params: Sequence[ast.type_param]) -> frozenset[str]:
         if not params:
             return frozenset()
-        probe = cls()
+        out: set[str] = set()
         for param in params:
-            probe.visit(param)
-        return frozenset(probe._type_param_names)
+            tv = (
+                as_ast(param, ast.TypeVar)
+                or as_ast(param, ast.ParamSpec)
+                or as_ast(param, ast.TypeVarTuple)
+            )
+            if tv is not None:
+                out.add(tv.name)
+        return frozenset(out)
 
     @classmethod
     def collect_allowed_name_nodes(
@@ -1207,11 +1025,7 @@ class _ProtocolAstChecks(ast.NodeVisitor):
     ) -> tuple[ast.Name, ...]:
         if not allowed:
             return ()
-        probe = cls()
-        probe._walk_deep = True
-        probe._allowed_names = allowed
-        probe.visit(root)
-        return tuple(probe._matched_name_nodes)
+        return tuple(n for n in iter_ast_nodes(root, ast.Name) if n.id in allowed)
 
     @classmethod
     def collect_names_excluding_subtrees(
@@ -1222,74 +1036,119 @@ class _ProtocolAstChecks(ast.NodeVisitor):
     ) -> frozenset[str]:
         if not allowed:
             return frozenset()
-        probe = cls()
-        probe._walk_deep = True
-        probe._allowed_names = allowed
-        probe._excluded_ids = excluded_ids
-        probe.visit(root)
-        return frozenset(probe._matched_name_ids)
+        found: set[str] = set()
+        stack: list[ast.AST] = [root]
+        while stack:
+            cur = stack.pop()
+            if excluded_ids and id(cur) in excluded_ids:
+                continue
+            nm = as_ast(cur, ast.Name)
+            if nm is not None and nm.id in allowed:
+                found.add(nm.id)
+            stack.extend(reversed(tuple(ast.iter_child_nodes(cur))))
+        return frozenset(found)
 
     @classmethod
     def annotation_mentions_name(cls, ann: ast.expr, target_name: str) -> bool:
-        probe = cls()
-        probe._walk_deep = True
-        probe.target_name = target_name
-        probe._word_re = re.compile(rf"\b{re.escape(target_name)}\b")
-        probe.visit(ann)
-        return probe._ann_mentioned
+        word_re = re.compile(rf"\b{re.escape(target_name)}\b")
+        for cur in iter_ast_nodes(ann, ast.AST):
+            nm = as_ast(cur, ast.Name)
+            if nm is not None and nm.id == target_name:
+                return True
+            attr = as_ast(cur, ast.Attribute)
+            if attr is not None and attr.attr == target_name:
+                return True
+            text = constant_str(cur)
+            if text and word_re.search(text):
+                return True
+        return False
 
     @classmethod
     def class_wrapped_contract_field(cls, class_node: ast.ClassDef, contract_name: str) -> str:
-        probe = cls()
-        probe.target_name = contract_name
         for stmt in class_node.body:
-            if probe._wrapped_field:
-                return probe._wrapped_field
-            probe.visit(stmt)
-        return probe._wrapped_field
+            ann_assign = as_ast(stmt, ast.AnnAssign)
+            if ann_assign is not None:
+                if cls.annotation_mentions_name(ann_assign.annotation, contract_name):
+                    attr_name = name_id(ann_assign.target)
+                    if attr_name:
+                        return attr_name
+                continue
+            fn = as_ast(stmt, ast.FunctionDef)
+            if fn is None or fn.name != "__init__":
+                continue
+            all_params = (
+                *fn.args.posonlyargs,
+                *fn.args.args,
+                *fn.args.kwonlyargs,
+                *vararg_parameters(fn.args),
+                *kwarg_parameters(fn.args),
+            )
+            for param in all_params:
+                for ann in declared_annotations(param):
+                    if cls.annotation_mentions_name(ann, contract_name):
+                        return param.arg
+            for init_stmt in fn.body:
+                init_ann = as_ast(init_stmt, ast.AnnAssign)
+                if init_ann is not None and cls.annotation_mentions_name(init_ann.annotation, contract_name):
+                    attr_pair = _self_attr_name(init_ann.target)
+                    if attr_pair:
+                        return attr_pair
+        return ""
 
     @classmethod
     def is_bitor_binop(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.bit_or
+        binop = as_ast(node, ast.BinOp)
+        return binop is not None and is_ast(binop.op, ast.BitOr)
 
     @classmethod
     def cast_arg_matches_bare_target(cls, arg: ast.expr, target_name: str) -> bool:
-        probe = cls()
-        probe.target_name = target_name
-        probe.visit(arg)
-        return probe.bare_target
+        if name_id(arg) == target_name:
+            return True
+        sub = as_ast(arg, ast.Subscript)
+        if sub is not None and name_id(sub.value) == target_name:
+            return True
+        text = constant_str(arg)
+        if text:
+            stripped = text.strip()
+            return stripped == target_name or stripped.startswith(f"{target_name}[")
+        return False
 
     @classmethod
     def cast_attr_module_alias(cls, func: ast.expr) -> str:
-        probe = cls()
-        probe.visit(func)
-        return probe.cast_attr_alias
+        attr = as_ast(func, ast.Attribute)
+        if attr is not None and attr.attr == "cast":
+            return name_id(attr.value) or ""
+        return ""
 
     @classmethod
     def direct_call_name(cls, expr: ast.expr) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.call_name
+        call = as_ast(expr, ast.Call)
+        return (name_id(call.func) or "") if call is not None else ""
 
     @classmethod
     def as_type_checking_if(cls, stmt: ast.stmt) -> ast.If | None:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.type_checking_if
+        if_node = as_ast(stmt, ast.If)
+        if if_node is not None and name_id(if_node.test) == "TYPE_CHECKING" and not if_node.orelse:
+            return if_node
+        return None
 
     @classmethod
     def collect_typing_import_aliases(cls, imp: ast.stmt) -> tuple[str, ...]:
-        probe = cls()
-        probe.visit(imp)
-        return tuple(probe.typing_aliases)
+        imp_node = as_ast(imp, ast.Import)
+        if imp_node is None:
+            return ()
+        return tuple(
+            alias.asname or alias.name
+            for alias in imp_node.names
+            if alias.name in _TYPING_MODULE_NAMES
+        )
 
     @classmethod
     def imports_typing_any(cls, stmt: ast.stmt) -> bool:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.has_typing_any
+        imp_from = as_ast(stmt, ast.ImportFrom)
+        if imp_from is None or imp_from.module not in _TYPING_MODULE_NAMES:
+            return False
+        return any((alias.asname or alias.name) == "Any" for alias in imp_from.names)
 
 
 class _ProtocolRefCollector(_ScopedRefCollectorBase):
@@ -2507,9 +2366,7 @@ class _ContractRewritePolicy(ABC):
     @abstractmethod
     def collapse_subscript(self) -> bool: ...
 
-    @property
-    def reject_subscript_refs(self) -> bool:
-        return False
+    reject_subscript_refs = ConstantProperty[bool](False)
 
     @abstractmethod
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str: ...
@@ -2548,25 +2405,17 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
     adjacency: dict[str, frozenset[str]]
     owner_partial_generic_specialization: bool = False
 
-    @property
-    def replacement_name(self) -> str:
-        return self.owner.facts.simple_name
+    replacement_name = AliasProperty[str]('owner.facts.simple_name')
 
-    @property
-    def allow_isinstance_rewrite(self) -> bool:
-        return self.allow_isinstance
+    allow_isinstance_rewrite = AliasProperty[bool]('allow_isinstance')
 
-    @property
-    def unwrap_bare_cast(self) -> bool:
-        return False
+    unwrap_bare_cast = ConstantProperty[bool](False)
 
     @property
     def collapse_subscript(self) -> bool:
         return not self.owner_is_generic
 
-    @property
-    def reject_subscript_refs(self) -> bool:
-        return self.owner_partial_generic_specialization
+    reject_subscript_refs = AliasProperty[bool]('owner_partial_generic_specialization')
 
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str:
         suffix = (
@@ -2661,21 +2510,13 @@ class _OwnerRewritePolicy(_ContractRewritePolicy):
 class _PhantomFallbackPolicy(_ContractRewritePolicy):
     fallback_type: str
 
-    @property
-    def replacement_name(self) -> str:
-        return self.fallback_type
+    replacement_name = AliasProperty[str]('fallback_type')
 
-    @property
-    def allow_isinstance_rewrite(self) -> bool:
-        return False
+    allow_isinstance_rewrite = ConstantProperty[bool](False)
 
-    @property
-    def unwrap_bare_cast(self) -> bool:
-        return True
+    unwrap_bare_cast = ConstantProperty[bool](True)
 
-    @property
-    def collapse_subscript(self) -> bool:
-        return True
+    collapse_subscript = ConstantProperty[bool](True)
 
     def default_rationale(self, contract: OverlapClass, contract_module: str, module_emptied: bool) -> str:
         suffix = (
@@ -2740,18 +2581,9 @@ class _PhantomFallbackPolicy(_ContractRewritePolicy):
 class CollapseProtocolOperation(RepositorySourceReprovedOperation):
     """Eliminate a dead, single-owner, or 0-subclass phantom Protocol / pure-abstract ABC husk."""
 
-    replacement_file_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    replacement_qualname: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    phantom_fallback_type: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    replacement_file_path: str | None = None
+    replacement_qualname: str | None = None
+    phantom_fallback_type: str | None = None
 
     @classmethod
     def to_owner(

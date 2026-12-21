@@ -32,9 +32,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -49,16 +46,15 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True, kw_only=True)
 class ServedClass(CodemodPayloadRecord):
     """One declaration, the header of the class that serves it, and the members that move."""
 
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    served_header: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    served_header: str
     member_names: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
     )
@@ -90,9 +86,7 @@ class ServedClass(CodemodPayloadRecord):
         authority = ClassHeaderSpanSourceAuthority(node=node, source=f"{self.served_header}:\n    pass\n")
         return "".join(authority.header_lines(tuple(ast.unparse(base) for base in node.bases), ""))
 
-    @property
-    def served_name(self) -> str:
-        return self.header.name
+    served_name = AliasProperty[str]('header.name')
 
     @property
     def header_reads(self) -> frozenset[str]:
@@ -152,9 +146,7 @@ class ResolvedServedClass:
         )
         return resolved
 
-    @property
-    def file_path(self) -> str:
-        return self.source_class.file_path
+    file_path = AliasProperty[str]('source_class.file_path')
 
     @property
     def moved(self) -> frozenset[str]:
@@ -488,9 +480,7 @@ class ServeClassMembersOperation(RepositorySourceReprovedOperation):
     instances, which the served header's metaclass owns (a ServesDeclaration member takes the
     declaration's slot wherever its module is imported)."""
 
-    classes: tuple[ServedClass, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ServedClass)
-    )
+    classes: tuple[ServedClass, ...]
 
     def __post_init__(self) -> None:
         if not self.classes:

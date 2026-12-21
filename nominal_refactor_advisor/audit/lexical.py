@@ -10,11 +10,12 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 type Scope = ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
 
-class ScopeNames(ast.NodeVisitor):
+class ScopeNames(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Each node's enclosing class and function names, dotted, through the AST's own dispatch,
     with the scope each module, class and function opens, the names each node binds where it
     stands and the nodes that declare them: a class or function, an import alias, an annotated
@@ -125,9 +126,6 @@ class ScopeNames(ast.NodeVisitor):
         self.lambdas -= 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.visit_named(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.visit_named(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from functools import singledispatch, cached_property
+from functools import cached_property
 import gc
 import signal
 import json
@@ -27,7 +27,7 @@ import sys
 import tempfile
 from time import monotonic
 from abc import ABC, abstractmethod
-from typing import Annotated, Any, ClassVar, cast, TypeVar
+from typing import Annotated, Any, ClassVar, TypedDict, Unpack, cast, TypeVar
 
 from nominal_refactor_advisor.source_operand_provenance import SnapshotSourceOperand, source_operand_origins
 
@@ -130,6 +130,9 @@ from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
 from nominal_refactor_advisor.refactors.classitis_codemods import (
     CollapseStatefulLeavesToEnumOperation,
 )
+from nominal_refactor_advisor.refactors.collapse_ast_probe import (
+    CollapseShallowAstProbeOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation,
     CollapseWrapperTowerOperation,
@@ -211,6 +214,8 @@ from nominal_refactor_advisor.refactors.parameter_addition import AddParameterOp
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 
@@ -225,17 +230,11 @@ class _SkippedCodemodClassification:
     def primary_need(self) -> NeededInput:
         return self.needed_inputs[0] if self.needed_inputs else NeededInput.UNTYPED
 
-    @property
-    def bucket(self) -> str:
-        return self.primary_need.bucket
+    bucket = AliasProperty[str]('primary_need.bucket')
 
-    @property
-    def supplied_by(self) -> str:
-        return self.primary_need.supplied_by
+    supplied_by = AliasProperty[str]('primary_need.supplied_by')
 
-    @property
-    def unlock_action(self) -> str:
-        return self.primary_need.action
+    unlock_action = AliasProperty[str]('primary_need.action')
 
     @property
     def needed_input_values(self) -> tuple[str, ...]:
@@ -386,13 +385,9 @@ class CodemodExecutionResult:
     def is_clean(self) -> bool:
         return self.simulation.is_clean and not self.internal_errors
 
-    @property
-    def changed_file_paths(self) -> tuple[str, ...]:
-        return self.simulation.simulation.changed_file_paths
+    changed_file_paths = AliasProperty[tuple[str, ...]]('simulation.simulation.changed_file_paths')
 
-    @property
-    def deleted_file_paths(self) -> tuple[str, ...]:
-        return self.simulation.simulation.deleted_file_paths
+    deleted_file_paths = AliasProperty[tuple[str, ...]]('simulation.simulation.deleted_file_paths')
 
     @property
     def created_file_paths(self) -> tuple[str, ...]:
@@ -1386,6 +1381,40 @@ def extract_symbol_closure_operation(
     )
 
 
+class _RunCodemodKwargs(TypedDict, total=False):
+    paths: str | Path | Iterable[str | Path]
+    apply: bool
+    include_tests: bool
+    auto_context: bool
+    context_roots: Iterable[str | Path]
+    exclude_paths: Iterable[str | Path]
+    snapshot: CodemodSourceSnapshot | None
+
+
+class _SnapshotRunCodemodKwargs(_RunCodemodKwargs, total=False):
+    mutate_siblings: bool
+
+
+def _resolve_snapshot_for_run(
+    run_kwargs: _SnapshotRunCodemodKwargs,
+) -> tuple[CodemodSourceSnapshot, bool]:
+    snapshot = run_kwargs.get("snapshot")
+    apply = run_kwargs.get("apply", False)
+    if snapshot is not None:
+        return snapshot, apply
+    return (
+        snapshot_from_paths(
+            run_kwargs.get("paths", "."),
+            include_tests=run_kwargs.get("include_tests", True),
+            auto_context=run_kwargs.get("auto_context", True),
+            context_roots=run_kwargs.get("context_roots", ()),
+            exclude_paths=run_kwargs.get("exclude_paths", ()),
+            mutate_siblings=run_kwargs.get("mutate_siblings", False),
+        ),
+        apply,
+    )
+
+
 def extract_symbol_closure(
     source_path: str | Path,
     destination_path: str | Path,
@@ -1403,42 +1432,29 @@ def extract_symbol_closure(
     registration_anchors: Iterable[str | Path] = (),
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     allow_source_module_observers: Iterable[str | Path] = (),
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Extract a symbol closure to a new or existing module and rewrite repo callers."""
 
-    operation = extract_symbol_closure_operation(
-        source_path,
-        destination_path,
-        roots,
-        stop_at=stop_at,
-        max_symbols=max_symbols,
-        preserve_exports=preserve_exports,
-        prune_source_exports=prune_source_exports,
-        destination_docstring=destination_docstring,
-        wire_package_init=wire_package_init,
-        import_destination_from_source=import_destination_from_source,
-        existing_destination_owner=existing_destination_owner,
-        extract_base_below_subclasses=extract_base_below_subclasses,
-        registration_anchors=registration_anchors,
-        registration_wiring=registration_wiring,
-        allow_source_module_observers=allow_source_module_observers,
-    )
     return run_codemod(
-        operation,
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        extract_symbol_closure_operation(
+            source_path,
+            destination_path,
+            roots,
+            stop_at=stop_at,
+            max_symbols=max_symbols,
+            preserve_exports=preserve_exports,
+            prune_source_exports=prune_source_exports,
+            destination_docstring=destination_docstring,
+            wire_package_init=wire_package_init,
+            import_destination_from_source=import_destination_from_source,
+            existing_destination_owner=existing_destination_owner,
+            extract_base_below_subclasses=extract_base_below_subclasses,
+            registration_anchors=registration_anchors,
+            registration_wiring=registration_wiring,
+            allow_source_module_observers=allow_source_module_observers,
+        ),
+        **run_kwargs,
     )
 
 
@@ -1460,27 +1476,11 @@ def cutover_module_operation(
 def cutover_module(
     source_path: str | Path,
     destination_path: str | Path,
-    *,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Delete a Python module and cut all importers over to an existing destination module."""
 
-    return run_codemod(
-        cutover_module_operation(source_path, destination_path),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
-    )
+    return run_codemod(cutover_module_operation(source_path, destination_path), **run_kwargs)
 
 
 def relocate_module_operation(
@@ -1515,13 +1515,7 @@ def relocate_module(
     destination_path: str | Path,
     *,
     allow_existing_destination: bool = False,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Relocate a whole Python module into a new or existing location and rewrite all callers."""
 
@@ -1531,13 +1525,7 @@ def relocate_module(
             destination_path,
             allow_existing_destination=allow_existing_destination,
         ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        **run_kwargs,
     )
 
 
@@ -1801,29 +1789,13 @@ def dissolve_module(
     *,
     successor_path: str | Path | None = None,
     peer_paths: Iterable[str | Path] = (),
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Dissolve a module and retarget callers directly to its successor/peers."""
 
     return run_codemod(
-        dissolve_module_operation(
-            source_path,
-            successor_path=successor_path,
-            peer_paths=peer_paths,
-        ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        dissolve_module_operation(source_path, successor_path=successor_path, peer_paths=peer_paths),
+        **run_kwargs,
     )
 
 
@@ -1894,30 +1866,11 @@ def rebase_class(
     target_spec: str,
     old_base: str,
     new_base: str,
-    *,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
-    mutate_siblings: bool = False,
+    **run_kwargs: Unpack[_SnapshotRunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Replace one base of a class with another class, import it, prune the old import."""
 
-    resolved_snapshot = (
-        snapshot
-        if snapshot is not None
-        else snapshot_from_paths(
-            paths,
-            include_tests=include_tests,
-            auto_context=auto_context,
-            context_roots=context_roots,
-            exclude_paths=exclude_paths,
-            mutate_siblings=mutate_siblings,
-        )
-    )
+    resolved_snapshot, apply = _resolve_snapshot_for_run(run_kwargs)
     return run_codemod(
         rebase_class_operation(target_spec, old_base, new_base, snapshot=resolved_snapshot),
         apply=apply,
@@ -1961,29 +1914,11 @@ def adopt_mixin(
     drop_methods: Iterable[str] = (),
     replace_methods: Iterable[str] = (),
     allow_dispatch_change_members: Iterable[str] = (),
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
-    mutate_siblings: bool = False,
+    **run_kwargs: Unpack[_SnapshotRunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Adopt a shared mixin across target classes, drop or replace redundant overrides, and prune dead imports."""
 
-    resolved_snapshot = (
-        snapshot
-        if snapshot is not None
-        else snapshot_from_paths(
-            paths,
-            include_tests=include_tests,
-            auto_context=auto_context,
-            context_roots=context_roots,
-            exclude_paths=exclude_paths,
-            mutate_siblings=mutate_siblings,
-        )
-    )
+    resolved_snapshot, apply = _resolve_snapshot_for_run(run_kwargs)
     return run_codemod(
         adopt_mixin_operation(
             base_spec,
@@ -2024,31 +1959,15 @@ def hoist_shared_base(
     hoisted_base_class: str,
     *,
     prepend: bool = False,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Hoist a capability base onto a common ancestor and prune redundant descendant bases."""
 
     return run_codemod(
         hoist_shared_base_operation(
-            target_path,
-            target_class,
-            hoisted_base_path,
-            hoisted_base_class,
-            prepend=prepend,
+            target_path, target_class, hoisted_base_path, hoisted_base_class, prepend=prepend
         ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        **run_kwargs,
     )
 
 
@@ -2070,28 +1989,12 @@ def drop_restated_bases_operation(
 def drop_restated_bases(
     target_path: str | Path,
     target_class: str,
-    *,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Drop redundant bases already supplied by another base while keeping class keywords,
     then prune obsolete imports."""
 
-    return run_codemod(
-        drop_restated_bases_operation(target_path, target_class),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
-    )
+    return run_codemod(drop_restated_bases_operation(target_path, target_class), **run_kwargs)
 
 
 def delete_unused_declaration_operation(
@@ -2111,27 +2014,11 @@ def delete_unused_declaration_operation(
 def delete_unused_declaration(
     target_path: str | Path,
     target_symbol: str,
-    *,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Delete an unreferenced top-level declaration (including decorated leaves) after verifying zero indexed refs and no registration effects."""
 
-    return run_codemod(
-        delete_unused_declaration_operation(target_path, target_symbol),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
-    )
+    return run_codemod(delete_unused_declaration_operation(target_path, target_symbol), **run_kwargs)
 
 
 def delete_unused_base_operation(
@@ -2151,27 +2038,11 @@ def delete_unused_base_operation(
 def delete_unused_base(
     target_path: str | Path,
     target_class: str,
-    *,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Delete an empty unread capability marker class, drop it from subclasses, and prune dead imports."""
 
-    return run_codemod(
-        delete_unused_base_operation(target_path, target_class),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
-    )
+    return run_codemod(delete_unused_base_operation(target_path, target_class), **run_kwargs)
 
 
 def rename_top_level_operation(
@@ -2208,7 +2079,7 @@ def rename_top_level_operation(
     )
 
 
-class _FunctionLocalImportPresenceVisitor(ast.NodeVisitor):
+class _FunctionLocalImportPresenceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Detect whether a module contains any import statement inside a function body."""
 
     def __init__(self) -> None:
@@ -2223,9 +2094,6 @@ class _FunctionLocalImportPresenceVisitor(ast.NodeVisitor):
         self._function_depth -= 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -2476,30 +2344,12 @@ def delete_class_member(
     target_path: str | Path,
     target_class: str,
     member_name: str,
-    *,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Delete a class member across its family and dataclass kwargs after proving zero remaining readers."""
 
     return run_codemod(
-        delete_class_member_operation(
-            target_path,
-            target_class,
-            member_name,
-        ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        delete_class_member_operation(target_path, target_class, member_name), **run_kwargs
     )
 
 
@@ -2512,13 +2362,7 @@ def rename_class_member(
     shadow_only: bool = False,
     new_annotation: str | None = None,
     add_import: str | None = None,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Rename a class member across its family, typed reads, and dataclass constructions."""
 
@@ -2532,13 +2376,7 @@ def rename_class_member(
             new_annotation=new_annotation,
             add_import=add_import,
         ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        **run_kwargs,
     )
 
 
@@ -2572,13 +2410,7 @@ def rename_function_parameter(
     *,
     new_annotation: str | None = None,
     add_import: str | None = None,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Rename a function or method parameter across its declaration, body, overrides, and keyword calls."""
 
@@ -2591,13 +2423,7 @@ def rename_function_parameter(
             new_annotation=new_annotation,
             add_import=add_import,
         ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        **run_kwargs,
     )
 
 
@@ -2661,13 +2487,7 @@ def replace_expression_pattern(
     prune_unused_imports: bool = True,
     file_paths: Iterable[str | Path] = (),
     drop_dead_del: bool = False,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Structurally match and rewrite a Python expression pattern across selected modules."""
 
@@ -2681,13 +2501,7 @@ def replace_expression_pattern(
             file_paths=file_paths,
             drop_dead_del=drop_dead_del,
         ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        **run_kwargs,
     )
 
 
@@ -2733,13 +2547,7 @@ def introduce_parameter_object(
     consumer_import: str | None = None,
     frozen: bool = True,
     parameters: Iterable[str] = (),
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
+    **run_kwargs: Unpack[_RunCodemodKwargs],
 ) -> CodemodExecutionResult:
     """Convert a free function into a dataclass parameter object, delete it with zero shims,
     and rewrite every proved caller and import across the repository."""
@@ -2757,13 +2565,7 @@ def introduce_parameter_object(
             frozen=frozen,
             parameters=parameters,
         ),
-        paths=paths,
-        apply=apply,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-        snapshot=snapshot,
+        **run_kwargs,
     )
 
 
@@ -2868,26 +2670,18 @@ class _CodemodCliExecution:
         return replace(self, result=result)
 
 
-@singledispatch
 def _base_root_name(base: ast.expr) -> str | None:
     """Return the root identifier of a class base expression, or None if complex."""
-    del base
-    return None
-
-
-@_base_root_name.register
-def _(base: ast.Name) -> str | None:
-    return base.id
-
-
-@_base_root_name.register
-def _(base: ast.Attribute) -> str | None:
-    return _base_root_name(base.value)
-
-
-@_base_root_name.register
-def _(base: ast.Subscript) -> str | None:
-    return _base_root_name(base.value)
+    match base:
+        case ast.Name():
+            return base.id
+        case ast.Attribute():
+            return _base_root_name(base.value)
+        case ast.Subscript():
+            return _base_root_name(base.value)
+        case _:
+            del base
+            return None
 
 
 class _ClassBaseTouchVisitor(ast.NodeVisitor):
@@ -2999,7 +2793,9 @@ class CodemodCliVerb(CodemodArguments, ABC):
     def concrete_members(cls) -> list[type[CodemodCliVerb]]:
         verbs: list[type[CodemodCliVerb]] = []
         for sub in cls.__subclasses__():
-            if not sub.__abstractmethods__:
+            if not sub.__abstractmethods__ and any(
+                "verb_name" in base.__dict__ for base in sub.__mro__
+            ):
                 verbs.append(sub)
             verbs.extend(sub.concrete_members())
         return verbs
@@ -3101,6 +2897,42 @@ class SingleOperationCodemodVerb(CodemodCliVerb):
     ) -> tuple[RefactorRecipeOperation, ...]:
         del snapshot
         return (cls.build_operation(args),)
+
+
+class _TargetClassCodemodVerb(SingleOperationCodemodVerb):
+    """Single-operation verb taking `(target_file, target_class)`."""
+
+    operation_cls: ClassVar[type[RefactorRecipeOperation]]
+    file_help: ClassVar[str] = "Python file declaring the target class"
+    class_help: ClassVar[str] = "Qualname of the target class"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help=cls.file_help)
+        parser.add_argument("target_class", help=cls.class_help)
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return cls.operation_cls(
+            target=_qualified_rewrite_target(args.target_file, args.target_class)
+        )  # type: ignore[call-arg]
+
+
+class _TargetFileCodemodVerb(SingleOperationCodemodVerb):
+    """Single-operation verb taking one `(target_file,)` argument."""
+
+    operation_cls: ClassVar[type[RefactorRecipeOperation]]
+    file_help: ClassVar[str] = "Python file to rewrite"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help=cls.file_help)
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return cls.operation_cls(
+            target=SourceRewriteTarget(file_path=args.target_file)
+        )  # type: ignore[call-arg]
 
 
 class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
@@ -3885,38 +3717,36 @@ class RenameCodemodVerb(CodemodCliVerb):
         return (rename_top_level_operation(args.target_file, args.name, args.new_name, snapshot=snapshot),)
 
 
-class DropRestatedBasesCodemodVerb(SingleOperationCodemodVerb):
+class DropRestatedBasesCodemodVerb(_TargetClassCodemodVerb):
     verb_name = "drop-restated-bases"
+    operation_cls = DropRestatedBasesOperation
     help_text = (
         "Drop bases already supplied by another base of the class (preserving decorators "
         "and class keywords like registry_key=...) and prune obsolete imports"
     )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the class")
-        parser.add_argument("target_class", help="Class name whose redundant bases to drop")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return drop_restated_bases_operation(args.target_file, args.target_class)
+    class_help = "Class name whose redundant bases to drop"
 
 
-class CollapseMixinCodemodVerb(SingleOperationCodemodVerb):
+class CollapseMixinCodemodVerb(_TargetClassCodemodVerb):
     verb_name = "collapse-mixin"
+    operation_cls = CollapseSingleConsumerMixinOperation
     help_text = (
         "Fold a single-consumer mixin back into its sole concrete owner class and delete "
         "the mixin (refuses if >1 concrete subclasses; never creates a pass-through facade)"
     )
+    file_help = "Python file declaring the single-consumer mixin"
+    class_help = "Qualname of the single-consumer mixin to collapse"
 
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the single-consumer mixin")
-        parser.add_argument("target_class", help="Qualname of the single-consumer mixin to collapse")
 
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return CollapseSingleConsumerMixinOperation(target=_qualified_rewrite_target(args.target_file, args.target_class))
+class CollapseShallowAstProbeCodemodVerb(_TargetClassCodemodVerb):
+    verb_name = "collapse-ast-probe"
+    operation_cls = CollapseShallowAstProbeOperation
+    help_text = (
+        "Collapse a module-local ShallowAstNodeProbe or leaf ast.NodeVisitor class onto "
+        "zero-allocation semantic_match / @singledispatch helpers and rewrite every caller"
+    )
+    file_help = "Python file declaring the AST probe class"
+    class_help = "Top-level class name of the AST probe to collapse"
 
 
 class CollapseNamespaceClassCodemodVerb(SingleOperationCodemodVerb):
@@ -4040,80 +3870,48 @@ class CollapsePhantomAbcCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class CollapseSingleCallerWrapperCodemodVerb(SingleOperationCodemodVerb):
+class CollapseSingleCallerWrapperCodemodVerb(_TargetClassCodemodVerb):
     verb_name = "collapse-single-caller-wrapper"
+    operation_cls = CollapseSingleCallerWrapperOperation
     help_text = (
         "Collapse a single-caller delegate/stage/helper wrapper class onto its sole owning "
         "class or into top-level module functions and delete the wrapper class (Paper 1 Thm 4.6)"
     )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the single-caller wrapper class")
-        parser.add_argument("target_class", help="Qualname of the single-caller wrapper class to collapse")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return CollapseSingleCallerWrapperOperation(
-            target=_qualified_rewrite_target(args.target_file, args.target_class)
-        )
+    file_help = "Python file declaring the single-caller wrapper class"
+    class_help = "Qualname of the single-caller wrapper class to collapse"
 
 
-class CollapseWrapperTowerCodemodVerb(SingleOperationCodemodVerb):
+class CollapseWrapperTowerCodemodVerb(_TargetClassCodemodVerb):
     verb_name = "collapse-wrapper-tower"
+    operation_cls = CollapseWrapperTowerOperation
     help_text = (
         "Collapse a compound-named single-inheritance forwarding wrapper tower into one flat "
         "multiple-inheritance class and delete intermediate wrappers (Paper 1 Fig. 10, Thm 4.6)"
     )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the leaf class of the wrapper tower")
-        parser.add_argument("target_class", help="Qualname of the leaf class to flatten onto its orthogonal providers")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return CollapseWrapperTowerOperation(
-            target=_qualified_rewrite_target(args.target_file, args.target_class)
-        )
+    file_help = "Python file declaring the leaf class of the wrapper tower"
+    class_help = "Qualname of the leaf class to flatten onto its orthogonal providers"
 
 
-class CollapseShadowEnumStrategyCodemodVerb(SingleOperationCodemodVerb):
+class CollapseShadowEnumStrategyCodemodVerb(_TargetClassCodemodVerb):
     verb_name = "collapse-shadow-enum-strategy"
+    operation_cls = CollapseShadowEnumStrategyOperation
     help_text = (
         "Fold a stateless shadow-enum strategy hierarchy directly onto its mirrored Enum, "
         "rewrite lookup callers, and delete the shadow classes (IMPL-2 / P166)"
     )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the shadow-enum strategy base class")
-        parser.add_argument("target_class", help="Qualname of the shadow-enum strategy base class to collapse")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return CollapseShadowEnumStrategyOperation(
-            target=_qualified_rewrite_target(args.target_file, args.target_class)
-        )
+    file_help = "Python file declaring the shadow-enum strategy base class"
+    class_help = "Qualname of the shadow-enum strategy base class to collapse"
 
 
-class CollapseHollowToEnumCodemodVerb(SingleOperationCodemodVerb):
+class CollapseHollowToEnumCodemodVerb(_TargetClassCodemodVerb):
     verb_name = "collapse-hollow-to-enum"
+    operation_cls = CollapseHollowHierarchyToEnumOperation
     help_text = (
         "Collapse a stateless hollow subclass hierarchy into a single Enum owner, "
         "rewriting all references and deleting the hollow leaf classes (P158)"
     )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the hollow hierarchy base class")
-        parser.add_argument("target_class", help="Qualname of the base class to collapse into an Enum")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return CollapseHollowHierarchyToEnumOperation(
-            target=_qualified_rewrite_target(args.target_file, args.target_class)
-        )
+    file_help = "Python file declaring the hollow hierarchy base class"
+    class_help = "Qualname of the base class to collapse into an Enum"
 
 
 class CollapseStatefulLeavesToEnumCodemodVerb(SingleOperationCodemodVerb):
@@ -4346,37 +4144,21 @@ class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
         return primary_roots, True
 
 
-class PromoteLocalImportsCodemodVerb(SingleOperationCodemodVerb):
+class PromoteLocalImportsCodemodVerb(_TargetFileCodemodVerb):
     verb_name = "promote-local-imports"
+    operation_cls = PromoteLocalImportsOperation
     help_text = (
         "Promote unconditional function-local imports (in-repo cycle-checked or external) "
         "to module top"
     )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file whose unconditional local imports to promote")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return PromoteLocalImportsOperation(
-            target=SourceRewriteTarget(file_path=args.target_file),
-        )
+    file_help = "Python file whose unconditional local imports to promote"
 
 
-class NormalizeRelativeImportsCodemodVerb(SingleOperationCodemodVerb):
+class NormalizeRelativeImportsCodemodVerb(_TargetFileCodemodVerb):
     verb_name = "normalize-relative-imports"
+    operation_cls = NormalizeRelativeImportsOperation
     help_text = "Rewrite all relative `from .foo import ...` statements in one file to absolute imports"
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file whose relative imports to normalize")
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return NormalizeRelativeImportsOperation(
-            target=SourceRewriteTarget(file_path=args.target_file),
-        )
+    file_help = "Python file whose relative imports to normalize"
 
 
 class RequireParamCodemodVerb(SingleOperationCodemodVerb):
@@ -4889,9 +4671,7 @@ class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     def admission_lane(self) -> AdmissionLane:
         return CodemodFastLane()
 
-    @property
-    def mutates_workspace(self) -> bool:
-        return self.apply
+    mutates_workspace = AliasProperty[bool]('apply')
 
     def invoke(self) -> int:
         return run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)
@@ -4942,9 +4722,7 @@ class CodemodInvocation(ParsedAnalysisInvocation):
             read_only_paths=protected_paths,
         )
 
-    @property
-    def roots(self) -> tuple[str, ...]:
-        return self.execution_options.roots
+    roots = AliasProperty[tuple[str, ...]]('execution_options.roots')
 
     @property
     def path_scope(self) -> AnalysisPathScope:

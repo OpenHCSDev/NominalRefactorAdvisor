@@ -18,13 +18,6 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -746,16 +739,10 @@ class FactorSemanticOverlapMethodOperation(RepositorySourceReprovedOperation):
     """Hoist one shared sibling method onto its common base with ClassVar constant residue."""
 
     operation_key_value: ClassVar[str] = "factor_semantic_overlap_method"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sibling_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
-    classvar_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    target: SourceRewriteTarget
+    method_name: str
+    sibling_targets: tuple[SourceRewriteTarget, ...]
+    classvar_names: tuple[str, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

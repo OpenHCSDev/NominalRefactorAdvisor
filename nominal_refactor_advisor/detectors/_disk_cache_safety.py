@@ -62,6 +62,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from collections.abc import Iterable
 
 _CACHE_CLASS_SUFFIXES = ("Cache", "CachePolicy", "CacheStore")
 _ENTRY_CLASS_SUFFIXES = ("Entry", "CacheEntry")
@@ -276,59 +277,45 @@ def _has_cache_observations(
     )
 
 
-class _ModuleDiskCacheCollector(ast.NodeVisitor):
-    """Collect compact per-class cache I/O, delete ops, and key/build signatures."""
+def _module_disk_cache_collector(_roots: Iterable[ast.AST], parsed_module: ParsedModule):
+    _module = parsed_module
+    _class_prefix: list[str] = []
+    sites: list[ClassCacheFactSite] = []
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._module = parsed_module
-        self._class_prefix: list[str] = []
-        self.sites: list[ClassCacheFactSite] = []
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_prefix.append(node.name)
-        qualname = ".".join(self._class_prefix)
-        symbol = f"{self._module.module_name}.{qualname}"
-        disk_io: set[str] = set()
-        deletes: list[CacheDeleteOperation] = []
-        key_methods: list[CacheMethodParameters] = []
-        build_methods: list[CacheMethodParameters] = []
-
-        for fn in FunctionDefinition.within(node.body):
-            scanner = _MethodCacheBodyScanner(fn.name)
-            for stmt in fn.body:
-                scanner.visit(stmt)
-            disk_io.update(scanner.disk_io_ops)
-            deletes.extend(scanner.delete_ops)
-            if fn.name in _KEY_METHOD_NAMES:
-                key_methods.append(
-                    CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn))
-                )
-            elif fn.name in _BUILD_METHOD_NAMES:
-                build_methods.append(
-                    CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn))
-                )
-
-        if _has_cache_observations(
-            node.name, disk_io, deletes, key_methods, build_methods
-        ):
-            self.sites.append(
-                ClassCacheFactSite(
-                    file_path=self._module.file_path,
-                    lineno=node.lineno,
-                    symbol=qualname,
-                    group=symbol,
-                    detail=(),
-                    class_symbol=symbol,
-                    simple_name=node.name,
-                    disk_io_ops=sorted_tuple(disk_io),
-                    delete_ops=tuple(deletes),
-                    key_methods=tuple(key_methods),
-                    build_methods=tuple(build_methods),
-                )
-            )
-        for child in node.body:
-            self.visit(child)
-        self._class_prefix.pop()
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.ClassDef():
+                _class_prefix.append(_node.name)
+                qualname = '.'.join(_class_prefix)
+                symbol = f'{_module.module_name}.{qualname}'
+                disk_io: set[str] = set()
+                deletes: list[CacheDeleteOperation] = []
+                key_methods: list[CacheMethodParameters] = []
+                build_methods: list[CacheMethodParameters] = []
+                for fn in FunctionDefinition.within(_node.body):
+                    scanner = _MethodCacheBodyScanner(fn.name)
+                    for stmt in fn.body:
+                        scanner.visit(stmt)
+                    disk_io.update(scanner.disk_io_ops)
+                    deletes.extend(scanner.delete_ops)
+                    if fn.name in _KEY_METHOD_NAMES:
+                        key_methods.append(CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn)))
+                    elif fn.name in _BUILD_METHOD_NAMES:
+                        build_methods.append(CacheMethodParameters(fn.name, fn.lineno, _method_domain_params(fn)))
+                if _has_cache_observations(_node.name, disk_io, deletes, key_methods, build_methods):
+                    sites.append(ClassCacheFactSite(file_path=_module.file_path, lineno=_node.lineno, symbol=qualname, group=symbol, detail=(), class_symbol=symbol, simple_name=_node.name, disk_io_ops=sorted_tuple(disk_io), delete_ops=tuple(deletes), key_methods=tuple(key_methods), build_methods=tuple(build_methods)))
+                for child in _node.body:
+                    _visit(child)
+                _class_prefix.pop()
+            case _:
+                _visit_children(_node)
+    for _root in _roots:
+        _visit(_root)
+    return sites
 
 
 class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[DiskCacheSafetyModule]):
@@ -341,10 +328,8 @@ class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[DiskCacheSafetyModule]
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassCacheFactSite]:
         if is_test_module_path(parsed_module.file_path) or "class " not in parsed_module.source:
             return
-        collector = _ModuleDiskCacheCollector(parsed_module)
-        for stmt in parsed_module.module.body:
-            collector.visit(stmt)
-        yield from collector.sites
+        collector = _module_disk_cache_collector(parsed_module.module.body, parsed_module)
+        yield from collector
 
 
 @dataclass(frozen=True)
@@ -467,86 +452,6 @@ def _is_disk_persistence_root(
     return io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES and bool(declared_methods)
 
 
-@ScanCache.cached_for_families(DiskCacheSafetyProjectionFamily)
-def _focused_disk_cache_state(
-    modules: ParsedModuleSet,
-) -> tuple[
-    CompactClassFamilyIndex,
-    dict[str, tuple[str, ...]],
-    tuple[str, ...],
-    dict[str, ParsedModule],
-    set[str],
-    dict[str, ClassCacheFactSite],
-]:
-    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-    classes = class_index.classes_by_symbol
-    concrete_subs: dict[str, list[str]] = defaultdict(list)
-    for symbol, indexed in classes.items():
-        if indexed.is_abstract or is_test_module_path(indexed.file_path):
-            continue
-        for ancestor in class_index.ancestor_symbols(symbol):
-            if ancestor in classes:
-                concrete_subs[ancestor].append(symbol)
-    concrete_subclasses_by_base = {
-        base: tuple(sorted(subs)) for base, subs in concrete_subs.items()
-    }
-    modules_by_path = {module.file_path: module for module in modules}
-    loaded_paths: set[str] = set()
-    facts_by_symbol: dict[str, ClassCacheFactSite] = {}
-
-    def _load_module(file_path: str) -> None:
-        if file_path in loaded_paths:
-            return
-        loaded_paths.add(file_path)
-        module = modules_by_path.get(file_path)
-        if module is None:
-            return
-        batch = module.in_memory_family_batch(DiskCacheSafetyProjectionFamily)
-        if batch is not None and batch.items:
-            sites: Sequence[ClassCacheFactSite] = batch.items[0].sites
-        else:
-            sites = tuple(DiskCacheSafetyProjectionFamily.sites(module))
-        for site in sites:
-            facts_by_symbol[site.class_symbol] = site
-
-    persistence_roots_list: list[str] = []
-    for base, subs in sorted(concrete_subclasses_by_base.items()):
-        if len(subs) < _MIN_EVICTION_ROOT_SUBCLASSES:
-            continue
-        indexed = classes[base]
-        if not indexed.simple_name.endswith("Cache"):
-            continue
-        declared_methods = frozenset(indexed.method_names) | frozenset(
-            indexed.abstract_method_names
-        )
-        if declared_methods & _DISK_CACHE_PROTOCOL_METHODS:
-            persistence_roots_list.append(base)
-            continue
-        _load_module(indexed.file_path)
-        base_fact = facts_by_symbol.get(base)
-        if base_fact and (base_fact.disk_io_ops or base_fact.delete_ops):
-            persistence_roots_list.append(base)
-            continue
-        if declared_methods and len(subs) >= _MIN_ORPHAN_ROOT_SUBCLASSES:
-            io_sub_count = 0
-            for sub in subs:
-                _load_module(classes[sub].file_path)
-                sub_fact = facts_by_symbol.get(sub)
-                if sub_fact and sub_fact.disk_io_ops:
-                    io_sub_count += 1
-                    if io_sub_count >= _MIN_ORPHAN_ROOT_SUBCLASSES:
-                        persistence_roots_list.append(base)
-                        break
-    return (
-        class_index,
-        concrete_subclasses_by_base,
-        tuple(persistence_roots_list),
-        modules_by_path,
-        loaded_paths,
-        facts_by_symbol,
-    )
-
-
 class _DiskCacheSafetyDetectorBase(
     CompactClassIndexMultiProjectionDetector,
     IssueDetector,
@@ -643,82 +548,6 @@ class _DiskCacheSafetyDetectorBase(
     ) -> bool:
         del hierarchy, includes_path
         return False
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules or all("class " not in m.source for m in target_modules):
-            return []
-        (
-            class_index,
-            concrete_subclasses_by_base,
-            persistence_roots,
-            modules_by_path,
-            loaded_paths,
-            facts_by_symbol,
-        ) = _focused_disk_cache_state(modules)
-        classes = class_index.classes_by_symbol
-
-        def _ensure_module_facts(file_path: str) -> None:
-            if file_path in loaded_paths:
-                return
-            loaded_paths.add(file_path)
-            module = modules_by_path.get(file_path)
-            if module is None:
-                return
-            batch = module.in_memory_family_batch(DiskCacheSafetyProjectionFamily)
-            if batch is not None and batch.items:
-                sites: Sequence[ClassCacheFactSite] = batch.items[0].sites
-            else:
-                sites = tuple(DiskCacheSafetyProjectionFamily.sites(module))
-            for site in sites:
-                facts_by_symbol[site.class_symbol] = site
-
-        target_paths = frozenset(module.file_path for module in target_modules)
-        for path_str in target_paths:
-            _ensure_module_facts(path_str)
-
-        hierarchy = _RepoDiskCacheHierarchy(
-            facts_by_symbol=facts_by_symbol,
-            concrete_subclasses_by_base=concrete_subclasses_by_base,
-            disk_persistence_roots=persistence_roots,
-            class_index=class_index,
-        )
-        if self._needs_repo_wide_orphan_leaf_facts(hierarchy, includes_path):
-            for symbol, indexed in classes.items():
-                if (
-                    not indexed.is_abstract
-                    and not is_test_module_path(indexed.file_path)
-                    and _has_cache_class_suffix(indexed.simple_name)
-                    and hierarchy.is_concrete_leaf(symbol)
-                    and not hierarchy.inherits_any_root(symbol, persistence_roots)
-                ):
-                    _ensure_module_facts(indexed.file_path)
-
-        return [
-            finding
-            for summary, evidence, class_count in self._finding_specs_from_cache_hierarchy(
-                hierarchy
-            )
-            if any(includes_path(Path(loc.file_path)) for loc in evidence)
-            for finding in (
-                self.build_finding(
-                    summary,
-                    evidence,
-                    FindingBuildContext(
-                        metrics=HierarchyCandidateMetrics(
-                            duplicate_group_count=1,
-                            class_count=class_count,
-                        ),
-                    ),
-                ),
-            )
-        ]
 
     def _findings_from_compact_projection_groups_context(
         self,

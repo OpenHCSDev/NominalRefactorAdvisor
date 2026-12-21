@@ -53,6 +53,8 @@ from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 _FRAMEWORK_METACLASS_BASES: frozenset[str] = frozenset({"type", "ABCMeta"})
@@ -179,26 +181,12 @@ def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
     return _allocates_per_class_mapping(hook)
 
 
-class RegistrationRole(StrEnum):
+class RegistrationRole(AttributedStrEnum):
     """How an owner registers the classes of its family, with how it is said."""
 
     receipt_text: str
     finding_text: str
     reusability_predicate: Callable[[ast.ClassDef], bool]
-
-    def __new__(
-        cls,
-        value: str,
-        receipt_text: str,
-        finding_text: str,
-        reusability_predicate: Callable[[ast.ClassDef], bool],
-    ) -> RegistrationRole:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.receipt_text = receipt_text
-        member.finding_text = finding_text
-        member.reusability_predicate = reusability_predicate
-        return member
 
     METACLASS = (
         "metaclass",
@@ -250,9 +238,7 @@ class OwnerPackagesDeclaration:
 
     packages: tuple[str, ...] = ()
 
-    @property
-    def premise(self) -> str:
-        return "owner-packages: not declared"
+    premise = ConstantProperty[str]('owner-packages: not declared')
 
     @staticmethod
     def declared_for(source: Path) -> OwnerPackagesDeclaration:
@@ -591,9 +577,7 @@ class RegistrationOwners:
             ),
         )
 
-    @property
-    def premise(self) -> str:
-        return self.declaration.premise
+    premise = AliasProperty[str]('declaration.premise')
 
 
 @cache

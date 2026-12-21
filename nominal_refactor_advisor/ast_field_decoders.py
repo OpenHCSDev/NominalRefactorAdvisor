@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable
 from dataclasses import dataclass
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 def capture_names(
@@ -63,9 +64,7 @@ class AnnotatedParameter:
     node: ast.arg
     annotation: ast.expr
 
-    @property
-    def arg(self) -> str:
-        return self.node.arg
+    arg = AliasProperty[str]('node.arg')
 
 
 @dataclass(frozen=True)

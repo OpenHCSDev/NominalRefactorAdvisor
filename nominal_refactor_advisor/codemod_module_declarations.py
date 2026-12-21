@@ -91,6 +91,8 @@ from nominal_refactor_advisor.public_exports import (
 from nominal_refactor_advisor.semantic_match import single_item
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from typing import Any
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _PYTHON_RUNTIME_GLOBAL_NAMES = frozenset(
     (
@@ -553,9 +555,7 @@ class ModuleSymbolTable:
         if isinstance(statement, ast.TypeAlias):
             return (statement.name.id,)
         if isinstance(statement, ast.If):
-            probe = _ConditionalDeclarationProbe()
-            probe.visit(statement)
-            matched = probe.matched_conditional()
+            matched = _conditional_declaration_probe(statement)
             return () if matched is None else matched[1]
         return AssignmentStatementNameProjection(statement).names
 
@@ -1022,9 +1022,7 @@ class NamedSourceTopLevelDeclaration(BlockBoundarySourceTopLevelDeclarationABC):
             return None
         return cls(source_path=source_path, node=statement)
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
     def name_span(self, source: str) -> SourceTextSpan:
         return NamedDeclarationSourceAuthority(self.node, source).name_span
@@ -1120,9 +1118,7 @@ class MultiNameSourceTopLevelDeclarationABC(AssignedBindingSourceTopLevelDeclara
     def name(self) -> str:
         return self.declared_names[0]
 
-    @property
-    def bound_names(self) -> tuple[str, ...]:
-        return self.declared_names
+    bound_names = AliasProperty[tuple[str, ...]]('declared_names')
 
     def name_span(self, source: str) -> SourceTextSpan:
         del source
@@ -1158,76 +1154,39 @@ class UnpackedAssignedSourceTopLevelDeclaration(
         )
 
 
-class _ConditionalBranchStatementProbe(ShallowAstNodeProbe):
-    """Whether every statement in a top-level conditional branch is a pure declaration."""
-
-    def __init__(self) -> None:
-        self.allowed = False
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-        self.allowed = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.allowed = True
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-        self.allowed = True
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        del node
-        self.allowed = True
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        del node
-        self.allowed = True
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        del node
-        self.allowed = True
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        del node
-        self.allowed = True
-
-    def visit_If(self, node: ast.If) -> None:
-        self.allowed = _all_conditional_branch_declarations(
-            (*node.body, *node.orelse)
-        )
+def _conditional_branch_statement_probe(node: ast.AST):
+    match node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Assign() | ast.AnnAssign() | ast.TypeAlias() | ast.Pass():
+            del node
+            return True
+        case ast.If():
+            return _all_conditional_branch_declarations((*node.body, *node.orelse))
+        case _:
+            del node
+            return False
 
 
 def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool:
     for stmt in statements:
-        probe = _ConditionalBranchStatementProbe()
-        probe.visit(stmt)
-        if not probe.allowed:
+        if not _conditional_branch_statement_probe(stmt):
             return False
     return True
 
 
-class _ConditionalDeclarationProbe(ShallowAstNodeProbe):
-    """Match a movable top-level `if ...: ... else: ...` declaration block."""
-
-    def __init__(self) -> None:
-        self._matched: tuple[ast.If, tuple[str, ...]] | None = None
-
-    def matched_conditional(self) -> tuple[ast.If, tuple[str, ...]] | None:
-        return self._matched
-
-    def visit_If(self, node: ast.If) -> None:
-        if (
-            ExpressionReference.decoded(node.test).terminal_name == "TYPE_CHECKING"
-            or is_script_guard(node)
-        ):
-            return
-        if not _all_conditional_branch_declarations((*node.body, *node.orelse)):
-            return
-        bound = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))))
-        if not bound or "__all__" in bound:
-            return
-        self._matched = (node, bound)
+def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ...]] | None:
+    node = as_ast(node, ast.If)
+    if node is None:
+        return None
+    _result: tuple[ast.If, tuple[str, ...]] | None = None
+    if ExpressionReference.decoded(node.test).terminal_name == 'TYPE_CHECKING' or is_script_guard(node):
+        return _result
+    if not _all_conditional_branch_declarations((*node.body, *node.orelse)):
+        return _result
+    bound = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))))
+    if not bound or '__all__' in bound:
+        return _result
+    _result = (node, bound)
+    return _result
 
 
 @dataclass(frozen=True)
@@ -1246,9 +1205,7 @@ class ConditionalSourceTopLevelDeclaration(
         source_path: str,
         statement: ast.stmt,
     ) -> SourceTopLevelDeclaration | None:
-        probe = _ConditionalDeclarationProbe()
-        probe.visit(statement)
-        matched = probe.matched_conditional()
+        matched = _conditional_declaration_probe(statement)
         if matched is None:
             return None
         if_node, bound_names = matched
@@ -1275,9 +1232,7 @@ class TypeAliasSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclaratio
             return None
         return cls(source_path=source_path, node=statement)
 
-    @property
-    def name(self) -> str:
-        return self.node.name.id
+    name = AliasProperty[str]('node.name.id')
 
     def name_span(self, source: str) -> SourceTextSpan:
         return SourceTextSpan.from_offsets(
@@ -1333,24 +1288,16 @@ class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
 
         return None
 
-    @property
-    def name(self) -> str:
-        return self.declaration.name
+    name = AliasProperty[str]('declaration.name')
 
-    @property
-    def bound_names(self) -> tuple[str, ...]:
-        return self.declaration.bound_names
+    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
 
     def name_span(self, source: str) -> SourceTextSpan:
         return self.declaration.name_span(source)
 
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return self.declaration.assigned_binding_names
+    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
 
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return self.declaration.destination_boundary
+    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
 
 
 @dataclass(frozen=True)
@@ -1405,9 +1352,7 @@ class CompanionStatementsSourceTopLevelDeclaration(WrappedSourceTopLevelDeclarat
 class SingledispatchSourceTopLevelDeclaration(CompanionStatementsSourceTopLevelDeclaration):
     """A `@singledispatch` function together with its `@name.register(...) def _(...)` overloads."""
 
-    @property
-    def handlers(self) -> tuple[ast.stmt, ...]:
-        return self.companions
+    handlers = AliasProperty[tuple[ast.stmt, ...]]('companions')
 
 
 @dataclass(frozen=True)
@@ -1996,14 +1941,12 @@ class _OptionalImportBranchStmtVisitor(ast.NodeVisitor):
     visit_Pass = _permit
 
 
-class _OptionalImportTryVisitor(ast.NodeVisitor):
-    """Capture a top-level `ast.Try` statement without descending into children."""
-
-    def __init__(self) -> None:
-        self.try_stmt: ast.Try | None = None
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self.try_stmt = node
+def _optional_import_try_visitor_fn(_target: ast.AST) -> ast.Try | None:
+    try_stmt: ast.Try | None = None
+    match _target:
+        case ast.Try() as node:
+            try_stmt = node
+    return try_stmt
 
 
 def _catches_import_error_only(handler: ast.ExceptHandler) -> bool:
@@ -2049,9 +1992,8 @@ class ModuleOptionalImportBlock:
         cls,
         statement: ast.stmt,
     ) -> tuple[ast.Try, tuple[str, ...]] | None:
-        matcher = _OptionalImportTryVisitor()
-        matcher.visit(statement)
-        try_stmt = matcher.try_stmt
+        _matcher_try_stmt = _optional_import_try_visitor_fn(statement)
+        try_stmt = _matcher_try_stmt
         if try_stmt is None or not try_stmt.handlers or try_stmt.finalbody:
             return None
         body_checks = tuple(
@@ -2132,28 +2074,27 @@ _OPTIONAL_IMPORT_HELPER_NAMES: frozenset[str] = frozenset(
 )
 
 
-class _SingleBindingAssignProbe(ShallowAstNodeProbe):
-    """Extract `(bound_name, value)` from a single-name `Assign` or `AnnAssign`."""
-
-    def __init__(self) -> None:
-        self._matched: tuple[str, ast.expr] | None = None
-
-    def matched_binding(self) -> tuple[str, ast.expr] | None:
-        return self._matched
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = ExpressionReference.decoded(node.targets[0]).identifier
-        if name is not None:
-            self._matched = (name, node.value)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if name is None:
-            return
-        for value in optional_values(node):
-            self._matched = (name, value)
+def _single_binding_assign_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
+    match node:
+        case ast.Assign():
+            _result: tuple[str, ast.expr] | None = None
+            if len(node.targets) != 1:
+                return _result
+            name = ExpressionReference.decoded(node.targets[0]).identifier
+            if name is not None:
+                _result = (name, node.value)
+            return _result
+        case ast.AnnAssign():
+            _result: tuple[str, ast.expr] | None = None
+            name = ExpressionReference.decoded(node.target).identifier
+            if name is None:
+                return _result
+            for value in optional_values(node):
+                _result = (name, value)
+            return _result
+        case _:
+            del node
+            return None
 
 
 class _OptionalImportCallProbe(ShallowAstNodeProbe):
@@ -2256,9 +2197,7 @@ class ModuleLoggerDeclaration:
     ) -> tuple[str, str, bool, str] | None:
         if len(statements) != 1:
             return None
-        assign_probe = _SingleBindingAssignProbe()
-        assign_probe.visit(statements[0])
-        matched = assign_probe.matched_binding()
+        matched = _single_binding_assign_probe(statements[0])
         if matched is None:
             return None
         bound_name, assigned_value = matched
@@ -2554,9 +2493,7 @@ class MovedTopLevelDeclarationSource(SourceTextGeometry):
     def moved_source(self) -> str:
         return "\n\n".join(chunk for _start_line, chunk in self.ordered_source_chunks)
 
-    @property
-    def name(self) -> str:
-        return self.declaration.name
+    name = AliasProperty[str]('declaration.name')
 
     @property
     def source_start_line(self) -> int:

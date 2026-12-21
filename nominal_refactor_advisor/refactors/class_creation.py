@@ -81,6 +81,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 
@@ -5683,9 +5684,7 @@ class ConstructionReads(CreationReads):
     store of a name in `CONSTRUCTION_NAMES`, or a function NRA cannot read, can.
     """
 
-    @property
-    def unproved(self) -> str:
-        return "NRA needs a proof that its creation keeps the parameters a call binds"
+    unproved = ConstantProperty[str]('NRA needs a proof that its creation keeps the parameters a call binds')
 
     def require_bases(self, node: ast.Name, parent: ast.AST | None) -> None:
         return

@@ -43,6 +43,7 @@ from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.repository import ChangedPaths, ChangedSource
 from nominal_refactor_advisor.json_reports import JsonMappingKey
 from nominal_refactor_advisor.json_reports import JsonReportValueProjection
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 class Side(Family, ABC, root=True, affix="Side"):
@@ -180,9 +181,7 @@ class MeasureCount(JsonMappingKey, ABC):
     """Any measure: a count names its measure and never hands it a project, and a measure of
     any project is a measure of the project no value is."""
 
-    @property
-    def text(self) -> str:
-        return self.measure.__name__
+    text = AliasProperty[str]('measure.__name__')
 
     def __lt__(self, other: MeasureCount) -> bool:
         return self.text < other.text

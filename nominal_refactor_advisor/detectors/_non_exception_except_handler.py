@@ -8,9 +8,8 @@ the first time the `try` block fails, silently turning an error boundary into a 
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 import re
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types
@@ -21,11 +20,8 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
-    ParsedModuleSet,
 )
 from nominal_refactor_advisor.detectors._base import (
-    cached_class_def_to_modules,
-    DetectorConfig,
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -33,7 +29,6 @@ from nominal_refactor_advisor.detectors._relocation_escapes import (
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -108,30 +103,22 @@ class _BaseLeafProbe(ShallowAstNodeProbe):
         return probe.leaf
 
 
-class _CaughtNamesProbe(ShallowAstNodeProbe):
-    """Extract unqualified caught class names (`except Foo:` / `except (Foo, Bar):`).
-
-    Qualified external attributes like `sqlite3.Error` are skipped so an external
-    exception type is never conflated with an unrelated local class of the same leaf name.
-    """
-
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.append(node.id)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        for elt in node.elts:
-            name = ExpressionReference.decoded(elt).identifier
-            if name:
-                self.names.append(name)
-
-    @classmethod
-    def names_of(cls, expr: ast.expr) -> tuple[str, ...]:
-        probe = cls()
-        probe.visit(expr)
-        return tuple(probe.names)
+def _caught_names_probe(node: ast.AST) -> list[str]:
+    match node:
+        case ast.Name():
+            _result: list[str] = []
+            _result.append(node.id)
+            return _result
+        case ast.Tuple():
+            _result: list[str] = []
+            for elt in node.elts:
+                name = ExpressionReference.decoded(elt).identifier
+                if name:
+                    _result.append(name)
+            return _result
+        case _:
+            del node
+            return []
 
 
 def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
@@ -189,7 +176,7 @@ def _except_handlers_in_module(
             case ast.Try(handlers=try_handlers) | ast.TryStar(handlers=try_handlers):
                 for handler in try_handlers:
                     for exc_expr in exception_types(handler):
-                        for name in _CaughtNamesProbe.names_of(exc_expr):
+                        for name in tuple(_caught_names_probe(exc_expr)):
                             handlers.append((handler, name))
     return handlers
 
@@ -334,61 +321,6 @@ class NonExceptionExceptHandlerDetector(
                     req_mods.add(mod_name)
             frontier = next_frontier
         return {NonExceptionExceptHandlerSiteFamily: frozenset(req_mods)}
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for site in NonExceptionExceptHandlerSiteFamily.sites(module)
-        ]
-        frontier = {
-            site.group
-            for site in target_sites
-            if site.group not in _BUILTIN_EXCEPTION_NAMES
-        }
-        if not frontier:
-            return []
-        class_modules = tuple(
-            module for module in modules if "class " in module.source
-        )
-        all_defs: dict[str, list[tuple[str, ...]]] = {}
-        resolved: set[str] = set()
-        sources_by_mod = {m.module_name: m.source for m in modules.modules}
-        class_def_inv = cached_class_def_to_modules(sources_by_mod)
-        mod_by_name = {m.module_name: m for m in class_modules}
-        while frontier:
-            resolved.update(frontier)
-            frontier_frozen = frozenset(frontier)
-            next_frontier: set[str] = set()
-            cand_mod_names: set[str] = set()
-            for name in frontier_frozen:
-                mods_for_name = class_def_inv.get(name)
-                if mods_for_name is not None:
-                    cand_mod_names.update(mods_for_name)
-            for mod_name in cand_mod_names:
-                module = mod_by_name.get(mod_name)
-                if module is None:
-                    continue
-                for cls_name, bases in _class_bases_in_module(module, frontier_frozen):
-                    all_defs.setdefault(cls_name, []).append(bases)
-                    for base in bases:
-                        if (
-                            base not in resolved
-                            and base not in _BUILTIN_EXCEPTION_NAMES
-                            and base not in _KNOWN_NON_EXCEPTION_BASES
-                        ):
-                            next_frontier.add(base)
-            frontier = next_frontier
-        return self.findings_from_sites(
-            target_sites, _provably_non_exception_class_names(all_defs)
-        )
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, ClassBaseHierarchyFacts]]

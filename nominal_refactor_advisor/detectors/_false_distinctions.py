@@ -61,25 +61,6 @@ class IdenticalArmsDetector(
     operation_type = CollapseIdenticalArmsOperation
     recipe_reason = "Every arm runs the same code; the branch becomes that code."
     module_projection_family = IdenticalArmsSiteFamily
-    supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for item in collect_family_items(module, IdenticalArmsSiteFamily)
-            for site in item.sites
-        ]
-        if not local_sites:
-            return []
-        return self.findings_from_sites(local_sites, None)
     restated = RestatedFact(
         fact="Every arm of the branch runs the same code, so its tests distinguish cases that the code then treats identically; the distinction exists in the tests alone.",
         owner="The owner is the one arm: it runs whatever the tests say.",
@@ -115,25 +96,6 @@ class UndistinguishedTypeTestDetector(
         "rungs that run the else body are deleted."
     )
     module_projection_family = UndistinguishedTypeArmsSiteFamily
-    supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for item in collect_family_items(module, UndistinguishedTypeArmsSiteFamily)
-            for site in item.sites
-        ]
-        if not local_sites:
-            return []
-        return self.findings_from_sites(local_sites, None)
     restated = RestatedFact(
         fact="The type tests tell these classes apart, then run the same code for each, so the ladder spells a distinction between them that nothing uses.",
         owner="The owner is one test: a single `isinstance` with every class whose arm is the same, or the else that already runs that code.",
@@ -183,59 +145,6 @@ class _FocusedNamedSiteDetectorMixin:
             or any(name in src for name in watched)
         )
         return {site_family: matched}
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        site_family = type(self).module_projection_families[0]
-        target_modules = [module for module in modules if includes_path(module.path)]
-        if not target_modules:
-            return []
-        with suspend_cyclic_gc():
-            CollectedFamilyCacheContext.preload_family_batches(
-                target_modules, site_family
-            )
-            local_items = [
-                item
-                for module in target_modules
-                for item in collect_family_items(module, site_family)
-            ]
-        watched = frozenset(
-            site.group for item in local_items for site in item.sites
-        )
-        if not watched:
-            return []
-        target_paths = frozenset(module.file_path for module in target_modules)
-        matched_modules = [
-            module
-            for module in modules
-            if module.file_path not in target_paths
-            and any(name in module.source for name in watched)
-        ]
-        all_site_items = list(local_items)
-        if matched_modules:
-            with suspend_cyclic_gc():
-                CollectedFamilyCacheContext.preload_family_batches(
-                    matched_modules, site_family
-                )
-                for module in matched_modules:
-                    all_site_items.extend(collect_family_items(module, site_family))
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
-            site_family: tuple(all_site_items),
-        }
-        builder = type(self).compact_shared_group_context_builder
-        context = (
-            builder(projections_by_family, class_index=class_index)
-            if builder is not None
-            else None
-        )
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family, context, config
-        )
 
 
 class NameOnlySubclassDetector(

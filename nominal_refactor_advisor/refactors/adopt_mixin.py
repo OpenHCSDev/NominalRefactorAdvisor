@@ -23,7 +23,6 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 )
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -73,32 +72,25 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from collections.abc import Iterable
 
 
-class _ClassBodyMemberNameProbe(ShallowAstNodeProbe):
-    """Extract the declared member name from one direct class-body statement."""
-
-    def __init__(self) -> None:
-        self.member_name: str | None = None
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.member_name = node.name
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.member_name = node.name
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.member_name = ExpressionReference.decoded(node.target).identifier
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            self.member_name = ExpressionReference.decoded(node.targets[0]).identifier
-
-    @classmethod
-    def member_name_of(cls, stmt: ast.stmt) -> str | None:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.member_name
+def _class_body_member_name_probe(node: ast.AST) -> str | None:
+    match node:
+        case ast.FunctionDef():
+            return node.name
+        case ast.AsyncFunctionDef():
+            return node.name
+        case ast.AnnAssign():
+            return ExpressionReference.decoded(node.target).identifier
+        case ast.Assign():
+            _result: str | None = None
+            if len(node.targets) == 1:
+                _result = ExpressionReference.decoded(node.targets[0]).identifier
+            return _result
+        case _:
+            del node
+            return None
 
 
 _OBJECT_BASE_SPELLINGS = frozenset(
@@ -117,7 +109,7 @@ def _declared_below(lower: ResolvedClassTarget, upper: ResolvedClassTarget) -> b
 def _class_body_member_names(class_node: ast.ClassDef) -> frozenset[str]:
     names: set[str] = set()
     for stmt in class_node.body:
-        member_name = _ClassBodyMemberNameProbe.member_name_of(stmt)
+        member_name = _class_body_member_name_probe(stmt)
         if member_name is not None:
             names.add(member_name)
     return frozenset(names)
@@ -147,41 +139,19 @@ class _EffectiveDataclassField(_DeclaredFieldSpec):
     binding: str
 
 
-class _FieldCallDefaultProbe(ShallowAstNodeProbe):
-    """Extract `has_default` and canonical value/metadata expression from `AnnAssign.value`."""
-
-    def __init__(self, value: ast.expr) -> None:
-        self.has_default = True
-        self.canonical_value: str | None = ast.unparse(value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        ref_name = ExpressionReference.decoded(node.func).qualified_name or ""
-        if ref_name.rpartition(".")[2] == _DATACLASS_FIELD_FN_NAME:
-            self.has_default = any(
-                kw.arg in _DATACLASS_DEFAULT_KEYWORDS for kw in node.keywords
-            )
-            kw_pairs = [
-                (kw.arg, ast.unparse(kw.value))
-                for kw in node.keywords
-                if kw.arg
-            ]
-            if not node.args and len(kw_pairs) == len(node.keywords):
-                kept = sorted(
-                    (arg_name, arg_val)
-                    for arg_name, arg_val in kw_pairs
-                    if arg_name != _DATACLASS_KW_ONLY_KEYWORD
-                )
-                self.canonical_value = (
-                    f"field({', '.join(f'{k}={v}' for k, v in kept)})"
-                    if kept
-                    else None
-                )
-
-    @classmethod
-    def inspect_value(cls, value: ast.expr) -> tuple[bool, str | None]:
-        probe = cls(value)
-        probe.visit(value)
-        return probe.has_default, probe.canonical_value
+def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
+    has_default = True
+    canonical_value: str | None = ast.unparse(value)
+    match value:
+        case ast.Call() as node:
+            ref_name = ExpressionReference.decoded(node.func).qualified_name or ''
+            if ref_name.rpartition('.')[2] == _DATACLASS_FIELD_FN_NAME:
+                has_default = any((kw.arg in _DATACLASS_DEFAULT_KEYWORDS for kw in node.keywords))
+                kw_pairs = [(kw.arg, ast.unparse(kw.value)) for kw in node.keywords if kw.arg]
+                if not node.args and len(kw_pairs) == len(node.keywords):
+                    kept = sorted(((arg_name, arg_val) for arg_name, arg_val in kw_pairs if arg_name != _DATACLASS_KW_ONLY_KEYWORD))
+                    canonical_value = f"field({', '.join((f'{k}={v}' for k, v in kept))})" if kept else None
+    return (has_default, canonical_value)
 
 
 class _ClassFieldSpecsProbe(ShallowAstNodeProbe):
@@ -195,7 +165,7 @@ class _ClassFieldSpecsProbe(ShallowAstNodeProbe):
         if name is not None:
             has_default, value_expr = next(
                 (
-                    _FieldCallDefaultProbe.inspect_value(optional_value)
+                    _field_call_default_probe_fn(optional_value)
                     for optional_value in optional_values(node)
                 ),
                 (False, None),
@@ -743,60 +713,59 @@ def _single_string_literal(expr: ast.expr) -> str | None:
     return probe.values[0] if len(probe.values) == 1 else None
 
 
-class _ContextRoleProbe(ShallowAstNodeProbe):
-    """Classify an `ast.expr_context` as load or store via visitor dispatch."""
-
-    def __init__(self) -> None:
-        self.is_load = False
-        self.is_store = False
-
-    def visit_Load(self, node: ast.Load) -> None:
-        del node
-        self.is_load = True
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self.is_store = True
+def _context_role_probe_fn(_target: ast.AST):
+    is_load = False
+    is_store = False
+    match _target:
+        case ast.Load() as node:
+            del node
+            is_load = True
+        case ast.Store() as node:
+            del node
+            is_store = True
+    return (is_load, is_store)
 
 
-class _MethodSelfAccessCollector(AstNodeVisitor):
-    """Collect `self.<attr>` loads, stores, and `hasattr(self, ...)` guards in one method scope."""
+def _method_self_access_collector(_roots: Iterable[ast.AST], self_name: str):
+    _self_name = self_name
+    reads: list[_SelfAttributeRead] = []
+    writes: set[str] = set()
+    guarded: set[str] = set()
 
-    def __init__(self, self_name: str) -> None:
-        self._self_name = self_name
-        self.reads: list[_SelfAttributeRead] = []
-        self.writes: set[str] = set()
-        self.guarded: set[str] = set()
-
-    def _skip_nested_scope(self, node: ast.AST) -> None:
+    def _skip_nested_scope(node: ast.AST) -> None:
         del node
 
-    visit_FunctionDef = _skip_nested_scope
-    visit_AsyncFunctionDef = _skip_nested_scope
-    visit_ClassDef = _skip_nested_scope
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_Call(self, node: ast.Call) -> None:
-        if len(node.args) >= 2 and ExpressionReference.decoded(node.args[0]).identifier == self._self_name:
-            attr = _single_string_literal(node.args[1])
-            if attr is not None:
-                callee = ExpressionReference.decoded(node.func).qualified_name
-                if callee == "hasattr" and len(node.args) == 2:
-                    self.guarded.add(attr)
-                elif callee in _SELF_SETATTR_CALLEES:
-                    self.writes.add(attr)
-        self.generic_visit(node)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if ExpressionReference.decoded(node.value).identifier == self._self_name:
-            role = _ContextRoleProbe()
-            role.visit(node.ctx)
-            if role.is_store:
-                self.writes.add(node.attr)
-            elif role.is_load and not (
-                node.attr.startswith("__") and node.attr.endswith("__")
-            ):
-                self.reads.append(_SelfAttributeRead(attr=node.attr, lineno=node.lineno))
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.Call():
+                if len(_node.args) >= 2 and ExpressionReference.decoded(_node.args[0]).identifier == _self_name:
+                    attr = _single_string_literal(_node.args[1])
+                    if attr is not None:
+                        callee = ExpressionReference.decoded(_node.func).qualified_name
+                        if callee == 'hasattr' and len(_node.args) == 2:
+                            guarded.add(attr)
+                        elif callee in _SELF_SETATTR_CALLEES:
+                            writes.add(attr)
+                _visit_children(_node)
+            case ast.Attribute():
+                if ExpressionReference.decoded(_node.value).identifier == _self_name:
+                    _role_is_load, _role_is_store = _context_role_probe_fn(_node.ctx)
+                    if _role_is_store:
+                        writes.add(_node.attr)
+                    elif _role_is_load and (not (_node.attr.startswith('__') and _node.attr.endswith('__'))):
+                        reads.append(_SelfAttributeRead(attr=_node.attr, lineno=_node.lineno))
+                _visit_children(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                _skip_nested_scope(_node)
+            case _:
+                _visit_children(_node)
+    for _root_item in _roots:
+        _visit(_root_item)
+    return (guarded, reads, writes)
 
 
 class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
@@ -820,10 +789,8 @@ class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
             self.has_abstractmethod = True
         self_name = _self_parameter_name(node)
         if self_name is not None:
-            collector = _MethodSelfAccessCollector(self_name)
-            for body_stmt in node.body:
-                collector.visit(body_stmt)
-            self.provided.update(collector.writes)
+            _collector_guarded, _collector_reads, _collector_writes = _method_self_access_collector(node.body, self_name)
+            self.provided.update(_collector_writes)
 
     visit_FunctionDef = _record_method
     visit_AsyncFunctionDef = _record_method
@@ -955,11 +922,9 @@ def _adopted_self_attribute_contract_missing_reads(_snapshot: CodemodSourceSnaps
         self_name = _self_parameter_name(method_node)
         if self_name is None:
             continue
-        access = _MethodSelfAccessCollector(self_name)
-        for body_stmt in method_node.body:
-            access.visit(body_stmt)
-        for read in access.reads:
-            if read.attr in access.guarded or read.attr in access.writes:
+        _access_guarded, _access_reads, _access_writes = _method_self_access_collector(method_node.body, self_name)
+        for read in _access_reads:
+            if read.attr in _access_guarded or read.attr in _access_writes:
                 continue
             required_reads.append(
                 (
@@ -1005,9 +970,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
     """Add a shared mixin/capability base to multiple target classes, wire imports,
     drop or replace specified redundant overrides, and prune newly-unused imports atomically."""
 
-    adopters: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    adopters: tuple[SourceRewriteTarget, ...]
     drop_members: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
     )
@@ -1349,7 +1312,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 stmt_by_name = {
                     name: stmt
                     for stmt in adopter_class.node.body
-                    if (name := _ClassBodyMemberNameProbe.member_name_of(stmt)) is not None
+                    if (name := _class_body_member_name_probe(stmt)) is not None
                 }
                 for old_name, new_name in replace_pairs:
                     declaration = stmt_by_name.get(old_name)
@@ -1468,7 +1431,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             matched_stmts = tuple(
                 stmt
                 for stmt in adopter_class.node.body
-                if _ClassBodyMemberNameProbe.member_name_of(stmt) in removable_member_names
+                if _class_body_member_name_probe(stmt) in removable_member_names
             )
             if not matched_stmts:
                 continue
@@ -1481,7 +1444,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 removed_statement_spans.setdefault(adopter_class.file_path, []).append(
                     stmt_offsets
                 )
-                member_name = _ClassBodyMemberNameProbe.member_name_of(stmt) or ""
+                member_name = _class_body_member_name_probe(stmt) or ""
                 rationale = self.rationale_text(
                     f"Drop redundant {adopter_class.qualname}.{member_name} "
                     f"now inherited from {mixin_class.name!r}."

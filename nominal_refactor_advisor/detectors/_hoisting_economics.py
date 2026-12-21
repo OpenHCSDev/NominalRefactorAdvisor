@@ -70,11 +70,10 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.forgotten_capability import HoistForgottenCapabilityOperation
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MIN_BASE_LEAVES = 2
 _MIN_DIRECT_LEAF_MI_SITES = 2
@@ -645,17 +644,10 @@ class ForgottenCapabilityMixinDetector(
             ),
         )
         forgot = ", ".join(f"`{leaf.qualname}`" for leaf in candidate.forgetters)
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, "
-                    f"so {forgot} get it and no future member can forget it."
-                ),
-            ).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, "
+                    f"so {forgot} get it and no future member can forget it.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 @dataclass(frozen=True)
@@ -673,27 +665,23 @@ class SubclassImportSuitcaseModule(RestatingSiteModule):
     sites: tuple[SubclassImportSuitcaseSite, ...]
 
 
-class _CollectionElementsProbe(ast.NodeVisitor):
-    """Extract elements only when the value is a tuple, list, or set literal."""
-
-    def __init__(self) -> None:
-        self.elements: list[ast.expr] = []
-        self.matched: bool = False
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.matched = True
-        self.elements = list(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self.matched = True
-        self.elements = list(node.elts)
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self.matched = True
-        self.elements = list(node.elts)
+def _collection_elements_probe_fn(_target: ast.AST) -> tuple[list[ast.expr], bool]:
+    elements: list[ast.expr] = []
+    matched: bool = False
+    match _target:
+        case ast.Tuple() as node:
+            matched = True
+            elements = list(node.elts)
+        case ast.List() as node:
+            matched = True
+            elements = list(node.elts)
+        case ast.Set() as node:
+            matched = True
+            elements = list(node.elts)
+    return (elements, matched)
 
 
-class _SuitcaseModuleCollector(ast.NodeVisitor):
+class _SuitcaseModuleCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect `_ = (RefA, RefB, ...)` assignments of bare dotted references per module."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -716,23 +704,17 @@ class _SuitcaseModuleCollector(ast.NodeVisitor):
         self.generic_visit(node)
         self._scope_stack.pop()
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._scope_stack.append(node.name)
-        self.generic_visit(node)
-        self._scope_stack.pop()
-
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) != 1:
             return
         if ExpressionReference.decoded(node.targets[0]).identifier != "_":
             return
-        probe = _CollectionElementsProbe()
-        probe.visit(node.value)
-        if not probe.matched or len(probe.elements) < _MIN_SUITCASE_CLASSES:
+        _probe_elements, _probe_matched = _collection_elements_probe_fn(node.value)
+        if not _probe_matched or len(_probe_elements) < _MIN_SUITCASE_CLASSES:
             return
         chains: list[tuple[str, ...]] = []
         names: list[str] = []
-        for element in probe.elements:
+        for element in _probe_elements:
             ref = ExpressionReference.decoded(element)
             chain = ref.attribute_chain
             if not chain:

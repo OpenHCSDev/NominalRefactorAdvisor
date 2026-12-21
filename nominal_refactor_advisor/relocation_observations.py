@@ -81,6 +81,11 @@ from nominal_refactor_advisor.observation_shapes import (
     LinenoSymbolObservationMixin,
     RestatingSite,
 )
+from nominal_refactor_advisor.semantic_match import as_ast, is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 def statements_of(scope: ast.AST) -> list[ast.stmt]:
     """The statement list of a module, class or def."""
@@ -174,24 +179,13 @@ def _name_id_or_none(node: ast.AST) -> str | None:
     return probe.name
 
 
-class _DeleteOnlyParamsProbe(ShallowAstNodeProbe):
-    """Whether a statement is `del p1, ...` targeting only method parameter names."""
-
-    def __init__(self, parameters: frozenset[str]) -> None:
-        self._parameters = parameters
-        self.matches = False
-
-    def visit_Delete(self, node: ast.Delete) -> None:
-        self.matches = bool(node.targets) and all(
-            (name := _name_id_or_none(target)) is not None and name in self._parameters
-            for target in node.targets
-        )
+def _delete_only_params_probe(node: ast.AST, parameters: frozenset[str]):
+    node = as_ast(node, ast.Delete)
+    return False if node is None else (bool(node.targets) and all(((name := _name_id_or_none(target)) is not None and name in parameters for target in node.targets)))
 
 
 def _deletes_only_parameters(statement: ast.stmt, parameters: frozenset[str]) -> bool:
-    probe = _DeleteOnlyParamsProbe(parameters)
-    probe.visit(statement)
-    return probe.matches
+    return _delete_only_params_probe(statement, parameters)
 
 
 def effective_method_statements(
@@ -455,57 +449,37 @@ _PARAMETRIC_QUALIFIED_ANNOTATIONS = frozenset(
 )
 
 
-class _CallCalleeProbe(ShallowAstNodeProbe):
-    """Read `node.func` when `node` is an `ast.Call`."""
-
-    def __init__(self) -> None:
-        self.call: ast.Call | None = None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.call = node
 
 
 def _call_or_none(node: ast.AST) -> ast.Call | None:
-    probe = _CallCalleeProbe()
-    probe.visit(node)
-    return probe.call
+    return as_ast(node, ast.Call)
 
 
-class _TypeVarModuleVisitor(ShallowAstNodeProbe):
-    """Collect module-level `T = TypeVar(...)` / `P = ParamSpec(...)` bindings."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = _name_id_or_none(node.targets[0])
-        call = _call_or_none(node.value)
-        if (
-            name is not None
-            and call is not None
-            and ExpressionReference.decoded(call.func).terminal_name
-            in ("TypeVar", "ParamSpec")
-        ):
-            self.names.add(name)
+def _type_var_module_visitor(_roots: Iterable[ast.AST]):
+    names: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.Assign():
+                if len(_node.targets) != 1:
+                    return
+                name = _name_id_or_none(_node.targets[0])
+                call = _call_or_none(_node.value)
+                if name is not None and call is not None and (ExpressionReference.decoded(call.func).terminal_name in ('TypeVar', 'ParamSpec')):
+                    names.add(name)
+    return names
 
 
 def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]:
-    visitor = _TypeVarModuleVisitor()
-    for statement in parsed_module.module.body:
-        visitor.visit(statement)
-    return frozenset(visitor.names)
+    visitor = _type_var_module_visitor(parsed_module.module.body)
+    return frozenset(visitor)
 
 
-class _SubscriptBaseProbe(ShallowAstNodeProbe):
-    """Unwrap `X[...]` to `X`, returning any other expression unchanged."""
-
-    def __init__(self, node: ast.AST) -> None:
-        self.base: ast.AST = node
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.base = node.value
+def _subscript_base_probe_fn(_target: ast.AST, node: ast.AST) -> ast.AST:
+    base: ast.AST = node
+    match _target:
+        case ast.Subscript() as node:
+            base = node.value
+    return base
 
 
 def _is_parametric_parameter(
@@ -521,9 +495,8 @@ def _is_parametric_parameter(
     parsed = NominalAnnotationSourceAuthority.expression_or_none(annotations[0])
     if parsed is None:
         return False
-    base_probe = _SubscriptBaseProbe(parsed)
-    base_probe.visit(parsed)
-    base = base_probe.base
+    _base_probe_base = _subscript_base_probe_fn(parsed, parsed)
+    base = _base_probe_base
     name = _name_id_or_none(base)
     if name is not None and name in type_vars:
         return True
@@ -561,14 +534,9 @@ def _call_uses_only_names(call: ast.Call, allowed_names: frozenset[str]) -> bool
     )
 
 
-class _TupleElementsProbe(ShallowAstNodeProbe):
-    """Extract elements when a node is an `ast.Tuple`, else empty."""
-
-    def __init__(self) -> None:
-        self.elements: tuple[ast.expr, ...] = ()
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.elements = tuple(node.elts)
+def _tuple_elements_probe(node: ast.AST) -> tuple[ast.expr, ...]:
+    node = as_ast(node, ast.Tuple)
+    return () if node is None else (tuple(node.elts))
 
 
 class _ChurchStatementProbe(ShallowAstNodeProbe):
@@ -600,15 +568,14 @@ class _ChurchStatementProbe(ShallowAstNodeProbe):
             self.role = NoOpChurchRole
             return
         value = returned[0]
-        tuple_probe = _TupleElementsProbe()
-        tuple_probe.visit(value)
-        if tuple_probe.elements:
-            if all(_is_none_constant(element) for element in tuple_probe.elements):
+        tuple_probe = _tuple_elements_probe(value)
+        if tuple_probe:
+            if all(_is_none_constant(element) for element in tuple_probe):
                 self.role = NoOpChurchRole
                 return
             called_params: list[str] = []
             all_simple = True
-            for element in tuple_probe.elements:
+            for element in tuple_probe:
                 called = self._param_call_name(element)
                 if called is not None:
                     called_params.append(called)
@@ -1467,38 +1434,25 @@ class _OptionalTrampolineBodyVisitor(ShallowAstNodeProbe):
         )
 
 
-class _SimpleTrampolineStatementProbe(ShallowAstNodeProbe):
-    """Whether every statement in a block is `return`, `if`, or a parameter callback call."""
-
-    def __init__(self, parameters: frozenset[str]) -> None:
-        self._parameters = parameters
-        self.is_simple = False
-
-    def visit_Return(self, node: ast.Return) -> None:
-        del node
-        self.is_simple = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        call = _call_or_none(node.value)
-        self.is_simple = (
-            call is not None
-            and (callee := _name_id_or_none(call.func)) is not None
-            and callee in self._parameters
-        )
-
-    def visit_If(self, node: ast.If) -> None:
-        self.is_simple = all(
-            _is_simple_trampoline_statement(child, self._parameters)
-            for child in (*node.body, *node.orelse)
-        )
+def _simple_trampoline_statement_probe(node: ast.AST, parameters: frozenset[str]):
+    match node:
+        case ast.Return():
+            del node
+            return True
+        case ast.Expr():
+            call = _call_or_none(node.value)
+            return call is not None and (callee := _name_id_or_none(call.func)) is not None and (callee in parameters)
+        case ast.If():
+            return all((_is_simple_trampoline_statement(child, parameters) for child in (*node.body, *node.orelse)))
+        case _:
+            del node, parameters
+            return False
 
 
 def _is_simple_trampoline_statement(
     statement: ast.stmt, parameters: frozenset[str]
 ) -> bool:
-    probe = _SimpleTrampolineStatementProbe(parameters)
-    probe.visit(statement)
-    return probe.is_simple
+    return _simple_trampoline_statement_probe(statement, parameters)
 
 
 def _callback_passes_probed_attr(
@@ -1511,17 +1465,13 @@ def _callback_passes_probed_attr(
     )
 
 
-class _ClassMethodCollector(ShallowAstNodeProbe):
-    """Collect direct `def` / `async def` statements from a class body."""
-
-    def __init__(self) -> None:
-        self.methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.methods.append(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.methods.append(node)
+def _class_method_collector(_roots: Iterable[ast.AST]):
+    methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for _node in _roots:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                methods.append(_node)
+    return methods
 
 
 class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -1533,10 +1483,8 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for qualname, node, bindings in bound_classes(parsed_module):
-            method_collector = _ClassMethodCollector()
-            for member in node.body:
-                method_collector.visit(member)
-            for statement in method_collector.methods:
+            method_collector = _class_method_collector(node.body)
+            for statement in method_collector:
                 name = statement.name
                 if name.startswith("__") and name.endswith("__"):
                     continue
@@ -1748,24 +1696,16 @@ _BOUNDARY_CALLBACK_DECORATORS = AstNameFamily.from_names(
 )
 
 
-class _SignalConnectedSlotCollector(ast.NodeVisitor):
-    """Collect `self.<method>` / `cls.<method>` names passed to `<signal>.connect(...)`."""
-
-    def __init__(self) -> None:
-        self.slots: set[str] = set()
-
-    def visit_Call(self, node: ast.Call) -> None:
+def _signal_connected_slot_collector(root: ast.AST) -> set[str]:
+    _result: set[str] = set()
+    for node in iter_ast_nodes(root, ast.Call):
         func_chain = ExpressionReference.decoded(node.func).attribute_chain
-        if func_chain and len(func_chain) >= 2 and func_chain[-1] == "connect":
+        if func_chain and len(func_chain) >= 2 and (func_chain[-1] == 'connect'):
             for arg in (*node.args, *(kw.value for kw in node.keywords)):
                 arg_chain = ExpressionReference.decoded(arg).attribute_chain
-                if (
-                    arg_chain
-                    and len(arg_chain) == 2
-                    and arg_chain[0] in ("self", "cls")
-                ):
-                    self.slots.add(arg_chain[1])
-        self.generic_visit(node)
+                if arg_chain and len(arg_chain) == 2 and (arg_chain[0] in ('self', 'cls')):
+                    _result.add(arg_chain[1])
+    return _result
 
 
 class _ClassNodeProbe(ShallowAstNodeProbe):
@@ -1775,9 +1715,7 @@ class _ClassNodeProbe(ShallowAstNodeProbe):
         self.slots: frozenset[str] = frozenset()
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        collector = _SignalConnectedSlotCollector()
-        collector.visit(node)
-        self.slots = frozenset(collector.slots)
+        self.slots = frozenset(_signal_connected_slot_collector(node))
 
     def connected_slots_of(self, owner: ast.AST) -> frozenset[str]:
         self.slots = frozenset()
@@ -1785,41 +1723,37 @@ class _ClassNodeProbe(ShallowAstNodeProbe):
         return self.slots
 
 
-class _EnclosingFunctionCallbackCollector(ast.NodeVisitor):
-    """Collect calls inside an enclosing function that invoke or pass a nested callback."""
+def _enclosing_function_callback_collector(
+    _root: ast.AST, target_node: ast.AST, callback_name: str
+) -> tuple[bool, list[tuple[str, ...] | None]]:
+    called_directly = False
+    callee_chains: list[tuple[str, ...] | None] = []
+    stack: list[ast.AST] = [_root]
+    while stack:
+        _node = stack.pop()
+        if _node is target_node:
+            continue
+        match _node:
+            case ast.Call():
+                callee_ref = ExpressionReference.decoded(_node.func)
+                if callee_ref.identifier == callback_name:
+                    called_directly = True
+                for arg in (*_node.args, *(kw.value for kw in _node.keywords)):
+                    if ExpressionReference.decoded(arg).identifier == callback_name:
+                        callee_chains.append(callee_ref.attribute_chain)
+        children = list(ast.iter_child_nodes(_node))
+        if children:
+            stack.extend(reversed(children))
+    return (called_directly, callee_chains)
 
-    def __init__(self, target_node: ast.AST, callback_name: str) -> None:
-        self._target_node = target_node
-        self._callback_name = callback_name
-        self.called_directly = False
-        self.callee_chains: list[tuple[str, ...] | None] = []
 
-    def visit(self, node: ast.AST) -> None:
-        if node is self._target_node:
-            return
-        super().visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_ref = ExpressionReference.decoded(node.func)
-        if callee_ref.identifier == self._callback_name:
-            self.called_directly = True
-        for arg in (*node.args, *(kw.value for kw in node.keywords)):
-            if ExpressionReference.decoded(arg).identifier == self._callback_name:
-                self.callee_chains.append(callee_ref.attribute_chain)
-        self.generic_visit(node)
-
-
-class _EnclosingFunctionProbe(ShallowAstNodeProbe):
+class _EnclosingFunctionProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Check whether an owner node is an enclosing function."""
 
     def __init__(self) -> None:
         self.is_function = False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-        self.is_function = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
         self.is_function = True
 
@@ -1848,30 +1782,30 @@ def _is_direct_external_callback_closure(
 ) -> bool:
     if not _EnclosingFunctionProbe().matches(definition.owner):
         return False
-    collector = _EnclosingFunctionCallbackCollector(
-        definition.node, definition.node.name
-    )
-    collector.visit(definition.owner)
-    if collector.called_directly or not collector.callee_chains:
+    _collector_called_directly, _collector_callee_chains = _enclosing_function_callback_collector(definition.owner, definition.node, definition.node.name)
+    if _collector_called_directly or not _collector_callee_chains:
         return False
     return all(
         _is_external_callee(chain, import_aliases, root_package)
-        for chain in collector.callee_chains
+        for chain in _collector_callee_chains
     )
 
 
-class _ReturnOrIfStmtProbe(ShallowAstNodeProbe):
-    """Classifies a single statement as `ast.Return` or `ast.If` without type switches."""
-
-    def __init__(self) -> None:
-        self.returns: list[ast.Return] = []
-        self.ifs: list[ast.If] = []
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self.returns.append(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        self.ifs.append(node)
+def _return_or_if_stmt_probe(node: ast.AST):
+    match node:
+        case ast.Return():
+            _r_returns: list[ast.Return] = []
+            _r_ifs: list[ast.If] = []
+            _r_returns.append(node)
+            return (_r_returns, _r_ifs)
+        case ast.If():
+            _r_returns: list[ast.Return] = []
+            _r_ifs: list[ast.If] = []
+            _r_ifs.append(node)
+            return (_r_returns, _r_ifs)
+        case _:
+            del node
+            return ([], [])
 
 
 class _CallFuncReceiverProbe(ShallowAstNodeProbe):
@@ -1889,26 +1823,20 @@ class _CallFuncReceiverProbe(ShallowAstNodeProbe):
         self.receiver_exprs.append(node.value)
 
 
-class _OwnerClassNameProbe(ShallowAstNodeProbe):
-    """Reads an enclosing class definition's name when the scope owner is a class."""
-
-    def __init__(self) -> None:
-        self.class_name = ""
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.class_name = node.name
+def _owner_class_name_probe(node: ast.AST):
+    node = as_ast(node, ast.ClassDef)
+    return '' if node is None else (node.name)
 
 
 def _block_ends_with_return(stmts: list[ast.stmt]) -> bool:
     if not stmts:
         return False
     for index, stmt in enumerate(stmts):
-        probe = _ReturnOrIfStmtProbe()
-        probe.visit(stmt)
-        if probe.returns:
+        _probe_returns, _probe_ifs = _return_or_if_stmt_probe(stmt)
+        if _probe_returns:
             return True
-        if probe.ifs:
-            if_stmt = probe.ifs[0]
+        if _probe_ifs:
+            if_stmt = _probe_ifs[0]
             if _block_ends_with_return(if_stmt.body) and (
                 _block_ends_with_return(if_stmt.orelse)
                 or _block_ends_with_return(stmts[index + 1 :])
@@ -1922,11 +1850,10 @@ def _collect_own_class_deciding_tests(
     deciding: set[int],
 ) -> None:
     for index, stmt in enumerate(stmts):
-        probe = _ReturnOrIfStmtProbe()
-        probe.visit(stmt)
-        if not probe.ifs:
+        _, _probe_ifs = _return_or_if_stmt_probe(stmt)
+        if not _probe_ifs:
             continue
-        if_stmt = probe.ifs[0]
+        if_stmt = _probe_ifs[0]
         if _block_ends_with_return(if_stmt.body) and (
             _block_ends_with_return(if_stmt.orelse)
             or _block_ends_with_return(stmts[index + 1 :])
@@ -1939,9 +1866,7 @@ def _collect_own_class_deciding_tests(
 def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
     """Whether `definition` is a `@classmethod` whose non-optional return is its own class."""
 
-    owner_probe = _OwnerClassNameProbe()
-    owner_probe.visit(definition.owner)
-    owner_name = owner_probe.class_name
+    owner_name = _owner_class_name_probe(definition.owner)
     if not owner_name:
         return False
     is_classmethod = any(
@@ -1958,9 +1883,7 @@ def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
         return False
     terminal = ExpressionReference.decoded(ann).terminal_name or ""
     if not terminal:
-        fallback = _AnnotationTextFallbackProbe()
-        fallback.visit(ann)
-        terminal = fallback.name.rsplit(".", 1)[-1]
+        terminal = _annotation_text_fallback_probe(ann).rsplit(".", 1)[-1]
     return terminal in {owner_name, "Self"}
 
 
@@ -2117,20 +2040,18 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         if decodes_own_class:
             _collect_own_class_deciding_tests(body_stmts, deciding)
         for index, stmt in enumerate(body_stmts):
-            stmt_probe = _ReturnOrIfStmtProbe()
-            stmt_probe.visit(stmt)
-            if not stmt_probe.ifs:
+            _, _stmt_probe_ifs = _return_or_if_stmt_probe(stmt)
+            if not _stmt_probe_ifs:
                 continue
-            if_stmt = stmt_probe.ifs[0]
+            if_stmt = _stmt_probe_ifs[0]
             if not _block_ends_with_return(if_stmt.body):
                 continue
             if not if_stmt.orelse and index + 1 < len(body_stmts):
-                next_probe = _ReturnOrIfStmtProbe()
-                next_probe.visit(body_stmts[index + 1])
-                if next_probe.returns:
+                _next_probe_returns, _ = _return_or_if_stmt_probe(body_stmts[index + 1])
+                if _next_probe_returns:
                     branches[id(if_stmt.test)] = (
                         list(if_stmt.body),
-                        [next_probe.returns[0]],
+                        [_next_probe_returns[0]],
                     )
         for node in compares:
             match node:
@@ -2353,39 +2274,25 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                             )
 
 
-class _NoneCompareProbe(ShallowAstNodeProbe):
-    """Whether an AST expression is an `x is None` / `x is not None` comparison."""
-
-    def __init__(self) -> None:
-        self.matches = False
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1 or len(node.comparators) != 1:
-            return
-        op_probe = _IdentityCompareOpProbe()
-        op_probe.visit(node.ops[0])
-        if not op_probe.is_identity:
-            return
-        self.matches = _is_none_constant(node.comparators[0]) or _is_none_constant(
-            node.left
-        )
+def _none_compare_probe(node: ast.AST):
+    node = as_ast(node, ast.Compare)
+    if node is None:
+        return False
+    _result = False
+    if len(node.ops) != 1 or len(node.comparators) != 1:
+        return _result
+    op_probe = _IdentityCompareOpProbe()
+    op_probe.visit(node.ops[0])
+    if not op_probe.is_identity:
+        return _result
+    _result = _is_none_constant(node.comparators[0]) or _is_none_constant(node.left)
+    return _result
 
 
 def _is_none_comparison(expr: ast.expr) -> bool:
-    probe = _NoneCompareProbe()
-    probe.visit(expr)
-    return probe.matches
+    return _none_compare_probe(expr)
 
 
-class _PassStmtProbe(ShallowAstNodeProbe):
-    """Whether a statement is `pass`."""
-
-    def __init__(self) -> None:
-        self.is_pass = False
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        del node
-        self.is_pass = True
 
 
 def _effective_iter_statements(stmts: list[ast.stmt]) -> list[ast.stmt]:
@@ -2393,9 +2300,7 @@ def _effective_iter_statements(stmts: list[ast.stmt]) -> list[ast.stmt]:
 
     effective: list[ast.stmt] = []
     for stmt in statements_after_docstring(stmts):
-        pass_probe = _PassStmtProbe()
-        pass_probe.visit(stmt)
-        if not pass_probe.is_pass:
+        if not is_ast(stmt, ast.Pass):
             effective.append(stmt)
     return effective
 
@@ -2411,134 +2316,115 @@ class _StarredExprProbe(ShallowAstNodeProbe):
         self.is_starred = True
 
 
-class _ZeroOneSequenceProbe(ShallowAstNodeProbe):
-    """Arity `{0}` or `{1}` for a tuple/list literal with 0 or 1 non-starred item."""
+def _zero_one_sequence_probe(_node: ast.AST):
+    arities: frozenset[int] = frozenset()
 
-    def __init__(self) -> None:
-        self.arities: frozenset[int] = frozenset()
-
-    def _record_elts(self, elts: list[ast.expr]) -> None:
+    def _record_elts(elts: list[ast.expr]) -> None:
+        nonlocal arities
         if not elts:
-            self.arities = frozenset({0})
+            arities = frozenset({0})
         elif len(elts) == 1:
             starred = _StarredExprProbe()
             starred.visit(elts[0])
             if not starred.is_starred:
-                self.arities = frozenset({1})
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._record_elts(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._record_elts(node.elts)
+                arities = frozenset({1})
+    match _node:
+        case ast.Tuple():
+            _record_elts(_node.elts)
+        case ast.List():
+            _record_elts(_node.elts)
+    return arities
 
 
 def _sequence_literal_arities(expr: ast.expr) -> frozenset[int]:
-    probe = _ZeroOneSequenceProbe()
-    probe.visit(expr)
-    return probe.arities
+    probe = _zero_one_sequence_probe(expr)
+    return probe
 
 
-class _IterExprArityProbe(ShallowAstNodeProbe):
-    """Arities `{0}`, `{1}`, or `{0, 1}` for an iterator expression returned from `__iter__`."""
-
-    def __init__(self) -> None:
-        self.arities: frozenset[int] = frozenset()
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.keywords:
-            return
-        if (
-            ExpressionReference.decoded(node.func).identifier == "iter"
-            and len(node.args) == 1
-        ):
-            self.arities = _sequence_literal_arities(node.args[0])
-            return
-        if not node.args:
-            dunder_probe = _IterDunderReceiverProbe()
-            dunder_probe.visit(node.func)
-            self.arities = dunder_probe.arities
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        if not _is_none_comparison(node.test):
-            return
-        left = _expr_iter_arities(node.body)
-        right = _expr_iter_arities(node.orelse)
-        if left and right:
-            self.arities = left | right
+def _iter_expr_arity_probe(node: ast.AST) -> frozenset[int]:
+    match node:
+        case ast.Call():
+            _result: frozenset[int] = frozenset()
+            if node.keywords:
+                return _result
+            if ExpressionReference.decoded(node.func).identifier == 'iter' and len(node.args) == 1:
+                _result = _sequence_literal_arities(node.args[0])
+                return _result
+            if not node.args:
+                _result = _iter_dunder_receiver_probe(node.func)
+            return _result
+        case ast.IfExp():
+            _result: frozenset[int] = frozenset()
+            if not _is_none_comparison(node.test):
+                return _result
+            left = _expr_iter_arities(node.body)
+            right = _expr_iter_arities(node.orelse)
+            if left and right:
+                _result = left | right
+            return _result
+        case _:
+            del node
+            return frozenset()
 
 
-class _IterDunderReceiverProbe(ShallowAstNodeProbe):
-    """Checks `(<0/1 seq>).__iter__` attribute access."""
-
-    def __init__(self) -> None:
-        self.arities: frozenset[int] = frozenset()
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == "__iter__":
-            self.arities = _sequence_literal_arities(node.value)
+def _iter_dunder_receiver_probe(node: ast.AST) -> frozenset[int]:
+    node = as_ast(node, ast.Attribute)
+    if node is None:
+        return frozenset()
+    _result: frozenset[int] = frozenset()
+    if node.attr == '__iter__':
+        _result = _sequence_literal_arities(node.value)
+    return _result
 
 
 def _expr_iter_arities(expr: ast.expr) -> frozenset[int]:
-    probe = _IterExprArityProbe()
-    probe.visit(expr)
-    return probe.arities
+    return _iter_expr_arity_probe(expr)
 
 
-class _YieldExprArityProbe(ShallowAstNodeProbe):
-    """Arities for `yield x` (`{1}`) or `yield from ()/(x,)` (`{0}`/`{1}`)."""
-
-    def __init__(self) -> None:
-        self.arities: frozenset[int] = frozenset()
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        del node
-        self.arities = frozenset({1})
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self.arities = _sequence_literal_arities(node.value)
+def _yield_expr_arity_probe(node: ast.AST) -> frozenset[int]:
+    match node:
+        case ast.Yield():
+            del node
+            return frozenset({1})
+        case ast.YieldFrom():
+            return _sequence_literal_arities(node.value)
+        case _:
+            del node
+            return frozenset()
 
 
-class _FalseConstantProbe(ShallowAstNodeProbe):
-    """Whether an AST expression is literally `False`."""
-
-    def __init__(self) -> None:
-        self.is_false = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_false = node.value is False
+def _false_constant_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (node.value is False)
 
 
-class _IterStmtArityProbe(ShallowAstNodeProbe):
-    """Arities `{0}`, `{1}`, or `{0, 1}` for a single statement inside `__iter__`."""
-
-    def __init__(self) -> None:
-        self.arities: frozenset[int] = frozenset()
-
-    def visit_Return(self, node: ast.Return) -> None:
-        values = optional_values(node)
-        if not values:
-            self.arities = frozenset({0})
-            return
-        self.arities = _expr_iter_arities(values[0])
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        yield_probe = _YieldExprArityProbe()
-        yield_probe.visit(node.value)
-        self.arities = yield_probe.arities
-
-    def visit_If(self, node: ast.If) -> None:
-        false_probe = _FalseConstantProbe()
-        false_probe.visit(node.test)
-        if false_probe.is_false and not node.orelse and _block_iter_arities(node.body) == frozenset({1}):
-            self.arities = frozenset({0})
-            return
-        if not _is_none_comparison(node.test):
-            return
-        then_arities = _block_iter_arities(node.body)
-        else_arities = _block_iter_arities(node.orelse) if node.orelse else frozenset({0})
-        if then_arities and else_arities:
-            self.arities = then_arities | else_arities
+def _iter_stmt_arity_probe(node: ast.AST) -> frozenset[int]:
+    match node:
+        case ast.Return():
+            _result: frozenset[int] = frozenset()
+            values = optional_values(node)
+            if not values:
+                _result = frozenset({0})
+                return _result
+            _result = _expr_iter_arities(values[0])
+            return _result
+        case ast.Expr():
+            return _yield_expr_arity_probe(node.value)
+        case ast.If():
+            _result: frozenset[int] = frozenset()
+            if _false_constant_probe(node.test) and (not node.orelse) and (_block_iter_arities(node.body) == frozenset({1})):
+                _result = frozenset({0})
+                return _result
+            if not _is_none_comparison(node.test):
+                return _result
+            then_arities = _block_iter_arities(node.body)
+            else_arities = _block_iter_arities(node.orelse) if node.orelse else frozenset({0})
+            if then_arities and else_arities:
+                _result = then_arities | else_arities
+            return _result
+        case _:
+            del node
+            return frozenset()
 
 
 def _block_iter_arities(stmts: list[ast.stmt]) -> frozenset[int]:
@@ -2549,9 +2435,7 @@ def _block_iter_arities(stmts: list[ast.stmt]) -> frozenset[int]:
         return frozenset({0})
     if len(effective) != 1:
         return frozenset()
-    probe = _IterStmtArityProbe()
-    probe.visit(effective[0])
-    return probe.arities
+    return _iter_stmt_arity_probe(effective[0])
 
 
 def _iter_yield_arities(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, ...]:
@@ -2573,12 +2457,11 @@ class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
 
     def visit_Return(self, node: ast.Return) -> None:
         for returned in optional_values(node):
-            expr_probe = _NoneFactoryReturnExprProbe()
-            expr_probe.visit(returned)
-            if expr_probe.is_ternary_factory:
+            _expr_probe_is_call, _expr_probe_is_ternary_factory = _none_factory_return_expr_probe_fn(returned)
+            if _expr_probe_is_ternary_factory:
                 self.is_ternary_factory = True
                 return
-            if expr_probe.is_call:
+            if _expr_probe_is_call:
                 self.return_calls += 1
 
     def visit_If(self, node: ast.If) -> None:
@@ -2586,25 +2469,17 @@ class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
             self.has_none_if = True
 
 
-class _NoneFactoryReturnExprProbe(ShallowAstNodeProbe):
-    """Classifies a factory's return expression as a call or `A() if x is None else B()`."""
-
-    def __init__(self) -> None:
-        self.is_call = False
-        self.is_ternary_factory = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        del node
-        self.is_call = True
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        if not _is_none_comparison(node.test):
-            return
-        left = _NoneFactoryReturnExprProbe()
-        left.visit(node.body)
-        right = _NoneFactoryReturnExprProbe()
-        right.visit(node.orelse)
-        self.is_ternary_factory = left.is_call and right.is_call
+def _none_factory_return_expr_probe_fn(_target: ast.AST) -> tuple[bool, bool]:
+    match _target:
+        case ast.Call():
+            return (True, False)
+        case ast.IfExp(test=test, body=body, orelse=orelse):
+            if not _is_none_comparison(test):
+                return (False, False)
+            left_call, _ = _none_factory_return_expr_probe_fn(body)
+            right_call, _ = _none_factory_return_expr_probe_fn(orelse)
+            return (False, left_call and right_call)
+    return (False, False)
 
 
 def _is_none_dispatch_factory(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -2618,16 +2493,15 @@ def _is_none_dispatch_factory(node: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     return probe.has_none_if and probe.return_calls >= 2
 
 
-class _AnnotationTextFallbackProbe(ShallowAstNodeProbe):
-    """Reads a stringified forward-reference annotation (`"OptionalPresence[T]"`)."""
-
-    def __init__(self) -> None:
-        self.name = ""
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        value = node.value
-        if value is not None and type(value).__name__ == "str":
-            self.name = str(value).split("[", 1)[0].strip()
+def _annotation_text_fallback_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    if node is None:
+        return ''
+    _result = ''
+    value = node.value
+    if value is not None and type(value).__name__ == 'str':
+        _result = str(value).split('[', 1)[0].strip()
+    return _result
 
 
 def _resolved_annotation_base_symbol(
@@ -2641,9 +2515,7 @@ def _resolved_annotation_base_symbol(
     chain = ExpressionReference.decoded(annotation).attribute_chain
     name = ".".join(chain) if chain else ""
     if not name:
-        fallback = _AnnotationTextFallbackProbe()
-        fallback.visit(annotation)
-        name = fallback.name
+        name = _annotation_text_fallback_probe(annotation)
     if not name:
         return ""
     if name in import_aliases:
@@ -2656,22 +2528,17 @@ def _resolved_annotation_base_symbol(
     return ""
 
 
-class _ModuleTopLevelNameCollector(ShallowAstNodeProbe):
-    """Collects top-level class and function names in a module body."""
-
-    def __init__(self) -> None:
-        self.class_names: set[str] = set()
-        self.all_symbols: set[str] = set()
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.class_names.add(node.name)
-        self.all_symbols.add(node.name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.all_symbols.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.all_symbols.add(node.name)
+def _module_top_level_name_collector(_roots: Iterable[ast.AST]):
+    class_names: set[str] = set()
+    all_symbols: set[str] = set()
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef():
+                class_names.add(_node.name)
+                all_symbols.add(_node.name)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                all_symbols.add(_node.name)
+    return (all_symbols, class_names)
 
 
 @dataclass(frozen=True)
@@ -2701,10 +2568,8 @@ class ZeroOneIterableClassFamily(ShapeFamily[ZeroOneIterableModule]):
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ZeroOneIterableModule]:
         import_aliases = module_import_aliases(parsed_module)
-        top_names = _ModuleTopLevelNameCollector()
-        for stmt in parsed_module.module.body:
-            top_names.visit(stmt)
-        local_classes = frozenset(top_names.class_names)
+        _top_names_all_symbols, _top_names_class_names = _module_top_level_name_collector(parsed_module.module.body)
+        local_classes = frozenset(_top_names_class_names)
         classes: list[ZeroOneIterableClassInfo] = []
         for qualname, node, bindings in bound_classes(parsed_module):
             iter_arities: tuple[int, ...] = ()
@@ -2854,40 +2719,18 @@ class _IterLoopCollector(ShallowAstNodeProbe):
         self._record_comp(node.lineno, node.generators)
 
 
-class _IterTargetExprProbe(ShallowAstNodeProbe):
-    """Resolves a loop iterable or RHS expression as a call or a bound local name."""
-
-    def __init__(
-        self,
-        *,
-        import_aliases: Mapping[str, str],
-        local_symbols: frozenset[str],
-        module_name: str,
-        owner_qualname: str,
-        local_bindings: Mapping[str, tuple[str, str, str, str, str]] = MappingProxyType({}),
-    ) -> None:
-        self.import_aliases = import_aliases
-        self.local_symbols = local_symbols
-        self.module_name = module_name
-        self.owner_qualname = owner_qualname
-        self.local_bindings = local_bindings
-        self.matches: list[tuple[str, str, str, str, str]] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        resolved = _resolve_iterable_call(
-            node,
-            import_aliases=self.import_aliases,
-            local_symbols=self.local_symbols,
-            module_name=self.module_name,
-            owner_qualname=self.owner_qualname,
-        )
-        if resolved is not None:
-            self.matches.append(resolved)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        resolved = self.local_bindings.get(node.id)
-        if resolved is not None:
-            self.matches.append(resolved)
+def _iter_target_expr_probe_fn(_target: ast.AST, *, import_aliases: Mapping[str, str], local_symbols: frozenset[str], module_name: str, owner_qualname: str, local_bindings: Mapping[str, tuple[str, str, str, str, str]]=MappingProxyType({})) -> list[tuple[str, str, str, str, str]]:
+    matches: list[tuple[str, str, str, str, str]] = []
+    match _target:
+        case ast.Call() as node:
+            resolved = _resolve_iterable_call(node, import_aliases=import_aliases, local_symbols=local_symbols, module_name=module_name, owner_qualname=owner_qualname)
+            if resolved is not None:
+                matches.append(resolved)
+        case ast.Name() as node:
+            resolved = local_bindings.get(node.id)
+            if resolved is not None:
+                matches.append(resolved)
+    return matches
 
 
 class _LocalCallBindingCollector(ShallowAstNodeProbe):
@@ -2911,15 +2754,9 @@ class _LocalCallBindingCollector(ShallowAstNodeProbe):
         var_name = ExpressionReference.decoded(target).identifier
         if var_name is None:
             return
-        expr_probe = _IterTargetExprProbe(
-            import_aliases=self.import_aliases,
-            local_symbols=self.local_symbols,
-            module_name=self.module_name,
-            owner_qualname=self.owner_qualname,
-        )
-        expr_probe.visit(value)
-        if expr_probe.matches:
-            self.bindings[var_name] = expr_probe.matches[0]
+        _expr_probe_matches = _iter_target_expr_probe_fn(value, import_aliases=self.import_aliases, local_symbols=self.local_symbols, module_name=self.module_name, owner_qualname=self.owner_qualname)
+        if _expr_probe_matches:
+            self.bindings[var_name] = _expr_probe_matches[0]
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) == 1:
@@ -2930,15 +2767,6 @@ class _LocalCallBindingCollector(ShallowAstNodeProbe):
             self._record(node.target, value)
 
 
-class _OwnerClassQualnameProbe(ShallowAstNodeProbe):
-    """Whether an AST scope owner is a class definition."""
-
-    def __init__(self) -> None:
-        self.is_class = False
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-        self.is_class = True
 
 
 class IteratedAbsenceSiteFamily(
@@ -2952,16 +2780,12 @@ class IteratedAbsenceSiteFamily(
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         import_aliases = module_import_aliases(parsed_module)
-        top_names = _ModuleTopLevelNameCollector()
-        for stmt in parsed_module.module.body:
-            top_names.visit(stmt)
-        local_symbols = frozenset(top_names.all_symbols)
+        _top_names_all_symbols, _top_names_class_names = _module_top_level_name_collector(parsed_module.module.body)
+        local_symbols = frozenset(_top_names_all_symbols)
         for definition in scoped_definitions(parsed_module):
-            owner_probe = _OwnerClassQualnameProbe()
-            owner_probe.visit(definition.owner)
             owner_qualname = (
                 definition.qualname.rsplit(".", 1)[0]
-                if owner_probe.is_class and "." in definition.qualname
+                if is_ast(definition.owner, ast.ClassDef) and "." in definition.qualname
                 else ""
             )
             scoped_nodes = list(function_nodes(definition.node))
@@ -2976,17 +2800,10 @@ class IteratedAbsenceSiteFamily(
                 binding_collector.visit(child)
                 loop_collector.visit(child)
             for lineno, iter_expr, loop_kind in loop_collector.targets:
-                expr_probe = _IterTargetExprProbe(
-                    import_aliases=import_aliases,
-                    local_symbols=local_symbols,
-                    module_name=parsed_module.module_name,
-                    owner_qualname=owner_qualname,
-                    local_bindings=binding_collector.bindings,
-                )
-                expr_probe.visit(iter_expr)
-                if not expr_probe.matches:
+                _expr_probe_matches = _iter_target_expr_probe_fn(iter_expr, import_aliases=import_aliases, local_symbols=local_symbols, module_name=parsed_module.module_name, owner_qualname=owner_qualname, local_bindings=binding_collector.bindings)
+                if not _expr_probe_matches:
                     continue
-                callee_symbol, method_name, iter_kind, display, arg_display = expr_probe.matches[0]
+                callee_symbol, method_name, iter_kind, display, arg_display = _expr_probe_matches[0]
                 group = f"{display}:{arg_display}" if arg_display else display
                 yield RestatingSite(
                     parsed_module.file_path,

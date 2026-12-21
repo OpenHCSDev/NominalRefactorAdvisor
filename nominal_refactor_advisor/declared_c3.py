@@ -234,4 +234,31 @@ class DeclaredC3(ABC):
         return tuple(restated)
 
 
-__all__ = ("BASES_READ_AT_CREATION", "DeclaredC3", "InconsistentDeclaredC3")
+def c3_merge(sequences: Sequence[Sequence[str]]) -> tuple[str, ...] | None:
+    """Python's C3 linearization merge; returns None if bases have no consistent MRO."""
+
+    result: list[str] = []
+    active = [list(seq) for seq in sequences if seq]
+    while active:
+        candidate: str | None = None
+        for seq in active:
+            head = seq[0]
+            if not any(head in other[1:] for other in active):
+                candidate = head
+                break
+        if candidate is None:
+            return None
+        result.append(candidate)
+        next_active: list[list[str]] = []
+        for seq in active:
+            if seq[0] == candidate:
+                rest = seq[1:]
+                if rest:
+                    next_active.append(rest)
+            else:
+                next_active.append(seq)
+        active = next_active
+    return tuple(result)
+
+
+__all__ = ("BASES_READ_AT_CREATION", "DeclaredC3", "InconsistentDeclaredC3", "c3_merge")

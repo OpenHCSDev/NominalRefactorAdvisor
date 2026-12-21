@@ -48,12 +48,6 @@ from nominal_refactor_advisor.codemod_module_declarations import (
     MovedTopLevelDeclarationSource,
     SourceTopLevelDeclarationIndex,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
@@ -61,7 +55,6 @@ from nominal_refactor_advisor.codemod_reproof import (
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipeEvaluation,
-    RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import (
     CodemodSelectorContext,
@@ -95,7 +88,7 @@ from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConce
 class ClassBaseMutationOperationABC(SourceReprovedOperation):
     """Source-proved mutation of one class declaration's direct bases."""
 
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    base_name: str
 
     def source_edits_from_snapshot(
         self,
@@ -248,9 +241,7 @@ class RemoveClassBaseOperation(ClassBaseMutationOperationABC):
 class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
     """Replace one authored direct base while preserving direct-base precedence."""
 
-    replacement_base_name: str = codemod_payload_field(
-        RequiredStringPayloadValueCodec()
-    )
+    replacement_base_name: str
 
     def replacement_header_lines(
         self,
@@ -265,9 +256,7 @@ class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
 class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
     """Shared source proof for replacing one complete direct-child cohort."""
 
-    replacement_base: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    replacement_base: SourceRewriteTarget
 
     def direct_class_base_source_edits(
         self,
@@ -1034,10 +1023,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
     """Hoist a capability base onto a common ancestor and prune redundant direct
     descendant bases and now-unused imports atomically (edit location = 1)."""
 
-    hoisted_base: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    prepend: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
+    hoisted_base: SourceRewriteTarget
+    prepend: bool = False
 
     def current_source_authority_claims(
         self,
@@ -1731,18 +1718,11 @@ class PartialSiblingCapabilityFindingRecipeSynthesizer(
                 qualname=base_cls.qualname,
             ),
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant "
+        return self.prove_operation_for_finding(
+            finding, context, operation, f"Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant "
                     f"`{base_cls.simple_name}` from leaf headers so edit locations drop to 1 "
-                    "without adding the mixin to omitted siblings."
-                ),
-            ).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+                    "without adding the mixin to omitted siblings.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 class _EllipsisConstantProbe(ShallowAstNodeProbe):
@@ -1754,26 +1734,24 @@ class _EllipsisConstantProbe(ShallowAstNodeProbe):
         self.is_ellipsis = node.value is Ellipsis
 
 
-class _MemberlessStatementProbe(ShallowAstNodeProbe):
-    """Whether a class-body statement is `pass` or a bare `...` expression."""
-
-    is_empty: bool = False
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self.is_empty = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _EllipsisConstantProbe()
-        probe.visit(node.value)
-        self.is_empty = probe.is_ellipsis
+def _memberless_statement_probe(node: ast.AST) -> bool:
+    match node:
+        case ast.Pass():
+            del node
+            return True
+        case ast.Expr():
+            probe = _EllipsisConstantProbe()
+            probe.visit(node.value)
+            return probe.is_ellipsis
+        case _:
+            del node
+            return False
 
 
 def _is_memberless_class_node(class_node: ast.ClassDef) -> bool:
     start_idx = 1 if ast.get_docstring(class_node) is not None else 0
     for stmt in class_node.body[start_idx:]:
-        probe = _MemberlessStatementProbe()
-        probe.visit(stmt)
-        if not probe.is_empty:
+        if not _memberless_statement_probe(stmt):
             return False
     return True
 

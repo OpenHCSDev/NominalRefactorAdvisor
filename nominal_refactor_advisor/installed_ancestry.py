@@ -25,6 +25,9 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 _TRIVIAL_EXTERNAL_BASES = frozenset(
     f"{module.__name__}.{name}"
@@ -47,19 +50,17 @@ class _StoreContext(ShallowAstNodeProbe):
         self.stores = True
 
 
-class _SelfAttributeWrites(ast.NodeVisitor):
-    """The names a class's methods assign on `self`: `self.defaults = defaults` in
-    `torch.optim.Optimizer.__init__` declares `defaults` as surely as a class-body annotation."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        context = _StoreContext()
-        context.visit(node.ctx)
-        if context.stores and ExpressionReference.decoded(node.value).identifier == "self":
-            self.names.add(node.attr)
-        self.generic_visit(node)
+def _self_attribute_writes(_roots: Iterable[ast.AST]):
+    names: set[str] = set()
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Attribute():
+                    context = _StoreContext()
+                    context.visit(_node.ctx)
+                    if context.stores and ExpressionReference.decoded(_node.value).identifier == 'self':
+                        names.add(_node.attr)
+    return names
 
 
 @lru_cache(maxsize=256)
@@ -90,24 +91,12 @@ class InstalledClassSelfAttributes:
     names: frozenset[str]
 
 
-class _ModuleClassSelfAttributes(ast.NodeVisitor):
-    """Collect `self.<name>` writes for every class in one module in a single pass."""
-
-    def __init__(self) -> None:
-        self.items: list[InstalledClassSelfAttributes] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        writes = _SelfAttributeWrites()
-        writes.visit(node)
-        self.items.append(
-            InstalledClassSelfAttributes(
-                simple_name=node.name,
-                line=node.lineno,
-                end_line=node.end_lineno or node.lineno,
-                names=frozenset(writes.names),
-            )
-        )
-        self.generic_visit(node)
+def _module_class_self_attributes(root: ast.AST) -> list[InstalledClassSelfAttributes]:
+    _result: list[InstalledClassSelfAttributes] = []
+    for node in iter_ast_nodes(root, ast.ClassDef):
+        writes = _self_attribute_writes((node,))
+        _result.append(InstalledClassSelfAttributes(simple_name=node.name, line=node.lineno, end_line=node.end_lineno or node.lineno, names=frozenset(writes)))
+    return _result
 
 
 class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttributes]):
@@ -117,9 +106,7 @@ class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttri
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[InstalledClassSelfAttributes]:
-        collector = _ModuleClassSelfAttributes()
-        collector.visit(parsed_module.module)
-        return collector.items
+        return _module_class_self_attributes(parsed_module.module)
 
 
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
@@ -143,10 +130,8 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
         return frozenset()
     finder = _ClassAtLine(declaration.simple_name, declaration.line)
     finder.visit(module)
-    writes = _SelfAttributeWrites()
-    for node in finder.found:
-        writes.visit(node)
-    return frozenset(writes.names)
+    writes = _self_attribute_writes(finder.found)
+    return frozenset(writes)
 
 
 @dataclass(frozen=True)

@@ -32,6 +32,7 @@ from nominal_refactor_advisor.source_identity import (
     STUB_SUFFIX,
     source_path_is_package_init,
 )
+from nominal_refactor_advisor.sdk_environment import current_virtual_env
 
 
 ItemT = TypeVar("ItemT")
@@ -85,7 +86,7 @@ class InstalledModule:
 
     @classmethod
     def current_virtual_env(cls) -> str | None:
-        return cls._virtual_env.get() or os.environ.get("VIRTUAL_ENV")
+        return current_virtual_env()
 
     @classmethod
     @contextmanager

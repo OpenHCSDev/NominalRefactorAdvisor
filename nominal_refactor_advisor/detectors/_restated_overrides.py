@@ -54,6 +54,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceAc
 from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
 @ScanCache.cached
@@ -99,42 +100,26 @@ def _is_own_namespace_expr(expr: ast.expr) -> bool:
     return False
 
 
-class _OwnDictKeyReadCollector(ast.NodeVisitor):
-    """Collect constant string keys read directly from `.__dict__` or `vars(...)`."""
+def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
+    _module = parsed_module
+    keys: dict[str, int] = {}
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._module = parsed_module
-        self.keys: dict[str, int] = {}
-
-    def _record_key_expr(self, expr: ast.expr, lineno: int) -> None:
+    def _record_key_expr(expr: ast.expr, lineno: int) -> None:
         key = _constant_string_key(expr)
-        if key and key not in self.keys:
-            self.keys[key] = lineno
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if (
-            node.args
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in {"get", "pop"}
-            and _is_own_namespace_expr(node.func.value)
-        ):
-            self._record_key_expr(node.args[0], node.lineno)
-        self.generic_visit(node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if _is_own_namespace_expr(node.value):
-            self._record_key_expr(node.slice, node.lineno)
-        self.generic_visit(node)
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if (
-            len(node.ops) == 1
-            and len(node.comparators) == 1
-            and isinstance(node.ops[0], (ast.In, ast.NotIn))
-            and _is_own_namespace_expr(node.comparators[0])
-        ):
-            self._record_key_expr(node.left, node.lineno)
-        self.generic_visit(node)
+        if key and key not in keys:
+            keys[key] = lineno
+    for _node in iter_ast_preorder(_root):
+        match _node:
+            case ast.Call():
+                if _node.args and isinstance(_node.func, ast.Attribute) and (_node.func.attr in {'get', 'pop'}) and _is_own_namespace_expr(_node.func.value):
+                    _record_key_expr(_node.args[0], _node.lineno)
+            case ast.Subscript():
+                if _is_own_namespace_expr(_node.value):
+                    _record_key_expr(_node.slice, _node.lineno)
+            case ast.Compare():
+                if len(_node.ops) == 1 and len(_node.comparators) == 1 and isinstance(_node.ops[0], (ast.In, ast.NotIn)) and _is_own_namespace_expr(_node.comparators[0]):
+                    _record_key_expr(_node.left, _node.lineno)
+    return keys
 
 
 class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
@@ -147,9 +132,8 @@ class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
         if "__dict__" not in parsed_module.source and "vars(" not in parsed_module.source:
             return
-        collector = _OwnDictKeyReadCollector(parsed_module)
-        collector.visit(parsed_module.module)
-        for key_name, lineno in sorted(collector.keys.items()):
+        collector = _own_dict_key_read_collector(parsed_module.module, parsed_module)
+        for key_name, lineno in sorted(collector.items()):
             yield OwnDictKeyReadSite(
                 file_path=parsed_module.file_path,
                 lineno=lineno,
@@ -208,82 +192,6 @@ class RestatedOverrideDetector(
         (CapabilityTag.MRO_ORDERING,),
         (ObservationTag.CLASS_FAMILY,),
     )
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        with suspend_cyclic_gc():
-            CollectedFamilyCacheContext.preload_family_batches(
-                target_modules, CompactModuleClassProjectionFamily
-            )
-            target_projs = tuple(
-                item
-                for m in target_modules
-                for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-            )
-            target_classes = tuple(
-                indexed
-                for proj in target_projs
-                for indexed in proj.classes
-                if indexed.base_references
-            )
-            if not target_classes:
-                return []
-            class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-            needed_paths = {indexed.file_path for indexed in target_classes}
-            for indexed in target_classes:
-                for anc in class_index.ancestor_symbols(indexed.symbol):
-                    anc_cls = class_index.classes_by_symbol.get(anc)
-                    if anc_cls is not None:
-                        needed_paths.add(anc_cls.file_path)
-            relevant_modules = tuple(
-                m for m in modules.modules if m.file_path in needed_paths
-            )
-            CollectedFamilyCacheContext.preload_family_batches(
-                relevant_modules, CompactModuleClassProjectionFamily
-            )
-            relevant_projs = tuple(
-                item
-                for m in relevant_modules
-                for item in collect_family_items(m, CompactModuleClassProjectionFamily)
-            )
-            verdicts = ClassOverlapVerdicts(relevant_projs, class_index)
-            candidates = tuple(
-                candidate
-                for indexed in target_classes
-                if (candidate := self._candidate_for_class(verdicts, indexed))
-                is not None
-            )
-            if not candidates:
-                return []
-            own_dict_modules = tuple(
-                m
-                for m in modules.modules
-                if "__dict__" in m.source or "vars(" in m.source
-            )
-            if own_dict_modules:
-                CollectedFamilyCacheContext.preload_family_batches(
-                    own_dict_modules, OwnDictKeyReadProjectionFamily
-                )
-            own_dict_items = tuple(
-                item
-                for m in own_dict_modules
-                for item in collect_family_items(m, OwnDictKeyReadProjectionFamily)
-            )
-        filtered = self._filter_candidates(
-            {OwnDictKeyReadProjectionFamily: own_dict_items},
-            candidates,
-        )
-        return self._normalize_findings(
-            self._findings_for_candidates(filtered, config),
-            config,
-        )
 
     def _candidates_from_compact_projection_groups_context(
         self,
@@ -478,14 +386,9 @@ class RestatedOverrideDetector(
                 (NeededInput.PROOF,),
             )
         operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason="The class inherits the same declaration: every lookup reaches an identical copy.",
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, "The class inherits the same declaration: every lookup reaches an identical copy.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 __all__ = (

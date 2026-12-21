@@ -17,6 +17,7 @@ from typing import Any
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _LOOKUP_METHODS = frozenset({"member_named", "member_or_default"})
 _SELF_OR_CLS_NAMES = frozenset({"self", "cls"})
@@ -181,14 +182,12 @@ class _ShallowNodeProbe(ast.NodeVisitor):
         del node
 
 
-class _NameProbe(_ShallowNodeProbe):
-    """Extract a bare `ast.Name.id` without raw type checks."""
-
-    def __init__(self) -> None:
-        self.identifier: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.identifier = node.id
+def _name_probe(_node: ast.AST):
+    identifier: str = ''
+    match _node:
+        case ast.Name():
+            identifier = _node.id
+    return identifier
 
 
 class _AttrProbe(_ShallowNodeProbe):
@@ -200,9 +199,8 @@ class _AttrProbe(_ShallowNodeProbe):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self.attr_name = node.attr
-        probe = _NameProbe()
-        probe.visit(node.value)
-        self.base_name = probe.identifier
+        probe = _name_probe(node.value)
+        self.base_name = probe
 
 
 class _StringLiteralProbe(_ShallowNodeProbe):
@@ -223,34 +221,29 @@ class _StringLiteralProbe(_ShallowNodeProbe):
             self.string_value = text
 
 
-class _KeyArgExtractor(_ShallowNodeProbe):
-    """Extract `_DirectKeyExpr` from `x.attr` or `x.method()`."""
-
-    def __init__(self) -> None:
-        self.keys: list[_DirectKeyExpr] = []
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.keys.append(_DirectKeyExpr(attr_name=node.attr, is_call=False))
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.args or node.keywords:
-            return
-        attr_probe = _AttrProbe()
-        attr_probe.visit(node.func)
-        if attr_probe.attr_name:
-            self.keys.append(_DirectKeyExpr(attr_name=attr_probe.attr_name, is_call=True))
+def _key_arg_extractor(_node: ast.AST):
+    keys: list[_DirectKeyExpr] = []
+    match _node:
+        case ast.Attribute():
+            keys.append(_DirectKeyExpr(attr_name=_node.attr, is_call=False))
+        case ast.Call():
+            if _node.args or _node.keywords:
+                return keys
+            attr_probe = _AttrProbe()
+            attr_probe.visit(_node.func)
+            if attr_probe.attr_name:
+                keys.append(_DirectKeyExpr(attr_name=attr_probe.attr_name, is_call=True))
+    return keys
 
 
 def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]:
-    extractor = _KeyArgExtractor()
-    extractor.visit(expr)
-    return tuple(extractor.keys)
+    extractor = _key_arg_extractor(expr)
+    return tuple(extractor)
 
 
 def _bare_name(expr: ast.AST) -> str:
-    probe = _NameProbe()
-    probe.visit(expr)
-    return probe.identifier
+    probe = _name_probe(expr)
+    return probe
 
 
 def _callee_simple_name(func_expr: ast.AST) -> str:
@@ -262,7 +255,7 @@ def _callee_simple_name(func_expr: ast.AST) -> str:
     return attr_probe.attr_name
 
 
-class _ModuleJoinScanner(ast.NodeVisitor):
+class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scan one module for `Target.member_named(...)` sites and helper/partial forwarders."""
 
     def __init__(self) -> None:
@@ -291,9 +284,6 @@ class _ModuleJoinScanner(ast.NodeVisitor):
         self._func_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._enter_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._enter_function(node)
 
     def _resolve_enclosing_param(self, arg_name: str) -> tuple[str, int]:

@@ -74,6 +74,7 @@ from nominal_refactor_advisor.refactors.inheritance_family_recipes import (
 )
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.registration_facets import _string_constant
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _ENUM_BASE_NAMES: frozenset[str] = frozenset(
     {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"}
@@ -243,7 +244,7 @@ class _ConstantLiteralProbe(ast.NodeVisitor):
         self.is_pure = False
 
 
-class _ClassBodyAttrExtractor(ast.NodeVisitor):
+class _ClassBodyAttrExtractor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Extract top-level class-body attributes, defaults, annotations, and methods."""
 
     def __init__(self, source: str) -> None:
@@ -324,9 +325,6 @@ class _ClassBodyAttrExtractor(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.methods.append(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.methods.append(node)
-
     def generic_visit(self, node: ast.AST) -> None:
         self.unsupported_reason = "unsupported statement in class body"
 
@@ -350,7 +348,7 @@ class _ClassmethodOrInitCheck(ast.NodeVisitor):
         return ""
 
 
-class _HollowEnumRefRewriter(ast.NodeVisitor):
+class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Rewrite every reference to collapsed hollow leaf classes onto `Base.MEMBER` across a module."""
 
     def __init__(
@@ -407,9 +405,6 @@ class _HollowEnumRefRewriter(ast.NodeVisitor):
             self.visit(value_node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -1271,14 +1266,9 @@ class HorizontalSubclassExplosionFindingRecipeSynthesizer(
         except (NeedsInput, ValueError):
             pass
         param_op = CollapseHollowSubclassesOperation(target=base_target)
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{param_op.operation_key()}",
-                reason=f"Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).",
-            ).with_proved_operation(param_op, context)
-            return self.executable_evaluation(recipe)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        return self.prove_operation_for_finding(
+            finding, context, param_op, f"Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).", recipe_id=f"{finding.stable_id}-{param_op.operation_key()}"
+        )
 
 
 __all__ = (

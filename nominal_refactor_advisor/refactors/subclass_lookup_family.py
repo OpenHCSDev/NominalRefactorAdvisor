@@ -21,11 +21,6 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -49,6 +44,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.semantic_match import is_docstring_stmt as _is_docstring_stmt
 
 _DECLARED_FAMILY_NAME = "DeclaredFamily"
 _DEFAULT_DECLARED_FAMILY_MODULE = "agent_comms.nominal.declared_family"
@@ -69,14 +65,6 @@ def _derived_declared_name(class_name: str, affix: str | None) -> str:
     if affix and stem.endswith(affix) and len(stem) > len(affix):
         stem = stem[: -len(affix)]
     return _camel_to_snake(stem)
-
-
-def _is_docstring_stmt(stmt: ast.stmt) -> bool:
-    return (
-        isinstance(stmt, ast.Expr)
-        and isinstance(stmt.value, ast.Constant)
-        and isinstance(stmt.value.value, str)
-    )
 
 
 def _statement_delete_offsets(
@@ -700,11 +688,9 @@ class SubclassLookupToDeclaredFamilyOperation(RepositorySourceReprovedOperation)
     """Migrate a `__subclasses__()` key-scanning root class family to `DeclaredFamily`."""
 
     operation_key_value: ClassVar[str] = "subclass_lookup_to_declared_family"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    lookup_method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    key_attr: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    lookup_method_name: str
+    key_attr: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

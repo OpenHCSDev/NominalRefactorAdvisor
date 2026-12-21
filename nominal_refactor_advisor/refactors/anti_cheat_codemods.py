@@ -22,10 +22,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -59,6 +55,7 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
     _mro_member_sets_for_class,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 def _annotation_simple_name(node: ast.expr) -> str | None:
@@ -519,7 +516,7 @@ def _is_dunder_name(name: str) -> bool:
     return name.startswith("__") and name.endswith("__")
 
 
-class _ExprShapeProbe(ast.NodeVisitor):
+class _ExprShapeProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Single-dispatch AST shape probe (starred, pass, func def, receiver annotation)."""
 
     def __init__(self) -> None:
@@ -557,10 +554,6 @@ class _ExprShapeProbe(ast.NodeVisitor):
         self._is_pass = True
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-        self._is_func_def = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
         self._is_func_def = True
 
@@ -642,7 +635,7 @@ class _TargetNameCollector(ast.NodeVisitor):
         return
 
 
-class _LocalScopeBindingCollector(ast.NodeVisitor):
+class _LocalScopeBindingCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect locally bound names within a single Python lexical block (excluding nested defs/classes)."""
 
     def __init__(self) -> None:
@@ -732,9 +725,6 @@ class _LocalScopeBindingCollector(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._bound.add(node.name)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._bound.add(node.name)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._bound.add(node.name)
 
@@ -742,7 +732,7 @@ class _LocalScopeBindingCollector(ast.NodeVisitor):
         del node
 
 
-class _FreeFunctionModuleInspector(ast.NodeVisitor):
+class _FreeFunctionModuleInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect a module's top-level functions, top-level bindings, and imports of `owner_module`."""
 
     def __init__(
@@ -808,9 +798,6 @@ class _FreeFunctionModuleInspector(ast.NodeVisitor):
         self._visit_nested_block(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._handle_func_def(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._handle_func_def(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -902,7 +889,7 @@ class _FreeFunctionModuleInspector(ast.NodeVisitor):
                 self.single_alias_module_imports[bound] = node
 
 
-class _MovedFunctionScopeRewriter(ast.NodeVisitor):
+class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scope-aware AST rewriter for moved free-function bodies and caller modules."""
 
     def __init__(
@@ -1242,9 +1229,6 @@ class _MovedFunctionScopeRewriter(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_nested_func(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_nested_func(node)
-
     def visit_Lambda(self, node: ast.Lambda) -> None:
         if self.refusal:
             return
@@ -1487,10 +1471,7 @@ def _owner_lineage_and_subclass_members(
 class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
     """Move a module's receiver-typed free-function cluster onto its owner class."""
 
-    function_names: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
+    function_names: tuple[str, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

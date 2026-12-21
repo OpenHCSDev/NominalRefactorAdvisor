@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from functools import singledispatchmethod, cached_property
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _MYPY_INCREMENTAL_ICE_LOGGER = logging.getLogger(__name__)
 _MYPY_INCREMENTAL_ICE_ERRORS = (RuntimeError, AssertionError, KeyError, TypeError, AttributeError)
@@ -52,6 +53,7 @@ from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 from uuid import uuid4
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.cache_paths import open_wal_sqlite
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.ast_annotation_types import (
     AstAnnotationResolver,
@@ -449,9 +451,7 @@ class TextState(SourceState):
 
     texts: tuple[tuple[str, str, str], ...]
 
-    @property
-    def state(self) -> tuple[tuple[str, str, str], ...]:
-        return self.texts
+    state = AliasProperty[tuple[tuple[str, str, str], ...]]('texts')
 
     def ast_resolver(self) -> AstAnnotationResolver:
         return AstAnnotationResolver(
@@ -2415,9 +2415,11 @@ class _ExportedTypeDiskCache:
     sources_digest: str
 
     def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = open_wal_sqlite(
+            self.db_path,
+            timeout=30.0,
+            isolation_level="",
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS exported_types ("
             "sources_digest TEXT NOT NULL, "

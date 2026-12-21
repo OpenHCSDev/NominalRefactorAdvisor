@@ -41,20 +41,12 @@ from typing import ClassVar
 from metaclass_registry.core import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     REGISTERED_TYPE_LINEAGE,
     SharedRegistryRootBase,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -96,6 +88,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.semantic_match import as_ast
 
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
 _ROSTER_CONTAINER_AST_TYPES = (ast.Tuple, ast.Set, ast.List)
@@ -137,19 +130,9 @@ def _canonical_literal_container(
     return type(node).__name__, literals
 
 
-class _LiteralSubscriptSliceProbe(ShallowAstNodeProbe):
-    """Whether `parent` is `Literal[node]` (or `typing.Literal[node]`) whose slice is `target`."""
-
-    is_literal_slice: bool = False
-
-    def __init__(self, target: ast.AST) -> None:
-        self._target = target
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.is_literal_slice = (
-            node.slice is self._target
-            and ExpressionReference.decoded(node.value).terminal_name == "Literal"
-        )
+def _literal_subscript_slice_probe(node: ast.AST, target: ast.AST) -> bool:
+    node = as_ast(node, ast.Subscript)
+    return False if node is None else (node.slice is target and ExpressionReference.decoded(node.value).terminal_name == 'Literal')
 
 
 def _is_literal_type_subscript_slice(
@@ -159,9 +142,7 @@ def _is_literal_type_subscript_slice(
     parent = parents.get(id(node))
     if parent is None:
         return False
-    probe = _LiteralSubscriptSliceProbe(node)
-    probe.visit(parent)
-    return probe.is_literal_slice
+    return _literal_subscript_slice_probe(parent, node)
 
 
 def _grouped_literal_containers(
@@ -1170,11 +1151,9 @@ class DeriveRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
     """Replace repeated literal set rosters with their owning `DeclaredFamily` or dataclass derivation."""
 
     operation_key_value: ClassVar[str] = "derive_repeated_literal_roster"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    literals_json: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    site_file_path: str
+    literals_json: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -1194,10 +1173,10 @@ class ExtractRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
     """Hoist or reuse a module-level constant for an immutable repeated string literal roster."""
 
     operation_key_value: ClassVar[str] = "extract_repeated_literal_roster"
-    site_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    container_kind: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    literals_json: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    constant_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    site_file_path: str
+    container_kind: str
+    literals_json: str
+    constant_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

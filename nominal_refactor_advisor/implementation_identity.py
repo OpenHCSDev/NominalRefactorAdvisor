@@ -20,6 +20,7 @@ from typing import Self, get_args
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NON_GENERIC_TYPES: frozenset[type] = frozenset(
@@ -184,9 +185,7 @@ class _DeclarationIdentityDiskCache:
         self._loaded = False
         self._dirty = False
 
-    @property
-    def cache_path(self) -> Path:
-        return self._cache_path
+    cache_path = AliasProperty[Path]('_cache_path')
 
     def _module_content_digest(self, module_name: str) -> str | None:
         if module_name in self._module_digests:

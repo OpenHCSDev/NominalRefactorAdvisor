@@ -145,62 +145,54 @@ def _build_module_pattern(old_modules: Sequence[str]) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_])({escaped})(?![A-Za-z0-9_])")
 
 
-class _StringLiteralCollector(ast.NodeVisitor):
-    """Collect non-docstring Python string constants and their spans via AST visitor dispatch."""
+def _string_literal_collector(_root: ast.AST):
+    literals: list[_CollectedStringLiteral] = []
+    _docstring_stmt: ast.stmt | None = None
+    _docstring_expr: ast.expr | None = None
+    _in_joined_str: bool = False
 
-    def __init__(self) -> None:
-        self.literals: list[_CollectedStringLiteral] = []
-        self._docstring_stmt: ast.stmt | None = None
-        self._docstring_expr: ast.expr | None = None
-        self._in_joined_str: bool = False
+    def _visit_scoped(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal _docstring_stmt
+        prev = _docstring_stmt
+        _docstring_stmt = node.body[0] if node.body else None
+        _visit_children(node)
+        _docstring_stmt = prev
 
-    def _visit_scoped(
-        self,
-        node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> None:
-        prev = self._docstring_stmt
-        self._docstring_stmt = node.body[0] if node.body else None
-        self.generic_visit(node)
-        self._docstring_stmt = prev
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    visit_Module = _visit_scoped
-    visit_ClassDef = _visit_scoped
-    visit_FunctionDef = _visit_scoped
-    visit_AsyncFunctionDef = _visit_scoped
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if node is self._docstring_stmt:
-            prev = self._docstring_expr
-            self._docstring_expr = node.value
-            self.generic_visit(node)
-            self._docstring_expr = prev
-            return
-        self.generic_visit(node)
-
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        prev = self._in_joined_str
-        self._in_joined_str = True
-        self.generic_visit(node)
-        self._in_joined_str = prev
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node is self._docstring_expr:
-            return
-        raw = node.value
-        if raw.__class__ is not str:
-            return
-        end_lineno = node.end_lineno or node.lineno
-        end_col = node.end_col_offset or node.col_offset
-        self.literals.append(
-            _CollectedStringLiteral(
-                lineno=node.lineno,
-                col_offset=node.col_offset,
-                end_lineno=end_lineno,
-                end_col_offset=end_col,
-                value=str(raw),
-                in_joined_str=self._in_joined_str,
-            )
-        )
+    def _visit(_node: ast.AST) -> None:
+        nonlocal _docstring_expr, _docstring_stmt, _in_joined_str
+        match _node:
+            case ast.Expr():
+                if _node is _docstring_stmt:
+                    prev = _docstring_expr
+                    _docstring_expr = _node.value
+                    _visit_children(_node)
+                    _docstring_expr = prev
+                    return
+                _visit_children(_node)
+            case ast.JoinedStr():
+                prev = _in_joined_str
+                _in_joined_str = True
+                _visit_children(_node)
+                _in_joined_str = prev
+            case ast.Constant():
+                if _node is _docstring_expr:
+                    return
+                raw = _node.value
+                if raw.__class__ is not str:
+                    return
+                end_lineno = _node.end_lineno or _node.lineno
+                end_col = _node.end_col_offset or _node.col_offset
+                literals.append(_CollectedStringLiteral(lineno=_node.lineno, col_offset=_node.col_offset, end_lineno=end_lineno, end_col_offset=end_col, value=str(raw), in_joined_str=_in_joined_str))
+            case ast.Module() | ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
+                _visit_scoped(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return literals
 
 
 def _iter_project_files(
@@ -264,10 +256,9 @@ def _scan_python_string_literals(
         tree = ast.parse(source_text, filename=file_path)
     except SyntaxError:
         return []
-    collector = _StringLiteralCollector()
-    collector.visit(tree)
+    collector = _string_literal_collector(tree)
     refs: list[StringModuleReference] = []
-    for item in collector.literals:
+    for item in collector:
         _append_reference_if_matched(
             refs,
             file_path=file_path,
@@ -316,12 +307,11 @@ def _rewrite_python_string_literals(
         tree = ast.parse(source_text, filename=file_path)
     except SyntaxError:
         return source_text, 0
-    collector = _StringLiteralCollector()
-    collector.visit(tree)
+    collector = _string_literal_collector(tree)
     source_bytes = source_text.encode("utf-8")
     offsets = _line_byte_offsets(source_bytes)
     edits: list[tuple[int, int, bytes, int]] = []
-    for item in collector.literals:
+    for item in collector:
         if item.in_joined_str or pattern.search(item.value) is None:
             continue
         if item.lineno - 1 >= len(offsets) or item.end_lineno - 1 >= len(offsets):

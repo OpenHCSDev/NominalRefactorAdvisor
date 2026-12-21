@@ -15,10 +15,6 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -54,6 +50,7 @@ from nominal_refactor_advisor.refactors.zero_one_tuple import (
     _SIGNATURE_PRESERVING_DECORATORS,
 )
 from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 BINDER = "at"
 """The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
@@ -225,9 +222,7 @@ class _BoundMethod:
         positional = (*self.method.args.posonlyargs, *self.method.args.args)
         return positional[0].arg
 
-    @property
-    def receiver_name(self) -> str:
-        return self.original_receiver_name
+    receiver_name = AliasProperty[str]('original_receiver_name')
 
     def owns_receiver(self, expression: ast.expr) -> bool:
         return ast.unparse(expression) in {self.original_receiver_name, "super()"}
@@ -434,9 +429,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
         self.edit(edits, geometry)
         self.edit_receiver_uses(edits, geometry, instance_nodes)
 
-    @property
-    def receiver_name(self) -> str:
-        return "self"
+    receiver_name = ConstantProperty[str]('self')
 
     def require_free_receiver(self) -> None:
         for parameters in _Parameters.within(ast.walk(self.method)):
@@ -595,7 +588,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     Refuses: a bound parameter given a default or shadowed by a nested scope; a call passing it
     by `*`/`**`; a method overriding one above the base; a base that is a dataclass."""
 
-    parameter: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         class_name = self.target.qualname

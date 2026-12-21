@@ -21,7 +21,6 @@ import ast
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import (
     PositionedAstNode,
@@ -32,10 +31,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -57,12 +52,10 @@ from nominal_refactor_advisor.refactors.collapse_mixin import (
     _bindings_for_parsed_module,
     _class_line_bounds,
     _CollapseAstProbe,
-    _module_has_future_annotations,
     _non_direct_import_refusal_reason,
     _open_extension_ancestor_refusal_reason,
     _registered_family_refusal_reason,
     _string_import_refusal_reason,
-    _TopLevelBindingsCollector,
 )
 from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
     _class_keyword_refusal_reason,
@@ -91,6 +84,8 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _TextSpanEdit,
 )
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _MAX_STATEFUL_LEAF_EXTRA_FIELDS = 2
 _MAX_ABSORBABLE_DTO_OPTIONAL_FIELDS = 2
@@ -185,51 +180,44 @@ class _StatefulLeafSpec(_CollapsedClassTarget):
     trivial_methods: Mapping[str, _TrivialTagMethodDecl] = field(default_factory=dict)
 
 
-class _ConstantKindProbe(ast.NodeVisitor):
-    """Inspect an AST constant value without isinstance or match/case type switches."""
-
-    def __init__(self) -> None:
-        self.is_str: bool = False
-        self.is_ellipsis: bool = False
-        self.has_bool: bool = False
-        self.bool_value: bool = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
+def _constant_kind_probe(root: ast.AST):
+    _r_is_str: bool = False
+    _r_is_ellipsis: bool = False
+    _r_has_bool: bool = False
+    _r_bool_value: bool = False
+    for node in iter_ast_nodes(root, ast.Constant):
         val = node.value
         if val is Ellipsis:
-            self.is_ellipsis = True
+            _r_is_ellipsis = True
         elif val is True:
-            self.has_bool = True
-            self.bool_value = True
+            _r_has_bool = True
+            _r_bool_value = True
         elif val is False:
-            self.has_bool = True
-            self.bool_value = False
+            _r_has_bool = True
+            _r_bool_value = False
         elif str(val) == val:
-            self.is_str = True
+            _r_is_str = True
+    return (_r_is_str, _r_is_ellipsis, _r_has_bool, _r_bool_value)
 
 
 def _is_docstring_or_ellipsis_expr(node: ast.Expr) -> bool:
-    probe = _ConstantKindProbe()
-    probe.visit(node.value)
-    return probe.is_str or probe.is_ellipsis
+    _probe_is_str, _probe_is_ellipsis, _, _ = _constant_kind_probe(node.value)
+    return _probe_is_str or _probe_is_ellipsis
 
 
-class _FrozenDecoratorProbe(ast.NodeVisitor):
-    """Read `frozen=True/False` from a `@dataclass(...)` call decorator."""
-
-    def __init__(self) -> None:
-        self.found: bool = False
-        self.frozen: bool = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        for kw in node.keywords:
-            if kw.arg == "frozen":
-                probe = _ConstantKindProbe()
-                probe.visit(kw.value)
-                if probe.has_bool:
-                    self.found = True
-                    self.frozen = probe.bool_value
-                    return
+def _frozen_decorator_probe_fn(_target: ast.AST) -> tuple[bool, bool]:
+    found: bool = False
+    frozen: bool = False
+    match _target:
+        case ast.Call() as node:
+            for kw in node.keywords:
+                if kw.arg == 'frozen':
+                    _, _, _probe_has_bool, _probe_bool_value = _constant_kind_probe(kw.value)
+                    if _probe_has_bool:
+                        found = True
+                        frozen = _probe_bool_value
+                        return (found, frozen)
+    return (found, frozen)
 
 
 class _SimpleSubjectVisitor(ast.NodeVisitor):
@@ -255,62 +243,52 @@ class _BitOrOpProbe(ast.NodeVisitor):
         self.is_bitor = True
 
 
-class _UnionNameProbe(ast.NodeVisitor):
-    """Detect `Union` or `typing.Union` subscript targets."""
-
-    def __init__(self) -> None:
-        self.is_union: bool = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_union = node.id == "Union"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_union = node.attr == "Union"
+def _union_name_probe_fn(_target: ast.AST) -> bool:
+    is_union: bool = False
+    match _target:
+        case ast.Name() as node:
+            is_union = node.id == 'Union'
+        case ast.Attribute() as node:
+            is_union = node.attr == 'Union'
+    return is_union
 
 
-class _TupleEltsVisitor(ast.NodeVisitor):
-    """Extract elements from an `ast.Tuple` or fall back to the single node."""
-
-    def __init__(self) -> None:
-        self.is_tuple: bool = False
-        self.elts: list[ast.expr] = []
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.is_tuple = True
-        self.elts = list(node.elts)
+def _tuple_elts_visitor_fn(_target: ast.AST) -> tuple[bool, list[ast.expr]]:
+    is_tuple: bool = False
+    elts: list[ast.expr] = []
+    match _target:
+        case ast.Tuple() as node:
+            is_tuple = True
+            elts = list(node.elts)
+    return (is_tuple, elts)
 
 
-class _UnionExprVisitor(ast.NodeVisitor):
-    """Flatten a `|` or `Union[...]` type expression into `(is_pipe_union, arms)`."""
-
-    def __init__(self) -> None:
-        self.result: tuple[bool, list[ast.expr]] | None = None
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        op_probe = _BitOrOpProbe()
-        op_probe.visit(node.op)
-        if not op_probe.is_bitor:
-            return
-        arms: list[ast.expr] = []
-        for side in (node.left, node.right):
-            nested = _flatten_union_expr_nodes(side)
-            if nested is not None and nested[0]:
-                arms.extend(nested[1])
+def _union_expr_visitor_fn(_target: ast.AST) -> tuple[bool, list[ast.expr]] | None:
+    result: tuple[bool, list[ast.expr]] | None = None
+    match _target:
+        case ast.BinOp() as node:
+            op_probe = _BitOrOpProbe()
+            op_probe.visit(node.op)
+            if not op_probe.is_bitor:
+                return result
+            arms: list[ast.expr] = []
+            for side in (node.left, node.right):
+                nested = _flatten_union_expr_nodes(side)
+                if nested is not None and nested[0]:
+                    arms.extend(nested[1])
+                else:
+                    arms.append(side)
+            result = (True, arms)
+        case ast.Subscript() as node:
+            _name_probe_is_union = _union_name_probe_fn(node.value)
+            if not _name_probe_is_union:
+                return result
+            _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_visitor_fn(node.slice)
+            if _tuple_probe_is_tuple:
+                result = (False, _tuple_probe_elts)
             else:
-                arms.append(side)
-        self.result = (True, arms)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        name_probe = _UnionNameProbe()
-        name_probe.visit(node.value)
-        if not name_probe.is_union:
-            return
-        tuple_probe = _TupleEltsVisitor()
-        tuple_probe.visit(node.slice)
-        if tuple_probe.is_tuple:
-            self.result = (False, tuple_probe.elts)
-        else:
-            self.result = (False, [node.slice])
+                result = (False, [node.slice])
+    return result
 
 
 class _InitSubclassFinder(ast.NodeVisitor):
@@ -363,12 +341,11 @@ class _BaseBodyPartitioner(ast.NodeVisitor):
         return
 
     def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _ConstantKindProbe()
-        probe.visit(node.value)
-        if self._current_index == 0 and probe.is_str:
+        _probe_is_str, _probe_is_ellipsis, _, _ = _constant_kind_probe(node.value)
+        if self._current_index == 0 and _probe_is_str:
             self.docstring_lines.extend(self._current_stmt_lines)
             return
-        if probe.is_ellipsis:
+        if _probe_is_ellipsis:
             return
         self.other_body_lines.extend(self._current_stmt_lines)
 
@@ -393,38 +370,32 @@ class _BaseBodyPartitioner(ast.NodeVisitor):
         self.other_body_lines.extend(self._current_stmt_lines)
 
 
-class _ClassInfoUnpacker(ast.NodeVisitor):
-    """Extract leaf class names and non-leaf expressions from `isinstance`'s second argument."""
-
-    def __init__(self, leaf_names: frozenset[str]) -> None:
-        self._leaf_names = leaf_names
-        self.target_names: list[str] = []
-        self.other_exprs: list[ast.expr] = []
-        self.matched: bool = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._leaf_names:
-            self.target_names.append(node.id)
-            self.matched = True
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.matched = True
-        for elt in node.elts:
-            elt_name = _CollapseAstProbe().name_id(elt)
-            if elt_name is not None and elt_name in self._leaf_names:
-                self.target_names.append(elt_name)
-            else:
-                self.other_exprs.append(elt)
+def _class_info_unpacker_fn(_target: ast.AST, leaf_names: frozenset[str]) -> tuple[list[str], list[ast.expr], bool]:
+    target_names: list[str] = []
+    other_exprs: list[ast.expr] = []
+    matched: bool = False
+    match _target:
+        case ast.Name() as node:
+            if node.id in leaf_names:
+                target_names.append(node.id)
+                matched = True
+        case ast.Tuple() as node:
+            matched = True
+            for elt in node.elts:
+                elt_name = _CollapseAstProbe().name_id(elt)
+                if elt_name is not None and elt_name in leaf_names:
+                    target_names.append(elt_name)
+                else:
+                    other_exprs.append(elt)
+    return (target_names, other_exprs, matched)
 
 
-class _StarredArgProbe(ast.NodeVisitor):
-    """Detect `ast.Starred` call arguments without a type switch."""
-
-    def __init__(self) -> None:
-        self.is_starred: bool = False
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self.is_starred = True
+def _starred_arg_probe_fn(_target: ast.AST) -> bool:
+    is_starred: bool = False
+    match _target:
+        case ast.Starred() as node:
+            is_starred = True
+    return is_starred
 
 
 class _DataclassBodyFieldVisitor(ast.NodeVisitor):
@@ -515,55 +486,44 @@ def _is_classvar_annotation_text(ann_src: str) -> bool:
     return ann_src == "ClassVar" or ann_src.startswith("ClassVar[") or ".ClassVar[" in ann_src
 
 
-class _ConstantReturnValueProbe(ast.NodeVisitor):
-    """Check whether an expression is a constant literal or non-self dotted attribute/name."""
-
-    def __init__(self) -> None:
-        self.is_constant_tag = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        del node
-        self.is_constant_tag = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_constant_tag = node.id not in ("self", "cls")
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        root_probe = _ConstantReturnValueProbe()
-        root_probe.visit(node.value)
-        self.is_constant_tag = root_probe.is_constant_tag and _simple_subject_expr(node)
+def _constant_return_value_probe(node: ast.AST):
+    match node:
+        case ast.Constant():
+            del node
+            return True
+        case ast.Name():
+            return node.id not in ('self', 'cls')
+        case ast.Attribute():
+            return _constant_return_value_probe(node.value) and _simple_subject_expr(node)
+        case _:
+            del node
+            return False
 
 
-class _TrivialReturnStmtProbe(ast.NodeVisitor):
-    """Check whether a statement is `return <constant/tag>` or a leading docstring."""
-
-    def __init__(self) -> None:
-        self.is_docstring = False
-        self.is_constant_return = False
-        self.return_values: list[ast.expr] = []
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _ConstantReturnValueProbe()
-        probe.visit(node.value)
-        if probe.is_constant_tag:
-            self.is_docstring = True
-
-    def visit_Return(self, node: ast.Return) -> None:
-        opt_vals = optional_values(node)
-        if len(opt_vals) != 1:
-            return
-        ret_val = opt_vals[0]
-        probe = _ConstantReturnValueProbe()
-        probe.visit(ret_val)
-        if probe.is_constant_tag:
-            self.is_constant_return = True
-            self.return_values.append(ret_val)
+def _trivial_return_stmt_probe(node: ast.AST):
+    match node:
+        case ast.Expr():
+            _r_is_docstring = False
+            _r_is_constant_return = False
+            _r_return_values: list[ast.expr] = []
+            if _constant_return_value_probe(node.value):
+                _r_is_docstring = True
+            return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+        case ast.Return():
+            _r_is_docstring = False
+            _r_is_constant_return = False
+            _r_return_values: list[ast.expr] = []
+            opt_vals = optional_values(node)
+            if len(opt_vals) != 1:
+                return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+            ret_val = opt_vals[0]
+            if _constant_return_value_probe(ret_val):
+                _r_is_constant_return = True
+                _r_return_values.append(ret_val)
+            return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+        case _:
+            del node
+            return (False, False, [])
 
 
 def _extract_trivial_tag_method_decl(
@@ -587,17 +547,15 @@ def _extract_trivial_tag_method_decl(
         is_property = True
     body = list(node.body)
     if len(body) == 2:
-        doc_probe = _TrivialReturnStmtProbe()
-        doc_probe.visit(body[0])
-        if doc_probe.is_docstring:
+        _doc_probe_is_docstring, _, _ = _trivial_return_stmt_probe(body[0])
+        if _doc_probe_is_docstring:
             body = [body[1]]
     if len(body) != 1:
         return None
-    ret_probe = _TrivialReturnStmtProbe()
-    ret_probe.visit(body[0])
-    if not ret_probe.is_constant_return or len(ret_probe.return_values) != 1:
+    _, _ret_probe_is_constant_return, _ret_probe_return_values = _trivial_return_stmt_probe(body[0])
+    if not _ret_probe_is_constant_return or len(_ret_probe_return_values) != 1:
         return None
-    ret_expr_src = _source_segment_single_line(source, ret_probe.return_values[0])
+    ret_expr_src = _source_segment_single_line(source, _ret_probe_return_values[0])
     if not ret_expr_src:
         return None
     ret_ann_src = ""
@@ -659,10 +617,9 @@ def _extract_dataclass_body_parts_with_decls(
 
 def _class_is_frozen_dataclass(cls_node: ast.ClassDef) -> bool:
     for dec in cls_node.decorator_list:
-        probe = _FrozenDecoratorProbe()
-        probe.visit(dec)
-        if probe.found:
-            return probe.frozen
+        _probe_found, _probe_frozen = _frozen_decorator_probe_fn(dec)
+        if _probe_found:
+            return _probe_frozen
     return False
 
 
@@ -675,9 +632,8 @@ def _simple_subject_expr(expr: ast.expr) -> bool:
 
 def _flatten_union_expr_nodes(expr: ast.expr) -> tuple[bool, list[ast.expr]] | None:
     """Return `(is_pipe_union, arms)` for a `|` or `Union[...]` type expression, else `None`."""
-    visitor = _UnionExprVisitor()
-    visitor.visit(expr)
-    return visitor.result
+    _visitor_result = _union_expr_visitor_fn(expr)
+    return _visitor_result
 
 
 def _expr_is_pure_type_union_with_leaf(expr: ast.expr, leaf_names: frozenset[str]) -> bool:
@@ -1412,7 +1368,7 @@ def _render_kind_enum_and_variant_lines(
     return tuple(f"{line}\n" for line in out)
 
 
-class _StatefulLeafRefRewriter(ast.NodeVisitor):
+class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Rewrite annotations, constructors, `isinstance`, and `match` sites for collapsed leaves."""
 
     def __init__(
@@ -1480,9 +1436,6 @@ class _StatefulLeafRefRewriter(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_fn_signature_and_body(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_fn_signature_and_body(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -1564,12 +1517,11 @@ class _StatefulLeafRefRewriter(ast.NodeVisitor):
         if len(node.args) != 2 or node.keywords:
             return False
         subject_expr, classinfo = node.args
-        unpacker = _ClassInfoUnpacker(frozenset(self._specs_by_leaf))
-        unpacker.visit(classinfo)
-        if not unpacker.matched:
+        _unpacker_target_names, _unpacker_other_exprs, _unpacker_matched = _class_info_unpacker_fn(classinfo, frozenset(self._specs_by_leaf))
+        if not _unpacker_matched:
             return False
-        target_names = unpacker.target_names
-        other_exprs = unpacker.other_exprs
+        target_names = _unpacker_target_names
+        other_exprs = _unpacker_other_exprs
         if not target_names:
             return False
         if _single_line_end_col(node) is None:
@@ -1633,9 +1585,8 @@ class _StatefulLeafRefRewriter(ast.NodeVisitor):
             ident = func_name
             spec = self._specs_by_leaf[ident]
             for arg in node.args:
-                starred_probe = _StarredArgProbe()
-                starred_probe.visit(arg)
-                if starred_probe.is_starred:
+                _starred_probe_is_starred = _starred_arg_probe_fn(arg)
+                if _starred_probe_is_starred:
                     self.unsafe_reason = (
                         f"starred positional call `{ident}(*...)` at line {node.lineno} "
                         "cannot be rewritten safely."
@@ -1784,10 +1735,7 @@ class _StatefulLeafRefRewriter(ast.NodeVisitor):
 class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
     """Collapse stateful thin-leaf dataclasses into one parameterized owner + `Enum` tag."""
 
-    subclasses: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget),
-        default=(),
-    )
+    subclasses: tuple[SourceRewriteTarget, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -2116,6 +2064,8 @@ def partition_stateful_thin_leaf_candidates_ast(
         )
         if type_conflict:
             continue
+        if len(field_types | {fdecl.name: fdecl.normalized_type for fdecl in extra}) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
+            continue
         if _has_dataclass_decorator(leaf_node) or extra:
             any_dataclass_or_stateful = True
         if trivial_methods:
@@ -2125,6 +2075,21 @@ def partition_stateful_thin_leaf_candidates_ast(
         qualifying.append(idx)
     if len(qualifying) < 2 or not any_dataclass_or_stateful:
         return (), False
+    # Paper1 Thm 4.8: unrelated leaves carrying disjoint extra fields under an empty-field
+    # serialization/marker base (e.g. DataclassJsonReport / SemanticRecord) are distinct
+    # domain schemas, not thin variants of one enum-tagged record.
+    if not base_field_names and field_types:
+        leaf_field_sets = [
+            frozenset(
+                f.name
+                for f in _extract_dataclass_body_parts(
+                    leaf_nodes_and_sources[i][0], leaf_nodes_and_sources[i][1]
+                )[0]
+            )
+            for i in qualifying
+        ]
+        if all(leaf_field_sets) and not frozenset.intersection(*leaf_field_sets):
+            return (), False
     return tuple(qualifying), has_trivial_tag_methods
 
 

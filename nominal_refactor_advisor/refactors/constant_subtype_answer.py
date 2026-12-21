@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import ast
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from collections.abc import Mapping
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Final
+from typing import Final, cast
 
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_projection import (
@@ -31,12 +30,6 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    CodemodPayloadRecord,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -78,10 +71,7 @@ from nominal_refactor_advisor.local_dataflow import (
     escaping_local_stores,
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    BooleanPredicateDispatchSite,
-    BoolOpSuffixDispatchSite,
     CapturedArgument,
-    ClassEnclosure,
     ComprehensionFlatteningRenderMixin,
     ConsumerBranchProofBase,
     DispatchKind,
@@ -91,51 +81,31 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     GeneratorComprehensionRenderMixin,
     _GuardedNoTautologicalUnwrap,
     InstanceDispatchKind,
-    LoopBoolReturnDispatchSite,
     OrElseGuardedStatementDispatchSite,
     OuterReceiverAlias,
-    PrefixGuardedAndReturningDispatchSite,
-    PrefixGuardedOrDispatchSite,
-    PrefixGuardedStatementDispatchSite,
     ResolvedMethodAnnotations,
-    ReturningStatementDispatchSite,
-    StatementDispatchSite,
-    TernaryDispatchSite,
+    ParsedTypeTest,
     TypeTestArm,
+    _extract_boolean_expr_site,
+    _extract_if_site,
+    _extract_ternary_site,
     TypeTestDispatchProof,
-    _always_terminates,
-    _always_void_terminates,
     _analyze_arm_bodies,
     _body_without_docstring,
     _class_append_edits,
     _cross_module_imports_for_body,
-    _ends_with_continue_only,
     _expr_occurs_in_nodes,
     _forward_unimportable_consumer_globals,
     require_non_trampoline_dispatch,
-    _has_any_return,
-    _has_break_or_continue,
-    _has_loop_break_or_yield,
-    _has_non_continue_loop_escape,
-    _has_value_return,
     _is_dispatchable_match_subject,
-    _is_pure_independent_guard,
     _is_pure_subject,
-    _subject_root_name,
     ClassDispatchKind,
     _outer_receiver_aliases,
     _render_method,
-    _rewrite_loop_continues_to_returns,
-    _rewrite_returns_to_true,
     _rewrite_subject_to_receiver,
     _statement_list_children,
     _strip_cyclic_local_annotations,
-    _strip_trailing_bare_return,
-    _strip_trailing_continue,
-    _trivial_pure_return,
-    _uniform_pure_return_expr,
     _upgrade_dispatch_site_to_assigning,
-    _with_loop_fallback_return,
 )
 
 _SEQUENCE_COMPREHENSION_NODES: Final = (ast.GeneratorExp, ast.ListComp, ast.SetComp)
@@ -144,6 +114,9 @@ from nominal_refactor_advisor.relocation_observations import (
     declares_abstract,
 )
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 ConstantValue = bool | str
 
@@ -302,1165 +275,33 @@ def _dummy_arm(body: tuple[ast.stmt, ...]) -> TypeTestArm:
     return TypeTestArm((), body, False)
 
 
-def _build_answer_statement_site(
-    first_test: ParsedAnswerTest,
+def _make_answer_test_parser(
+    member_name: str,
     kind: DispatchKind,
-    arms: tuple[TypeTestArm, ...],
-    arm_values: tuple[ConstantValue, ...],
-    default_body: tuple[ast.stmt, ...],
-    replaced_nodes: tuple[ast.stmt, ...],
-    is_whole_function: bool,
-    test_nodes: tuple[ast.AST, ...],
-    *,
-    container: list[ast.stmt] | None = None,
-    index: int | None = None,
-    whole_fn_body: list[ast.stmt] | None = None,
-) -> AnswerBranchSite | None:
-    all_bodies = (*(arm.body for arm in arms), default_body)
-    if any(_has_any_return(body) for body in all_bodies):
-        if all(_always_terminates(body) for body in all_bodies):
-            return AnswerBranchSite(
-                ReturningStatementDispatchSite(
-                    subject=first_test.subject,
-                    kind=kind,
-                    arms=arms,
-                    default_body=default_body,
-                    is_whole_function=is_whole_function,
-                    test_nodes=test_nodes,
-                    replaced_nodes=replaced_nodes,
-                ),
-                arm_values,
-            )
-        if container is None or index is None or whole_fn_body is None:
+) -> Callable[[ast.expr], ParsedTypeTest | None]:
+    def _parse(expr: ast.expr) -> ParsedTypeTest | None:
+        parsed = _parse_answer_test(expr, member_name)
+        if parsed is None:
             return None
-        tail = tuple(container[index + 1 :])
-        if not tail or not _always_terminates(tail) or _has_break_or_continue(tail):
-            return None
-        if any(
-            not _always_terminates(body) and _has_break_or_continue(body)
-            for body in all_bodies
-        ):
-            return None
-        extended_default = (
-            default_body if _always_terminates(default_body) else (*default_body, *tail)
-        )
-        extended_arms = tuple(
-            arm
-            if _always_terminates(arm.body)
-            else _dummy_arm((*arm.body, *tail))
-            for arm in arms
-        )
-        return AnswerBranchSite(
-            ReturningStatementDispatchSite(
-                subject=first_test.subject,
-                kind=kind,
-                arms=extended_arms,
-                default_body=extended_default,
-                is_whole_function=container is whole_fn_body and index == 0,
-                test_nodes=test_nodes,
-                replaced_nodes=tuple(container[index:]),
-            ),
-            arm_values,
-        )
-    return AnswerBranchSite(
-        StatementDispatchSite(
-            subject=first_test.subject,
+        return ParsedTypeTest(
+            subject=parsed.subject,
+            tested_exprs=(),
             kind=kind,
-            arms=arms,
-            default_body=default_body,
-            is_whole_function=is_whole_function,
-            test_nodes=test_nodes,
-            replaced_nodes=replaced_nodes,
-        ),
-        arm_values,
-    )
+            negated=parsed.negated,
+            exact=False,
+            test_node=parsed.test_node,
+            arm_key=parsed.tested_value,
+        )
+
+    return _parse
 
 
-def _extract_compound_answer_if(
-    container: list[ast.stmt],
-    index: int,
-    stmt: ast.If,
-    whole_fn_body: list[ast.stmt],
-    test_line: int,
-    member_name: str,
-    kind: DispatchKind,
-    in_loop_body: bool,
-) -> AnswerBranchSite | None:
-    test_expr: ast.expr = stmt.test
-    if (
-        isinstance(test_expr, ast.UnaryOp)
-        and isinstance(test_expr.op, ast.Not)
-        and isinstance(test_expr.operand, ast.BoolOp)
-        and len(test_expr.operand.values) >= 2
-    ):
-        de_morgan_op: ast.boolop = (
-            ast.Or() if isinstance(test_expr.operand.op, ast.And) else ast.And()
-        )
-        test_expr = ast.BoolOp(
-            op=de_morgan_op,
-            values=[
-                ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=value), value)
-                for value in test_expr.operand.values
-            ],
-        )
-    if not isinstance(test_expr, ast.BoolOp) or len(test_expr.values) < 2:
+def _wrap_answer_dispatch_site(site: DispatchSite | None) -> AnswerBranchSite | None:
+    if site is None:
         return None
-    if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
-        return None
-    first_value = test_expr.values[0]
-    first = (
-        _parse_answer_test(first_value, member_name)
-        if ast_node_covers_line(first_value, test_line)
-        else None
-    )
-    if first is None:
-        match_index: int | None = None
-        matched: ParsedAnswerTest | None = None
-        for idx, value in enumerate(test_expr.values[1:], start=1):
-            parsed = _parse_answer_test(value, member_name)
-            if parsed is not None and ast_node_covers_line(value, test_line):
-                match_index = idx
-                matched = parsed
-                break
-        if match_index is None or matched is None:
-            return None
-        prefix_values = test_expr.values[:match_index]
-        guard_expr: ast.expr = (
-            prefix_values[0]
-            if len(prefix_values) == 1
-            else ast.BoolOp(op=test_expr.op, values=prefix_values)
-        )
-        suffix_values = test_expr.values[match_index + 1 :]
-        suffix_expr: ast.expr | None = (
-            None
-            if not suffix_values
-            else (
-                suffix_values[0]
-                if len(suffix_values) == 1
-                else ast.BoolOp(op=test_expr.op, values=suffix_values)
-            )
-        )
-        if isinstance(test_expr.op, ast.Or) and (stmt.orelse or _has_any_return(stmt.body) or _always_terminates(stmt.body) or (in_loop_body and _ends_with_continue_only(stmt.body))):
-            if stmt.orelse:
-                if not (_has_any_return((stmt,)) and _always_terminates(stmt.body) and _always_terminates(stmt.orelse)):
-                    return None
-                fallback_body: tuple[ast.stmt, ...] = (
-                    (
-                        ast.If(
-                            test=suffix_expr,
-                            body=list(stmt.body),
-                            orelse=list(stmt.orelse),
-                        ),
-                    )
-                    if suffix_expr is not None
-                    else tuple(stmt.orelse)
-                )
-                arm_body = fallback_body if matched.negated else tuple(stmt.body)
-                default_body = tuple(stmt.body) if matched.negated else fallback_body
-                return AnswerBranchSite(
-                    PrefixGuardedOrDispatchSite(
-                        subject=matched.subject,
-                        kind=kind,
-                        arms=(_dummy_arm(arm_body),),
-                        default_body=default_body,
-                        is_whole_function=False,
-                        test_nodes=(matched.test_node,),
-                        replaced_nodes=(stmt,),
-                        guard_expr=guard_expr,
-                        guard_body=tuple(stmt.body),
-                        returns_value=True,
-                    ),
-                    (matched.tested_value,),
-                )
-            tail = container[index + 1 :]
-            if tail and _always_terminates(stmt.body) and _always_terminates(tail):
-                replaced = tuple(container[index:])
-                fallback_body = (
-                    (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail)
-                    if suffix_expr is not None
-                    else tuple(tail)
-                )
-                arm_body = fallback_body if matched.negated else tuple(stmt.body)
-                default_body = tuple(stmt.body) if matched.negated else fallback_body
-                return AnswerBranchSite(
-                    PrefixGuardedOrDispatchSite(
-                        subject=matched.subject,
-                        kind=kind,
-                        arms=(_dummy_arm(arm_body),),
-                        default_body=default_body,
-                        is_whole_function=False,
-                        test_nodes=(matched.test_node,),
-                        replaced_nodes=replaced,
-                        guard_expr=guard_expr,
-                        guard_body=tuple(stmt.body),
-                        returns_value=_has_any_return(replaced),
-                    ),
-                    (matched.tested_value,),
-                )
-            if (
-                container is whole_fn_body
-                and tail
-                and _always_void_terminates(stmt.body)
-                and not _has_value_return(tail)
-            ):
-                stripped = _strip_trailing_bare_return(stmt.body)
-                fallback_body = (
-                    (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail)
-                    if suffix_expr is not None
-                    else tuple(tail)
-                )
-                arm_body = fallback_body if matched.negated else stripped
-                default_body = stripped if matched.negated else fallback_body
-                return AnswerBranchSite(
-                    PrefixGuardedOrDispatchSite(
-                        subject=matched.subject,
-                        kind=kind,
-                        arms=(_dummy_arm(arm_body),),
-                        default_body=default_body,
-                        is_whole_function=False,
-                        test_nodes=(matched.test_node,),
-                        replaced_nodes=tuple(container[index:]),
-                        guard_expr=guard_expr,
-                        guard_body=tuple(stmt.body),
-                        returns_value=False,
-                    ),
-                    (matched.tested_value,),
-                )
-            if (
-                in_loop_body
-                and tail
-                and _ends_with_continue_only(stmt.body)
-                and not _has_non_continue_loop_escape(tail)
-            ):
-                stripped = _strip_trailing_continue(stmt.body)
-                rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-                fallback_body = (
-                    (
-                        ast.If(
-                            test=suffix_expr,
-                            body=[*stmt.body[:-1], ast.Return(value=None)],
-                            orelse=[],
-                        ),
-                        *rewritten_tail,
-                    )
-                    if suffix_expr is not None
-                    else rewritten_tail
-                )
-                arm_body = fallback_body if matched.negated else stripped
-                default_body = stripped if matched.negated else fallback_body
-                return AnswerBranchSite(
-                    PrefixGuardedOrDispatchSite(
-                        subject=matched.subject,
-                        kind=kind,
-                        arms=(_dummy_arm(arm_body),),
-                        default_body=default_body,
-                        is_whole_function=False,
-                        test_nodes=(matched.test_node,),
-                        replaced_nodes=tuple(container[index:]),
-                        guard_expr=guard_expr,
-                        guard_body=tuple(stmt.body),
-                        returns_value=False,
-                    ),
-                    (matched.tested_value,),
-                )
-            if stmt.orelse:
-                if (
-                    _is_pure_subject(matched.subject)
-                    and _subject_root_name(matched.subject) is not None
-                    and all(
-                        _is_pure_independent_guard(val, matched.subject)
-                        for val in prefix_values
-                    )
-                ):
-                    other_values = [*prefix_values, *suffix_values]
-                    other_expr: ast.expr = (
-                        other_values[0]
-                        if len(other_values) == 1
-                        else ast.BoolOp(op=ast.Or(), values=other_values)
-                    )
-                    cond_body: tuple[ast.stmt, ...] = (
-                        ast.If(
-                            test=other_expr,
-                            body=list(stmt.body),
-                            orelse=list(stmt.orelse),
-                        ),
-                    )
-                    arm_body = cond_body if matched.negated else tuple(stmt.body)
-                    default_body = tuple(stmt.body) if matched.negated else cond_body
-                    return _build_answer_statement_site(
-                        matched,
-                        kind,
-                        (_dummy_arm(arm_body),),
-                        (matched.tested_value,),
-                        default_body,
-                        (stmt,),
-                        container is whole_fn_body and len(whole_fn_body) == 1,
-                        (matched.test_node,),
-                        container=container,
-                        index=index,
-                        whole_fn_body=whole_fn_body,
-                    )
-                return None
-            if _has_any_return(stmt.body):
-                return None
-        if isinstance(test_expr.op, ast.And):
-            if stmt.orelse:
-                if (
-                    _always_terminates(stmt.body)
-                    and _has_any_return(stmt.body)
-                    and not _has_break_or_continue(stmt.body)
-                    and (fallback := _trivial_pure_return(stmt.orelse)) is not None
-                ):
-                    hit_body: tuple[ast.stmt, ...] = (
-                        (
-                            ast.If(
-                                test=suffix_expr,
-                                body=list(stmt.body),
-                                orelse=[fallback],
-                            ),
-                        )
-                        if suffix_expr is not None
-                        else tuple(stmt.body)
-                    )
-                    arm_body = (fallback,) if matched.negated else hit_body
-                    default_body = hit_body if matched.negated else (fallback,)
-                    return AnswerBranchSite(
-                        PrefixGuardedAndReturningDispatchSite(
-                            subject=matched.subject,
-                            kind=kind,
-                            arms=(_dummy_arm(arm_body),),
-                            default_body=default_body,
-                            is_whole_function=False,
-                            test_nodes=(matched.test_node,),
-                            replaced_nodes=(stmt,),
-                            guard_expr=guard_expr,
-                            fallback_return=fallback,
-                        ),
-                        (matched.tested_value,),
-                    )
-                if (
-                    _is_pure_subject(matched.subject)
-                    and _subject_root_name(matched.subject) is not None
-                    and all(
-                        _is_pure_independent_guard(val, matched.subject)
-                        for val in prefix_values
-                    )
-                ):
-                    other_values = [*prefix_values, *suffix_values]
-                    other_expr: ast.expr = (
-                        other_values[0]
-                        if len(other_values) == 1
-                        else ast.BoolOp(op=ast.And(), values=other_values)
-                    )
-                    cond_body: tuple[ast.stmt, ...] = (
-                        ast.If(
-                            test=other_expr,
-                            body=list(stmt.body),
-                            orelse=list(stmt.orelse),
-                        ),
-                    )
-                    arm_body = tuple(stmt.orelse) if matched.negated else cond_body
-                    default_body = cond_body if matched.negated else tuple(stmt.orelse)
-                    return _build_answer_statement_site(
-                        matched,
-                        kind,
-                        (_dummy_arm(arm_body),),
-                        (matched.tested_value,),
-                        default_body,
-                        (stmt,),
-                        container is whole_fn_body and len(whole_fn_body) == 1,
-                        (matched.test_node,),
-                        container=container,
-                        index=index,
-                        whole_fn_body=whole_fn_body,
-                    )
-                return None
-            tail = container[index + 1 :]
-            if (
-                tail
-                and _always_terminates(stmt.body)
-                and _has_any_return(stmt.body)
-                and not _has_break_or_continue(stmt.body)
-                and (fallback := _trivial_pure_return(tail)) is not None
-            ):
-                hit_body = (
-                    (
-                        ast.If(
-                            test=suffix_expr,
-                            body=list(stmt.body),
-                            orelse=[fallback],
-                        ),
-                    )
-                    if suffix_expr is not None
-                    else tuple(stmt.body)
-                )
-                arm_body = (fallback,) if matched.negated else hit_body
-                default_body = hit_body if matched.negated else (fallback,)
-                return AnswerBranchSite(
-                    PrefixGuardedAndReturningDispatchSite(
-                        subject=matched.subject,
-                        kind=kind,
-                        arms=(_dummy_arm(arm_body),),
-                        default_body=default_body,
-                        is_whole_function=False,
-                        test_nodes=(matched.test_node,),
-                        replaced_nodes=tuple(container[index:]),
-                        guard_expr=guard_expr,
-                        fallback_return=fallback,
-                    ),
-                    (matched.tested_value,),
-                )
-            if (
-                tail
-                and _always_terminates(tail)
-                and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-                and not _has_break_or_continue(stmt.body)
-                and _is_pure_subject(matched.subject)
-                and _subject_root_name(matched.subject) is not None
-                and all(
-                    _is_pure_independent_guard(val, matched.subject)
-                    for val in prefix_values
-                )
-            ):
-                other_values = [*prefix_values, *suffix_values]
-                other_expr = (
-                    other_values[0]
-                    if len(other_values) == 1
-                    else ast.BoolOp(op=ast.And(), values=other_values)
-                )
-                cond_body = (
-                    ast.If(test=other_expr, body=list(stmt.body), orelse=[]),
-                    *tail,
-                )
-                arm_body = tuple(tail) if matched.negated else cond_body
-                default_body = cond_body if matched.negated else tuple(tail)
-                return _build_answer_statement_site(
-                    matched,
-                    kind,
-                    (_dummy_arm(arm_body),),
-                    (matched.tested_value,),
-                    default_body,
-                    tuple(container[index:]),
-                    container is whole_fn_body and index == 0,
-                    (matched.test_node,),
-                    container=container,
-                    index=index,
-                    whole_fn_body=whole_fn_body,
-                )
-            if _has_any_return(stmt.body):
-                return None
-            if (
-                container is whole_fn_body
-                and len(whole_fn_body) == 1
-                and _is_pure_subject(matched.subject)
-                and all(_is_pure_subject(val) for val in prefix_values)
-            ):
-                other_values = [*prefix_values, *suffix_values]
-                other_expr: ast.expr = (
-                    other_values[0]
-                    if len(other_values) == 1
-                    else ast.BoolOp(op=ast.And(), values=other_values)
-                )
-                conditional_body: tuple[ast.stmt, ...] = (
-                    ast.If(test=other_expr, body=list(stmt.body), orelse=[]),
-                )
-                arm_body = (ast.Pass(),) if matched.negated else conditional_body
-                default_body = conditional_body if matched.negated else (ast.Pass(),)
-                return AnswerBranchSite(
-                    StatementDispatchSite(
-                        subject=matched.subject,
-                        kind=kind,
-                        arms=(_dummy_arm(arm_body),),
-                        default_body=default_body,
-                        is_whole_function=True,
-                        test_nodes=(matched.test_node,),
-                        replaced_nodes=(stmt,),
-                    ),
-                    (matched.tested_value,),
-                )
-            matched_body: tuple[ast.stmt, ...] = (
-                (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),)
-                if suffix_expr is not None
-                else tuple(stmt.body)
-            )
-            arm_body = (ast.Pass(),) if matched.negated else matched_body
-            default_body = matched_body if matched.negated else (ast.Pass(),)
-            return AnswerBranchSite(
-                PrefixGuardedStatementDispatchSite(
-                    subject=matched.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=default_body,
-                    is_whole_function=False,
-                    test_nodes=(matched.test_node,),
-                    replaced_nodes=(stmt,),
-                    guard_expr=guard_expr,
-                ),
-                (matched.tested_value,),
-            )
-        if isinstance(test_expr.op, ast.Or):
-            if stmt.orelse or _has_any_return(stmt.body):
-                return None
-            fallback_body: tuple[ast.stmt, ...] = (
-                (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),)
-                if suffix_expr is not None
-                else (ast.Pass(),)
-            )
-            arm_body = fallback_body if matched.negated else tuple(stmt.body)
-            default_body = tuple(stmt.body) if matched.negated else fallback_body
-            return AnswerBranchSite(
-                OrElseGuardedStatementDispatchSite(
-                    subject=matched.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=default_body,
-                    is_whole_function=False,
-                    test_nodes=(matched.test_node,),
-                    replaced_nodes=(stmt,),
-                    guard_expr=guard_expr,
-                    guard_body=tuple(stmt.body),
-                ),
-                (matched.tested_value,),
-            )
-        return None
-
-    rest_values = test_expr.values[1:]
-    rest_expr: ast.expr = (
-        rest_values[0]
-        if len(rest_values) == 1
-        else ast.BoolOp(op=test_expr.op, values=rest_values)
-    )
-    if isinstance(test_expr.op, ast.And):
-        if stmt.orelse:
-            cond_body: tuple[ast.stmt, ...] = (
-                ast.If(test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)),
-            )
-            arm_body = tuple(stmt.orelse) if first.negated else cond_body
-            default_body = cond_body if first.negated else tuple(stmt.orelse)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return _build_answer_statement_site(
-                first,
-                kind,
-                (_dummy_arm(arm_body),),
-                (first.tested_value,),
-                default_body,
-                (stmt,),
-                is_whole,
-                (first.test_node,),
-                container=container,
-                index=index,
-                whole_fn_body=whole_fn_body,
-            )
-        tail = container[index + 1 :]
-        if (
-            tail
-            and _always_terminates(tail)
-            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-            and not _has_break_or_continue(stmt.body)
-        ):
-            cond_body = (
-                ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            arm_body = tuple(tail) if first.negated else cond_body
-            default_body = cond_body if first.negated else tuple(tail)
-            return _build_answer_statement_site(
-                first,
-                kind,
-                (_dummy_arm(arm_body),),
-                (first.tested_value,),
-                default_body,
-                tuple(container[index:]),
-                container is whole_fn_body and index == 0,
-                (first.test_node,),
-            )
-        if (
-            container is whole_fn_body
-            and tail
-            and _always_void_terminates(stmt.body)
-            and not _has_value_return(tail)
-        ):
-            cond_body = (
-                ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            arm_body = tuple(tail) if first.negated else cond_body
-            default_body = cond_body if first.negated else tuple(tail)
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=default_body,
-                    is_whole_function=index == 0,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=tuple(container[index:]),
-                ),
-                (first.tested_value,),
-            )
-        if (
-            in_loop_body
-            and tail
-            and _ends_with_continue_only(stmt.body)
-            and not _has_non_continue_loop_escape(tail)
-        ):
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            cond_body = (
-                ast.If(
-                    test=rest_expr,
-                    body=list(_strip_trailing_continue(stmt.body)),
-                    orelse=list(rewritten_tail),
-                ),
-            )
-            arm_body = rewritten_tail if first.negated else cond_body
-            default_body = cond_body if first.negated else rewritten_tail
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=default_body,
-                    is_whole_function=False,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=tuple(container[index:]),
-                ),
-                (first.tested_value,),
-            )
-        if not _has_any_return(stmt.body):
-            cond_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),)
-            arm_body = (ast.Pass(),) if first.negated else cond_body
-            default_body = cond_body if first.negated else (ast.Pass(),)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=default_body,
-                    is_whole_function=is_whole,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=(stmt,),
-                ),
-                (first.tested_value,),
-            )
-        if (
-            not _has_break_or_continue(stmt.body)
-            and not _has_loop_break_or_yield(stmt.body)
-            and (uniform_return := _uniform_pure_return_expr(stmt.body)) is not None
-        ):
-            true_body = _rewrite_returns_to_true(stmt.body)
-            cond_body = _with_loop_fallback_return(
-                (ast.If(test=rest_expr, body=list(true_body), orelse=[]),),
-                ast.Constant(value=False),
-            )
-            false_body = (ast.Return(value=ast.Constant(value=False)),)
-            arm_body = false_body if first.negated else cond_body
-            default_body = cond_body if first.negated else false_body
-            return AnswerBranchSite(
-                LoopBoolReturnDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=default_body,
-                    is_whole_function=False,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=(stmt,),
-                    return_expr=uniform_return,
-                ),
-                (first.tested_value,),
-            )
-        return None
-    if isinstance(test_expr.op, ast.Or) and first.negated:
-        if stmt.orelse:
-            arm_stmt = ast.If(
-                test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)
-            )
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return _build_answer_statement_site(
-                first,
-                kind,
-                (_dummy_arm((arm_stmt,)),),
-                (first.tested_value,),
-                tuple(stmt.body),
-                (stmt,),
-                is_whole,
-                (first.test_node,),
-            )
-        if len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Raise):
-            arm_stmt = ast.If(test=rest_expr, body=list(stmt.body), orelse=[])
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm((arm_stmt,)),),
-                    default_body=tuple(stmt.body),
-                    is_whole_function=is_whole,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=(stmt,),
-                ),
-                (first.tested_value,),
-            )
-        tail = container[index + 1 :]
-        if (
-            tail
-            and _always_terminates(tail)
-            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-            and not _has_break_or_continue(stmt.body)
-        ):
-            arm_body = (
-                ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            default_body = (
-                tuple(stmt.body)
-                if _always_terminates(stmt.body)
-                else (*stmt.body, *tail)
-            )
-            return _build_answer_statement_site(
-                first,
-                kind,
-                (_dummy_arm(arm_body),),
-                (first.tested_value,),
-                default_body,
-                tuple(container[index:]),
-                container is whole_fn_body and index == 0,
-                (first.test_node,),
-            )
-        if (
-            container is whole_fn_body
-            and tail
-            and _always_void_terminates(stmt.body)
-            and not _has_value_return(tail)
-        ):
-            arm_body = (
-                ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=_strip_trailing_bare_return(stmt.body),
-                    is_whole_function=index == 0,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=tuple(container[index:]),
-                ),
-                (first.tested_value,),
-            )
-        if (
-            in_loop_body
-            and tail
-            and _ends_with_continue_only(stmt.body)
-            and not _has_non_continue_loop_escape(tail)
-        ):
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            arm_body = (
-                ast.If(
-                    test=rest_expr,
-                    body=list(_strip_trailing_continue(stmt.body)),
-                    orelse=list(rewritten_tail),
-                ),
-            )
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(arm_body),),
-                    default_body=_strip_trailing_continue(stmt.body),
-                    is_whole_function=False,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=tuple(container[index:]),
-                ),
-                (first.tested_value,),
-            )
-    return None
-
-
-def _extract_answer_if(
-    container: list[ast.stmt],
-    index: int,
-    stmt: ast.If,
-    whole_fn_body: list[ast.stmt],
-    test_line: int,
-    member_name: str,
-    kind: DispatchKind,
-    in_loop_body: bool,
-) -> AnswerBranchSite | None:
-    first = _parse_answer_test(stmt.test, member_name)
-    if first is None:
-        return _extract_compound_answer_if(
-            container, index, stmt, whole_fn_body, test_line, member_name, kind, in_loop_body
-        )
-    subject_dump = ast.dump(first.subject)
-    if first.negated:
-        if stmt.orelse:
-            if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
-                branch_test = _parse_answer_test(stmt.orelse[0].test, member_name)
-                if (
-                    branch_test is not None
-                    and ast.dump(branch_test.subject) == subject_dump
-                ):
-                    return None
-            return _build_answer_statement_site(
-                first,
-                kind,
-                (_dummy_arm(tuple(stmt.orelse)),),
-                (first.tested_value,),
-                tuple(stmt.body),
-                (stmt,),
-                container is whole_fn_body and len(whole_fn_body) == 1,
-                (first.test_node,),
-                container=container,
-                index=index,
-                whole_fn_body=whole_fn_body,
-            )
-        if len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Raise):
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm((ast.Pass(),)),),
-                    default_body=tuple(stmt.body),
-                    is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=(stmt,),
-                ),
-                (first.tested_value,),
-            )
-        tail = container[index + 1 :]
-        if (
-            tail
-            and _always_terminates(tail)
-            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-        ):
-            return _build_answer_statement_site(
-                first,
-                kind,
-                (_dummy_arm(tuple(tail)),),
-                (first.tested_value,),
-                tuple(stmt.body),
-                tuple(container[index:]),
-                container is whole_fn_body and index == 0,
-                (first.test_node,),
-                container=container,
-                index=index,
-                whole_fn_body=whole_fn_body,
-            )
-        if (
-            container is whole_fn_body
-            and tail
-            and _always_void_terminates(stmt.body)
-            and not _has_value_return(tail)
-        ):
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(tuple(tail)),),
-                    default_body=_strip_trailing_bare_return(stmt.body),
-                    is_whole_function=index == 0,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=tuple(container[index:]),
-                ),
-                (first.tested_value,),
-            )
-        if (
-            in_loop_body
-            and tail
-            and _ends_with_continue_only(stmt.body)
-            and not _has_non_continue_loop_escape(tail)
-        ):
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm(rewritten_tail),),
-                    default_body=_strip_trailing_continue(stmt.body),
-                    is_whole_function=False,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=tuple(container[index:]),
-                ),
-                (first.tested_value,),
-            )
-        if not _has_any_return(stmt.body):
-            return AnswerBranchSite(
-                StatementDispatchSite(
-                    subject=first.subject,
-                    kind=kind,
-                    arms=(_dummy_arm((ast.Pass(),)),),
-                    default_body=tuple(stmt.body),
-                    is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
-                    test_nodes=(first.test_node,),
-                    replaced_nodes=(stmt,),
-                ),
-                (first.tested_value,),
-            )
-        return None
-
-    arms_list: list[TypeTestArm] = [_dummy_arm(tuple(stmt.body))]
-    values_list: list[ConstantValue] = [first.tested_value]
-    test_nodes: list[ast.AST] = [first.test_node]
-    current_orelse = stmt.orelse
-    while len(current_orelse) == 1 and isinstance(current_orelse[0], ast.If):
-        branch = current_orelse[0]
-        branch_test = _parse_answer_test(branch.test, member_name)
-        if branch_test is None or ast.dump(branch_test.subject) != subject_dump:
-            break
-        if branch_test.negated:
-            return None
-        arms_list.append(_dummy_arm(tuple(branch.body)))
-        values_list.append(branch_test.tested_value)
-        test_nodes.append(branch_test.test_node)
-        current_orelse = branch.orelse
-
-    if current_orelse:
-        return _build_answer_statement_site(
-            first,
-            kind,
-            tuple(arms_list),
-            tuple(values_list),
-            tuple(current_orelse),
-            (stmt,),
-            container is whole_fn_body and len(whole_fn_body) == 1,
-            tuple(test_nodes),
-            container=container,
-            index=index,
-            whole_fn_body=whole_fn_body,
-        )
-    tail = container[index + 1 :]
-    if (
-        tail
-        and _always_terminates(tail)
-        and (
-            all(_always_terminates(arm.body) for arm in arms_list)
-            or any(_has_any_return(arm.body) for arm in arms_list)
-        )
-    ):
-        return _build_answer_statement_site(
-            first,
-            kind,
-            tuple(arms_list),
-            tuple(values_list),
-            tuple(tail),
-            tuple(container[index:]),
-            container is whole_fn_body and index == 0,
-            tuple(test_nodes),
-            container=container,
-            index=index,
-            whole_fn_body=whole_fn_body,
-        )
-    if (
-        container is whole_fn_body
-        and tail
-        and all(_always_void_terminates(arm.body) for arm in arms_list)
-        and not _has_value_return(tail)
-    ):
-        stripped_arms = tuple(_dummy_arm(_strip_trailing_bare_return(arm.body)) for arm in arms_list)
-        return AnswerBranchSite(
-            StatementDispatchSite(
-                subject=first.subject,
-                kind=kind,
-                arms=stripped_arms,
-                default_body=tuple(tail),
-                is_whole_function=index == 0,
-                test_nodes=tuple(test_nodes),
-                replaced_nodes=tuple(container[index:]),
-            ),
-            tuple(values_list),
-        )
-    if (
-        in_loop_body
-        and tail
-        and all(_ends_with_continue_only(arm.body) for arm in arms_list)
-        and not _has_non_continue_loop_escape(tail)
-    ):
-        rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-        stripped_arms = tuple(_dummy_arm(_strip_trailing_continue(arm.body)) for arm in arms_list)
-        return AnswerBranchSite(
-            StatementDispatchSite(
-                subject=first.subject,
-                kind=kind,
-                arms=stripped_arms,
-                default_body=rewritten_tail,
-                is_whole_function=False,
-                test_nodes=tuple(test_nodes),
-                replaced_nodes=tuple(container[index:]),
-            ),
-            tuple(values_list),
-        )
-    if not any(_has_any_return(arm.body) for arm in arms_list):
-        return AnswerBranchSite(
-            StatementDispatchSite(
-                subject=first.subject,
-                kind=kind,
-                arms=tuple(arms_list),
-                default_body=(ast.Pass(),),
-                is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
-                test_nodes=tuple(test_nodes),
-                replaced_nodes=(stmt,),
-            ),
-            tuple(values_list),
-        )
-    return None
-
-
-def _extract_answer_ternary(
-    node: ast.IfExp,
-    is_whole_return: bool,
-    member_name: str,
-    kind: DispatchKind,
-    test_line: int | None = None,
-) -> AnswerBranchSite | None:
-    parsed = _parse_answer_test(node.test, member_name)
-    if parsed is not None:
-        if parsed.negated:
-            arm_body: tuple[ast.stmt, ...] = (ast.Return(value=node.orelse),)
-            default_body: tuple[ast.stmt, ...] = (ast.Return(value=node.body),)
-        else:
-            arm_body = (ast.Return(value=node.body),)
-            default_body = (ast.Return(value=node.orelse),)
-        return AnswerBranchSite(
-            TernaryDispatchSite(
-                subject=parsed.subject,
-                kind=kind,
-                arms=(_dummy_arm(arm_body),),
-                default_body=default_body,
-                is_whole_function=is_whole_return,
-                test_nodes=(parsed.test_node,),
-                node=node,
-            ),
-            (parsed.tested_value,),
-        )
-    if isinstance(node.test, ast.BoolOp) and len(node.test.values) >= 2:
-        match_idx: int | None = None
-        matched: ParsedAnswerTest | None = None
-        for idx, value in enumerate(node.test.values):
-            if test_line is not None and not ast_node_covers_line(value, test_line):
-                continue
-            candidate = _parse_answer_test(value, member_name)
-            if candidate is not None:
-                match_idx = idx
-                matched = candidate
-                break
-        if match_idx is None or matched is None:
-            return None
-        if match_idx > 0:
-            if _subject_root_name(matched.subject) is None or not all(
-                _is_pure_independent_guard(val, matched.subject)
-                for val in node.test.values[:match_idx]
-            ):
-                return None
-        rest_values = [
-            *node.test.values[:match_idx],
-            *node.test.values[match_idx + 1 :],
-        ]
-        rest_expr: ast.expr = (
-            rest_values[0]
-            if len(rest_values) == 1
-            else ast.BoolOp(op=node.test.op, values=rest_values)
-        )
-        rest_ifexp = ast.IfExp(test=rest_expr, body=node.body, orelse=node.orelse)
-        if isinstance(node.test.op, ast.Or):
-            if matched.negated:
-                arm_body = (ast.Return(value=rest_ifexp),)
-                default_body = (ast.Return(value=node.body),)
-            else:
-                arm_body = (ast.Return(value=node.body),)
-                default_body = (ast.Return(value=rest_ifexp),)
-        else:
-            if matched.negated:
-                arm_body = (ast.Return(value=node.orelse),)
-                default_body = (ast.Return(value=rest_ifexp),)
-            else:
-                arm_body = (ast.Return(value=rest_ifexp),)
-                default_body = (ast.Return(value=node.orelse),)
-        return AnswerBranchSite(
-            TernaryDispatchSite(
-                subject=matched.subject,
-                kind=kind,
-                arms=(_dummy_arm(arm_body),),
-                default_body=default_body,
-                is_whole_function=is_whole_return,
-                test_nodes=(matched.test_node,),
-                node=node,
-            ),
-            (matched.tested_value,),
-        )
-    return None
-
-
-def _extract_answer_boolop(
-    expr: ast.expr,
-    is_whole_return: bool,
-    test_line: int,
-    member_name: str,
-    kind: DispatchKind,
-) -> AnswerBranchSite | None:
-    if not isinstance(expr, ast.BoolOp) or len(expr.values) < 2:
-        return None
-    match_idx: int | None = None
-    matched: ParsedAnswerTest | None = None
-    for idx, value in enumerate(expr.values):
-        if not ast_node_covers_line(value, test_line):
-            continue
-        candidate = _parse_answer_test(value, member_name)
-        if candidate is not None:
-            match_idx = idx
-            matched = candidate
-            break
-    if match_idx is None or matched is None:
-        return None
-    rest_values = expr.values[match_idx + 1 :]
-    if not rest_values:
-        # Don't turn bare `x.flag` at the end of a BoolOp into another constant bool method.
-        return None
-    rest_expr: ast.expr = (
-        rest_values[0]
-        if len(rest_values) == 1
-        else ast.BoolOp(op=expr.op, values=rest_values)
-    )
-    if isinstance(expr.op, ast.And):
-        if matched.negated:
-            arm_body: tuple[ast.stmt, ...] = (ast.Return(value=ast.Constant(value=False)),)
-            default_body: tuple[ast.stmt, ...] = (ast.Return(value=rest_expr),)
-        else:
-            arm_body = (ast.Return(value=rest_expr),)
-            default_body = (ast.Return(value=ast.Constant(value=False)),)
-    else:
-        if matched.negated:
-            arm_body = (ast.Return(value=rest_expr),)
-            default_body = (ast.Return(value=ast.Constant(value=True)),)
-        else:
-            arm_body = (ast.Return(value=ast.Constant(value=True)),)
-            default_body = (ast.Return(value=rest_expr),)
-    if match_idx == 0:
-        return AnswerBranchSite(
-            BooleanPredicateDispatchSite(
-                subject=matched.subject,
-                kind=kind,
-                arms=(_dummy_arm(arm_body),),
-                default_body=default_body,
-                is_whole_function=is_whole_return,
-                test_nodes=(matched.test_node,),
-                predicate_expr=expr,
-            ),
-            (matched.tested_value,),
-        )
     return AnswerBranchSite(
-        BoolOpSuffixDispatchSite(
-            subject=matched.subject,
-            kind=kind,
-            arms=(_dummy_arm(arm_body),),
-            default_body=default_body,
-            is_whole_function=False,
-            test_nodes=(matched.test_node,),
-            predicate_expr=expr.values[match_idx],
-            end_expr=expr.values[-1],
-        ),
-        (matched.tested_value,),
+        site,
+        tuple(cast(ConstantValue, arm.arm_key) for arm in site.arms),
     )
 
 
@@ -1644,15 +485,17 @@ def find_answer_dispatch_site(
                 and any(ast_node_covers_line(value, test_line) for value in stmt.test.values)
             )
         ):
-            extracted = _extract_answer_if(
-                container,
-                index,
-                stmt,
-                body,
-                test_line,
-                member_name,
-                kind,
-                in_loop_body,
+            extracted = _wrap_answer_dispatch_site(
+                _extract_if_site(
+                    container,
+                    index,
+                    stmt,
+                    body,
+                    test_line,
+                    in_loop_body=in_loop_body,
+                    parse_test=_make_answer_test_parser(member_name, kind),
+                    prefer_raise_guard=True,
+                )
             )
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):
                 if id(stmt) in elif_if_ids:
@@ -1675,12 +518,13 @@ def find_answer_dispatch_site(
                         )
                     )
                 ):
-                    extracted = _extract_answer_ternary(
-                        ifexp,
-                        container is body and len(body) == 1,
-                        member_name,
-                        kind,
-                        test_line=test_line,
+                    extracted = _wrap_answer_dispatch_site(
+                        _extract_ternary_site(
+                            ifexp,
+                            container is body and len(body) == 1,
+                            test_line=test_line,
+                            parse_test=_make_answer_test_parser(member_name, kind),
+                        )
                     )
                     if extracted is not None and _subject_allowed_for_site(
                         extracted.dispatch
@@ -1689,12 +533,15 @@ def find_answer_dispatch_site(
                 case ast.Return(value=ast.BoolOp() as boolop) if any(
                     ast_node_covers_line(value, test_line) for value in boolop.values
                 ):
-                    extracted = _extract_answer_boolop(
-                        boolop,
-                        container is body and len(body) == 1,
-                        test_line,
-                        member_name,
-                        kind,
+                    extracted = _wrap_answer_dispatch_site(
+                        _extract_boolean_expr_site(
+                            boolop,
+                            container is body and len(body) == 1,
+                            test_line=test_line,
+                            parse_test=_make_answer_test_parser(member_name, kind),
+                            allow_bare=False,
+                            allow_multi=False,
+                        )
                     )
                     if extracted is not None and _subject_allowed_for_site(
                         extracted.dispatch
@@ -1731,8 +578,13 @@ def find_answer_dispatch_site(
                 and any(ast_node_covers_line(value, test_line) for value in node.test.values)
             )
         ):
-            extracted = _extract_answer_ternary(
-                node, False, member_name, kind, test_line=test_line
+            extracted = _wrap_answer_dispatch_site(
+                _extract_ternary_site(
+                    node,
+                    False,
+                    test_line=test_line,
+                    parse_test=_make_answer_test_parser(member_name, kind),
+                )
             )
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):
                 return extracted
@@ -1742,7 +594,16 @@ def find_answer_dispatch_site(
             and id(node) not in comp_ifs
             and any(ast_node_covers_line(value, test_line) for value in node.values)
         ):
-            extracted = _extract_answer_boolop(node, False, test_line, member_name, kind)
+            extracted = _wrap_answer_dispatch_site(
+                _extract_boolean_expr_site(
+                    node,
+                    False,
+                    test_line=test_line,
+                    parse_test=_make_answer_test_parser(member_name, kind),
+                    allow_bare=False,
+                    allow_multi=False,
+                )
+            )
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):
                 return extracted
     return None
@@ -2086,24 +947,6 @@ def _indent_methods(methods: Sequence[str], indent: str) -> str:
     return "\n".join(f"{indent}{line}" if line else "" for line in joined.splitlines())
 
 
-@dataclass(frozen=True)
-class ConstantAnswerPushConsumer(CodemodPayloadRecord):
-    """One consumer branch site to push onto its constant-answer family."""
-
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-
-    def __post_init__(self) -> None:
-        if self.test_line < 1:
-            raise ValueError("test_line must be a positive line number")
-        if not self.method_name.isidentifier() or keyword_module.iskeyword(self.method_name):
-            raise ValueError("method_name must be a Python identifier")
 
 
 def _iter_direct_returns(statements: Sequence[ast.stmt]) -> Iterator[ast.Return]:
@@ -2265,18 +1108,17 @@ class _ReceiverAttrNameProbe(ast.NodeVisitor):
         return
 
 
-class _ReceiverAttrAccessCollector(ast.NodeVisitor):
-    """Collect `<receiver>.<attr>` attribute accesses in pushed method statements."""
-
-    def __init__(self, receiver: str) -> None:
-        self._receiver = receiver
-        self.attrs: list[str] = []
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _ReceiverAttrNameProbe().name_id(node.value) == self._receiver:
-            if not (node.attr.startswith("__") and node.attr.endswith("__")):
-                self.attrs.append(node.attr)
-        self.generic_visit(node)
+def _receiver_attr_access_collector(_roots: Iterable[ast.AST], receiver: str):
+    _receiver = receiver
+    attrs: list[str] = []
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Attribute():
+                    if _ReceiverAttrNameProbe().name_id(_node.value) == _receiver:
+                        if not (_node.attr.startswith('__') and _node.attr.endswith('__')):
+                            attrs.append(_node.attr)
+    return attrs
 
 
 def _validate_pushed_receiver_attributes(
@@ -2286,10 +1128,8 @@ def _validate_pushed_receiver_attributes(
     statements: tuple[ast.stmt, ...],
 ) -> None:
     """Reject pushing statements that access undeclared `<receiver>.<attr>` members."""
-    collector = _ReceiverAttrAccessCollector(receiver)
-    for stmt in statements:
-        collector.visit(stmt)
-    if not collector.attrs:
+    collector = _receiver_attr_access_collector(statements, receiver)
+    if not collector:
         return
     if target_symbol not in classes:
         return
@@ -2324,7 +1164,7 @@ def _validate_pushed_receiver_attributes(
             if base_sym not in classes:
                 return
             stack.append(base_sym)
-    for attr in collector.attrs:
+    for attr in collector:
         if attr not in declared:
             target_qual = classes[target_symbol].qualname
             raise NeedsInput(
@@ -2842,10 +1682,8 @@ class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
     """Push consumer branches on a family's constant subtype answer onto the family,
     and delete the constant answer declarations atomically when no reads remain."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    consumers: tuple[ConstantAnswerPushConsumer, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ConstantAnswerPushConsumer)
-    )
+    member_name: str
+    consumers: tuple[PushForeignAbsenceBranchOperation, ...]
     delete_if_unread: bool = codemod_payload_field(
         BooleanPayloadValueCodec(), default=True
     )
@@ -2987,7 +1825,7 @@ class PushConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
 class DeleteConstantSubtypeAnswerOperation(RepositorySourceReprovedOperation):
     """Delete an unread constant subtype answer from its declaring family once consumers are pushed."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(self.member_name):
@@ -3191,7 +2029,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
         ]
         embedded_count = len(embedded_consumers)
         existing_dispatches = family.existing_dispatch_summary(snapshot)
-        consumers: list[ConstantAnswerPushConsumer] = []
+        consumers: list[PushForeignAbsenceBranchOperation] = []
         for consumer, consumer_target, function, _raw_site, needs_pick in resolved_consumers:
             if not needs_pick:
                 method_name = function.name
@@ -3258,7 +2096,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                     )
                 )
             consumers.append(
-                ConstantAnswerPushConsumer(
+                PushForeignAbsenceBranchOperation(
                     target=consumer_target,
                     test_line=consumer.line,
                     method_name=method_name,
@@ -3303,15 +2141,4 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-__all__ = (
-    "AnswerBranchSite",
-    "ConstantAnswerFamily",
-    "ConstantAnswerPushConsumer",
-    "ConstantAnswerPushProof",
-    "ConstantSubtypeAnswerFindingRecipeSynthesizer",
-    "DeleteConstantSubtypeAnswerOperation",
-    "OrElseGuardedStatementDispatchSite",
-    "ParsedAnswerTest",
-    "PushConstantSubtypeAnswerOperation",
-    "find_answer_dispatch_site",
-)
+__all__ = ('AnswerBranchSite', 'ConstantAnswerFamily', 'ConstantAnswerPushProof', 'ConstantSubtypeAnswerFindingRecipeSynthesizer', 'DeleteConstantSubtypeAnswerOperation', 'OrElseGuardedStatementDispatchSite', 'ParsedAnswerTest', 'PushConstantSubtypeAnswerOperation', 'find_answer_dispatch_site')

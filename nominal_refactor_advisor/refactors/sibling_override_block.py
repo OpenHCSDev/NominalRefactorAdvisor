@@ -31,11 +31,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -60,10 +55,10 @@ _MIN_BLOCK_DUMP_LEN = 200
 class SiblingBlockOccurrenceSpec(CodemodPayloadRecord):
     """One sibling class method containing the repeated 2-statement chained block."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    class_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    first_stmt_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    file_path: str
+    class_qualname: str
+    method_name: str
+    first_stmt_line: int
 
 
 @dataclass(frozen=True)
@@ -529,12 +524,8 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
     """Extract a repeated 2-statement chained block across sibling overrides into one shared helper."""
 
     operation_key_value: ClassVar[str] = "extract_sibling_override_block"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    occurrences: tuple[SiblingBlockOccurrenceSpec, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SiblingBlockOccurrenceSpec)
-    )
+    target: SourceRewriteTarget
+    occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
 
     def source_edits_from_snapshot(
         self,

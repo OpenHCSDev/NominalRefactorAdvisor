@@ -51,6 +51,7 @@ from nominal_refactor_advisor.local_dataflow import (
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.semantic_match import has_future_annotations as _has_future_annotations
 
 _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset(
     {
@@ -119,19 +120,6 @@ class _RuntimeModuleBindingCollector(ScopeBindingCollector):
                 self.visit(stmt)
         for stmt in node.orelse:
             self.visit(stmt)
-
-
-def _has_future_annotations(module: ast.Module) -> bool:
-    for stmt in module.body:
-        if is_docstring_statement(stmt):
-            continue
-        match stmt:
-            case ast.ImportFrom(module="__future__", names=aliases):
-                if any(alias.name == "annotations" for alias in aliases):
-                    return True
-            case _:
-                break
-    return False
 
 
 def _type_checking_guards(

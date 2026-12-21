@@ -306,18 +306,11 @@ class HiddenImportCycleDetector(
                     docstring=picked.judgement,
                     destination_module=candidate.destination_module,
                 )
-                try:
-                    recipe = RefactorRecipe(
-                        recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                        reason=(
-                            f"Declaring nominal contract base `{picked.name}` in "
+                return self.prove_operation_for_finding(
+                    finding, context, operation, f"Declaring nominal contract base `{picked.name}` in "
                             f"`{candidate.destination_module}` for `{candidate.class_name}` "
-                            f"lets {len(candidate.readers)} guarded import(s) load with no cycle."
-                        ),
-                    ).with_proved_operation(operation, context)
-                except (NeedsInput, ValueError) as error:
-                    return self.stopped_evaluation(error)
-                return self.executable_evaluation(recipe)
+                            f"lets {len(candidate.readers)} guarded import(s) load with no cycle.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+                )
         return plan.evaluate_plan_recipe(context, self, finding)
 
 

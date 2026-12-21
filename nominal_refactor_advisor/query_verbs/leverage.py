@@ -145,6 +145,8 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_dto_overlap_clusters,
     index_has_project_dataclass,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast, constant_str, is_ast, name_id, sequence_elts
 
 
 _OPEN_COLLAPSE_EXCLUSION_MARKERS: tuple[str, ...] = (
@@ -331,7 +333,7 @@ class DeadPrivateMethodCollapseRow(ClassCollapseRow):
         return ("delete-member", self.file_path, self.local_qualname, self.member_name)
 
 
-class _RuntimeValueRefCollector(ast.NodeVisitor):
+class _RuntimeValueRefCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect identifier names loaded in runtime value expressions (skipping annotations/bases)."""
 
     def __init__(self) -> None:
@@ -347,17 +349,6 @@ class _RuntimeValueRefCollector(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        for dec in node.decorator_list:
-            self.visit(dec)
-        for default in node.args.defaults:
-            self.visit(default)
-        for kw_default in node.args.kw_defaults:
-            if kw_default:
-                self.visit(kw_default)
-        for stmt in node.body:
-            self.visit(stmt)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
         for default in node.args.defaults:
@@ -1404,137 +1395,19 @@ def _find_dead_classes(
     return rows
 
 
-class _DispatchExprProbe(ShallowAstNodeProbe):
-    """Shallow AST visitor classifying one dispatch expression/pattern without foreign type switches."""
+class _DispatchExprProbe:
+    """Stateless dispatch-expression classifier backed by `semantic_match`."""
 
-    def __init__(self, enum_names: frozenset[str]) -> None:
-        self._enum_names = enum_names
-        self.literal_kind = ""
-        self.is_eq_or_is = False
-        self.is_in = False
-        self.is_or = False
-        self.name_id = ""
-        self.seq_elts: tuple[ast.expr, ...] = ()
-        self.next_if: ast.If | None = None
-        self.if_dispatch: tuple[str, str] | None = None
-        self.match_kind = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name_id = node.id
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        del node
-        self.is_eq_or_is = True
-
-    def visit_Is(self, node: ast.Is) -> None:
-        del node
-        self.is_eq_or_is = True
-
-    def visit_In(self, node: ast.In) -> None:
-        del node
-        self.is_in = True
-
-    def visit_Or(self, node: ast.Or) -> None:
-        del node
-        self.is_or = True
-
-    def visit_If(self, node: ast.If) -> None:
-        self.next_if = node
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.seq_elts = tuple(node.elts)
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self.seq_elts = tuple(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self.seq_elts = tuple(node.elts)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try:
-            _ = "" + node.value  # type: ignore[operator]
-        except TypeError:
-            return
-        self.literal_kind = "IMPL-1"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        owner_probe = _DispatchExprProbe(self._enum_names)
-        owner_probe.visit(node.value)
-        owner = owner_probe.name_id
-        if owner and (owner in self._enum_names or (owner[:1].isupper() and node.attr.isupper())):
-            self.literal_kind = "IMPL-2"
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if len(node.args) != 2 or node.keywords:
-            return
-        fn_probe = _DispatchExprProbe(self._enum_names)
-        fn_probe.visit(node.func)
-        if fn_probe.name_id == "isinstance":
-            self.if_dispatch = ("IMPL-3", ast.unparse(node.args[0]))
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1 or len(node.comparators) != 1:
-            return
-        op_probe = _DispatchExprProbe(self._enum_names)
-        op_probe.visit(node.ops[0])
-        comp = node.comparators[0]
-        if op_probe.is_eq_or_is:
-            lit_probe = _DispatchExprProbe(self._enum_names)
-            lit_probe.visit(comp)
-            if lit_probe.literal_kind:
-                self.if_dispatch = (lit_probe.literal_kind, ast.unparse(node.left))
-            return
-        if op_probe.is_in:
-            seq_probe = _DispatchExprProbe(self._enum_names)
-            seq_probe.visit(comp)
-            if not seq_probe.seq_elts:
-                return
-            kinds: set[str] = set()
-            for elt in seq_probe.seq_elts:
-                elt_probe = _DispatchExprProbe(self._enum_names)
-                elt_probe.visit(elt)
-                if not elt_probe.literal_kind:
-                    return
-                kinds.add(elt_probe.literal_kind)
-            if len(kinds) == 1:
-                self.if_dispatch = (next(iter(kinds)), ast.unparse(node.left))
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        op_probe = _DispatchExprProbe(self._enum_names)
-        op_probe.visit(node.op)
-        if not op_probe.is_or or not node.values:
-            return
-        first = _DispatchExprProbe.classify_if_test(node.values[0], self._enum_names)
-        if first is not None and all(
-            _DispatchExprProbe.classify_if_test(val, self._enum_names) == first
-            for val in node.values[1:]
-        ):
-            self.if_dispatch = first
-
-    def visit_MatchClass(self, node: ast.MatchClass) -> None:
-        del node
-        self.match_kind = "IMPL-3"
-
-    def visit_MatchValue(self, node: ast.MatchValue) -> None:
-        lit_probe = _DispatchExprProbe(self._enum_names)
-        lit_probe.visit(node.value)
-        self.match_kind = lit_probe.literal_kind
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.pattern:
-            self.match_kind = _DispatchExprProbe.classify_match_pattern(
-                node.pattern, self._enum_names
-            )
-
-    def visit_MatchOr(self, node: ast.MatchOr) -> None:
-        if not node.patterns:
-            return
-        first = _DispatchExprProbe.classify_match_pattern(node.patterns[0], self._enum_names)
-        if first and all(
-            _DispatchExprProbe.classify_match_pattern(pat, self._enum_names) == first
-            for pat in node.patterns[1:]
-        ):
-            self.match_kind = first
+    @staticmethod
+    def _literal_kind(node: ast.expr, enum_names: frozenset[str]) -> str:
+        if constant_str(node) is not None:
+            return "IMPL-1"
+        attr = as_ast(node, ast.Attribute)
+        if attr is not None:
+            owner = name_id(attr.value)
+            if owner and (owner in enum_names or (owner[:1].isupper() and attr.attr.isupper())):
+                return "IMPL-2"
+        return ""
 
     @classmethod
     def classify_if_test(
@@ -1542,9 +1415,35 @@ class _DispatchExprProbe(ShallowAstNodeProbe):
         test: ast.expr,
         enum_names: frozenset[str],
     ) -> tuple[str, str] | None:
-        probe = cls(enum_names)
-        probe.visit(test)
-        return probe.if_dispatch
+        call = as_ast(test, ast.Call)
+        if call is not None:
+            if len(call.args) == 2 and not call.keywords and name_id(call.func) == "isinstance":
+                return ("IMPL-3", ast.unparse(call.args[0]))
+            return None
+        cmp = as_ast(test, ast.Compare)
+        if cmp is not None:
+            if len(cmp.ops) != 1 or len(cmp.comparators) != 1:
+                return None
+            op, comp = cmp.ops[0], cmp.comparators[0]
+            if is_ast(op, (ast.Eq, ast.Is)):
+                kind = cls._literal_kind(comp, enum_names)
+                return (kind, ast.unparse(cmp.left)) if kind else None
+            if is_ast(op, ast.In):
+                elts = sequence_elts(comp)
+                if not elts:
+                    return None
+                kinds = {cls._literal_kind(e, enum_names) for e in elts}
+                if len(kinds) == 1 and "" not in kinds:
+                    return (next(iter(kinds)), ast.unparse(cmp.left))
+            return None
+        bop = as_ast(test, ast.BoolOp)
+        if bop is not None and is_ast(bop.op, ast.Or) and bop.values:
+            first = cls.classify_if_test(bop.values[0], enum_names)
+            if first is not None and all(
+                cls.classify_if_test(val, enum_names) == first for val in bop.values[1:]
+            ):
+                return first
+        return None
 
     @classmethod
     def classify_match_pattern(
@@ -1552,17 +1451,27 @@ class _DispatchExprProbe(ShallowAstNodeProbe):
         pattern: ast.pattern,
         enum_names: frozenset[str],
     ) -> str:
-        probe = cls(enum_names)
-        probe.visit(pattern)
-        return probe.match_kind
+        if is_ast(pattern, ast.MatchClass):
+            return "IMPL-3"
+        mv = as_ast(pattern, ast.MatchValue)
+        if mv is not None:
+            return cls._literal_kind(mv.value, enum_names)
+        ma = as_ast(pattern, ast.MatchAs)
+        if ma is not None and ma.pattern is not None:
+            return cls.classify_match_pattern(ma.pattern, enum_names)
+        mo = as_ast(pattern, ast.MatchOr)
+        if mo is not None and mo.patterns:
+            first = cls.classify_match_pattern(mo.patterns[0], enum_names)
+            if first and all(
+                cls.classify_match_pattern(pat, enum_names) == first for pat in mo.patterns[1:]
+            ):
+                return first
+        return ""
 
     @classmethod
     def sole_elif(cls, orelse: Sequence[ast.stmt], enum_names: frozenset[str]) -> ast.If | None:
-        if len(orelse) != 1:
-            return None
-        probe = cls(enum_names)
-        probe.visit(orelse[0])
-        return probe.next_if
+        del enum_names
+        return as_ast(orelse[0], ast.If) if len(orelse) == 1 else None
 
 
 class _DispatchSwitchScanner(ast.NodeVisitor):

@@ -20,17 +20,12 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     NonNestedScopeVisitor,
     ParsedModule,
-    ParsedModuleSet,
     PythonSourcePathPolicy,
-    collect_family_items,
-    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
-    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
@@ -54,6 +49,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.semantic_match import as_ast, name_id
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _ZERO_ARG_PUBLIC_METHOD_CALL_RE = re.compile(r"\.\s*[A-Za-z]\w*\s*\(\s*\)")
 _COLLECTION_WRAPPERS = frozenset({"list", "tuple", "set", "frozenset"})
@@ -136,73 +133,27 @@ class ConsumerDictAssemblyModule(RestatingSiteModule):
     sites: tuple[ConsumerDictAssemblySite, ...]
 
 
-class _ReceiverChainVisitor(ShallowAstNodeProbe):
-    """Inspect a receiver expression: simple Name/Attribute chain, root name, and attr steps."""
-
-    def __init__(self) -> None:
-        self.is_simple: bool = False
-        self.root_name: str = ""
-        self.attr_steps: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_simple = True
-        self.root_name = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        inner = _ReceiverChainVisitor()
-        inner.visit(node.value)
-        if inner.is_simple:
-            self.is_simple = True
-            self.root_name = inner.root_name
-            self.attr_steps = [*inner.attr_steps, node.attr]
+def _receiver_chain_visitor_fn(_target: ast.AST) -> tuple[bool, str, list[str]]:
+    match _target:
+        case ast.Name(id=root_name):
+            return (True, root_name, [])
+        case ast.Attribute(value=inner_val, attr=attr):
+            is_simple, root_name, attr_steps = _receiver_chain_visitor_fn(inner_val)
+            if is_simple:
+                return (True, root_name, [*attr_steps, attr])
+    return (False, "", [])
 
 
-class _AttrCalleeVisitor(ShallowAstNodeProbe):
-    """Extract ``(value, attr)`` from an ``ast.Attribute`` callee."""
-
-    def __init__(self) -> None:
-        self._matched: tuple[ast.expr, str] | None = None
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._matched = (node.value, node.attr)
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> tuple[ast.expr, str] | None:
-        visitor = cls()
-        visitor.visit(node)
-        return visitor._matched
+def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None:
+    node = as_ast(node, ast.Attribute)
+    return None if node is None else ((node.value, node.attr))
 
 
-class _BareNameVisitor(ShallowAstNodeProbe):
-    """Extract ``id`` from an ``ast.Name`` expression."""
-
-    def __init__(self) -> None:
-        self._name: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._name = node.id
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> str:
-        visitor = cls()
-        visitor.visit(node)
-        return visitor._name
 
 
-class _StarredValueVisitor(ShallowAstNodeProbe):
-    """Extract ``value`` from an ``ast.Starred`` expression."""
-
-    def __init__(self) -> None:
-        self._value: ast.expr | None = None
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self._value = node.value
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> ast.expr | None:
-        visitor = cls()
-        visitor.visit(node)
-        return visitor._value
+def _starred_value_visitor_probe(node: ast.AST) -> ast.expr | None:
+    node = as_ast(node, ast.Starred)
+    return None if node is None else (node.value)
 
 
 class _RawMethodCallExtractor(ShallowAstNodeProbe):
@@ -223,28 +174,27 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
 
     def visit_Call(self, node: ast.Call) -> None:
         if not node.args and not node.keywords:
-            matched = _AttrCalleeVisitor.extract(node.func)
+            matched = _attr_callee_visitor_probe(node.func)
             if matched is not None:
                 receiver, method_name = matched
                 if (
                     not method_name.startswith("_")
                     and method_name not in _GENERIC_EXTRACTION_METHODS
                 ):
-                    chain = _ReceiverChainVisitor()
-                    chain.visit(receiver)
+                    _chain_is_simple, _chain_root_name, _chain_attr_steps = _receiver_chain_visitor_fn(receiver)
                     if (
-                        chain.is_simple
-                        and chain.root_name not in self._imported
+                        _chain_is_simple
+                        and _chain_root_name not in self._imported
                         and not (
                             self._self_param
-                            and chain.root_name == self._self_param
-                            and not chain.attr_steps
+                            and _chain_root_name == self._self_param
+                            and not _chain_attr_steps
                         )
                     ):
                         self._extraction = (receiver, method_name)
                         return
         if len(node.args) == 1 and not node.keywords:
-            if _BareNameVisitor.extract(node.func) in _COLLECTION_WRAPPERS:
+            if (name_id(node.func) or '') in _COLLECTION_WRAPPERS:
                 self.visit(node.args[0])
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
@@ -254,7 +204,7 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
 
     def _visit_sequence_elts(self, elements: list[ast.expr]) -> None:
         for element in elements:
-            starred = _StarredValueVisitor.extract(element)
+            starred = _starred_value_visitor_probe(element)
             if starred is not None:
                 self.visit(starred)
                 if self._extraction is not None:
@@ -275,27 +225,17 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
             self.visit(node.generators[0].iter)
 
 
-class _BindingTargetKeyVisitor(ShallowAstNodeProbe):
-    """Identify a local variable ``name`` or ``self.<attr>`` binding target."""
-
-    def __init__(self, self_param: str) -> None:
-        self._self_param = self_param
-        self._key: str = ""
-        self._self_attr: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._key = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._self_param and _BareNameVisitor.extract(node.value) == self._self_param:
-            self._key = f"{self._self_param}.{node.attr}"
-            self._self_attr = node.attr
-
-    @classmethod
-    def extract(cls, node: ast.AST, self_param: str) -> tuple[str, str]:
-        visitor = cls(self_param)
-        visitor.visit(node)
-        return visitor._key, visitor._self_attr
+def _binding_target_key_visitor_fn(node: ast.AST, self_param: str) -> tuple[str, str]:
+    _key: str = ''
+    _self_attr: str = ''
+    match node:
+        case ast.Name() as node:
+            _key = node.id
+        case ast.Attribute() as node:
+            if self_param and (name_id(node.value) or '') == self_param:
+                _key = f'{self_param}.{node.attr}'
+                _self_attr = node.attr
+    return (_key, _self_attr)
 
 
 class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
@@ -332,7 +272,7 @@ class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
         self.generic_visit(node)
 
 
-class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
+class _FunctionDictAssemblyVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scan one function body (without entering nested defs/classes) for raw-extraction dict assembly."""
 
     def __init__(
@@ -357,14 +297,11 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         del node
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         del node
 
     def _record_binding(self, target: ast.expr, value: ast.expr) -> None:
-        key, self_attr = _BindingTargetKeyVisitor.extract(target, self._self_param)
+        key, self_attr = _binding_target_key_visitor_fn(target, self._self_param)
         if not key:
             return
         if self_attr and self_attr not in self._self_attr_rhs:
@@ -387,9 +324,9 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if len(node.args) == 1 and not node.keywords:
-            matched = _AttrCalleeVisitor.extract(node.func)
+            matched = _attr_callee_visitor_probe(node.func)
             if matched is not None and matched[1] in _MUTATING_COLLECTION_METHODS:
-                key, _self_attr = _BindingTargetKeyVisitor.extract(
+                key, _self_attr = _binding_target_key_visitor_fn(
                     matched[0], self._self_param
                 )
                 if key:
@@ -403,7 +340,7 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
     def _owners_for(self, receiver: ast.expr) -> tuple[ProbeOwner, ...]:
         resolver = self._resolver_factory()
         owners: list[ProbeOwner] = [resolver.owner(receiver)]
-        _key, self_attr = _BindingTargetKeyVisitor.extract(receiver, self._self_param)
+        _key, self_attr = _binding_target_key_visitor_fn(receiver, self._self_param)
         if self_attr and self_attr in self._self_attr_rhs:
             owners.append(resolver.owner(self._self_attr_rhs[self_attr]))
         return tuple(owners)
@@ -428,7 +365,7 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
                         value_node, self._imported, self._self_param
                     )
                     if extracted is None:
-                        ref_key, _self_attr = _BindingTargetKeyVisitor.extract(
+                        ref_key, _self_attr = _binding_target_key_visitor_fn(
                             value_node, self._self_param
                         )
                         if ref_key in self._extracted_vars:
@@ -450,7 +387,7 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _ModuleFunctionCollector(ast.NodeVisitor):
+class _ModuleFunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Walk classes and functions in one module to run ``_FunctionDictAssemblyVisitor`` per scope."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -509,9 +446,6 @@ class _ModuleFunctionCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scan_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._scan_function(node)
 
 
@@ -774,113 +708,6 @@ class RepeatedConsumerDictAssemblyDetector(
         modules = ConsumerDictAssemblyFamily.modules_in(projections_by_family)
         typing = DeclaredReceiverTyping.from_projections(projections, context)
         return self._findings_from_modules(modules, typing, context)
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        target_assembly = tuple(
-            item
-            for module in target_modules
-            for item in collect_family_items(module, ConsumerDictAssemblyFamily)
-        )
-        target_sites = tuple(site for mod in target_assembly for site in mod.sites)
-        has_target_classes = any("class " in m.source for m in target_modules)
-        if not target_sites and not has_target_classes:
-            return []
-
-        target_paths = frozenset(m.file_path for m in target_modules)
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        target_roots = {
-            sym
-            for sym, indexed in class_index.classes_by_symbol.items()
-            if indexed.file_path in target_paths
-            and _owning_family_root(sym, class_index) == sym
-        }
-        if not target_sites and not target_roots:
-            return []
-
-        target_methods = {site.group for site in target_sites}
-        needs_full_scan = False
-        for root in target_roots:
-            for sym in (root, *class_index.descendant_symbols(root)):
-                indexed = class_index.classes_by_symbol.get(sym)
-                if indexed is None:
-                    continue
-                if not indexed.base_resolution_is_complete and any(
-                    base.rpartition(".")[2] not in _STDLIB_NON_EXTRACTION_BASES
-                    for base in indexed.unresolved_base_names
-                ):
-                    needs_full_scan = True
-                    break
-                for method_name in indexed.method_names:
-                    if (
-                        not method_name.startswith("_")
-                        and method_name not in _GENERIC_EXTRACTION_METHODS
-                    ):
-                        target_methods.add(method_name)
-            if needs_full_scan:
-                break
-
-        if not needs_full_scan and not target_methods:
-            return []
-
-        with suspend_cyclic_gc():
-            if needs_full_scan:
-                scan_modules = modules.modules
-            else:
-                call_tokens = tuple(f".{method}(" for method in target_methods)
-                scan_modules = tuple(
-                    module
-                    for module in modules.modules
-                    if module.file_path in target_paths
-                    or any(token in module.source for token in call_tokens)
-                )
-            if scan_modules:
-                CollectedFamilyCacheContext.preload_family_batches(
-                    scan_modules, ConsumerDictAssemblyFamily
-                )
-            candidate_modules = tuple(
-                item
-                for module in scan_modules
-                for item in collect_family_items(module, ConsumerDictAssemblyFamily)
-                if item.sites
-            )
-        if not candidate_modules:
-            return []
-
-        # Quick cardinality precheck before building DeclaredReceiverTyping across all modules.
-        schema_fns: dict[tuple[str, tuple[str, ...], str], set[tuple[str, str]]] = (
-            defaultdict(set)
-        )
-        schema_mods: dict[tuple[str, tuple[str, ...], str], set[str]] = defaultdict(set)
-        for mod in candidate_modules:
-            for site in mod.sites:
-                key = (site.group, site.detail, site.target_key)
-                schema_fns[key].add((site.file_path, site.symbol))
-                schema_mods[key].add(site.file_path)
-        if not any(
-            len(fns) >= _MIN_CONSUMER_FUNCTIONS
-            and len(schema_mods[key]) >= _MIN_CONSUMER_MODULES
-            and (bool(target_roots) or bool(schema_mods[key] & target_paths))
-            for key, fns in schema_fns.items()
-        ):
-            return []
-
-        typing = DeclaredReceiverTyping.from_modules(modules, class_index)
-        findings = [
-            finding
-            for finding in self._findings_from_modules(
-                candidate_modules, typing, class_index
-            )
-            if any(loc.file_path in target_paths for loc in finding.evidence)
-        ]
-        return self._normalize_findings(findings, config)
 
 
 __all__ = (

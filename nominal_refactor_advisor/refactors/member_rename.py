@@ -52,8 +52,6 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
-    BooleanPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -68,9 +66,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod,
     AnsweredUse,
-    ClassBinding,
     FieldWalk,
     MethodReference,
     NamedFamilyMember,
@@ -80,6 +76,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.read_sources import ModuleSource, ReadSource
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.stored_records import StoredRecords
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 _Declaration = ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign
 _CLASS_SCOPES = NestedScope.members
@@ -101,11 +98,7 @@ class FieldPassingCall:
 
         return SourceTextGeometry(self.source.parsed_module.source)
 
-    @property
-    def positional_fields(self) -> list[ast.expr]:
-        """The positional arguments that bind fields."""
-
-        return self.call.args
+    positional_fields = AliasProperty[list[ast.expr]]('call.args')
 
 
 class FieldReplacingCall(FieldPassingCall):
@@ -772,9 +765,7 @@ class RenamedInstanceAttribute(RenamedMember):
     def is_enum(self) -> bool:
         return False
 
-    @property
-    def _annotated_dataclass_field(self) -> None:
-        return None
+    _annotated_dataclass_field = ConstantProperty[None](None)
 
     def annotation_replacements(
         self, annotation_source: str,
@@ -1067,26 +1058,22 @@ class AnnotatedRenamePayloadMixin:
         )
 
 
-class _AnnAssignFieldProbe(ShallowAstNodeProbe):
-    """Extracts an annotated attribute declaration matching `member_name`."""
-
-    def __init__(self, member_name: str) -> None:
-        self.member_name = member_name
-        self.matches: list[ast.AnnAssign] = []
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if ExpressionReference.decoded(node.target).identifier == self.member_name:
-            self.matches.append(node)
+def _ann_assign_field_probe(_roots: Iterable[ast.AST], member_name: str):
+    matches: list[ast.AnnAssign] = []
+    for _node in _roots:
+        match _node:
+            case ast.AnnAssign():
+                if ExpressionReference.decoded(_node.target).identifier == member_name:
+                    matches.append(_node)
+    return matches
 
 
 def _find_annotated_member_in_body(
     body: ast.ClassDef,
     member_name: str,
 ) -> ast.AnnAssign | None:
-    probe = _AnnAssignFieldProbe(member_name)
-    for stmt in body.body:
-        probe.visit(stmt)
-    return next(iter(probe.matches), None)
+    probe = _ann_assign_field_probe(body.body, member_name)
+    return next(iter(probe), None)
 
 
 def _field_annotation_replacements(
@@ -1126,9 +1113,9 @@ class RenameClassMemberOperation(
     family, and, for a dataclass field, the keyword of every proved construction. Optionally
     updates annotated field declarations with `new_annotation` and adds `add_import`."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    shadow_only: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
+    member_name: str
+    new_name: str
+    shadow_only: bool = False
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot,

@@ -29,9 +29,10 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-class DetectorContributionRole(StrEnum):
+class DetectorContributionRole(AttributedStrEnum):
     """Closed detector contributions derived from nominal execution contracts."""
 
     REQUIRED_RELATION_OBSERVATION = (
@@ -60,17 +61,8 @@ class DetectorContributionRole(StrEnum):
         "Can produce an executable recipe after runtime proof succeeds; membership alone is not success evidence.",
     )
 
-    def __new__(
-        cls,
-        value: str,
-        contract_type: type[ABC],
-        description: str,
-    ) -> DetectorContributionRole:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._contract_type = contract_type
-        member._description = description
-        return member
+    _contract_type: type[ABC]
+    _description: str
 
     @property
     def contract_type(self) -> type[ABC]:

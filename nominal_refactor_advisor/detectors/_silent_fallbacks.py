@@ -75,6 +75,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.manual_wire_codec import _SUMMARY_SYMBOL_RE
 from nominal_refactor_advisor.refactors.manual_wire_codec import _prove_manual_wire_codec
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 
 
 @dataclass(frozen=True)
@@ -987,16 +988,6 @@ class ClonedDeclaredFamilyDetector(
             "owning declaration.",
             candidate.evidence,
         )
-
-
-def _is_dataclass_class(node: ast.ClassDef) -> bool:
-    for decorator in node.decorator_list:
-        match decorator:
-            case ast.Name(id="dataclass") | ast.Attribute(attr="dataclass"):
-                return True
-            case ast.Call(func=ast.Name(id="dataclass") | ast.Attribute(attr="dataclass")):
-                return True
-    return False
 
 
 def _has_classmethod_decorator(func: ast.FunctionDef) -> bool:

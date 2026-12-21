@@ -22,10 +22,6 @@ from nominal_refactor_advisor.class_families.parsed_index import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -43,10 +39,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
 class DroppedTypeParameter(CodemodPayloadRecord):
     """One class and the type parameter it stops declaring."""
 
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    parameter: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    parameter: str
 
 
 @dataclass(frozen=True)
@@ -227,9 +221,7 @@ class DropTypeParametersOperation(RepositorySourceReprovedOperation):
     subscript's argument count does not match the class's parameters, or when a string
     annotation spells a subscript no resolver can read."""
 
-    parameters: tuple[DroppedTypeParameter, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(DroppedTypeParameter)
-    )
+    parameters: tuple[DroppedTypeParameter, ...]
 
     def __post_init__(self) -> None:
         if not self.parameters:

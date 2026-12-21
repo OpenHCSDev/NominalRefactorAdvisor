@@ -49,6 +49,8 @@ from nominal_refactor_advisor.submission_inputs import (
     SubmittedDiffInputs,
     SubmittedSourceCorpus,
 )
+from nominal_refactor_advisor.sdk_environment import current_virtual_env
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -68,9 +70,7 @@ class AnalysisRequest(CapturedSourceRequest):
     scope: SubmittedAnalysisPathScope
     execution_options: ExecutionOptions
 
-    @property
-    def cancels_on_caller_exit(self) -> bool:
-        return self.execution_options.mutates_workspace
+    cancels_on_caller_exit = AliasProperty[bool]('execution_options.mutates_workspace')
 
     def invoke(self) -> int:
         with InstalledModule.with_virtual_env(self.virtual_env), self.scope.activated():
@@ -113,9 +113,7 @@ class AnalysisRequest(CapturedSourceRequest):
     def resource_directory(self) -> str:
         return str(self.scope.primary_analysis_root)
 
-    @property
-    def admission_lane(self) -> AdmissionLane:
-        return self.execution_options.admission_lane
+    admission_lane = AliasProperty[AdmissionLane]('execution_options.admission_lane')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -146,7 +144,7 @@ class QueryInvocation(HeavyRequestOwner):
         return QueryRequest(
             argv=("query", *self.query_argv),
             cwd=str(ExecutionWorkingDirectory.current()),
-            virtual_env=os.environ.get("VIRTUAL_ENV"),
+            virtual_env=current_virtual_env(),
             reader_roots=self.reader_roots,
             invocation=self,
         )
@@ -158,9 +156,7 @@ class QueryRequest(CapturedSourceRequest):
 
     invocation: QueryInvocation
 
-    @property
-    def cancels_on_caller_exit(self) -> bool:
-        return True
+    cancels_on_caller_exit = ConstantProperty[bool](True)
 
     @property
     def resource_directory(self) -> str:
@@ -181,9 +177,7 @@ class AnalysisInvocation(HeavyRequestOwner):
 
     argv: tuple[str, ...]
 
-    @property
-    def cache_root(self) -> Path:
-        return self.path_scope.primary_analysis_root
+    cache_root = AliasProperty[Path]('path_scope.primary_analysis_root')
 
     @property
     @abstractmethod
@@ -191,10 +185,7 @@ class AnalysisInvocation(HeavyRequestOwner):
         """The selected analysis and reporting roles, resolved before enqueue."""
         raise NotImplementedError
 
-    @property
-    def analysis_roots(self) -> tuple[Path, ...]:
-        """The complete resolved analysis scope, before report filtering."""
-        return self.path_scope.analysis_roots
+    analysis_roots = AliasProperty[tuple[Path, ...]]('path_scope.analysis_roots')
 
     @property
     def reader_roots(self) -> tuple[Path, ...]:

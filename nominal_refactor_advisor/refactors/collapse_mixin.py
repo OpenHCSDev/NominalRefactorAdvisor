@@ -25,7 +25,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     statement_start_line,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import CallKeywords, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -58,6 +58,10 @@ from nominal_refactor_advisor.refactors.restated_bases import (
 from nominal_refactor_advisor.refactors.sibling_overrides import (
     _autoregister_skips_unkeyed_intermediate,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast, constant_bool, is_ast, is_load_context, is_write_context, name_id
+from nominal_refactor_advisor.declared_c3 import c3_merge as _c3_merge
+from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
 
 _TProbe = TypeVar("_TProbe")
 
@@ -310,17 +314,6 @@ def _reconcile_mixin_decorators(
         )
     dc_lines = _decorator_source_lines(mixin_dc_decorators, mixin_source, owner_class_indent)
     return (*extra_lines, *dc_lines), True
-
-
-def _base_simple_name(base: ast.expr) -> str:
-    current: ast.expr = base
-    if isinstance(current, ast.Subscript):
-        current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
-    return ""
 
 
 def _declared_member_names(node: ast.ClassDef) -> frozenset[str]:
@@ -1066,223 +1059,113 @@ def _class_line_bounds(node: ast.ClassDef) -> tuple[int, int]:
     return start_line, end_line
 
 
-class _CollapseAstProbe(ShallowAstNodeProbe):
-    """Single-dispatch AST probe avoiding type()/isinstance() checks."""
+class _CollapseAstProbe:
+    """Stateless AST shape helpers backed by `semantic_match` (zero allocation, zero switches)."""
 
-    def __init__(self) -> None:
-        self._is_load = False
-        self._is_store_or_del = False
-        self._is_async_fn = False
-        self._is_constant = False
-        self._is_starred = False
-        self._is_non_void_inline = False
-        self._name_id: str | None = None
-        self._leaf_name: str | None = None
-        self._name_node: ast.Name | None = None
-        self._attribute_node: ast.Attribute | None = None
-        self._ann_assign: ast.AnnAssign | None = None
-        self._expr_value: ast.expr | None = None
-        self._await_value: ast.expr | None = None
-        self._subscript_name_id: str | None = None
-        self._subscript_value: ast.expr | None = None
-        self._module: ast.Module | None = None
-        self._import_from: ast.ImportFrom | None = None
-        self._call: ast.Call | None = None
-        self._const_bool: bool | None = None
-        self._class_def_name: str = ""
-        self._nested_scope_name: str | None = None
-        self._fn_def: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    @staticmethod
+    def as_function_def(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef)
 
-    def as_function_def(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        self._fn_def = None
-        self.visit(node)
-        return self._fn_def
+    @staticmethod
+    def as_call(node: ast.AST) -> ast.Call | None:
+        return as_ast(node, ast.Call)
 
-    def as_call(self, node: ast.AST) -> ast.Call | None:
-        self._call = None
-        self.visit(node)
-        return self._call
+    @staticmethod
+    def as_name(node: ast.AST) -> ast.Name | None:
+        return as_ast(node, ast.Name)
 
-    def as_name(self, node: ast.AST) -> ast.Name | None:
-        self._name_node = None
-        self.visit(node)
-        return self._name_node
+    @staticmethod
+    def as_attribute(node: ast.AST) -> ast.Attribute | None:
+        return as_ast(node, ast.Attribute)
 
-    def as_attribute(self, node: ast.AST) -> ast.Attribute | None:
-        self._attribute_node = None
-        self.visit(node)
-        return self._attribute_node
+    @staticmethod
+    def as_ann_assign(node: ast.AST) -> ast.AnnAssign | None:
+        return as_ast(node, ast.AnnAssign)
 
-    def as_ann_assign(self, node: ast.AST) -> ast.AnnAssign | None:
-        self._ann_assign = None
-        self.visit(node)
-        return self._ann_assign
+    @staticmethod
+    def expr_value(node: ast.AST) -> ast.expr | None:
+        expr = as_ast(node, ast.Expr)
+        return None if expr is None else expr.value
 
-    def expr_value(self, node: ast.AST) -> ast.expr | None:
-        self._expr_value = None
-        self.visit(node)
-        return self._expr_value
+    @staticmethod
+    def await_value(node: ast.AST) -> ast.expr | None:
+        aw = as_ast(node, ast.Await)
+        return None if aw is None else aw.value
 
-    def await_value(self, node: ast.AST) -> ast.expr | None:
-        self._await_value = None
-        self.visit(node)
-        return self._await_value
+    @staticmethod
+    def subscript_value(node: ast.AST) -> ast.expr | None:
+        sub = as_ast(node, ast.Subscript)
+        return None if sub is None else sub.value
 
-    def subscript_value(self, node: ast.AST) -> ast.expr | None:
-        self._subscript_value = None
-        self.visit(node)
-        return self._subscript_value
+    @staticmethod
+    def leaf_name(node: ast.AST) -> str | None:
+        n = as_ast(node, ast.Name)
+        if n is not None:
+            return n.id
+        a = as_ast(node, ast.Attribute)
+        return None if a is None else a.attr
 
-    def leaf_name(self, node: ast.AST) -> str | None:
-        self._leaf_name = None
-        self.visit(node)
-        return self._leaf_name
+    @staticmethod
+    def nested_scope_name(node: ast.AST) -> str | None:
+        sc = as_ast(node, ast.ClassDef) or as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef)
+        return None if sc is None else sc.name
 
-    def nested_scope_name(self, node: ast.AST) -> str | None:
-        self._nested_scope_name = None
-        self.visit(node)
-        return self._nested_scope_name
+    @staticmethod
+    def is_async_fn(node: ast.AST) -> bool:
+        return is_ast(node, ast.AsyncFunctionDef)
 
-    def is_async_fn(self, node: ast.AST) -> bool:
-        self._is_async_fn = False
-        self.visit(node)
-        return self._is_async_fn
+    @staticmethod
+    def is_constant(node: ast.AST) -> bool:
+        return is_ast(node, ast.Constant)
 
-    def is_constant(self, node: ast.AST) -> bool:
-        self._is_constant = False
-        self.visit(node)
-        return self._is_constant
+    @staticmethod
+    def is_starred(node: ast.AST) -> bool:
+        return is_ast(node, ast.Starred)
 
-    def is_starred(self, node: ast.AST) -> bool:
-        self._is_starred = False
-        self.visit(node)
-        return self._is_starred
+    @staticmethod
+    def is_non_void_inline_stmt(node: ast.AST) -> bool:
+        return is_ast(node, (ast.Return, ast.Yield, ast.YieldFrom, ast.Nonlocal, ast.Global))
 
-    def is_non_void_inline_stmt(self, node: ast.AST) -> bool:
-        self._is_non_void_inline = False
-        self.visit(node)
-        return self._is_non_void_inline
+    @staticmethod
+    def is_store_or_del_ctx(node: ast.AST) -> bool:
+        return is_write_context(node)
 
-    def is_store_or_del_ctx(self, node: ast.AST) -> bool:
-        self._is_store_or_del = False
-        self.visit(node)
-        return self._is_store_or_del
+    @staticmethod
+    def constant_bool(node: ast.AST) -> bool | None:
+        return constant_bool(node)
 
-    def constant_bool(self, node: ast.AST) -> bool | None:
-        self._const_bool = None
-        self.visit(node)
-        return self._const_bool
+    @staticmethod
+    def is_load_ctx(node: ast.AST) -> bool:
+        return is_load_context(node)
 
-    def is_load_ctx(self, node: ast.AST) -> bool:
-        self._is_load = False
-        self.visit(node)
-        return self._is_load
+    @staticmethod
+    def name_id(node: ast.AST) -> str | None:
+        return name_id(node)
 
-    def name_id(self, node: ast.AST) -> str | None:
-        self._name_id = None
-        self.visit(node)
-        return self._name_id
-
-    def direct_call_target_name(self, node: ast.AST) -> str | None:
+    @staticmethod
+    def direct_call_target_name(node: ast.AST) -> str | None:
         """Name of `Foo(...)` or `Foo[T](...)`; None for attribute/other callables."""
-        self._name_id = None
-        self._subscript_name_id = None
-        self.visit(node)
-        return self._name_id or self._subscript_name_id
+        bare = name_id(node)
+        if bare is not None:
+            return bare
+        sub = as_ast(node, ast.Subscript)
+        return None if sub is None else name_id(sub.value)
 
-    def as_module(self, node: ast.AST) -> ast.Module | None:
-        self._module = None
-        self.visit(node)
-        return self._module
+    @staticmethod
+    def as_module(node: ast.AST) -> ast.Module | None:
+        return as_ast(node, ast.Module)
 
-    def as_import_from(self, node: ast.AST) -> ast.ImportFrom | None:
-        self._import_from = None
-        self.visit(node)
-        return self._import_from
+    @staticmethod
+    def as_import_from(node: ast.AST) -> ast.ImportFrom | None:
+        return as_ast(node, ast.ImportFrom)
 
-    def class_def_name(self, node: ast.AST) -> str:
-        self._class_def_name = ""
-        self.visit(node)
-        return self._class_def_name
-
-    def visit_Load(self, node: ast.Load) -> None:
-        self._is_load = True
-
-    def visit_Store(self, node: ast.Store) -> None:
-        self._is_store_or_del = True
-
-    def visit_Del(self, node: ast.Del) -> None:
-        self._is_store_or_del = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._name_id = node.id
-        self._leaf_name = node.id
-        self._name_node = node
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._leaf_name = node.attr
-        self._attribute_node = node
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._ann_assign = node
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self._expr_value = node.value
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self._await_value = node.value
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self._is_starred = True
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self._subscript_value = node.value
-        self._subscript_name_id = _CollapseAstProbe().name_id(node.value)
-
-    def visit_Module(self, node: ast.Module) -> None:
-        self._module = node
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self._import_from = node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_def_name = node.name
-        self._nested_scope_name = node.name
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._nested_scope_name = node.name
-        self._fn_def = node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._is_async_fn = True
-        self._nested_scope_name = node.name
-        self._fn_def = node
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self._is_non_void_inline = True
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        self._is_non_void_inline = True
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self._is_non_void_inline = True
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self._is_non_void_inline = True
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self._is_non_void_inline = True
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self._call = node
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self._is_constant = True
-        if node.value is True or node.value is False:
-            self._const_bool = node.value
+    @staticmethod
+    def class_def_name(node: ast.AST) -> str:
+        cls = as_ast(node, ast.ClassDef)
+        return "" if cls is None else cls.name
 
 
-class _MixinFreeNameCollector(ast.NodeVisitor):
+class _MixinFreeNameCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect loaded identifier names referenced by a mixin class (body + bases)."""
 
     def __init__(self) -> None:
@@ -1303,12 +1186,8 @@ class _MixinFreeNameCollector(ast.NodeVisitor):
         self.bound_local.add(node.name)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.bound_local.add(node.name)
-        self.generic_visit(node)
 
-
-class _TopLevelBindingsCollector(ast.NodeVisitor):
+class _TopLevelBindingsCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect top-level imports and definitions in a module."""
 
     def __init__(self, module_name: str) -> None:
@@ -1364,10 +1243,6 @@ class _TopLevelBindingsCollector(ast.NodeVisitor):
         self.local_defs.add(node.name)
         self.all_bound.add(node.name)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.local_defs.add(node.name)
-        self.all_bound.add(node.name)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.local_defs.add(node.name)
         self.all_bound.add(node.name)
@@ -1404,31 +1279,24 @@ class _SingleValueAstProbe(ast.NodeVisitor, Generic[_TProbe]):
         return probe.value
 
 
-class _SubscriptArgsProbe(_SingleValueAstProbe[tuple[ast.expr, ...]]):
-    """Extract subscript argument expressions from `Base[A, B]` (or empty tuple)."""
-
-    def __init__(self) -> None:
-        self.value = ()
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        tuple_probe = _TupleEltsProbe()
-        tuple_probe.visit(node.slice)
-        self.value = tuple_probe.elts if tuple_probe.is_tuple else (node.slice,)
+def _subscript_args_probe(_node: ast.AST):
+    value = ()
+    match _node:
+        case ast.Subscript():
+            _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_probe(_node.slice)
+            value = _tuple_probe_elts if _tuple_probe_is_tuple else (_node.slice,)
+    return value
 
 
-class _TupleEltsProbe(ast.NodeVisitor):
-    """Extract elements from an `ast.Tuple` without an `isinstance` check."""
-
-    def __init__(self) -> None:
-        self.is_tuple = False
-        self.elts: tuple[ast.expr, ...] = ()
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.is_tuple = True
-        self.elts = tuple(node.elts)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+def _tuple_elts_probe(node: ast.AST):
+    node = as_ast(node, ast.Tuple)
+    if node is None:
+        return (False, ())
+    _r_is_tuple = False
+    _r_elts: tuple[ast.expr, ...] = ()
+    _r_is_tuple = True
+    _r_elts = tuple(node.elts)
+    return (_r_is_tuple, _r_elts)
 
 
 def _module_has_future_annotations(tree: ast.Module) -> bool:
@@ -1440,7 +1308,7 @@ def _module_has_future_annotations(tree: ast.Module) -> bool:
     return False
 
 
-class _ScopedRefCollectorBase(ast.NodeVisitor):
+class _ScopedRefCollectorBase(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Shared annotation/type-check/deferred-scope AST visitor for class-collapse rewrites."""
 
     def __init__(
@@ -1590,9 +1458,6 @@ class _ScopedRefCollectorBase(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_function(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node)
-
     def visit_Lambda(self, node: ast.Lambda) -> None:
         args = node.args
         for default in (*args.defaults, *(d for d in args.kw_defaults if d is not None)):
@@ -1671,7 +1536,7 @@ class _ScopedRefCollectorBase(ast.NodeVisitor):
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if _base_simple_name(node.value) == "Annotated":
             self.visit(node.value)
-            sub_args = _SubscriptArgsProbe.of(node)
+            sub_args = _subscript_args_probe(node)
             if sub_args:
                 self.visit(sub_args[0])
                 saved_ann_depth = self._annotation_depth
@@ -1944,7 +1809,7 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
                         f"{node.lineno} cannot be safely rewritten into `{self._owner_name}`."
                     )
                     return
-                caller_args = tuple(ast.unparse(arg) for arg in _SubscriptArgsProbe.of(node))
+                caller_args = tuple(ast.unparse(arg) for arg in _subscript_args_probe(node))
                 replacement = self._projected_generic_subscript(caller_args, node.lineno)
                 if replacement is None:
                     return
@@ -3063,32 +2928,6 @@ def _ancestor_closure_for_symbols(
     return frozenset(closure)
 
 
-def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
-    """Python's C3 linearization merge; returns None if bases have no consistent MRO."""
-    result: list[str] = []
-    active = [list(seq) for seq in sequences if seq]
-    while active:
-        candidate: str | None = None
-        for seq in active:
-            head = seq[0]
-            if not any(head in other[1:] for other in active):
-                candidate = head
-                break
-        if candidate is None:
-            return None
-        result.append(candidate)
-        next_active: list[list[str]] = []
-        for seq in active:
-            if seq[0] == candidate:
-                rest = seq[1:]
-                if rest:
-                    next_active.append(rest)
-            else:
-                next_active.append(seq)
-        active = next_active
-    return tuple(result)
-
-
 def _partial_c3_mro(
     snapshot: CodemodSourceSnapshot,
     symbol: str,
@@ -4047,20 +3886,16 @@ def _skip_promoted_base_name(name: str, existing_base_names: frozenset[str]) -> 
     return name in _TRIVIAL_BASES or name in existing_base_names
 
 
-class _TypeParamNameProbe(_SingleValueAstProbe[str]):
-    """Extract declared name from an `ast.TypeVar`, `ast.ParamSpec`, or `ast.TypeVarTuple`."""
-
-    def __init__(self) -> None:
-        self.value = ""
-
-    def visit_TypeVar(self, node: ast.TypeVar) -> None:
-        self.value = node.name
-
-    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
-        self.value = node.name
-
-    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
-        self.value = node.name
+def _type_param_name_probe(_node: ast.AST):
+    value = ''
+    match _node:
+        case ast.TypeVar():
+            value = _node.name
+        case ast.ParamSpec():
+            value = _node.name
+        case ast.TypeVarTuple():
+            value = _node.name
+    return value
 
 
 def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
@@ -4069,7 +3904,7 @@ def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
         if _base_simple_name(base) == "Generic":
             return tuple(
                 name
-                for arg in _SubscriptArgsProbe.of(base)
+                for arg in _subscript_args_probe(base)
                 if (name := _CollapseAstProbe().name_id(arg)) is not None
             )
     return ()
@@ -4077,7 +3912,7 @@ def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
 
 def _declared_type_param_names(node: ast.ClassDef) -> tuple[str, ...]:
     """Return ordered PEP 695 or direct `Generic[...]` type parameter names declared on `node`."""
-    pep695 = tuple(name for tp in node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    pep695 = tuple(name for tp in node.type_params if (name := _type_param_name_probe(tp)))
     return pep695 if pep695 else _generic_base_param_names(node)
 
 
@@ -4085,7 +3920,7 @@ def _pep695_defaulted_type_param_names(node: ast.ClassDef) -> frozenset[str]:
     """Return PEP 695 type parameter names on `node` that declare a default value."""
     defaulted: list[str] = []
     for tp in node.type_params:
-        name = _TypeParamNameProbe.of(tp)
+        name = _type_param_name_probe(tp)
         if not name:
             continue
         if any(
@@ -4119,15 +3954,15 @@ def _type_param_substitutions(
     dropped_base: ast.expr,
 ) -> dict[str, str]:
     """Map PEP 695 or `Generic[...]` type parameters on `mixin_node` to `owner_node`'s subscripted arguments."""
-    mixin_params = tuple(name for tp in mixin_node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    mixin_params = tuple(name for tp in mixin_node.type_params if (name := _type_param_name_probe(tp)))
     if not mixin_params:
         mixin_params = _generic_base_param_names(mixin_node)
     if not mixin_params:
         return {}
     owner_params = frozenset(
-        name for tp in owner_node.type_params if (name := _TypeParamNameProbe.of(tp))
+        name for tp in owner_node.type_params if (name := _type_param_name_probe(tp))
     ) | frozenset(_generic_base_param_names(owner_node))
-    sub_args = _SubscriptArgsProbe.of(dropped_base)
+    sub_args = _subscript_args_probe(dropped_base)
     if len(sub_args) == len(mixin_params):
         return {
             param: ast.unparse(arg)
@@ -4447,7 +4282,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         remaining_ancestors = _ancestor_closure_for_symbols(snapshot, remaining_owner_syms)
 
         existing_base_names = frozenset(_base_simple_name(base) for base in owner.node.bases)
-        owner_specialized_generic = bool(_SubscriptArgsProbe.of(dropped_bases[0]))
+        owner_specialized_generic = bool(_subscript_args_probe(dropped_bases[0]))
         promoted_entries: list[tuple[str, str | None]] = []
         promoted_base_nodes: list[ast.expr] = []
         for idx, base in enumerate(mixin.node.bases):
@@ -4518,7 +4353,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             owner.node, remaining_ancestors, promoted_entries
         )
         owner_fixed_type_args = tuple(
-            ast.unparse(arg) for arg in _SubscriptArgsProbe.of(dropped_bases[0])
+            ast.unparse(arg) for arg in _subscript_args_probe(dropped_bases[0])
         )
         owner_type_params, owner_defaulted_type_params = (
             _owner_effective_type_params_after_collapse(

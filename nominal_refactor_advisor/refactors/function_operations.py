@@ -58,21 +58,8 @@ from nominal_refactor_advisor.codemod_foreign_family_source import (
 )
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
-    SourceReproofDiagnostic,
     SourceReprovedOperation,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -86,14 +73,12 @@ from nominal_refactor_advisor.refactors.parameter_object import (
 )
 from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe
 from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import (
     DeclaredCallSelection,
     SourceRewriteTarget,
 )
-from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     PhysicalSourceEdit,
@@ -119,6 +104,9 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     statement_start_line,
 )
+from nominal_refactor_advisor.semantic_match import as_ast, is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -132,9 +120,7 @@ class FunctionMutationOperationABC(DeclarationMutationOperationABC):
 class AliasFunctionOperation(RepositorySourceReprovedOperation):
     """Replace a function with an alias to a source-proved same-scope implementation."""
 
-    implementation: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    implementation: SourceRewriteTarget
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -198,7 +184,7 @@ class ReplaceFunctionDecoratorsOperation(
 class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
     """Replace function parameters and return annotation, preserving its body."""
 
-    signature_suffix: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    signature_suffix: str
 
     source_authority = FunctionSignatureSourceAuthority
     replacement_source = AliasProperty[str]("signature_suffix")
@@ -210,7 +196,7 @@ class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
 class FunctionBodyMutationOperationABC(FunctionMutationOperationABC):
     """Function-suite mutation family carrying authored body statements."""
 
-    body_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    body_source: str
     replacement_source = AliasProperty[str]("body_source")
 
 
@@ -268,9 +254,7 @@ class DeclaredCallMutationOperationABC(
 class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
     """Replace arguments of declaration-resolved calls in one selected scope."""
 
-    arguments_source: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(), default=""
-    )
+    arguments_source: str = ""
     source_authority = DeclaredCallArgumentsRewrite
     replacement_source = AliasProperty[str]("arguments_source")
 
@@ -281,7 +265,7 @@ class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
 class DeclaredCallExpressionMutationOperationABC(DeclaredCallMutationOperationABC):
     """Declared-call mutation family carrying an authored replacement expression."""
 
-    expression_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    expression_source: str
     replacement_source = AliasProperty[str]("expression_source")
 
 
@@ -303,15 +287,13 @@ class ReplaceDeclaredCallTargetOperation(DeclaredCallExpressionMutationOperation
 class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
     """Rewrite owned reads through the selected lexical binding authority."""
 
-    projection_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    projection_source: str
     binding_type: ClassVar[type[FunctionBindingABC]]
     read_projection_type: ClassVar[type[FunctionReadProjectionABC]] = (
         ParameterAccessReadProjection
     )
 
-    attribute_path: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
+    attribute_path: tuple[str, ...] = ()
 
     @property
     @abstractmethod
@@ -351,7 +333,7 @@ class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
 class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
     """Rewrite parameter reads; signature and caller migrations remain explicit."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter_name: str
     binding_type = FunctionParameterBinding
     binding_name = AliasProperty[str]("parameter_name")
 
@@ -360,7 +342,7 @@ class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
 class ProjectFunctionLocalOperation(FunctionBindingProjectionOperationABC):
     """Rewrite a single-assignment local's reads onto a parameter access path."""
 
-    local_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    local_name: str
     binding_type = FunctionLocalBinding
     binding_name = AliasProperty[str]("local_name")
 
@@ -382,10 +364,8 @@ class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
     `accept_widening`.
     """
 
-    family: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    accept_widening: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(), default=False
-    )
+    family: str
+    accept_widening: bool = False
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -432,7 +412,7 @@ class FoldAdapterBindChainOperation(SourceReprovedOperation):
     expression is that property's body for the arm's class.
     """
 
-    family: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -479,8 +459,8 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
     that no read keeps alive are removed from the module's imports.
     """
 
-    projector: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    projector: str
+    family: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -666,55 +646,34 @@ class _ForwarderReadProbe(_ForwarderConstantProbe):
         self.accepted = True
 
 
-class _ForwarderArgExprProbe(ast.NodeVisitor):
-    """Accept eager forwarded argument expressions without deferred scopes or short-circuiting."""
+def _forwarder_arg_expr_probe(expression: ast.expr) -> bool:
+    accepted = True
 
-    def __init__(self) -> None:
-        self.accepted = True
-
-    @classmethod
-    def accepts(cls, expression: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(expression)
-        return probe.accepted
-
-    def _reject(self, node: ast.AST) -> None:
+    def _reject(node: ast.AST) -> None:
+        nonlocal accepted
         del node
-        self.accepted = False
+        accepted = False
 
-    visit_Lambda = _reject
-    visit_ListComp = _reject
-    visit_SetComp = _reject
-    visit_DictComp = _reject
-    visit_GeneratorExp = _reject
-    visit_NamedExpr = _reject
-    visit_Yield = _reject
-    visit_YieldFrom = _reject
-    visit_Await = _reject
-    visit_IfExp = _reject
-    visit_BoolOp = _reject
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-
-class _StoreCtxProbe(ShallowAstNodeProbe):
-    """Detect whether an ast.Name context is ast.Store."""
-
-    is_store = False
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self.is_store = True
+    def _visit(_node: ast.AST) -> None:
+        nonlocal accepted
+        match _node:
+            case ast.Lambda() | ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp() | ast.NamedExpr() | ast.Yield() | ast.YieldFrom() | ast.Await() | ast.IfExp() | ast.BoolOp():
+                _reject(_node)
+            case _:
+                _visit_children(_node)
+    _visit(expression)
+    return accepted
 
 
-class _PureLocalNameProbe(ShallowAstNodeProbe):
-    """Check whether an expression is an ast.Name bound in pure_local_names."""
 
-    matched = False
 
-    def __init__(self, pure_local_names: frozenset[str]) -> None:
-        self._pure_local_names = pure_local_names
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id in self._pure_local_names
+def _pure_local_name_probe(node: ast.AST, pure_local_names: frozenset[str]):
+    node = as_ast(node, ast.Name)
+    return False if node is None else (node.id in pure_local_names)
 
 
 class _NestedNameCollector(ast.NodeVisitor):
@@ -727,30 +686,21 @@ class _NestedNameCollector(ast.NodeVisitor):
         self._names.add(node.id)
 
 
-class _EnclosingScopeProbe(ShallowAstNodeProbe):
-    """Collect pure locals if an AST ancestor is a function scope, or stop at non-function boundaries."""
-
+def _enclosing_scope_probe(_node: ast.AST):
     pure_locals: frozenset[str] = frozenset()
     stopped = False
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.pure_locals = _EnclosingPureLocals._of_function(node)
-        self.stopped = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.pure_locals = _EnclosingPureLocals._of_function(node)
-        self.stopped = True
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-        self.stopped = True
-
-    def visit_Module(self, node: ast.Module) -> None:
-        del node
-        self.stopped = True
+    match _node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            pure_locals = _EnclosingPureLocals._of_function(_node)
+            stopped = True
+        case ast.ClassDef():
+            stopped = True
+        case ast.Module():
+            stopped = True
+    return (pure_locals, stopped)
 
 
-class _EnclosingPureLocals(ast.NodeVisitor):
+class _EnclosingPureLocals(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect function-local bindings that cannot be rebound by external calls or closures."""
 
     def __init__(self) -> None:
@@ -762,10 +712,9 @@ class _EnclosingPureLocals(ast.NodeVisitor):
     def at_call(cls, call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
         node = parents.get(call_site)
         while node is not None:
-            probe = _EnclosingScopeProbe()
-            probe.visit(node)
-            if probe.stopped:
-                return probe.pure_locals
+            _probe_pure_locals, _probe_stopped = _enclosing_scope_probe(node)
+            if _probe_stopped:
+                return _probe_pure_locals
             node = parents.get(node)
         return frozenset()
 
@@ -787,10 +736,6 @@ class _EnclosingPureLocals(ast.NodeVisitor):
         self._locals.add(node.name)
         self._record_nested(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._locals.add(node.name)
-        self._record_nested(node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._locals.add(node.name)
         self._record_nested(node)
@@ -805,9 +750,7 @@ class _EnclosingPureLocals(ast.NodeVisitor):
         self._non_locals.update(node.names)
 
     def visit_Name(self, node: ast.Name) -> None:
-        probe = _StoreCtxProbe()
-        probe.visit(node.ctx)
-        if probe.is_store:
+        if is_ast(node.ctx, ast.Store):
             self._locals.add(node.id)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
@@ -886,7 +829,7 @@ class _ForwarderBodyProbe(ShallowAstNodeProbe):
                 NeededInput.PROOF,
             )
         forwarded_arguments = (*self.call.args, *(keyword.value for keyword in self.call.keywords))
-        if any(not _ForwarderArgExprProbe.accepts(argument) for argument in forwarded_arguments):
+        if any(not _forwarder_arg_expr_probe(argument) for argument in forwarded_arguments):
             raise NeedsInput(
                 f"{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments",
                 NeededInput.PROOF,
@@ -907,15 +850,12 @@ class _ForwarderSuspensionProbe(ast.NodeVisitor):
         raise NeedsInput("Forwarded call suspends an argument", NeededInput.PROOF)
 
 
-class _ForwarderNameReads(ast.NodeVisitor):
-    """Visit loaded call inputs once, in Python's evaluation order."""
-
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
+def _forwarder_name_reads(root: ast.AST) -> list[str]:
+    _result: list[str] = []
+    for node in iter_ast_nodes(root, ast.Name):
         if isinstance(node.ctx, ast.Load):
-            self.names.append(node.id)
+            _result.append(node.id)
+    return _result
 
 
 class _ForwarderAstHelper(ast.NodeTransformer):
@@ -956,9 +896,7 @@ class _ForwarderAstHelper(ast.NodeTransformer):
 
     @classmethod
     def read_names(cls, call: ast.Call) -> tuple[str, ...]:
-        reads = _ForwarderNameReads()
-        reads.visit(call)
-        return tuple(reads.names)
+        return tuple(_forwarder_name_reads(call))
 
     @classmethod
     def free_names(cls, call: ast.Call, parameter_names: Sequence[str]) -> frozenset[str]:
@@ -982,9 +920,7 @@ class _FixedForwarderBindings:
     def _is_lookup_invariant_arg(argument: ast.expr, pure_local_names: frozenset[str]) -> bool:
         if _ForwarderConstantProbe.accepts(argument):
             return True
-        probe = _PureLocalNameProbe(pure_local_names)
-        probe.visit(argument)
-        return probe.matched
+        return _pure_local_name_probe(argument, pure_local_names)
 
     def _inline_arguments(
         self,
@@ -1041,43 +977,27 @@ class _FixedForwarderBindings:
 
 
 
-class _DirectParamNameProbe(ast.NodeVisitor):
-    """Captures the identifier if a visited expression is a direct Name in `param_names`."""
-
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.matched: str | None = None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._param_names:
-            self.matched = node.id
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    @classmethod
-    def match_expr(cls, expr: ast.expr, param_names: frozenset[str]) -> str | None:
-        probe = cls(param_names)
-        probe.visit(expr)
-        return probe.matched
+def _direct_param_name_probe(node: ast.AST, param_names: frozenset[str]) -> str | None:
+    node = as_ast(node, ast.Name)
+    if node is None:
+        return None
+    _result: str | None = None
+    if node.id in param_names:
+        _result = node.id
+    return _result
 
 
-class _ForwardedCallCollector(ast.NodeVisitor):
-    """Collects calls inside a method body that forward >= 2 method parameters."""
-
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.calls: list[tuple[str, tuple[str, ...]]] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
+def _forwarded_call_collector(root: ast.AST, param_names: frozenset[str]) -> list[tuple[str, tuple[str, ...]]]:
+    _result: list[tuple[str, tuple[str, ...]]] = []
+    for node in iter_ast_nodes(root, ast.Call):
         forwarded: list[str] = []
         for expr in (*node.args, *(kw.value for kw in node.keywords)):
-            name = _DirectParamNameProbe.match_expr(expr, self._param_names)
+            name = _direct_param_name_probe(expr, param_names)
             if name is not None and name not in forwarded:
                 forwarded.append(name)
         if len(forwarded) >= 2:
-            self.calls.append((ast.unparse(node.func), tuple(forwarded)))
-        self.generic_visit(node)
+            _result.append((ast.unparse(node.func), tuple(forwarded)))
+    return _result
 
 
 class _NamedClassFinder(ast.NodeVisitor):
@@ -1199,11 +1119,11 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     def _forwarded_arg_shape(self, param_names: frozenset[str]) -> tuple[str, ...]:
         parts: list[str] = []
         for arg in self.call.args:
-            matched = _DirectParamNameProbe.match_expr(arg, param_names)
+            matched = _direct_param_name_probe(arg, param_names)
             parts.append(matched if matched is not None else "<bound>")
         for kw in self.call.keywords:
             label = kw.arg or "**"
-            matched = _DirectParamNameProbe.match_expr(kw.value, param_names)
+            matched = _direct_param_name_probe(kw.value, param_names)
             parts.append(f"{label}={matched if matched is not None else '<bound>'}")
         return tuple(parts)
 
@@ -1314,31 +1234,16 @@ class _StandaloneForwarderBody(_FixedForwarderBindings):
         return self._inline_arguments(self.fn.args, call_site, file_path, pure_local_names=pure_local_names)
 
 
-class _SyncFunctionDefProbe(ShallowAstNodeProbe):
-    """Extract an `ast.FunctionDef` (non-async) without a foreign type test."""
-
-    function: ast.FunctionDef | None = None
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.function = node
 
 
-class _SingleReturnValueProbe(ShallowAstNodeProbe):
-    """Extract the returned expression of an `ast.Return` statement."""
-
-    value: ast.expr | None = None
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self.value = node.value
+def _single_return_value_probe(node: ast.AST) -> ast.expr | None:
+    node = as_ast(node, ast.Return)
+    return None if node is None else (node.value)
 
 
-class _CallArgumentPresenceProbe(ShallowAstNodeProbe):
-    """Check whether a call node passes any positional or keyword arguments."""
-
-    has_arguments: bool = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.has_arguments = bool(node.args or node.keywords)
+def _call_argument_presence_probe(node: ast.AST) -> bool:
+    node = as_ast(node, ast.Call)
+    return False if node is None else (bool(node.args or node.keywords))
 
 
 class _SelfAttributeChainProbe(ShallowAstNodeProbe):
@@ -1433,9 +1338,7 @@ class _SelfExpressionForwarder(_Forwarder):
         body = _SelfExpressionForwarder._body_without_docstring(method)
         if len(body) != 1:
             return None
-        probe = _SingleReturnValueProbe()
-        probe.visit(body[0])
-        return probe.value
+        return _single_return_value_probe(body[0])
 
     def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
         del use, parents
@@ -1463,9 +1366,7 @@ class _PropertyForwarderBody(_SelfExpressionForwarder):
     value: ast.expr
     _free_names: frozenset[str] = frozenset()
 
-    @property
-    def free_names(self) -> frozenset[str]:
-        return self._free_names
+    free_names = AliasProperty[frozenset[str]]('_free_names')
 
     @classmethod
     def of(
@@ -1479,9 +1380,7 @@ class _PropertyForwarderBody(_SelfExpressionForwarder):
         dec_probe.visit(method.decorator_list[0])
         if dec_probe.identifier != "property":
             return None
-        fn_probe = _SyncFunctionDefProbe()
-        fn_probe.visit(method)
-        sync_method = fn_probe.function
+        sync_method = as_ast(method, ast.FunctionDef)
         self_name = method.args.args[0].arg if method.args.args else None
         if sync_method is not None and self_name is not None:
             returned = cls._single_returned_expr(sync_method)
@@ -1531,9 +1430,7 @@ class _MethodAttributeAliasBody(_SelfExpressionForwarder):
     ) -> _MethodAttributeAliasBody | None:
         """The attribute chain, or None when the method is not a bare attribute alias."""
 
-        fn_probe = _SyncFunctionDefProbe()
-        fn_probe.visit(method)
-        sync_method = fn_probe.function
+        sync_method = as_ast(method, ast.FunctionDef)
         if (
             sync_method is None
             or sync_method.decorator_list
@@ -1552,9 +1449,7 @@ class _MethodAttributeAliasBody(_SelfExpressionForwarder):
 
     def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str, *, pure_local_names: frozenset[str] = frozenset()) -> str:
         del pure_local_names
-        args_probe = _CallArgumentPresenceProbe()
-        args_probe.visit(use)
-        if args_probe.has_arguments:
+        if _call_argument_presence_probe(use):
             raise NeedsInput(
                 f"{file_path!r}:{use.lineno} passes arguments to attribute alias {self.method.name!r}",
                 NeededInput.PROOF,
@@ -1573,22 +1468,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
     the forwarded call with self and the parameters replaced by the receiver and
     arguments; imports only the method used leave its module."""
 
-    def preflight_reports(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Every use of the forwarder is a call that inlines",
-                detail=SourceReproofDiagnostic(self.target, ()),
-            ),
-        )
+    preflight_passed_message = 'Every use of the forwarder is a call that inlines'
 
     def source_edits_from_snapshot(
         self,
@@ -1741,9 +1621,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             params = tuple(a.arg for a in method_node.args.args[1:]) + tuple(
                 a.arg for a in method_node.args.kwonlyargs
             )
-            collector = _ForwardedCallCollector(frozenset(params))
-            collector.visit(method_node)
-            family_params.append((decl.qualname, params, collector.calls))
+            family_params.append((decl.qualname, params, _forwarded_call_collector(method_node, frozenset(params))))
         if len(family_params) < 2:
             return reason
         common = set.intersection(*(set(params) for _, params, _ in family_params))

@@ -27,11 +27,9 @@ from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionRefe
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
-from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -263,24 +261,16 @@ class _ResolvedZeroOneHierarchy(_ZeroOneHierarchySpecMixin, _ResolvedFamilyHiera
     """Connected single-function or overriding-method hierarchy proved pure 0/1."""
 
 
-class _QuotedAnnotationUnwrapper(ast.NodeVisitor):
-    """Unwrap a quoted forward-reference string literal into its parsed type expression."""
-
-    def __init__(self) -> None:
-        self.unwrapped: ast.expr | None = None
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try:
-            text = node.value + ""
-            self.unwrapped = ast.parse(text, mode="eval").body
-        except (SyntaxError, TypeError):
-            self.unwrapped = None
-
-    @classmethod
-    def unwrap(cls, expr: ast.expr) -> ast.expr:
-        unwrapper = cls()
-        unwrapper.visit(expr)
-        return expr if unwrapper.unwrapped is None else unwrapper.unwrapped
+def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
+    unwrapped: ast.expr | None = None
+    match expr:
+        case ast.Constant() as node:
+            try:
+                text = node.value + ''
+                unwrapped = ast.parse(text, mode='eval').body
+            except (SyntaxError, TypeError):
+                unwrapped = None
+    return expr if unwrapped is None else unwrapped
 
 
 def _element_type_assignable(
@@ -294,8 +284,8 @@ def _element_type_assignable(
 ) -> bool:
     """Whether `sub_elem` matches or is a scanned subclass of `root_elem`."""
 
-    sub_expr = _QuotedAnnotationUnwrapper.unwrap(sub_elem)
-    root_expr = _QuotedAnnotationUnwrapper.unwrap(root_elem)
+    sub_expr = _quoted_annotation_unwrapper_fn(sub_elem)
+    root_expr = _quoted_annotation_unwrapper_fn(root_elem)
     if ast.unparse(sub_expr) == ast.unparse(root_expr):
         return True
     bindings = snapshot.module_binding_proof

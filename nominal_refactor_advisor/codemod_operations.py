@@ -15,8 +15,6 @@ from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGua
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     DiscriminatedPayloadRecord,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -233,4 +231,4 @@ class RefactorRecipeOperation(
 class SourcePayloadOperation(RefactorRecipeOperation):
     """Recipe operation whose declaration owns required Python source text."""
 
-    source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    source: str

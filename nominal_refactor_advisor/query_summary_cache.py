@@ -60,6 +60,8 @@ from nominal_refactor_advisor.query_syntax import (
 )
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
+from nominal_refactor_advisor.cache_paths import open_wal_sqlite
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 _ENSURED_SHARD_DIRS: set[Path] = set()
 
@@ -241,16 +243,16 @@ def _connect(
     if not create and not db_path.is_file():
         return None
     try:
-        if create:
-            directory.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
-        conn.execute("PRAGMA busy_timeout=30000")
+        conn = open_wal_sqlite(
+            db_path,
+            timeout=30.0,
+            busy_timeout_ms=30_000,
+            ensure_wal=create,
+        )
         conn.execute("PRAGMA mmap_size=0")
         conn.execute("PRAGMA cache_size=-65536")
         conn.execute("PRAGMA temp_store=MEMORY")
         if create:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(_SCHEMA_SQL)
             _initialized_dbs.add(key)
         _conns[key] = conn
@@ -835,9 +837,7 @@ class _QuerySource(ABC):
     ) -> ModuleSummaryPreparation:
         """Authenticate this source before independent compilation starts."""
 
-    @property
-    def mtime_ns(self) -> int:
-        return 0
+    mtime_ns = ConstantProperty[int](0)
 
     @property
     @abstractmethod
@@ -876,13 +876,9 @@ class _DiskQuerySource(_QuerySource):
         """One disk reader's observed stamp, shared by authentication and binding."""
         return self.identity.path.stat()
 
-    @property
-    def mtime_ns(self) -> int:
-        return self.source_stat.st_mtime_ns
+    mtime_ns = AliasProperty[int]('source_stat.st_mtime_ns')
 
-    @property
-    def byte_size(self) -> int:
-        return self.source_stat.st_size
+    byte_size = AliasProperty[int]('source_stat.st_size')
 
     @cached_property
     def _disk_source_text(self) -> QuerySourceText:
@@ -1013,13 +1009,9 @@ class _RecordedQuerySource(_QuerySource):
         self.record = record
         self.summary = summary
 
-    @property
-    def mtime_ns(self) -> int:
-        return self.record.mtime_ns
+    mtime_ns = AliasProperty[int]('record.mtime_ns')
 
-    @property
-    def byte_size(self) -> int:
-        return self.record.byte_size
+    byte_size = AliasProperty[int]('record.byte_size')
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         if summary is self.summary:

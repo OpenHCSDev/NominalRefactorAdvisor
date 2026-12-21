@@ -14,7 +14,6 @@ from collections.abc import (
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from functools import singledispatch
 from typing import (
     Generic,
     Self,
@@ -24,6 +23,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 ValueExpressionNode: TypeAlias = ast.expr | ast.Slice
 WriteT = TypeVar("WriteT")
@@ -116,14 +116,9 @@ class ValueExpressionShapeABC(ABC):
     def lexical_reference(self) -> LexicalValueReference | None:
         return None
 
-    @property
-    def constant_string(self) -> str | None:
-        return None
+    constant_string = ConstantProperty[str | None](None)
 
-    @property
-    def pair_key(self) -> str | None:
-        """A declared key in a two-element key/value pair, when known."""
-        return None
+    pair_key = ConstantProperty[str | None](None)
 
     def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None:
         """Use the first literal unless this second member is a string literal."""
@@ -171,9 +166,7 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
 
         return tuple(string for string in (self.constant_string,) if string is not None)
 
-    @property
-    def value_is_none_literal(self) -> bool:
-        return False
+    value_is_none_literal = ConstantProperty[bool](False)
 
     @abstractmethod
     def resolve_value(
@@ -387,45 +380,27 @@ class FunctionExpression(OpaqueValueExpression):
         return resolver._function_expression_resolution(context)
 
 
-@singledispatch
 def _project_value_expression(node: ast.AST) -> CompactValueExpression:
     """External syntax dispatch derives from each projection's argument type."""
-    del node
-    return OpaqueValueExpression()
-
-
-@_project_value_expression.register
-def _project_constant_expression(node: ast.Constant) -> CompactValueExpression:
-    try:
-        hash(node.value)
-    except TypeError:
-        return OpaqueValueExpression()
-    return LiteralKeyExpression(cast(Hashable, node.value))
-
-
-@_project_value_expression.register
-def _project_literal_compound_expression(
-    node: ast.Tuple | ast.UnaryOp | ast.BinOp,
-) -> CompactValueExpression:
-    try:
-        return LiteralKeyExpression(LiteralExpressionEffects(node).hashable_value)
-    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-        return OpaqueValueExpression()
-
-
-@_project_value_expression.register
-def _project_lexical_expression(
-    node: ast.Name | ast.Attribute,
-) -> CompactValueExpression:
-    reference = LexicalValueReference.from_expression(node)
-    return OpaqueValueExpression() if reference is None else reference
-
-
-@_project_value_expression.register
-def _project_dictionary_expression(node: ast.Dict) -> CompactValueExpression:
-    return OpaqueValueExpression() if node.keys else EmptyDictionaryExpression()
-
-
-@_project_value_expression.register
-def _project_function_expression(node: ast.Lambda) -> CompactValueExpression:
-    return FunctionExpression()
+    match node:
+        case ast.Constant():
+            try:
+                hash(node.value)
+            except TypeError:
+                return OpaqueValueExpression()
+            return LiteralKeyExpression(cast(Hashable, node.value))
+        case ast.Tuple() | ast.UnaryOp() | ast.BinOp():
+            try:
+                return LiteralKeyExpression(LiteralExpressionEffects(node).hashable_value)
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                return OpaqueValueExpression()
+        case ast.Name() | ast.Attribute():
+            reference = LexicalValueReference.from_expression(node)
+            return OpaqueValueExpression() if reference is None else reference
+        case ast.Dict():
+            return OpaqueValueExpression() if node.keys else EmptyDictionaryExpression()
+        case ast.Lambda():
+            return FunctionExpression()
+        case _:
+            del node
+            return OpaqueValueExpression()

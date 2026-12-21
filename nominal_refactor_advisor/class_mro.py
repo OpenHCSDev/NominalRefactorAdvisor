@@ -17,24 +17,20 @@ from typing import (
 )
 
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.class_index import CompactIndexedClass
 
 
-class NativeMroBase(StrEnum):
+class NativeMroBase(AttributedStrEnum):
     """Standard terminal bases whose native construction has no repository hooks."""
 
     OBJECT = "builtins.object", object
     ABSTRACT_ROOT = "abc.ABC", ABC
 
     python_type: type
-
-    def __new__(cls, qualified_name: str, python_type: type) -> NativeMroBase:
-        member = str.__new__(cls, qualified_name)
-        member._value_ = qualified_name
-        member.python_type = python_type
-        return member
 
     @classmethod
     def for_qualified_name(cls, qualified_name: str) -> NativeMroBase | None:
@@ -196,9 +192,7 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
             entry for entry in self.__mro__[1:] if isinstance(entry, DeclarationMroType)
         )
 
-    @property
-    def declarations(self) -> tuple[MroDeclarationT, ...]:
-        return self._declarations
+    declarations = AliasProperty[tuple[MroDeclarationT, ...]]('_declarations')
 
     def declarations_before(
         self, stops: Callable[[type], bool]
@@ -260,9 +254,7 @@ class ClassMroResolution(ABC):
 class ResolvedClassMro(ClassMroResolution):
     declaration_type: DeclarationMroType[CompactIndexedClass]
 
-    @property
-    def mro_type(self) -> DeclarationMroType[CompactIndexedClass]:
-        return self.declaration_type
+    mro_type = AliasProperty['DeclarationMroType[CompactIndexedClass]']('declaration_type')
 
     def known_prefix(
         self, authority: ClassMroAuthority, symbol: str
@@ -282,9 +274,7 @@ class OpenClassMro(ClassMroResolution):
     """A class whose MRO stays open; each subclass is why. ``class_symbol`` is the class
     where it opened: the requested class or one of its ancestors."""
 
-    @property
-    def mro_type(self) -> None:
-        return None
+    mro_type = ConstantProperty[None](None)
 
     def known_prefix(
         self, authority: ClassMroAuthority, symbol: str

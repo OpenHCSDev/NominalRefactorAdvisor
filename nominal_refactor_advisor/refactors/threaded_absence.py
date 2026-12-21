@@ -15,7 +15,7 @@ import copy
 import keyword as keyword_module
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.expression_span import ReceiverSpan
@@ -36,7 +36,6 @@ from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
-    RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -59,52 +58,31 @@ from nominal_refactor_advisor.local_dataflow import (
     names_referenced_outside,
     names_stored_in,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    AnalysisDispatchSiteAdapter,
-    AssigningCallSiteMixin,
-    CapturedArgument,
+    BooleanPredicateDispatchSite,
     DispatchSite,
-    ElifSiteMixin,
+    ElifDispatchSite,
     EnclosedFunctionMixin,
     FunctionEnclosure,
-    InlineCallReplacementMixin,
     InstanceDispatchKind,
-    LocalEscapeCheckedNonPropagatingSiteMixin,
     MAX_DISPATCH_CAPTURED_ARGS,
     OuterReceiverAlias,
-    PrefixGuardedAndReturningSiteMixin,
-    PrefixGuardedAndStatementSiteMixin,
-    PrefixGuardedOrSiteMixin,
-    PushableCallSiteMixin,
+    ParsedTypeTest,
     PushedBranchCallCaptureMixin,
     ResolvedMethodAnnotations,
-    ReturningCallSiteMixin,
-    SingleExprSpanSiteMixin,
-    StatementSpanSiteMixin,
+    TypeTestArm,
     TypeTestDispatchProof,
-    VoidSiteMixin,
-    VoidStatementSiteMixin,
-    _always_terminates,
-    _always_void_terminates,
     _analyze_arm_bodies,
     _body_without_docstring,
-    _definitely_assigns_in_block,
-    _ends_with_continue_only,
-    _has_any_return,
-    _has_break_or_continue,
+    _extract_if_site,
+    _extract_ternary_site,
     _has_future_annotations,
-    _has_loop_escape,
-    _has_non_continue_loop_escape,
-    _has_value_return,
     _is_bound_before_line,
-    _is_definitely_bound_before,
     _outer_receiver_aliases,
-    _reads_before_assign_in_block,
-    _render_indented_statements,
     _render_method,
-    _rewrite_bare_returns_for_assigning_targets,
-    _rewrite_loop_continues_to_returns,
     _statement_list_children,
+    _upgrade_dispatch_site_to_assigning,
 )
 
 
@@ -356,860 +334,82 @@ def _name_used_in(name: str, nodes: Sequence[ast.AST]) -> bool:
     return False
 
 
-def _strip_trailing_bare_return(
-    statements: Sequence[ast.stmt],
-) -> tuple[ast.stmt, ...]:
-    if statements and isinstance(statements[-1], ast.Return):
-        if not optional_values(statements[-1]):
-            return tuple(statements[:-1])
-    return tuple(statements)
-
-
-def _strip_trailing_continue(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
-    if statements and isinstance(statements[-1], ast.Continue):
-        return tuple(statements[:-1])
-    return tuple(statements)
-
-
 @dataclass(frozen=True)
-class ThreadedAbsenceBranchSite(PushableCallSiteMixin):
-    """One `param is [not] None` branch normalized into absent and held method bodies."""
+class ThreadedAbsenceBranchSite:
+    """One `param is [not] None` branch backed by a normalized `DispatchSite`."""
 
     param_name: str
     probe_node: ast.Compare
-    absent_body: tuple[ast.stmt, ...]
-    held_body: tuple[ast.stmt, ...]
-    is_whole_function: bool
+    dispatch: DispatchSite
 
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        absent_body: tuple[ast.stmt, ...],
-        held_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> ThreadedAbsenceBranchSite | None:
-        del target_names, absent_body, held_body, reassigned_targets
-        return None
+    @property
+    def absent_body(self) -> tuple[ast.stmt, ...]:
+        return self.dispatch.arms[0].body
 
-    def as_dispatch_adapter(self) -> DispatchSite:
-        return AnalysisDispatchSiteAdapter(
-            subject=ast.Name(id=self.param_name, ctx=ast.Load()),
-            kind=InstanceDispatchKind(),
-            arms=(),
-            default_body=(),
-            is_whole_function=self.is_whole_function,
-            test_nodes=(self.probe_node,),
-            _reassigned_targets=self.reassigned_targets,
-        )
+    @property
+    def held_body(self) -> tuple[ast.stmt, ...]:
+        return self.dispatch.default_body
 
+    is_whole_function = AliasProperty[bool]("dispatch.is_whole_function")
+    reassigned_targets = AliasProperty[frozenset[str]]("dispatch.reassigned_targets")
+    checks_local_store_escapes = AliasProperty[bool](
+        "dispatch.checks_local_store_escapes"
+    )
+    propagates_function_return_type = AliasProperty[bool](
+        "dispatch.propagates_function_return_type"
+    )
+    is_void_method = AliasProperty[bool]("dispatch.is_void_method")
 
-@dataclass(frozen=True)
-class _StatementThreadedSite(StatementSpanSiteMixin, ThreadedAbsenceBranchSite):
-    """Shared base for threaded-absence sites replacing a contiguous tuple of statements."""
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return self.dispatch.replaced_ast_nodes()
 
-
-@dataclass(frozen=True)
-class _SingleExprThreadedSite(SingleExprSpanSiteMixin, ThreadedAbsenceBranchSite):
-    """Shared base for threaded-absence sites replacing one expression node inline."""
-
-
-@dataclass(frozen=True)
-class ReturningThreadedSite(ReturningCallSiteMixin, _StatementThreadedSite):
-    """Returning `if param is [not] None:` branch replaced by `return param.method(...)`."""
-
-
-@dataclass(frozen=True)
-class VoidThreadedSite(VoidStatementSiteMixin, _StatementThreadedSite):
-    """Void or raising `if param is [not] None:` branch replaced by `param.method(...)`."""
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        absent_body: tuple[ast.stmt, ...],
-        held_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> ThreadedAbsenceBranchSite | None:
-        return AssigningThreadedSite(
-            param_name=self.param_name,
-            probe_node=self.probe_node,
-            absent_body=absent_body,
-            held_body=held_body,
-            is_whole_function=False,
-            replaced_nodes=self.replaced_nodes,
-            target_names=target_names,
-            _reassigned_targets=reassigned_targets,
-        )
-
-
-@dataclass(frozen=True)
-class ElifThreadedSite(ElifSiteMixin, ThreadedAbsenceBranchSite):
-    """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
-
-    inner: ThreadedAbsenceBranchSite
-
-    @classmethod
-    def wrapping(cls, inner: ThreadedAbsenceBranchSite) -> ElifThreadedSite:
-        return cls(
-            param_name=inner.param_name,
-            probe_node=inner.probe_node,
-            absent_body=inner.absent_body,
-            held_body=inner.held_body,
-            is_whole_function=False,
-            inner=inner,
-        )
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        absent_body: tuple[ast.stmt, ...],
-        held_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> ThreadedAbsenceBranchSite | None:
-        promoted = self.inner.with_assigning_targets(
-            target_names,
-            absent_body,
-            held_body,
-            reassigned_targets=reassigned_targets,
-        )
-        if promoted is None:
-            return None
-        return type(self).wrapping(promoted)
-
-
-@dataclass(frozen=True)
-class AssigningThreadedSite(AssigningCallSiteMixin, _StatementThreadedSite):
-    """Branch computing or updating local(s), replaced by `t1, ... = param.method(...)`."""
-
-
-@dataclass(frozen=True)
-class TernaryThreadedSite(InlineCallReplacementMixin, _SingleExprThreadedSite):
-    """Inline `a if param is [not] None else b` or compound boolean expression replaced by `param.method(...)`."""
-
-    @classmethod
-    def from_exprs(
-        cls,
-        *,
-        param_name: str,
-        probe_node: ast.Compare,
-        absent_expr: ast.expr,
-        held_expr: ast.expr,
-        is_whole_function: bool,
-        node: ast.expr,
-    ) -> TernaryThreadedSite:
-        return cls(
-            param_name=param_name,
-            probe_node=probe_node,
-            absent_body=(ast.Return(value=absent_expr),),
-            held_body=(ast.Return(value=held_expr),),
-            is_whole_function=is_whole_function,
-            node=node,
-        )
-
-
-@dataclass(frozen=True)
-class PrefixGuardedTernaryThreadedSite(_SingleExprThreadedSite):
-    """Inline `a if PREFIX and|or param is [not] None else b` replaced by
-    `param.method(...) if PREFIX else b` (for `and`) or `a if PREFIX else param.method(...)` (for `or`)."""
-
-    node: ast.IfExp
-    guard_expr: ast.expr
-    fallback_expr: ast.expr
-    guard_selects_call: bool
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return self.dispatch.replaced_offsets(geometry)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        guard_src = ast.unparse(self.guard_expr)
-        fallback_src = ast.unparse(self.fallback_expr)
-        if self.guard_selects_call:
-            return f"{call_expr} if {guard_src} else {fallback_src}"
-        return f"{fallback_src} if {guard_src} else {call_expr}"
+        return self.dispatch.render_call_replacement(call_expr, line_indent)
+
+    def as_dispatch_adapter(self) -> DispatchSite:
+        return self.dispatch
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndReturningThreadedSite(
-    PrefixGuardedAndReturningSiteMixin, _StatementThreadedSite
-):
-    """Returning `if PREFIX and param is [not] None: return ...; return <trivial>` replaced by
-    `if PREFIX:\\n    return param.method(...)\\nreturn <trivial>`."""
+def _make_threaded_test_parser(
+    param_name: str, probe_line: int
+) -> Callable[[ast.expr], ParsedTypeTest | None]:
+    def parse_test(expr: ast.expr) -> ParsedTypeTest | None:
+        if not ast_node_covers_line(expr, probe_line):
+            return None
+        parsed = _parse_param_probe(expr, param_name)
+        if parsed is None:
+            return None
+        is_none, probe_node = parsed
+        return ParsedTypeTest(
+            subject=ast.Name(id=param_name, ctx=ast.Load()),
+            tested_exprs=(),
+            kind=InstanceDispatchKind(),
+            negated=not is_none,
+            exact=True,
+            test_node=probe_node,
+        )
+
+    return parse_test
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndThreadedSite(
-    PrefixGuardedAndStatementSiteMixin,
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    VoidSiteMixin,
-    _StatementThreadedSite,
-):
-    """Void `if PREFIX and param is [not] None: body` replaced by
-    `if PREFIX:\\n    param.method(...)`."""
-
-
-@dataclass(frozen=True)
-class PrefixGuardedOrThreadedSite(PrefixGuardedOrSiteMixin, _StatementThreadedSite):
-    """`if PREFIX or param is [not] None: early_exit` replaced by
-    `if PREFIX:\\n    <early_exit>\\n[return ]param.method(...)`."""
-
-
-def _is_trivial_expr(expr: ast.expr) -> bool:
-    """Whether `expr` is a side-effect-free trivial literal/name/attribute safe to emit in a guard fallback."""
-
-    match expr:
-        case ast.Constant() | ast.Name():
-            return True
-        case ast.Attribute(value=ast.Name()):
-            return True
-        case ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Set(elts=[]) | ast.Dict(keys=[]):
-            return True
-    return False
-
-
-def _is_trivial_return_tail(tail: Sequence[ast.stmt]) -> ast.Return | None:
-    if len(tail) != 1 or not isinstance(tail[0], ast.Return):
-        return None
-    ret = tail[0]
-    vals = optional_values(ret)
-    if not vals or _is_trivial_expr(vals[0]):
-        return ret
-    return None
-
-
-def _extract_threaded_if_site(
-    container: list[ast.stmt],
-    index: int,
-    stmt: ast.If,
-    whole_fn_body: list[ast.stmt],
-    param_name: str,
-    probe_line: int,
-    *,
-    in_loop_body: bool,
+def _wrap_threaded_dispatch_site(
+    param_name: str, dispatch: DispatchSite | None
 ) -> ThreadedAbsenceBranchSite | None:
-    direct = _parse_param_probe(stmt.test, param_name)
-    if direct is not None and ast_node_covers_line(stmt.test, probe_line):
-        is_none, probe_node = direct
-        if stmt.orelse:
-            replaced = (stmt,)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            absent_body = tuple(stmt.body) if is_none else tuple(stmt.orelse)
-            held_body = tuple(stmt.orelse) if is_none else tuple(stmt.body)
-            if _has_any_return(replaced):
-                if _always_terminates(stmt.body) and _always_terminates(stmt.orelse):
-                    return ReturningThreadedSite(
-                        param_name=param_name,
-                        probe_node=probe_node,
-                        absent_body=absent_body,
-                        held_body=held_body,
-                        is_whole_function=is_whole,
-                        replaced_nodes=replaced,
-                    )
-                return None
-            if _has_loop_escape(replaced):
-                return None
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=is_whole,
-                replaced_nodes=replaced,
-            )
-
-        tail = container[index + 1 :]
-        if (
-            tail
-            and _always_terminates(tail)
-            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-            and not _has_break_or_continue((stmt, *tail))
-        ):
-            replaced = tuple(container[index:])
-            is_whole = container is whole_fn_body and index == 0
-            hit_body = (
-                tuple(stmt.body)
-                if _always_terminates(stmt.body)
-                else (*stmt.body, *tail)
-            )
-            absent_body = hit_body if is_none else tuple(tail)
-            held_body = tuple(tail) if is_none else hit_body
-            if _has_any_return(replaced):
-                return ReturningThreadedSite(
-                    param_name=param_name,
-                    probe_node=probe_node,
-                    absent_body=absent_body,
-                    held_body=held_body,
-                    is_whole_function=is_whole,
-                    replaced_nodes=replaced,
-                )
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=is_whole,
-                replaced_nodes=replaced,
-            )
-        if (
-            container is whole_fn_body
-            and tail
-            and _always_void_terminates(stmt.body)
-            and not _has_value_return(tail)
-        ):
-            stripped = _strip_trailing_bare_return(stmt.body)
-            absent_body = stripped if is_none else tuple(tail)
-            held_body = tuple(tail) if is_none else stripped
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=index == 0,
-                replaced_nodes=tuple(container[index:]),
-            )
-        if (
-            in_loop_body
-            and tail
-            and _ends_with_continue_only(stmt.body)
-            and not _has_non_continue_loop_escape(tail)
-        ):
-            stripped = _strip_trailing_continue(stmt.body)
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            absent_body = stripped if is_none else rewritten_tail
-            held_body = rewritten_tail if is_none else stripped
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=False,
-                replaced_nodes=tuple(container[index:]),
-            )
-        if not _has_any_return(stmt.body) and not _has_loop_escape(stmt.body):
-            absent_body = tuple(stmt.body) if is_none else ()
-            held_body = () if is_none else tuple(stmt.body)
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
-                replaced_nodes=(stmt,),
-            )
+    if (
+        dispatch is None
+        or len(dispatch.arms) != 1
+        or not dispatch.test_nodes
+        or not isinstance(dispatch.test_nodes[0], ast.Compare)
+    ):
         return None
-
-    # Compound BoolOp `if PREFIX and param is [not] None:` / `if param is [not] None and|or SUFFIX:`
-    if not isinstance(stmt.test, ast.BoolOp) or len(stmt.test.values) < 2:
-        return None
-    match_idx: int | None = None
-    matched_probe: tuple[bool, ast.Compare] | None = None
-    for idx, value in enumerate(stmt.test.values):
-        if not ast_node_covers_line(value, probe_line):
-            continue
-        parsed = _parse_param_probe(value, param_name)
-        if parsed is not None:
-            match_idx = idx
-            matched_probe = parsed
-            break
-    if match_idx is None or matched_probe is None:
-        return None
-    is_none, probe_node = matched_probe
-    prefix_values = stmt.test.values[:match_idx]
-    suffix_values = stmt.test.values[match_idx + 1 :]
-    if any(_name_used_in(param_name, (v,)) for v in prefix_values):
-        return None
-    guard_expr: ast.expr | None = (
-        None
-        if not prefix_values
-        else (
-            prefix_values[0]
-            if len(prefix_values) == 1
-            else ast.BoolOp(op=stmt.test.op, values=prefix_values)
-        )
+    return ThreadedAbsenceBranchSite(
+        param_name=param_name,
+        probe_node=dispatch.test_nodes[0],
+        dispatch=dispatch,
     )
-    suffix_expr: ast.expr | None = (
-        None
-        if not suffix_values
-        else (
-            suffix_values[0]
-            if len(suffix_values) == 1
-            else ast.BoolOp(op=stmt.test.op, values=suffix_values)
-        )
-    )
-    if isinstance(stmt.test.op, ast.And):
-        if guard_expr is not None:
-            if stmt.orelse:
-                return None
-            if _has_any_return(stmt.body):
-                tail = container[index + 1 :]
-                trivial_ret = _is_trivial_return_tail(tail)
-                if (
-                    trivial_ret is not None
-                    and _always_terminates(stmt.body)
-                    and not _has_break_or_continue((stmt, *tail))
-                    and not any(
-                        isinstance(node, YIELD_EXPRESSION_NODES)
-                        for body_stmt in stmt.body
-                        for node in ast.walk(body_stmt)
-                    )
-                ):
-                    cond_body: tuple[ast.stmt, ...] = (
-                        (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail)
-                        if suffix_expr is not None
-                        else tuple(stmt.body)
-                    )
-                    absent_body = cond_body if is_none else tuple(tail)
-                    held_body = tuple(tail) if is_none else cond_body
-                    return PrefixGuardedAndReturningThreadedSite(
-                        param_name=param_name,
-                        probe_node=probe_node,
-                        absent_body=absent_body,
-                        held_body=held_body,
-                        is_whole_function=False,
-                        replaced_nodes=tuple(container[index:]),
-                        guard_expr=guard_expr,
-                        fallback_return=trivial_ret,
-                    )
-                return None
-            if _has_loop_escape(stmt.body):
-                return None
-            hit_body: tuple[ast.stmt, ...] = (
-                (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),)
-                if suffix_expr is not None
-                else tuple(stmt.body)
-            )
-            absent_body = hit_body if is_none else ()
-            held_body = () if is_none else hit_body
-            return PrefixGuardedAndThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=False,
-                replaced_nodes=(stmt,),
-                guard_expr=guard_expr,
-            )
-        if suffix_expr is None:
-            return None
-        if stmt.orelse:
-            replaced = (stmt,)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            cond_body: tuple[ast.stmt, ...] = (
-                ast.If(test=suffix_expr, body=list(stmt.body), orelse=list(stmt.orelse)),
-            )
-            absent_body = cond_body if is_none else tuple(stmt.orelse)
-            held_body = tuple(stmt.orelse) if is_none else cond_body
-            if _has_any_return(replaced):
-                if _always_terminates(stmt.body) and _always_terminates(stmt.orelse):
-                    return ReturningThreadedSite(
-                        param_name=param_name,
-                        probe_node=probe_node,
-                        absent_body=absent_body,
-                        held_body=held_body,
-                        is_whole_function=is_whole,
-                        replaced_nodes=replaced,
-                    )
-                return None
-            if _has_loop_escape(replaced):
-                return None
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=is_whole,
-                replaced_nodes=replaced,
-            )
-        tail = container[index + 1 :]
-        if (
-            tail
-            and _always_terminates(tail)
-            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-            and not _has_break_or_continue((stmt, *tail))
-        ):
-            replaced = tuple(container[index:])
-            is_whole = container is whole_fn_body and index == 0
-            cond_body = (
-                ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            absent_body = cond_body if is_none else tuple(tail)
-            held_body = tuple(tail) if is_none else cond_body
-            if _has_any_return(replaced):
-                return ReturningThreadedSite(
-                    param_name=param_name,
-                    probe_node=probe_node,
-                    absent_body=absent_body,
-                    held_body=held_body,
-                    is_whole_function=is_whole,
-                    replaced_nodes=replaced,
-                )
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=is_whole,
-                replaced_nodes=replaced,
-            )
-        if (
-            container is whole_fn_body
-            and tail
-            and _always_void_terminates(stmt.body)
-            and not _has_value_return(tail)
-        ):
-            cond_body = (
-                ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            absent_body = cond_body if is_none else tuple(tail)
-            held_body = tuple(tail) if is_none else cond_body
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=index == 0,
-                replaced_nodes=tuple(container[index:]),
-            )
-        if (
-            in_loop_body
-            and tail
-            and _ends_with_continue_only(stmt.body)
-            and not _has_non_continue_loop_escape(tail)
-        ):
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            cond_body = (
-                ast.If(
-                    test=suffix_expr,
-                    body=list(_strip_trailing_continue(stmt.body)),
-                    orelse=list(rewritten_tail),
-                ),
-            )
-            absent_body = cond_body if is_none else rewritten_tail
-            held_body = rewritten_tail if is_none else cond_body
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=False,
-                replaced_nodes=tuple(container[index:]),
-            )
-        if not _has_any_return(stmt.body) and not _has_loop_escape(stmt.body):
-            hit_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),)
-            absent_body = hit_body if is_none else ()
-            held_body = () if is_none else hit_body
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
-                replaced_nodes=(stmt,),
-            )
-        return None
-
-    if isinstance(stmt.test.op, ast.Or):
-        if guard_expr is not None:
-            if stmt.orelse:
-                return None
-            tail = container[index + 1 :]
-            if (
-                tail
-                and _always_terminates(stmt.body)
-                and _always_terminates(tail)
-                and not _has_break_or_continue((stmt, *tail))
-            ):
-                fallback_body: tuple[ast.stmt, ...] = (
-                    (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail)
-                    if suffix_expr is not None
-                    else tuple(tail)
-                )
-                absent_body = tuple(stmt.body) if is_none else fallback_body
-                held_body = fallback_body if is_none else tuple(stmt.body)
-                replaced = tuple(container[index:])
-                return PrefixGuardedOrThreadedSite(
-                    param_name=param_name,
-                    probe_node=probe_node,
-                    absent_body=absent_body,
-                    held_body=held_body,
-                    is_whole_function=False,
-                    replaced_nodes=replaced,
-                    guard_expr=guard_expr,
-                    guard_body=tuple(stmt.body),
-                    returns_value=_has_any_return(replaced),
-                )
-            if (
-                container is whole_fn_body
-                and tail
-                and _always_void_terminates(stmt.body)
-                and not _has_value_return(tail)
-                and not _has_break_or_continue((stmt, *tail))
-            ):
-                stripped = _strip_trailing_bare_return(stmt.body)
-                fallback_body = (
-                    (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]), *tail)
-                    if suffix_expr is not None
-                    else tuple(tail)
-                )
-                absent_body = stripped if is_none else fallback_body
-                held_body = fallback_body if is_none else stripped
-                return PrefixGuardedOrThreadedSite(
-                    param_name=param_name,
-                    probe_node=probe_node,
-                    absent_body=absent_body,
-                    held_body=held_body,
-                    is_whole_function=False,
-                    replaced_nodes=tuple(container[index:]),
-                    guard_expr=guard_expr,
-                    guard_body=tuple(stmt.body),
-                    returns_value=False,
-                )
-            return None
-        if suffix_expr is None:
-            return None
-        if stmt.orelse:
-            replaced = (stmt,)
-            is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            fallback_body = (
-                ast.If(test=suffix_expr, body=list(stmt.body), orelse=list(stmt.orelse)),
-            )
-            absent_body = tuple(stmt.body) if is_none else fallback_body
-            held_body = fallback_body if is_none else tuple(stmt.body)
-            if _has_any_return(replaced):
-                if _always_terminates(stmt.body) and _always_terminates(stmt.orelse):
-                    return ReturningThreadedSite(
-                        param_name=param_name,
-                        probe_node=probe_node,
-                        absent_body=absent_body,
-                        held_body=held_body,
-                        is_whole_function=is_whole,
-                        replaced_nodes=replaced,
-                    )
-                return None
-            if _has_loop_escape(replaced):
-                return None
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=is_whole,
-                replaced_nodes=replaced,
-            )
-        tail = container[index + 1 :]
-        if (
-            tail
-            and _always_terminates(tail)
-            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
-            and not _has_break_or_continue((stmt, *tail))
-        ):
-            replaced = tuple(container[index:])
-            is_whole = container is whole_fn_body and index == 0
-            hit_body = (
-                tuple(stmt.body)
-                if _always_terminates(stmt.body)
-                else (*stmt.body, *tail)
-            )
-            fallback_body = (
-                ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            absent_body = hit_body if is_none else fallback_body
-            held_body = fallback_body if is_none else hit_body
-            if _has_any_return(replaced):
-                return ReturningThreadedSite(
-                    param_name=param_name,
-                    probe_node=probe_node,
-                    absent_body=absent_body,
-                    held_body=held_body,
-                    is_whole_function=is_whole,
-                    replaced_nodes=replaced,
-                )
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=is_whole,
-                replaced_nodes=replaced,
-            )
-        if (
-            container is whole_fn_body
-            and tail
-            and _always_void_terminates(stmt.body)
-            and not _has_value_return(tail)
-        ):
-            stripped = _strip_trailing_bare_return(stmt.body)
-            fallback_body = (
-                ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),
-                *tail,
-            )
-            absent_body = stripped if is_none else fallback_body
-            held_body = fallback_body if is_none else stripped
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=index == 0,
-                replaced_nodes=tuple(container[index:]),
-            )
-        if (
-            in_loop_body
-            and tail
-            and _ends_with_continue_only(stmt.body)
-            and not _has_non_continue_loop_escape(tail)
-        ):
-            stripped = _strip_trailing_continue(stmt.body)
-            rewritten_tail = _rewrite_loop_continues_to_returns(tail)
-            fallback_body = (
-                ast.If(
-                    test=suffix_expr,
-                    body=list(stripped),
-                    orelse=list(rewritten_tail),
-                ),
-            )
-            absent_body = stripped if is_none else fallback_body
-            held_body = fallback_body if is_none else stripped
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=False,
-                replaced_nodes=tuple(container[index:]),
-            )
-        if not _has_any_return(stmt.body) and not _has_loop_escape(stmt.body):
-            fallback_body = (ast.If(test=suffix_expr, body=list(stmt.body), orelse=[]),)
-            absent_body = tuple(stmt.body) if is_none else fallback_body
-            held_body = fallback_body if is_none else tuple(stmt.body)
-            return VoidThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=absent_body,
-                held_body=held_body,
-                is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
-                replaced_nodes=(stmt,),
-            )
-    return None
-
-
-def _extract_threaded_ifexp_site(
-    node: ast.IfExp,
-    param_name: str,
-    probe_line: int,
-    *,
-    is_whole_function: bool,
-) -> ThreadedAbsenceBranchSite | None:
-    if not ast_node_covers_line(node.test, probe_line):
-        return None
-    direct = _parse_param_probe(node.test, param_name)
-    if direct is not None:
-        is_none, probe_node = direct
-        absent_expr = node.body if is_none else node.orelse
-        held_expr = node.orelse if is_none else node.body
-        return TernaryThreadedSite.from_exprs(
-            param_name=param_name,
-            probe_node=probe_node,
-            absent_expr=absent_expr,
-            held_expr=held_expr,
-            is_whole_function=is_whole_function,
-            node=node,
-        )
-    if isinstance(node.test, ast.BoolOp) and len(node.test.values) >= 2:
-        match_idx: int | None = None
-        matched_probe: tuple[bool, ast.Compare] | None = None
-        for idx, value in enumerate(node.test.values):
-            if not ast_node_covers_line(value, probe_line):
-                continue
-            parsed = _parse_param_probe(value, param_name)
-            if parsed is not None:
-                match_idx = idx
-                matched_probe = parsed
-                break
-        if match_idx is None or matched_probe is None:
-            return None
-        is_none, probe_node = matched_probe
-        prefix_values = node.test.values[:match_idx]
-        suffix_values = node.test.values[match_idx + 1 :]
-        if any(_name_used_in(param_name, (v,)) for v in prefix_values):
-            return None
-        suffix_expr: ast.expr | None = (
-            None
-            if not suffix_values
-            else (
-                suffix_values[0]
-                if len(suffix_values) == 1
-                else ast.BoolOp(op=node.test.op, values=suffix_values)
-            )
-        )
-        if not prefix_values:
-            assert suffix_expr is not None
-            deferred = ast.IfExp(test=suffix_expr, body=node.body, orelse=node.orelse)
-            if isinstance(node.test.op, ast.Or):
-                absent_expr = node.body if is_none else deferred
-                held_expr = deferred if is_none else node.body
-            else:
-                absent_expr = deferred if is_none else node.orelse
-                held_expr = node.orelse if is_none else deferred
-            return TernaryThreadedSite.from_exprs(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_expr=absent_expr,
-                held_expr=held_expr,
-                is_whole_function=is_whole_function,
-                node=node,
-            )
-        guard_expr: ast.expr = (
-            prefix_values[0]
-            if len(prefix_values) == 1
-            else ast.BoolOp(op=node.test.op, values=prefix_values)
-        )
-        if isinstance(node.test.op, ast.And):
-            if not _is_trivial_expr(node.orelse) or _name_used_in(
-                param_name, (node.orelse,)
-            ):
-                return None
-            deferred_and: ast.expr = (
-                ast.IfExp(test=suffix_expr, body=node.body, orelse=node.orelse)
-                if suffix_expr is not None
-                else node.body
-            )
-            absent_expr = deferred_and if is_none else node.orelse
-            held_expr = node.orelse if is_none else deferred_and
-            return PrefixGuardedTernaryThreadedSite(
-                param_name=param_name,
-                probe_node=probe_node,
-                absent_body=(ast.Return(value=absent_expr),),
-                held_body=(ast.Return(value=held_expr),),
-                is_whole_function=is_whole_function,
-                node=node,
-                guard_expr=guard_expr,
-                fallback_expr=node.orelse,
-                guard_selects_call=True,
-            )
-        if not _is_trivial_expr(node.body) or _name_used_in(param_name, (node.body,)):
-            return None
-        deferred_or: ast.expr = (
-            ast.IfExp(test=suffix_expr, body=node.body, orelse=node.orelse)
-            if suffix_expr is not None
-            else node.orelse
-        )
-        absent_expr = node.body if is_none else deferred_or
-        held_expr = deferred_or if is_none else node.body
-        return PrefixGuardedTernaryThreadedSite(
-            param_name=param_name,
-            probe_node=probe_node,
-            absent_body=(ast.Return(value=absent_expr),),
-            held_body=(ast.Return(value=held_expr),),
-            is_whole_function=is_whole_function,
-            node=node,
-            guard_expr=guard_expr,
-            fallback_expr=node.body,
-            guard_selects_call=False,
-        )
-    return None
 
 
 def _extract_threaded_boolop_expr_site(
@@ -1218,7 +418,7 @@ def _extract_threaded_boolop_expr_site(
     probe_line: int,
     *,
     is_whole_function: bool,
-) -> TernaryThreadedSite | None:
+) -> ThreadedAbsenceBranchSite | None:
     """Match `param is [not] None and|or SUFFIX` or `bool(param is [not] None and|or SUFFIX)`."""
 
     wrapped_bool = False
@@ -1265,13 +465,18 @@ def _extract_threaded_boolop_expr_site(
         short_circuit = ast.Constant(value=False)
         absent_expr = continue_expr if is_none else short_circuit
         held_expr = short_circuit if is_none else continue_expr
-    return TernaryThreadedSite.from_exprs(
+    return ThreadedAbsenceBranchSite(
         param_name=param_name,
         probe_node=probe_node,
-        absent_expr=absent_expr,
-        held_expr=held_expr,
-        is_whole_function=is_whole_function,
-        node=expr,
+        dispatch=BooleanPredicateDispatchSite(
+            subject=ast.Name(id=param_name, ctx=ast.Load()),
+            kind=InstanceDispatchKind(),
+            arms=(TypeTestArm((), (ast.Return(value=absent_expr),), True),),
+            default_body=(ast.Return(value=held_expr),),
+            is_whole_function=is_whole_function,
+            test_nodes=(probe_node,),
+            predicate_expr=expr,
+        ),
     )
 
 
@@ -1284,6 +489,7 @@ def find_threaded_absence_site(
 
     body = _body_without_docstring(function)
     children = _statement_list_children(body)
+    parse_test = _make_threaded_test_parser(param_name, probe_line)
     elif_if_ids: frozenset[int] = frozenset(
         id(stmt.orelse[0])
         for _c, _i, stmt, _l in children
@@ -1294,27 +500,40 @@ def find_threaded_absence_site(
     )
     for container, index, stmt, in_loop_body in children:
         if isinstance(stmt, ast.If):
-            extracted = _extract_threaded_if_site(
-                container,
-                index,
-                stmt,
-                body,
+            extracted = _wrap_threaded_dispatch_site(
                 param_name,
-                probe_line,
-                in_loop_body=in_loop_body,
+                _extract_if_site(
+                    container,
+                    index,
+                    stmt,
+                    body,
+                    probe_line,
+                    in_loop_body=in_loop_body,
+                    parse_test=parse_test,
+                ),
             )
             if extracted is not None:
                 if id(stmt) in elif_if_ids:
                     if extracted.replaced_ast_nodes() == (stmt,):
-                        return ElifThreadedSite.wrapping(extracted)
+                        return ThreadedAbsenceBranchSite(
+                            param_name=param_name,
+                            probe_node=extracted.probe_node,
+                            dispatch=ElifDispatchSite.wrapping(extracted.dispatch),
+                        )
                     continue
                 return extracted
         if isinstance(stmt, ast.Return):
             for ret_val in optional_values(stmt):
                 is_whole = container is body and len(body) == 1
                 if isinstance(ret_val, ast.IfExp):
-                    site = _extract_threaded_ifexp_site(
-                        ret_val, param_name, probe_line, is_whole_function=is_whole
+                    site = _wrap_threaded_dispatch_site(
+                        param_name,
+                        _extract_ternary_site(
+                            ret_val,
+                            is_whole,
+                            test_line=probe_line,
+                            parse_test=parse_test,
+                        ),
                     )
                     if site is not None:
                         return site
@@ -1325,8 +544,14 @@ def find_threaded_absence_site(
                     return bool_site
     for node in ast.walk(function):
         if isinstance(node, ast.IfExp):
-            site = _extract_threaded_ifexp_site(
-                node, param_name, probe_line, is_whole_function=False
+            site = _wrap_threaded_dispatch_site(
+                param_name,
+                _extract_ternary_site(
+                    node,
+                    False,
+                    test_line=probe_line,
+                    parse_test=parse_test,
+                ),
             )
             if site is not None:
                 return site
@@ -1357,13 +582,26 @@ def find_threaded_absence_site(
             parsed = _parse_param_probe(cur, param_name)
             if parsed is not None:
                 is_none, probe_node = parsed
-                return TernaryThreadedSite.from_exprs(
+                return ThreadedAbsenceBranchSite(
                     param_name=param_name,
                     probe_node=probe_node,
-                    absent_expr=ast.Constant(value=is_none),
-                    held_expr=ast.Constant(value=not is_none),
-                    is_whole_function=False,
-                    node=probe_node,
+                    dispatch=BooleanPredicateDispatchSite(
+                        subject=ast.Name(id=param_name, ctx=ast.Load()),
+                        kind=InstanceDispatchKind(),
+                        arms=(
+                            TypeTestArm(
+                                (),
+                                (ast.Return(value=ast.Constant(value=is_none)),),
+                                True,
+                            ),
+                        ),
+                        default_body=(
+                            ast.Return(value=ast.Constant(value=not is_none)),
+                        ),
+                        is_whole_function=False,
+                        test_nodes=(probe_node,),
+                        predicate_expr=probe_node,
+                    ),
                 )
         stack.extend(ast.iter_child_nodes(cur))
     return None
@@ -1374,77 +612,10 @@ def _upgrade_threaded_to_assigning(
     site: ThreadedAbsenceBranchSite,
     escaping: Sequence[str],
 ) -> ThreadedAbsenceBranchSite | None:
-    if not escaping:
-        return None
-    target_names = tuple(escaping)
-    target_set = frozenset(target_names)
-    if any(
-        isinstance(node, SCOPE_DECLARATION_NODES)
-        and any(name in target_set for name in node.names)
-        for node in ast.walk(function)
-    ):
-        return None
-    if any(
-        isinstance(node, ast.Name)
-        and isinstance(node.ctx, ast.Del)
-        and node.id in target_set
-        for body in (site.absent_body, site.held_body)
-        for stmt in body
-        for node in ast.walk(stmt)
-    ):
-        return None
-    return_value: ast.expr = (
-        ast.Name(id=target_names[0], ctx=ast.Load())
-        if len(target_names) == 1
-        else ast.Tuple(
-            elts=[ast.Name(id=name, ctx=ast.Load()) for name in target_names],
-            ctx=ast.Load(),
-        )
+    return _wrap_threaded_dispatch_site(
+        site.param_name,
+        _upgrade_dispatch_site_to_assigning(function, site.dispatch, escaping),
     )
-    definitely_fresh = frozenset(
-        name
-        for name in target_names
-        if bool(site.absent_body)
-        and bool(site.held_body)
-        and not _has_any_return(site.absent_body)
-        and not _has_any_return(site.held_body)
-        and _definitely_assigns_in_block(site.absent_body, name)
-        and _definitely_assigns_in_block(site.held_body, name)
-        and not _reads_before_assign_in_block(site.absent_body, name)
-        and not _reads_before_assign_in_block(site.held_body, name)
-    )
-    if definitely_fresh == target_set:
-        return site.with_assigning_targets(
-            target_names,
-            (*site.absent_body, ast.Return(value=return_value)),
-            (*site.held_body, ast.Return(value=copy.deepcopy(return_value))),
-            reassigned_targets=frozenset(),
-        )
-    replaced = site.replaced_ast_nodes()
-    need_prebound = target_set - definitely_fresh
-    if (
-        replaced
-        and not _has_any_return(replaced)
-        and all(
-            _is_definitely_bound_before(function, replaced[0], name)
-            for name in need_prebound
-        )
-    ):
-        rewritten_absent = _rewrite_bare_returns_for_assigning_targets(
-            site.absent_body, target_names
-        )
-        rewritten_held = _rewrite_bare_returns_for_assigning_targets(
-            site.held_body, target_names
-        )
-        if rewritten_absent is None or rewritten_held is None:
-            return None
-        return site.with_assigning_targets(
-            target_names,
-            (*rewritten_absent, ast.Return(value=return_value)),
-            (*rewritten_held, ast.Return(value=copy.deepcopy(return_value))),
-            reassigned_targets=need_prebound,
-        )
-    return None
 
 
 class _CallArgWrapping(ABC):
@@ -1458,13 +629,9 @@ class _CallArgWrapping(ABC):
     def needed_symbols(self, family_name: str) -> tuple[str, ...]:
         raise NotImplementedError
 
-    @property
-    def uses_from_optional(self) -> bool:
-        return False
+    uses_from_optional = ConstantProperty[bool](False)
 
-    @property
-    def is_always_held(self) -> bool:
-        return False
+    is_always_held = ConstantProperty[bool](False)
 
 
 @dataclass(frozen=True)
@@ -1485,9 +652,7 @@ class _HeldArgWrap(_CallArgWrapping):
 
     expr: ast.expr
 
-    @property
-    def is_always_held(self) -> bool:
-        return True
+    is_always_held = ConstantProperty[bool](True)
 
     def render(self, source: str, family_name: str) -> str:
         geometry = SourceTextGeometry(source)
@@ -1535,9 +700,7 @@ class _FromOptionalArgWrap(_CallArgWrapping):
     def needed_symbols(self, family_name: str) -> tuple[str, ...]:
         return (family_name,)
 
-    @property
-    def uses_from_optional(self) -> bool:
-        return True
+    uses_from_optional = ConstantProperty[bool](True)
 
 
 @dataclass(frozen=True)
@@ -4072,8 +3235,8 @@ class NewNominalFamilyOperationABC(
 class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
     """Replace a threaded `T | None` parameter with a `Held` / `Absent` nominal family."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    probe_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    parameter_name: str
+    probe_line: int
 
     def __post_init__(self) -> None:
         if self.probe_line < 1:
@@ -4105,15 +3268,9 @@ class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
 
 
 __all__ = (
-    "AssigningThreadedSite",
-    "PrefixGuardedAndThreadedSite",
-    "PrefixGuardedOrThreadedSite",
-    "ReturningThreadedSite",
-    "TernaryThreadedSite",
     "ThreadedAbsenceBranchSite",
     "ThreadedAbsenceFindingRecipeSynthesizer",
     "ThreadedAbsenceProof",
     "ThreadedAbsenceToFamilyOperation",
-    "VoidThreadedSite",
     "find_threaded_absence_site",
 )

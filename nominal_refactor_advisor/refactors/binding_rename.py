@@ -4,10 +4,6 @@ import keyword as keyword_module
 from abc import abstractmethod
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -23,7 +19,7 @@ from nominal_refactor_advisor.declaration_authority_rename import (
 class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperation):
     """Rename one top-level binding across its proved repository consumers."""
 
-    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    new_name: str
 
     def __post_init__(self) -> None:
         if not self.new_name.isidentifier() or keyword_module.iskeyword(self.new_name):
@@ -83,7 +79,7 @@ class RenameTopLevelBindingAuthorityOperation(
 ):
     """Rename one unambiguous movable top-level assignment authority."""
 
-    binding_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    binding_name: str
 
     def __post_init__(self) -> None:
         super().__post_init__()

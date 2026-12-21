@@ -3,6 +3,34 @@
 from __future__ import annotations
 
 from enum import StrEnum
+import inspect
+from typing import Self
+
+
+class AttributedStrEnum(StrEnum):
+    """String enum binding extra tuple member values to declared annotations in MRO order."""
+
+    def __new__(cls, value: str, *extras: object) -> Self:
+        member = str.__new__(cls, value)
+        member._value_ = value
+        names: list[str] = []
+        seen: set[str] = set()
+        for base in reversed(cls.__mro__):
+            if base in (AttributedStrEnum, StrEnum, str, object):
+                continue
+            annotations = inspect.get_annotations(base)
+            if annotations:
+                for attr_name, ann in annotations.items():
+                    if attr_name not in seen and not str(ann).startswith("ClassVar"):
+                        seen.add(attr_name)
+                        names.append(attr_name)
+        if len(extras) > len(names):
+            raise TypeError(
+                f"{cls.__name__} got {len(extras)} extra values for fields {tuple(names)}"
+            )
+        for attr_name, attr_val in zip(names, extras):
+            member.__dict__[attr_name] = attr_val
+        return member
 
 
 class CertificationLevel(StrEnum):
@@ -41,29 +69,16 @@ class ConfidenceLevel(StrEnum):
         )
 
 
-class LabeledStrEnum(StrEnum):
+class LabeledStrEnum(AttributedStrEnum):
     """String enum whose members carry their display label."""
 
     label: str
-
-    def __new__(cls, value: str, label: str) -> LabeledStrEnum:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.label = label
-        return member
 
 
 class CapabilityTag(LabeledStrEnum):
     """Capabilities recovered or prescribed by the canonical pattern library."""
 
     distinction: str
-
-    def __new__(cls, value: str, label: str, distinction: str) -> CapabilityTag:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.label = label
-        member.distinction = distinction
-        return member
 
     AUTHORITATIVE_DISPATCH = (
         "authoritative_dispatch",

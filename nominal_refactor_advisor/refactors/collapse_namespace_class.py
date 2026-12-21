@@ -33,10 +33,6 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -44,7 +40,6 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     _CollapseAstProbe,
-    _TopLevelBindingsCollector,
     _bindings_for_parsed_module,
     _class_line_bounds,
     _non_direct_import_refusal_reason,
@@ -65,6 +60,8 @@ from nominal_refactor_advisor.refactors.sibling_override_block import (
     _DECORATOR_BINDINGS,
 )
 from nominal_refactor_advisor.registration_facets import _string_constant
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast, is_store_context, name_id
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DISALLOWED_METHOD_DECORATORS: frozenset[str] = frozenset(
@@ -97,117 +94,75 @@ def _prefixed_member_name(prefix: str, member_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-class _NamespaceAstProbe(ast.NodeVisitor):
-    """Single reusable AST probe for namespace-class syntax checks (zero type checks)."""
+class _NamespaceAstProbe:
+    """Stateless AST helpers for namespace-class syntax checks backed by `semantic_match`."""
 
-    def __init__(self) -> None:
-        self._is_empty_seq = False
-        self._is_store = False
-        self._imp: ast.Import | None = None
-        self._attr_pair: tuple[str, str] | None = None
-        self._call_name = ""
-        self._call_attr: tuple[str, str] | None = None
-        self._dec_terminal = ""
-        self._dec_dotted = ""
-        self._is_classvar = False
-        self._classvar_slice: ast.expr | None = None
-        self._class_defs: dict[int, ast.ClassDef] = {}
-        self._follow_call = False
+    @staticmethod
+    def is_empty_sequence(node: ast.AST) -> bool:
+        seq = as_ast(node, ast.Tuple) or as_ast(node, ast.List)
+        return seq is not None and not seq.elts
 
-    def is_empty_sequence(self, node: ast.AST) -> bool:
-        self._is_empty_seq = False
-        self.visit(node)
-        return self._is_empty_seq
+    @staticmethod
+    def is_store_ctx(ctx: ast.expr_context) -> bool:
+        return is_store_context(ctx)
 
-    def is_store_ctx(self, ctx: ast.expr_context) -> bool:
-        self._is_store = False
-        self.visit(ctx)
-        return self._is_store
+    @staticmethod
+    def as_import(node: ast.AST) -> ast.Import | None:
+        return as_ast(node, ast.Import)
 
-    def as_import(self, node: ast.AST) -> ast.Import | None:
-        self._imp = None
-        self.visit(node)
-        return self._imp
+    @staticmethod
+    def simple_attr(node: ast.AST) -> tuple[str, str] | None:
+        attr = as_ast(node, ast.Attribute)
+        if attr is None:
+            return None
+        base = name_id(attr.value)
+        return (base, attr.attr) if base else None
 
-    def simple_attr(self, node: ast.AST) -> tuple[str, str] | None:
-        self._attr_pair = None
-        self.visit(node)
-        return self._attr_pair
-
-    def zero_arg_call(self, node: ast.AST) -> tuple[str, tuple[str, str] | None]:
-        self._call_name = ""
-        self._call_attr = None
-        self._follow_call = False
-        self.visit(node)
-        return self._call_name, self._call_attr
-
-    def decorator_terminal(self, dec: ast.expr) -> tuple[str, str]:
-        self._dec_terminal = ""
-        self._dec_dotted = ""
-        self._follow_call = True
-        self.visit(dec)
-        return self._dec_terminal, self._dec_dotted
-
-    def classvar_info(self, ann: ast.expr) -> tuple[bool, ast.expr | None]:
-        self._is_classvar = False
-        self._classvar_slice = None
-        self._follow_call = False
-        self.visit(ann)
-        return self._is_classvar, self._classvar_slice
-
-    def top_level_class_defs(self, tree: ast.Module) -> dict[int, ast.ClassDef]:
-        self._class_defs = {}
-        for stmt in tree.body:
-            self.visit(stmt)
-        return dict(self._class_defs)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._is_empty_seq = not node.elts
-
-    def visit_List(self, node: ast.List) -> None:
-        self._is_empty_seq = not node.elts
-
-    def visit_Store(self, node: ast.Store) -> None:
-        self._is_store = True
-
-    def visit_Import(self, node: ast.Import) -> None:
-        self._imp = node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_defs[node.lineno] = node
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._dec_terminal = node.id
-        self._dec_dotted = node.id
-        self._is_classvar = node.id == "ClassVar"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        base = _CollapseAstProbe().name_id(node.value)
-        self._attr_pair = (base, node.attr) if base else None
-        self._dec_terminal = node.attr
-        self._dec_dotted = f"{base}.{node.attr}" if base else node.attr
-        self._is_classvar = node.attr == "ClassVar"
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        term, _dotted = _NamespaceAstProbe().decorator_terminal(node.value)
-        if term == "ClassVar":
-            self._is_classvar = True
-            self._classvar_slice = node.slice
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if self._follow_call:
-            self.visit(node.func)
-            return
-        if node.args or node.keywords:
-            return
-        callee = _CollapseAstProbe().name_id(node.func)
+    @staticmethod
+    def zero_arg_call(node: ast.AST) -> tuple[str, tuple[str, str] | None]:
+        call = as_ast(node, ast.Call)
+        if call is None or call.args or call.keywords:
+            return "", None
+        callee = name_id(call.func)
         if callee:
-            self._call_name = callee
-            return
-        self._call_attr = _NamespaceAstProbe().simple_attr(node.func)
+            return callee, None
+        return "", _NamespaceAstProbe.simple_attr(call.func)
 
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+    @staticmethod
+    def decorator_terminal(dec: ast.expr) -> tuple[str, str]:
+        call = as_ast(dec, ast.Call)
+        target = dec if call is None else call.func
+        bare = name_id(target)
+        if bare is not None:
+            return bare, bare
+        attr = as_ast(target, ast.Attribute)
+        if attr is not None:
+            base = name_id(attr.value)
+            return attr.attr, (f"{base}.{attr.attr}" if base else attr.attr)
+        return "", ""
+
+    @staticmethod
+    def classvar_info(ann: ast.expr) -> tuple[bool, ast.expr | None]:
+        bare = name_id(ann)
+        if bare is not None:
+            return bare == "ClassVar", None
+        attr = as_ast(ann, ast.Attribute)
+        if attr is not None:
+            return attr.attr == "ClassVar", None
+        sub = as_ast(ann, ast.Subscript)
+        if sub is not None:
+            term, _ = _NamespaceAstProbe.decorator_terminal(sub.value)
+            if term == "ClassVar":
+                return True, sub.slice
+        return False, None
+
+    @staticmethod
+    def top_level_class_defs(tree: ast.Module) -> dict[int, ast.ClassDef]:
+        return {
+            cls.lineno: cls
+            for stmt in tree.body
+            if (cls := as_ast(stmt, ast.ClassDef)) is not None
+        }
 
 
 def top_level_class_defs_by_line(tree: ast.Module) -> dict[int, ast.ClassDef]:
@@ -287,7 +242,7 @@ class NamespaceClassInspection:
     constant_count: int
 
 
-class _ClassBodyInspector(ast.NodeVisitor):
+class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect top-level statements inside a candidate namespace class body."""
 
     def __init__(self, *, is_dataclass: bool) -> None:
@@ -346,9 +301,6 @@ class _ClassBodyInspector(ast.NodeVisitor):
         )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_method(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_method(node)
 
     def visit_Expr(self, node: ast.Expr) -> None:
@@ -417,7 +369,7 @@ class _ClassBodyInspector(ast.NodeVisitor):
         self.refusal = f"unsupported class-body statement at line {self._current_lineno}"
 
 
-class _MethodBodySafetyAndRewriteProbe(ast.NodeVisitor):
+class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Verify receiver usage (`self`/`cls`) and collect internal member rewrite spans."""
 
     def __init__(
@@ -461,9 +413,6 @@ class _MethodBodySafetyAndRewriteProbe(ast.NodeVisitor):
         self._nested_depth -= 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_nested_fn(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_nested_fn(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -714,56 +663,39 @@ def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspec
 # ---------------------------------------------------------------------------
 
 
-class _ModuleNameInventoryCollector(ast.NodeVisitor):
-    """Collect all identifier names bound or referenced in a module (outside excluded subtrees)."""
+def _module_name_inventory_collector(
+    _root: ast.AST, excluded_node_ids: frozenset[int]
+) -> set[str]:
+    names: set[str] = set()
 
-    def __init__(self, excluded_node_ids: frozenset[int]) -> None:
-        self._excluded = excluded_node_ids
-        self.names: set[str] = set()
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit(self, node: ast.AST) -> None:
-        if id(node) in self._excluded:
+    def _visit(_node: ast.AST) -> None:
+        if id(_node) in excluded_node_ids:
             return
-        super().visit(node)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.add(node.id)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.names.add(node.name)
-        for arg in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-            *((node.args.vararg,) if node.args.vararg else ()),
-            *((node.args.kwarg,) if node.args.kwarg else ()),
-        ):
-            self.names.add(arg.arg)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.names.add(node.name)
-        for arg in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-            *((node.args.vararg,) if node.args.vararg else ()),
-            *((node.args.kwarg,) if node.args.kwarg else ()),
-        ):
-            self.names.add(arg.arg)
-        self.generic_visit(node)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.names.add(alias.asname or alias.name.split(".", 1)[0])
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            self.names.add(alias.asname or alias.name)
+        match _node:
+            case ast.Name():
+                names.add(_node.id)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                names.add(_node.name)
+                for arg in (*_node.args.posonlyargs, *_node.args.args, *_node.args.kwonlyargs, *((_node.args.vararg,) if _node.args.vararg else ()), *((_node.args.kwarg,) if _node.args.kwarg else ())):
+                    names.add(arg.arg)
+                _visit_children(_node)
+            case ast.ClassDef():
+                names.add(_node.name)
+                _visit_children(_node)
+            case ast.Import():
+                for alias in _node.names:
+                    names.add(alias.asname or alias.name.split('.', 1)[0])
+            case ast.ImportFrom():
+                for alias in _node.names:
+                    names.add(alias.asname or alias.name)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return names
 
 
 class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
@@ -889,15 +821,14 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
         self.generic_visit(node)
 
     def _check_string_annotation(self, ann: ast.expr) -> None:
-        probe = _StringAnnotationRefProbe(self._local_names)
-        probe.visit(ann)
-        if probe.hit:
+        _probe_hit = _string_annotation_ref_probe_fn(ann, self._local_names)
+        if _probe_hit:
             self.unsafe_reason = (
-                f"references `{probe.hit}` inside string annotation at line {ann.lineno}"
+                f"references `{_probe_hit}` inside string annotation at line {ann.lineno}"
             )
 
 
-class _MethodLocalNamesCollector(ast.NodeVisitor):
+class _MethodLocalNamesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect parameter and locally bound names inside namespace methods to prevent shadowing."""
 
     def __init__(self, receiver_param: str) -> None:
@@ -932,11 +863,6 @@ class _MethodLocalNamesCollector(ast.NodeVisitor):
         self._collect_args(node.args, skip_receiver=False)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.names.add(node.name)
-        self._collect_args(node.args, skip_receiver=False)
-        self.generic_visit(node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.names.add(node.name)
         self.generic_visit(node)
@@ -947,21 +873,18 @@ class _MethodLocalNamesCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _StringAnnotationRefProbe(ast.NodeVisitor):
-    """Detect stringized type annotations mentioning a collapsed class name."""
-
-    def __init__(self, target_names: frozenset[str]) -> None:
-        self._targets = target_names
-        self.hit = ""
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        text = _string_constant(node)
-        if text is None:
-            return
-        for name in self._targets:
-            if re.search(rf"\b{re.escape(name)}\b", text):
-                self.hit = name
-                return
+def _string_annotation_ref_probe_fn(_target: ast.AST, target_names: frozenset[str]):
+    hit = ''
+    match _target:
+        case ast.Constant() as node:
+            text = _string_constant(node)
+            if text is None:
+                return hit
+            for name in target_names:
+                if re.search(f'\\b{re.escape(name)}\\b', text):
+                    hit = name
+                    return hit
+    return hit
 
 
 # ---------------------------------------------------------------------------
@@ -1331,10 +1254,7 @@ def collect_module_namespace_class_bindings(
 class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
     """Collapse a stateless namespace-bag class into module-level functions and constants."""
 
-    prefix: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    prefix: str | None = None
 
     def source_edits_from_snapshot(
         self,
@@ -1420,9 +1340,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
 
         # 5. Pre-validate every reference across all referencing modules & collect blocked names
         blocked_names: set[str] = set(_BUILTIN_NAMES)
-        source_inventory = _ModuleNameInventoryCollector(frozenset({id(cls_node)}))
-        source_inventory.visit(parsed_source.module)
-        blocked_names.update(source_inventory.names - {qualname})
+        source_inventory = _module_name_inventory_collector(parsed_source.module, frozenset({id(cls_node)}))
+        blocked_names.update(source_inventory - {qualname})
         for member in inspection.members:
             func_node = member.func_node
             if func_node is not None:
@@ -1451,9 +1370,8 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
                 )
             caller_used_members[mod.file_path] = probe.used_via_local
             if mod.file_path != source_path and probe.used_via_local:
-                inv = _ModuleNameInventoryCollector(frozenset())
-                inv.visit(mod.module)
-                blocked_names.update(inv.names - local_set)
+                inv = _module_name_inventory_collector(mod.module, frozenset())
+                blocked_names.update(inv - local_set)
 
         # 6. Pick collision-free target names for every un-nested member
         auto_prefix = (self.prefix or _camel_to_snake(qualname)).strip("_")

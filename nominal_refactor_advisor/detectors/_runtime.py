@@ -216,6 +216,7 @@ from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.observation_families import ShapeFamily
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 class RegexPatternOperation(StrEnum):
@@ -286,9 +287,7 @@ class RepeatedLocalRegexBundleCandidate(FunctionEvidenceLocationsCandidate):
     owner_name: str
     regex_literals: tuple[str, ...]
 
-    @property
-    def witness_name(self) -> str:
-        return "repeated local regex bundle"
+    witness_name = ConstantProperty[str]('repeated local regex bundle')
 
 
 @dataclass(frozen=True)
@@ -2082,112 +2081,6 @@ class RepeatedBuilderCallDetector(
                 builders, module_name_by_file, resolver, config
             )
         ]
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
-            return []
-        target_builders = tuple(
-            builder
-            for module in target_modules
-            for builder in collect_family_items(
-                module, RepeatedBuilderCallShapeProjectionFamily
-            )
-        )
-        if not target_builders:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        target_paths = frozenset(m.file_path for m in target_modules)
-        with suspend_cyclic_gc():
-            CollectedFamilyCacheContext.preload_family_batches(
-                target_modules, CompactModuleClassProjectionFamily
-            )
-            target_class_projs = tuple(
-                proj
-                for module in target_modules
-                for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-            )
-        target_resolver = CompactClassReferenceResolver.from_index(
-            target_class_projs, class_index
-        )
-        target_mod_by_file = {m.file_path: m.module_name for m in target_modules}
-        target_callee_symbols: set[str] = set()
-        for builder in target_builders:
-            mod_name = target_mod_by_file.get(builder.file_path)
-            if mod_name is None:
-                continue
-            sym = target_resolver.symbol_for(
-                module_name=mod_name,
-                reference_parts=(builder.callee_name,),
-                allow_unique_unqualified=False,
-            )
-            if sym is not None:
-                target_callee_symbols.add(sym)
-        if not target_callee_symbols:
-            return []
-        target_leaves = frozenset(
-            sym.rsplit(".", 1)[-1] for sym in target_callee_symbols
-        )
-        candidate_modules = tuple(
-            module
-            for module in modules.modules
-            if module.file_path in target_paths
-            or "import *" in module.source
-            or any(leaf in module.source for leaf in target_leaves)
-        )
-        with suspend_cyclic_gc():
-            if candidate_modules:
-                CollectedFamilyCacheContext.preload_family_batches(
-                    candidate_modules, CompactModuleClassProjectionFamily
-                )
-                CollectedFamilyCacheContext.preload_family_batches(
-                    candidate_modules, RepeatedBuilderCallShapeProjectionFamily
-                )
-            cand_class_projs = tuple(
-                proj
-                for module in candidate_modules
-                for proj in collect_family_items(module, CompactModuleClassProjectionFamily)
-            )
-            resolver = CompactClassReferenceResolver.from_index(
-                cand_class_projs, class_index
-            )
-            module_name_by_file = {
-                proj.file_path: proj.module_name for proj in cand_class_projs
-            }
-            by_callee: dict[str, list[BuilderCallShape]] = defaultdict(list)
-            all_builders = sorted_tuple(
-                (
-                    builder
-                    for module in candidate_modules
-                    for builder in collect_family_items(
-                        module, RepeatedBuilderCallShapeProjectionFamily
-                    )
-                ),
-                key=lambda item: (item.file_path, item.lineno, item.symbol),
-            )
-        for builder in all_builders:
-            mod_name = module_name_by_file.get(builder.file_path)
-            if mod_name is None:
-                continue
-            sym = resolver.symbol_for(
-                module_name=mod_name,
-                reference_parts=(builder.callee_name,),
-                allow_unique_unqualified=False,
-            )
-            if sym in target_callee_symbols:
-                by_callee[sym].append(builder)
-        findings: list[RefactorFinding] = []
-        for _callee, group in sorted(by_callee.items()):
-            for bundle in KeywordBundle._maximal_bundles(group, config):
-                finding = self._bundle_finding(bundle)
-                if any(includes_path(Path(loc.file_path)) for loc in finding.evidence):
-                    findings.append(finding)
-        return self._normalize_findings(findings, config)
 
     def _bundle_finding(self, bundle: KeywordBundle) -> RefactorFinding:
         first = bundle.builders[0]
@@ -4280,9 +4173,7 @@ class MirroredImportFallbackCandidate(LineWitnessCandidate):
     imported_modules: tuple[str, ...]
     imported_name_count: int
 
-    @property
-    def witness_name(self) -> str:
-        return "mirrored import fallback"
+    witness_name = ConstantProperty[str]('mirrored import fallback')
 
 
 def _import_from_signature(

@@ -16,12 +16,6 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -917,11 +911,9 @@ class PassAvailableOptionalArgOperation(RepositorySourceReprovedOperation):
     """Forward an already-bound capability kwarg omitted at a class/static helper call."""
 
     operation_key_value: ClassVar[str] = "pass_available_optional_arg"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    call_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    param_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    call_line: int
+    param_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

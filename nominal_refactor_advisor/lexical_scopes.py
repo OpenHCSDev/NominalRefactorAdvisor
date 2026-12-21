@@ -15,24 +15,18 @@ from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-class LexicalNameResolution(StrEnum):
+class LexicalNameResolution(AttributedStrEnum):
     """Whether a read is owned locally, externally, or remains path-dependent."""
 
     INTERNAL = ("internal", True)
     EXTERNAL = ("external", False)
     UNPROVED = ("unproved", None)
 
-    def __new__(
-        cls,
-        value: str,
-        is_internal: bool | None,
-    ) -> LexicalNameResolution:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._is_internal = is_internal
-        return member
+    _is_internal: bool | None
 
     @property
     def is_external_candidate(self) -> bool:
@@ -86,15 +80,9 @@ class LexicalScopeABC(ABC):
 
     @property
     def execution_namespace(self) -> ClassNamespaceScope | None:
-        """Only class scopes change lookup ownership as statements execute."""
-
         return None
 
-    @property
-    def class_declaration(self) -> ast.ClassDef | None:
-        """Return the class source owned by this frame, if it is a class scope."""
-
-        return None
+    class_declaration = ConstantProperty[ast.ClassDef | None](None)
 
 
 @dataclass(frozen=True)
@@ -198,9 +186,7 @@ class ClassNamespaceScope(LexicalScopeABC):
     def declarations(self) -> ScopeBindingProjection:
         return ScopeBindingProjection.from_nodes(self.node.body, node=self.node)
 
-    @property
-    def class_declaration(self) -> ast.ClassDef:
-        return self.node
+    class_declaration = AliasProperty[ast.ClassDef]('node')
 
     @property
     def execution_namespace(self) -> ClassNamespaceScope:

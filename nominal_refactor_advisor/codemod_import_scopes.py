@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, TypeAlias
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 ImportStatement: TypeAlias = ast.Import | ast.ImportFrom
@@ -65,7 +66,7 @@ def _guarded_module_reference(
     return module_reference
 
 
-class ModuleImportScope(StrEnum):
+class ModuleImportScope(AttributedStrEnum):
     """Execution scope carried by every import requirement and mutation."""
 
     RUNTIME = (
@@ -83,24 +84,10 @@ class ModuleImportScope(StrEnum):
         _guarded_module_reference,
     )
 
-    def __new__(
-        cls,
-        value: str,
-        canonical_rank: int,
-        is_guarded: bool,
-        statement_projection: Callable[[ast.Module], tuple[ImportStatement, ...]],
-        module_reference_resolver: Callable[
-            [SourceModuleImportGraph, str, str, str],
-            str,
-        ],
-    ) -> ModuleImportScope:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._canonical_rank = canonical_rank
-        member._is_guarded = is_guarded
-        member._statement_projection = statement_projection
-        member._module_reference_resolver = module_reference_resolver
-        return member
+    _canonical_rank: int
+    _is_guarded: bool
+    _statement_projection: Callable[[ast.Module], tuple[ImportStatement, ...]]
+    _module_reference_resolver: Callable[[SourceModuleImportGraph, str, str, str], str]
 
     @property
     def canonical_rank(self) -> int:

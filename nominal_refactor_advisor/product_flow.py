@@ -117,6 +117,8 @@ from nominal_refactor_advisor.value_graph import (
     FastSlottedState,
     StoredDataclassState,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
@@ -128,7 +130,7 @@ SourcePositionedNode: TypeAlias = (
 )
 
 
-class CompactTransparentSignatureDecorator(StrEnum):
+class CompactTransparentSignatureDecorator(AttributedStrEnum):
     """Known decorators which preserve callable binding/signature semantics."""
 
     ABSTRACT_METHOD = (
@@ -171,15 +173,7 @@ class CompactTransparentSignatureDecorator(StrEnum):
     )
     STATIC_METHOD = "staticmethod", (("staticmethod",),)
 
-    def __new__(
-        cls,
-        value: str,
-        accepted_reference_parts: tuple[tuple[str, ...], ...],
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._accepted_reference_parts = accepted_reference_parts
-        return member
+    _accepted_reference_parts: tuple[tuple[str, ...], ...]
 
     def matches(self, decorator: CompactValueExpression) -> bool:
         return bool(
@@ -194,7 +188,7 @@ class CompactTransparentSignatureDecorator(StrEnum):
         return any(member.matches(decorator) for member in cls)
 
 
-class CompactDescriptorAccess(StrEnum):
+class CompactDescriptorAccess(AttributedStrEnum):
     """Descriptor lookup form with member-owned implicit argument projection."""
 
     DIRECT = "direct", lambda kind: kind.direct_implicit_parameter_count
@@ -202,15 +196,7 @@ class CompactDescriptorAccess(StrEnum):
     INSTANCE = "instance", lambda kind: kind.implicit_parameter_count
     UNKNOWN = "unknown", lambda kind: None
 
-    def __new__(
-        cls,
-        value: str,
-        parameter_count: Callable[[CompactFunctionBindingKind], int | None],
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._parameter_count = parameter_count
-        return member
+    _parameter_count: Callable[[CompactFunctionBindingKind], int | None]
 
     def implicit_parameter_count(self, kind: CompactFunctionBindingKind) -> int | None:
         return self._parameter_count(kind)
@@ -1122,10 +1108,7 @@ class CompactCallTargetReference(FastSlottedState, ABC):
         """Receiver evidence for syntax requiring current-class resolution."""
         return CompactDescriptorAccess.UNKNOWN
 
-    @property
-    def lexical_reference(self) -> LexicalValueReference | None:
-        """Return exact lookup syntax when no receiver-type proof is required."""
-        return None
+    lexical_reference = ConstantProperty[LexicalValueReference | None](None)
 
     def local_candidate_symbols(
         self,
@@ -1214,9 +1197,7 @@ class CurrentClassCallTargetReference(CompactCallTargetReference):
             self.resolve_current_class_target(resolver, context, position),
         )
 
-    @property
-    def terminal_name(self) -> str:
-        return self.method_name
+    terminal_name = AliasProperty[str]('method_name')
 
     @property
     def lexical_reference(self) -> LexicalValueReference | None:
@@ -1241,9 +1222,7 @@ class BareCallTargetReference(LexicalCallTargetReference):
     def __reduce__(self) -> tuple[object, tuple[str]]:
         return (_intern_bare_call_target_reference, (self.function_name,))
 
-    @property
-    def terminal_name(self) -> str:
-        return self.function_name
+    terminal_name = AliasProperty[str]('function_name')
 
     @property
     def lexical_reference(self) -> LexicalValueReference:
@@ -1368,9 +1347,7 @@ class InstanceMemberMethodReference(LexicalCallableInput, CurrentClassMemberMeth
 class RuntimeClassMemberMethodReference(CurrentClassMemberMethodReference):
     """Runtime-class member lookup retaining evaluation and builtin shadow proof."""
 
-    @property
-    def lexical_attribute_path(self) -> None:
-        return None
+    lexical_attribute_path = ConstantProperty[None](None)
 
     def resolve_current_class_target(
         self,
@@ -1400,13 +1377,9 @@ class QualifiedCallTargetReference(LexicalCallTargetReference):
     def __reduce__(self) -> tuple[object, tuple[LexicalValueReference]]:
         return (_intern_qualified_call_target_reference, (self.reference,))
 
-    @property
-    def terminal_name(self) -> str:
-        return self.reference.terminal_name
+    terminal_name = AliasProperty[str]('reference.terminal_name')
 
-    @property
-    def lexical_reference(self) -> LexicalValueReference:
-        return self.reference
+    lexical_reference = AliasProperty[LexicalValueReference]('reference')
 
 
 @dataclass(frozen=True, slots=True)
@@ -1432,9 +1405,7 @@ class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
     ) -> TargetResolutionT:
         return resolver._returned_receiver_attribute_resolution(context, self)
 
-    @property
-    def terminal_name(self) -> str:
-        return self.attribute_name
+    terminal_name = AliasProperty[str]('attribute_name')
 
 
 @dataclass(frozen=True, slots=True)
@@ -1445,9 +1416,7 @@ class DynamicCallTargetReference(CompactCallTargetReference):
     escape and dynamic fetch obligations account for.
     """
 
-    @property
-    def terminal_name(self) -> None:
-        return None
+    terminal_name = ConstantProperty[None](None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1671,9 +1640,7 @@ class CompactAssignmentTargetABC(ValueExpressionShapeABC, DataclassGraphNode):
     ) -> TargetResolutionT:
         raise NotImplementedError
 
-    @property
-    def bound_name(self) -> str | None:
-        return None
+    bound_name = ConstantProperty[str | None](None)
 
     def may_replace(self, reference: LexicalValueReference) -> bool:
         """Without a binding proof, a write may affect any object slot."""
@@ -2138,9 +2105,7 @@ class CompactBindingSource(ABC):
         """Project this source without nullable-field dispatch in the consumer."""
         raise NotImplementedError
 
-    @property
-    def mutation(self) -> CompactMutation | None:
-        return None
+    mutation = ConstantProperty[CompactMutation | None](None)
 
     @property
     def initial_parameter_binding(self) -> InitialCompactParameterBinding | None:
@@ -2328,9 +2293,7 @@ class ExactCompactValueOrigin(CompactValueOriginResolution):
     origin: LexicalValueReference
     alias_chain: tuple[CompactMutation, ...] = ()
 
-    @property
-    def exact_origin(self) -> LexicalValueReference:
-        return self.origin
+    exact_origin = AliasProperty[LexicalValueReference]('origin')
 
     @property
     def possible_origins(self) -> tuple[LexicalValueReference, ...]:
@@ -2359,13 +2322,9 @@ class OpenCompactValueOrigin(CompactValueOriginResolution):
         """Diagnostic origins do not bound an unresolved object's identity."""
         return roots
 
-    @property
-    def exact_origin(self) -> None:
-        return None
+    exact_origin = ConstantProperty[None](None)
 
-    @property
-    def possible_origins(self) -> tuple[LexicalValueReference, ...]:
-        return self.candidates
+    possible_origins = AliasProperty[tuple[LexicalValueReference, ...]]('candidates')
 
     def through_alias(
         self,
@@ -2858,9 +2817,7 @@ class CompactFunctionCall(DataclassGraphValue):
 
     line = AliasProperty[int]("source_span.start_line")
 
-    @property
-    def result_binding(self) -> LexicalValueReference | None:
-        return self.result.binding
+    result_binding = AliasProperty[LexicalValueReference | None]('result.binding')
 
     def bind_to(
         self, declaration: CompactFunctionDeclaration
@@ -4263,9 +4220,7 @@ class SourceFlowOperation:
     owner: CompactFlowOwner
     event: SourceFlowEvent
 
-    @property
-    def position(self) -> CompactFlowPosition:
-        return self.event.position
+    position = AliasProperty[CompactFlowPosition]('event.position')
 
 
 @dataclass(frozen=True)

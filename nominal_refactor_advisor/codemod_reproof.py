@@ -19,10 +19,6 @@ from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGua
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    OptionalStrEnumPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError,
@@ -54,19 +50,15 @@ SourceReproofValueT = TypeVar("SourceReproofValueT")
 class ReproofCauseDiagnostic(CodemodPayloadRecord):
     """Presentation of one actual cause; absent classification remains absent."""
 
-    violation: CapturedReferenceViolation | None = codemod_payload_field(
-        OptionalStrEnumPayloadValueCodec(CapturedReferenceViolation)
-    )
-    message: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    violation: CapturedReferenceViolation | None
+    message: str
 
 
 @dataclass(frozen=True)
 class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
     """Source target and the ordered evidence that stopped it, without runtime object graphs."""
 
-    causes: tuple[ReproofCauseDiagnostic, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ReproofCauseDiagnostic)
-    )
+    causes: tuple[ReproofCauseDiagnostic, ...]
 
     @property
     def message(self) -> str:
@@ -183,6 +175,28 @@ class SourceReprovedOperation(RefactorRecipeOperation):
         """Derive post-refactor invariants only from the current source snapshot."""
 
         return super().declared_architecture_guard_rules(context)
+
+    preflight_passed_message: ClassVar[str] = ""
+
+    def preflight_reports(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[CodemodOperationPreflightReport, ...]:
+        message = type(self).preflight_passed_message
+        if not message:
+            return super().preflight_reports(context)
+        try:
+            self.source_edits(context)
+        except CodemodOperationPreflightError as error:
+            return (error.report,)
+        return (
+            CodemodOperationPreflightReport(
+                operation=self.operation_key(),
+                status=CodemodPreflightStatus.PASSED,
+                message=message,
+                detail=SourceReproofDiagnostic(self.target, ()),
+            ),
+        )
 
     def failed_preflight(
         self, error: ValueError

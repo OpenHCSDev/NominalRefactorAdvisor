@@ -47,6 +47,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.type_erased_parameter import TightenTypeErasedParameterOperation
 from nominal_refactor_advisor.refactors.type_erased_parameter import TightenTypeErasedParameterProof
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.semantic_match import as_ast
 
 
 @dataclass(frozen=True)
@@ -67,17 +68,9 @@ class CompactTypeErasedParamModule(RestatingSiteModule):
     sites: tuple[CompactTypeErasedParamSite, ...]
 
 
-class _AnnotationNameProbe(ast.NodeVisitor):
-    """Extract bare annotation `Name.id` without type-checking AST nodes."""
-
-    def __init__(self) -> None:
-        self.name = "object"
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name = node.id
+def _annotation_name_probe(node: ast.AST):
+    node = as_ast(node, ast.Name)
+    return 'object' if node is None else (node.id)
 
 
 class _TypeErasedParamCollector(ShallowMethodVisitor):
@@ -108,8 +101,7 @@ class _TypeErasedParamCollector(ShallowMethodVisitor):
                     ann = param_arg.annotation
                     if ann is None:
                         continue
-                    probe = _AnnotationNameProbe()
-                    probe.visit(ann)
+                    probe = _annotation_name_probe(ann)
                     expr_source = ast.unparse(class_expr)
                     self.sites.append(
                         CompactTypeErasedParamSite(
@@ -120,7 +112,7 @@ class _TypeErasedParamCollector(ShallowMethodVisitor):
                             detail=(param_arg.arg, expr_source),
                             module_name=self._module.module_name,
                             param_name=param_arg.arg,
-                            annotation_name=probe.name,
+                            annotation_name=probe,
                             assert_line=assert_stmt.lineno,
                             asserted_type_source=expr_source,
                         )

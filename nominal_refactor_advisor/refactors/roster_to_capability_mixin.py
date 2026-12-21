@@ -20,9 +20,8 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -30,22 +29,10 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
-    SourceReproofDiagnostic,
 )
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
@@ -517,29 +504,12 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
     collection reads when supplied).
     """
 
-    mixin_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    mixin_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family_membership_call: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    mixin_file_path: str
+    mixin_name: str
+    docstring: str
+    family_membership_call: str | None = None
 
-    def preflight_reports(
-        self, context: CodemodSelectorContext
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Dotted class roster collapses cleanly onto a capability mixin",
-                detail=SourceReproofDiagnostic(self.target, ()),
-            ),
-        )
+    preflight_passed_message = 'Dotted class roster collapses cleanly onto a capability mixin'
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

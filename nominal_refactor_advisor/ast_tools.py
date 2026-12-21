@@ -67,6 +67,7 @@ from nominal_refactor_advisor.cache_paths import (
     ParseCacheDirectory,
     default_parse_cache_dir,
 )
+from nominal_refactor_advisor.cache_paths import open_wal_sqlite
 from nominal_refactor_advisor.resident_store import (
     ExecutionCancelToken,
     ResidentRepoStore,
@@ -139,6 +140,8 @@ from typing import Any
 from nominal_refactor_advisor.semantic_match import EffectStep
 from nominal_refactor_advisor.semantic_match import single_compare_match
 from nominal_refactor_advisor.value_graph import _dataclass_repr_field_names
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -387,9 +390,7 @@ class CollectedFamilyCacheIdentity(StoredDataclassState):
         object.__setattr__(self, "_cache_token", token)
         return token
 
-    @property
-    def projection_signature(self) -> str:
-        return ""
+    projection_signature = ConstantProperty[str]('')
 
 
 @dataclass(frozen=True, repr=False, slots=True)
@@ -410,9 +411,7 @@ class CollectedFamilyDemandCacheIdentity(CollectedFamilyCacheIdentity):
             f"demand_signature={self.demand_signature!r})"
         )
 
-    @property
-    def projection_signature(self) -> str:
-        return self.demand_signature
+    projection_signature = AliasProperty[str]('demand_signature')
 
 
 collected_family_cache_schema = CollectedFamilyCacheSchema()
@@ -617,9 +616,7 @@ class PythonModuleParseContext(ParseCacheDirectory):
         default_factory=PythonModuleInputs.current, compare=False, repr=False
     )
 
-    @property
-    def source_root(self) -> Path:
-        return self.analysis_root
+    source_root = AliasProperty[Path]('analysis_root')
 
 
 def _collected_family_implementation_module_names(
@@ -2749,8 +2746,12 @@ class _FamilySqliteStore[ValueT]:
         try:
             if create:
                 _ensure_cache_dir(cache_dir)
-            conn = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
-            conn.execute("PRAGMA busy_timeout=15000")
+            conn = open_wal_sqlite(
+                db_path,
+                timeout=15.0,
+                busy_timeout_ms=15_000,
+                ensure_wal=False,
+            )
             conn.execute("PRAGMA mmap_size=0")
             conn.execute("PRAGMA cache_size=-16384")
             conn.execute("PRAGMA temp_store=MEMORY")
@@ -5484,9 +5485,7 @@ def python_source_paths_for_roots(
 class PythonModuleRootParser(PythonModuleParseContext):
     root: Path
 
-    @property
-    def source_root(self) -> Path:
-        return self.root
+    source_root = AliasProperty[Path]('root')
     source_policy: PythonSourcePathPolicy = field(
         default_factory=PythonSourcePathPolicy
     )
@@ -7009,13 +7008,10 @@ def _class_name_from_expr(
     return terminal_name if terminal_name in known_class_family.names else None
 
 
-class NonNestedScopeVisitor(ast.NodeVisitor):
+class NonNestedScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """AST visitor that stops at nested function/class definitions inside a body."""
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         return
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

@@ -37,6 +37,8 @@ from nominal_refactor_advisor.resident_store import (
 )
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment, with_virtual_env
+from nominal_refactor_advisor.sdk_environment import current_virtual_env
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -188,7 +190,7 @@ class HeavyRequest(AdmittedInLane, ABC):
 
     argv: tuple[str, ...]
     cwd: str = field(default_factory=os.getcwd)
-    virtual_env: str | None = field(default_factory=lambda: os.environ.get("VIRTUAL_ENV"))
+    virtual_env: str | None = field(default_factory=lambda: current_virtual_env())
     code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
     caller: ProcessIdentity = field(default_factory=ProcessIdentity.current)
@@ -199,10 +201,7 @@ class HeavyRequest(AdmittedInLane, ABC):
         default_factory=lambda: _env_positive_float("NRA_EXECUTION_TIMEOUT_SECONDS")
     )
 
-    @property
-    def cancels_on_caller_exit(self) -> bool:
-        """Whether a dead submitting client cancels this job before or during execution."""
-        return False
+    cancels_on_caller_exit = ConstantProperty[bool](False)
 
     def queue_deadline_from(self, now: float) -> float | None:
         if self.queue_timeout_seconds is None:
@@ -212,10 +211,7 @@ class HeavyRequest(AdmittedInLane, ABC):
     def caller_exited(self) -> bool:
         return self.caller.is_alive() is False
 
-    @property
-    def resource_directory(self) -> str:
-        """The execution directory owns an invocation without a declared analysis scope."""
-        return self.cwd
+    resource_directory = AliasProperty[str]('cwd')
 
     @abstractmethod
     def capture_inputs(self) -> ActivatedCorpus:
@@ -259,10 +255,7 @@ class ExecutionOptions(AdmittedInLane, ABC):
         """
         return None
 
-    @property
-    def mutates_workspace(self) -> bool:
-        """Whether executing these options writes changes back to the user's workspace."""
-        return False
+    mutates_workspace = ConstantProperty[bool](False)
 
     @abstractmethod
     def invoke(self) -> int: ...

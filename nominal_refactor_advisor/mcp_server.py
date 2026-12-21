@@ -142,55 +142,133 @@ class _JsonOutputFormat(_McpOutputFormat):
 
 
 @dataclass(frozen=True)
+class _QueryOptionSpec(ABC):
+    """Single declaration of one `nra_query` option owning JSON schema, decoding, and CLI argv."""
+
+    key: str
+    flag: str
+    description: str
+
+    @abstractmethod
+    def schema(self) -> dict[str, object]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class _BoolQueryOpt(_QueryOptionSpec):
+    def schema(self) -> dict[str, object]:
+        return {"type": "boolean", "default": False, "description": self.description}
+
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+        if _optional_bool(raw, self.key, False):
+            argv.append(self.flag)
+
+
+@dataclass(frozen=True)
+class _StrQueryOpt(_QueryOptionSpec):
+    enum: tuple[str, ...] = ()
+
+    def schema(self) -> dict[str, object]:
+        out: dict[str, object] = {"type": "string", "description": self.description}
+        if self.enum:
+            out["enum"] = list(self.enum)
+        return out
+
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+        val = _optional_str(raw, self.key, "").strip()
+        if val:
+            argv.extend((self.flag, val))
+
+
+@dataclass(frozen=True)
+class _IntQueryOpt(_QueryOptionSpec):
+    def schema(self) -> dict[str, object]:
+        return {"type": "integer", "description": self.description}
+
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+        val = _optional_int(raw, self.key)
+        if val is not None:
+            argv.extend((self.flag, str(val)))
+
+
+@dataclass(frozen=True)
+class _FloatQueryOpt(_QueryOptionSpec):
+    def schema(self) -> dict[str, object]:
+        return {"type": "number", "description": self.description}
+
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+        val = _optional_float(raw, self.key)
+        if val is not None:
+            argv.extend((self.flag, str(val)))
+
+
+@dataclass(frozen=True)
+class _StrTupleQueryOpt(_QueryOptionSpec):
+    def schema(self) -> dict[str, object]:
+        return {"type": "array", "items": {"type": "string"}, "description": self.description}
+
+    def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
+        for item in _optional_str_tuple(raw, self.key):
+            argv.extend((self.flag, item))
+
+
+_QUERY_OPTION_SPECS: tuple[_QueryOptionSpec, ...] = (
+    _BoolQueryOpt("source", "--source", "Include exact source lines for `symbol`."),
+    _BoolQueryOpt("all_sources", "--all-sources", "Include exact source lines for the root AND every polymorphic override on `symbol`."),
+    _StrQueryOpt("receiver", "--receiver", "Filter/classify `symbol` or `field` refs by receiver class/family."),
+    _BoolQueryOpt("typed_only", "--typed-only", "Show only statically typed receiver matches on `symbol` or `field`."),
+    _IntQueryOpt("limit", "--limit", "Max sites/rows per section (0 = unlimited)."),
+    _StrQueryOpt("method", "--method", "Filter `mro` override table to one method/attribute name."),
+    _StrTupleQueryOpt("in_subtrees", "--in", "Restrict `symbol`/`mro`/`field`/`family-keys`/`calls`/`producers`/`argv-builders` to relative subtree prefixes."),
+    _BoolQueryOpt("in_loop", "--in-loop", "Only show loop accesses for `field`/`calls`."),
+    _BoolQueryOpt("include_local", "--include-local", "Include function-local imports for `deps`/`external-deps`."),
+    _BoolQueryOpt("transitive", "--transitive", "Print full transitive upstream paths for `deps`."),
+    _StrQueryOpt("pkg", "--pkg", "Third-party package root filter or reverse lookup for `external-deps`."),
+    _IntQueryOpt("min_lines", "--min-lines", "Minimum SCC line count for `slice`."),
+    _BoolQueryOpt("full_sccs", "--full-sccs", "List every symbol in each SCC for `slice`."),
+    _IntQueryOpt("min_overlap", "--min-overlap", "Minimum intersecting member count for `family-keys`."),
+    _StrTupleQueryOpt("flags", "--flag", "Required CLI `--flag` filters for `argv-builders`."),
+    _IntQueryOpt("min_flags", "--min-flags", "Minimum distinct CLI `--flags` required for `argv-builders`."),
+    _StrTupleQueryOpt("consumers", "--consumers", "Consumer subtree prefixes for `adoption-matrix`."),
+    _StrQueryOpt("capabilities", "--capabilities", "Capability class name globs for `adoption-matrix`."),
+    _StrTupleQueryOpt("consumer_bases", "--consumer-base", "Consumer base classes for `adoption-matrix`."),
+    _StrTupleQueryOpt("consumer_entries", "--consumer-entry", "Consumer entry modules for `adoption-matrix`."),
+    _IntQueryOpt("hops", "--hops", "Class-reference reach hops for `adoption-matrix`."),
+    _StrQueryOpt("to", "--to", "Side-effect sink category (`disk`, `cuda`, `proc`, `net`, `all`) for `sinks`."),
+    _IntQueryOpt("max_depth", "--max-depth", "Max inter-procedural call hops for `sinks`."),
+    _IntQueryOpt("min_ops", "--min-ops", "Minimum shared non-plumbing call ops per motif pair for `parallel-paths`."),
+    _FloatQueryOpt("min_similarity", "--min-similarity", "Minimum IDF-cosine / containment motif score in [0, 1] for `parallel-paths`."),
+    _IntQueryOpt("min_cluster", "--min-cluster", "Minimum members per cluster for `parallel-paths`."),
+    _BoolQueryOpt("convergent_only", "--convergent-only", "Show only convergent-caller / sibling-stage clusters for `parallel-paths`."),
+    _BoolQueryOpt("cross_module", "--cross-module", "Track B of `parallel-paths`: join only motif copies living in different modules."),
+    _StrQueryOpt("kind", "--kind", "Declaration kind for `shared-members`: member, field, method, or base.", enum=("member", "field", "method", "base")),
+    _IntQueryOpt("min_declarations", "--min-declarations", "Minimum shared declarations per block for `shared-members`."),
+    _BoolQueryOpt("emit_chain", "--emit-chain", "For `shared-members`: emit a ready-to-run JSON `steps` plan pipeable into `nra codemod chain --skip-unproved --plan -`."),
+    _FloatQueryOpt("unused_days", "--unused-days", "Unused-day cutoff for `ghost-paths`."),
+    _StrQueryOpt("repo", "--repo", "Repository name filter for `ghost-paths`."),
+    _StrQueryOpt("db", "--db", "Telemetry SQLite path override for `ghost-paths`."),
+    _BoolQueryOpt("include_hit", "--include-hit", "Include recently hit entrypoints in `ghost-paths`."),
+    _IntQueryOpt("min_shared", "--min-shared", "Minimum shared downstream callees for `superseded-entrypoints`."),
+    _IntQueryOpt("git_commits", "--git-commits", "Recent git commit window for `superseded-entrypoints`."),
+    _IntQueryOpt("min_call_sites", "--min-call-sites", "Minimum call sites for `bound-arguments`."),
+    _IntQueryOpt("min_methods", "--min-methods", "Minimum methods sharing a bound argument for `bound-arguments`."),
+    _StrQueryOpt("diff_base", "--diff-base", "Git revision diff base for `affected` / `analysis`."),
+    _StrTupleQueryOpt("entry_points", "--entry-points", "Entry-point module prefixes for `reachers`."),
+    _StrTupleQueryOpt("stop_at", "--stop-at", "Stop-boundary modules for `closure`."),
+    _BoolQueryOpt("hubs", "--hubs", "Show hub modules in `closure`."),
+)
+
+
+@dataclass(frozen=True)
 class _NraQueryToolArgs:
     verb: str
     targets: tuple[str, ...]
     root: str
-    include_tests: bool
-    source: bool
-    all_sources: bool
-    receiver: str
-    typed_only: bool
-    limit: int | None
-    method: str
-    in_subtrees: tuple[str, ...]
-    in_loop: bool
-    include_local: bool
-    transitive: bool
-    pkg: str
-    min_lines: int | None
-    full_sccs: bool
-    min_overlap: int | None
-    flags: tuple[str, ...]
-    min_flags: int | None
-    consumers: tuple[str, ...]
-    capabilities: str
-    consumer_bases: tuple[str, ...]
-    consumer_entries: tuple[str, ...]
-    hops: int | None
-    to: str
-    max_depth: int | None
-    min_ops: int | None
-    min_similarity: float | None
-    min_cluster: int | None
-    convergent_only: bool
-    cross_module: bool
-    kind: str
-    min_declarations: int | None
-    emit_chain: bool
-    unused_days: float | None
-    repo: str
-    db: str
-    include_hit: bool
-    min_shared: int | None
-    git_commits: int | None
-    min_call_sites: int | None
-    min_methods: int | None
-    diff_base: str
-    entry_points: tuple[str, ...]
-    stop_at: tuple[str, ...]
-    hubs: bool
-    with_roots: tuple[str, ...]
+    flag_argv: tuple[str, ...]
     output_format: type[_McpOutputFormat]
 
     def to_argv(self) -> list[str]:
@@ -201,98 +279,7 @@ class _NraQueryToolArgs:
             raise ValueError(
                 f"Unknown nra_query verb {self.verb!r}; expected one of: {known}"
             )
-        argv = verb_cls.build_mcp_argv(targets=self.targets, root=self.root)
-        if self.include_tests:
-            argv.append("--include-tests")
-        if self.source:
-            argv.append("--source")
-        if self.all_sources:
-            argv.append("--all-sources")
-        if self.receiver:
-            argv.extend(("--receiver", self.receiver))
-        if self.typed_only:
-            argv.append("--typed-only")
-        if self.limit is not None:
-            argv.extend(("--limit", str(self.limit)))
-        if self.method:
-            argv.extend(("--method", self.method))
-        for subtree in self.in_subtrees:
-            argv.extend(("--in", subtree))
-        if self.in_loop:
-            argv.append("--in-loop")
-        if self.include_local:
-            argv.append("--include-local")
-        if self.transitive:
-            argv.append("--transitive")
-        if self.pkg:
-            argv.extend(("--pkg", self.pkg))
-        if self.min_lines is not None:
-            argv.extend(("--min-lines", str(self.min_lines)))
-        if self.full_sccs:
-            argv.append("--full-sccs")
-        if self.min_overlap is not None:
-            argv.extend(("--min-overlap", str(self.min_overlap)))
-        for flag in self.flags:
-            argv.extend(("--flag", flag))
-        if self.min_flags is not None:
-            argv.extend(("--min-flags", str(self.min_flags)))
-        for consumer in self.consumers:
-            argv.extend(("--consumers", consumer))
-        if self.capabilities:
-            argv.extend(("--capabilities", self.capabilities))
-        for base in self.consumer_bases:
-            argv.extend(("--consumer-base", base))
-        for entry in self.consumer_entries:
-            argv.extend(("--consumer-entry", entry))
-        if self.hops is not None:
-            argv.extend(("--hops", str(self.hops)))
-        if self.to:
-            argv.extend(("--to", self.to))
-        if self.max_depth is not None:
-            argv.extend(("--max-depth", str(self.max_depth)))
-        if self.min_ops is not None:
-            argv.extend(("--min-ops", str(self.min_ops)))
-        if self.min_similarity is not None:
-            argv.extend(("--min-similarity", str(self.min_similarity)))
-        if self.min_cluster is not None:
-            argv.extend(("--min-cluster", str(self.min_cluster)))
-        if self.convergent_only:
-            argv.append("--convergent-only")
-        if self.cross_module:
-            argv.append("--cross-module")
-        if self.kind:
-            argv.extend(("--kind", self.kind))
-        if self.min_declarations is not None:
-            argv.extend(("--min-declarations", str(self.min_declarations)))
-        if self.emit_chain:
-            argv.append("--emit-chain")
-        if self.unused_days is not None:
-            argv.extend(("--unused-days", str(self.unused_days)))
-        if self.repo:
-            argv.extend(("--repo", self.repo))
-        if self.db:
-            argv.extend(("--db", self.db))
-        if self.include_hit:
-            argv.append("--include-hit")
-        if self.min_shared is not None:
-            argv.extend(("--min-shared", str(self.min_shared)))
-        if self.git_commits is not None:
-            argv.extend(("--git-commits", str(self.git_commits)))
-        if self.min_call_sites is not None:
-            argv.extend(("--min-call-sites", str(self.min_call_sites)))
-        if self.min_methods is not None:
-            argv.extend(("--min-methods", str(self.min_methods)))
-        if self.diff_base:
-            argv.extend(("--diff-base", self.diff_base))
-        for entry_point in self.entry_points:
-            argv.extend(("--entry-points", entry_point))
-        for stop in self.stop_at:
-            argv.extend(("--stop-at", stop))
-        if self.hubs:
-            argv.append("--hubs")
-        for sibling_root in self.with_roots:
-            argv.extend(("--with", sibling_root))
-        return argv
+        return [*verb_cls.build_mcp_argv(targets=self.targets, root=self.root), *self.flag_argv]
 
 
 def _optional_bool(params: Mapping[str, object], key: str, default: bool = False) -> bool:
@@ -334,66 +321,27 @@ def _decode_query_args(
         if single_target:
             targets = (single_target,)
     output_format = _McpOutputFormat.decode(_optional_str(raw, "format", default_format))
+    argv: list[str] = []
+    if _optional_bool(raw, "include_tests", default_include_tests):
+        argv.append("--include-tests")
+    for spec in _QUERY_OPTION_SPECS:
+        spec.decode_argv(raw, argv)
+    for sibling_root in _optional_str_tuple(raw, "with_roots") or default_with_roots:
+        argv.extend(("--with", sibling_root))
     return _NraQueryToolArgs(
         verb=verb,
         targets=targets,
         root=_optional_str(raw, "root", default_root).strip() or default_root,
-        include_tests=_optional_bool(raw, "include_tests", default_include_tests),
-        source=_optional_bool(raw, "source", False),
-        all_sources=_optional_bool(raw, "all_sources", False),
-        receiver=_optional_str(raw, "receiver", "").strip(),
-        typed_only=_optional_bool(raw, "typed_only", False),
-        limit=_optional_int(raw, "limit"),
-        method=_optional_str(raw, "method", "").strip(),
-        in_subtrees=_optional_str_tuple(raw, "in_subtrees"),
-        in_loop=_optional_bool(raw, "in_loop", False),
-        include_local=_optional_bool(raw, "include_local", False),
-        transitive=_optional_bool(raw, "transitive", False),
-        pkg=_optional_str(raw, "pkg", "").strip(),
-        min_lines=_optional_int(raw, "min_lines"),
-        full_sccs=_optional_bool(raw, "full_sccs", False),
-        min_overlap=_optional_int(raw, "min_overlap"),
-        flags=_optional_str_tuple(raw, "flags"),
-        min_flags=_optional_int(raw, "min_flags"),
-        consumers=_optional_str_tuple(raw, "consumers"),
-        capabilities=_optional_str(raw, "capabilities", "").strip(),
-        consumer_bases=_optional_str_tuple(raw, "consumer_bases"),
-        consumer_entries=_optional_str_tuple(raw, "consumer_entries"),
-        hops=_optional_int(raw, "hops"),
-        to=_optional_str(raw, "to", "").strip(),
-        max_depth=_optional_int(raw, "max_depth"),
-        min_ops=_optional_int(raw, "min_ops"),
-        min_similarity=_optional_float(raw, "min_similarity"),
-        min_cluster=_optional_int(raw, "min_cluster"),
-        convergent_only=_optional_bool(raw, "convergent_only", False),
-        cross_module=_optional_bool(raw, "cross_module", False),
-        kind=_optional_str(raw, "kind", "").strip(),
-        min_declarations=_optional_int(raw, "min_declarations"),
-        emit_chain=_optional_bool(raw, "emit_chain", False),
-        unused_days=_optional_float(raw, "unused_days"),
-        repo=_optional_str(raw, "repo", "").strip(),
-        db=_optional_str(raw, "db", "").strip(),
-        include_hit=_optional_bool(raw, "include_hit", False),
-        min_shared=_optional_int(raw, "min_shared"),
-        git_commits=_optional_int(raw, "git_commits"),
-        min_call_sites=_optional_int(raw, "min_call_sites"),
-        min_methods=_optional_int(raw, "min_methods"),
-        diff_base=_optional_str(raw, "diff_base", "").strip(),
-        entry_points=_optional_str_tuple(raw, "entry_points"),
-        stop_at=_optional_str_tuple(raw, "stop_at"),
-        hubs=_optional_bool(raw, "hubs", False),
-        with_roots=_optional_str_tuple(raw, "with_roots") or default_with_roots,
+        flag_argv=tuple(argv),
         output_format=output_format,
     )
-
-
 
 
 def _query_item_properties(
     verb_names: Sequence[str],
     format_names: Sequence[str],
 ) -> dict[str, object]:
-    return {
+    props: dict[str, object] = {
         "verb": {
             "type": "string",
             "enum": list(verb_names),
@@ -411,229 +359,26 @@ def _query_item_properties(
                 "field names, file paths, or dotted module names)."
             ),
         },
-        "root": {
-            "type": "string",
-            "default": ".",
-            "description": "Repository root path to query.",
-        },
-        "source": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include exact source lines for `symbol`.",
-        },
-        "all_sources": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include exact source lines for the root AND every polymorphic override on `symbol`.",
-        },
-        "receiver": {
-            "type": "string",
-            "description": "Filter/classify `symbol` or `field` refs by receiver class/family.",
-        },
-        "typed_only": {
-            "type": "boolean",
-            "default": False,
-            "description": "Show only statically typed receiver matches on `symbol` or `field`.",
-        },
-        "include_tests": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include tests/ and test_*.py modules.",
-        },
-        "limit": {
-            "type": "integer",
-            "description": "Max sites/rows per section (0 = unlimited).",
-        },
-        "method": {
-            "type": "string",
-            "description": "Filter `mro` override table to one method/attribute name.",
-        },
-        "in_subtrees": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": (
-                "Restrict `symbol`/`mro`/`field`/`family-keys`/`calls`/`producers`/"
-                "`argv-builders` to relative subtree prefixes."
-            ),
-        },
-        "in_loop": {
-            "type": "boolean",
-            "default": False,
-            "description": "Only show loop accesses for `field`/`calls`.",
-        },
-        "include_local": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include function-local imports for `deps`/`external-deps`.",
-        },
-        "transitive": {
-            "type": "boolean",
-            "default": False,
-            "description": "Print full transitive upstream paths for `deps`.",
-        },
-        "pkg": {
-            "type": "string",
-            "description": "Third-party package root filter or reverse lookup for `external-deps`.",
-        },
-        "min_lines": {
-            "type": "integer",
-            "description": "Minimum SCC line count for `slice`.",
-        },
-        "full_sccs": {
-            "type": "boolean",
-            "default": False,
-            "description": "List every symbol in each SCC for `slice`.",
-        },
-        "min_overlap": {
-            "type": "integer",
-            "description": "Minimum intersecting member count for `family-keys`.",
-        },
-        "flags": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Required CLI `--flag` filters for `argv-builders`.",
-        },
-        "min_flags": {
-            "type": "integer",
-            "description": "Minimum distinct CLI `--flags` required for `argv-builders`.",
-        },
-        "consumers": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Consumer subtree prefixes for `adoption-matrix`.",
-        },
-        "capabilities": {
-            "type": "string",
-            "description": "Capability class name globs for `adoption-matrix`.",
-        },
-        "consumer_bases": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Consumer base classes for `adoption-matrix`.",
-        },
-        "consumer_entries": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Consumer entry modules for `adoption-matrix`.",
-        },
-        "hops": {
-            "type": "integer",
-            "description": "Class-reference reach hops for `adoption-matrix`.",
-        },
-        "to": {
-            "type": "string",
-            "description": "Side-effect sink category (`disk`, `cuda`, `proc`, `net`, `all`) for `sinks`.",
-        },
-        "max_depth": {
-            "type": "integer",
-            "description": "Max inter-procedural call hops for `sinks`.",
-        },
-        "min_ops": {
-            "type": "integer",
-            "description": "Minimum shared non-plumbing call ops per motif pair for `parallel-paths`.",
-        },
-        "min_similarity": {
-            "type": "number",
-            "description": "Minimum IDF-cosine / containment motif score in [0, 1] for `parallel-paths`.",
-        },
-        "min_cluster": {
-            "type": "integer",
-            "description": "Minimum members per cluster for `parallel-paths`.",
-        },
-        "convergent_only": {
-            "type": "boolean",
-            "default": False,
-            "description": "Show only convergent-caller / sibling-stage clusters for `parallel-paths`.",
-        },
-        "cross_module": {
-            "type": "boolean",
-            "default": False,
-            "description": "Track B of `parallel-paths`: join only motif copies living in different modules.",
-        },
-        "kind": {
-            "type": "string",
-            "enum": ["member", "field", "method", "base"],
-            "description": "Declaration kind for `shared-members`: member, field, method, or base.",
-        },
-        "min_declarations": {
-            "type": "integer",
-            "description": "Minimum shared declarations per block for `shared-members`.",
-        },
-        "emit_chain": {
-            "type": "boolean",
-            "default": False,
-            "description": (
-                "For `shared-members`: emit a ready-to-run JSON `steps` plan pipeable into "
-                "`nra codemod chain --skip-unproved --plan -`."
-            ),
-        },
-        "unused_days": {
-            "type": "number",
-            "description": "Unused-day cutoff for `ghost-paths`.",
-        },
-        "repo": {
-            "type": "string",
-            "description": "Repository name filter for `ghost-paths`.",
-        },
-        "db": {
-            "type": "string",
-            "description": "Telemetry SQLite path override for `ghost-paths`.",
-        },
-        "include_hit": {
-            "type": "boolean",
-            "default": False,
-            "description": "Include recently hit entrypoints in `ghost-paths`.",
-        },
-        "min_shared": {
-            "type": "integer",
-            "description": "Minimum shared downstream callees for `superseded-entrypoints`.",
-        },
-        "git_commits": {
-            "type": "integer",
-            "description": "Recent git commit window for `superseded-entrypoints`.",
-        },
-        "min_call_sites": {
-            "type": "integer",
-            "description": "Minimum call sites for `bound-arguments`.",
-        },
-        "min_methods": {
-            "type": "integer",
-            "description": "Minimum methods sharing a bound argument for `bound-arguments`.",
-        },
-        "diff_base": {
-            "type": "string",
-            "description": "Git revision diff base for `affected` / `analysis`.",
-        },
-        "entry_points": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Entry-point module prefixes for `reachers`.",
-        },
-        "stop_at": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Stop-boundary modules for `closure`.",
-        },
-        "hubs": {
-            "type": "boolean",
-            "default": False,
-            "description": "Show hub modules in `closure`.",
-        },
-        "with_roots": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": (
-                "Sibling repository roots: also report the named declarations' subclasses, "
-                "constructions, keyword arguments and typed member calls inside each one."
-            ),
-        },
-        "format": {
-            "type": "string",
-            "enum": list(format_names),
-            "default": _TextOutputFormat.format_name,
-            "description": "Render output as compact text or JSON.",
-        },
+        "root": {"type": "string", "default": ".", "description": "Repository root path to query."},
+        "include_tests": {"type": "boolean", "default": False, "description": "Include tests/ and test_*.py modules."},
     }
+    for spec in _QUERY_OPTION_SPECS:
+        props[spec.key] = spec.schema()
+    props["with_roots"] = {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "Sibling repository roots: also report the named declarations' subclasses, "
+            "constructions, keyword arguments and typed member calls inside each one."
+        ),
+    }
+    props["format"] = {
+        "type": "string",
+        "enum": list(format_names),
+        "default": _TextOutputFormat.format_name,
+        "description": "Render output as compact text or JSON.",
+    }
+    return props
 
 
 _ALLOWED_QUERY_ITEM_KEYS: frozenset[str] = frozenset(_query_item_properties((), ())) | {"target"}

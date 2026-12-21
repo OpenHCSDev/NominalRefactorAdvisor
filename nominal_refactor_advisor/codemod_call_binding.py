@@ -32,6 +32,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     ProductFlowRepository,
     SourceProductFlowRepository,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 @dataclass(frozen=True)
@@ -142,33 +143,30 @@ _PURE_BUILTIN_CALLS: frozenset[str] = frozenset(
 )
 
 
-class _WriteCtxVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_write = False
+def _write_ctx_visitor_fn(_target: ast.AST):
+    is_write = False
+    match _target:
+        case ast.Store() as node:
+            is_write = True
+        case ast.Del() as node:
+            is_write = True
+    return is_write
 
-    def visit_Store(self, node: ast.Store) -> None:
-        self.is_write = True
 
-    def visit_Del(self, node: ast.Del) -> None:
-        self.is_write = True
-
-
-class _ImportTargetsVisitor(ast.NodeVisitor):
-    def __init__(self, current_module: str) -> None:
-        self._current_module = current_module
-        self.targets: set[str] = set()
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.targets.add(alias.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        base = _resolve_relative_import(self._current_module, node.module, node.level)
-        if base:
-            self.targets.add(base)
-        for alias in node.names:
-            if base and alias.name != "*":
-                self.targets.add(f"{base}.{alias.name}")
+def _import_targets_visitor_fn(_target: ast.AST, current_module: str) -> set[str]:
+    targets: set[str] = set()
+    match _target:
+        case ast.Import() as node:
+            for alias in node.names:
+                targets.add(alias.name)
+        case ast.ImportFrom() as node:
+            base = _resolve_relative_import(current_module, node.module, node.level)
+            if base:
+                targets.add(base)
+            for alias in node.names:
+                if base and alias.name != '*':
+                    targets.add(f'{base}.{alias.name}')
+    return targets
 
 
 class _MentionedNamesVisitor(ast.NodeVisitor):
@@ -187,17 +185,13 @@ class _MentionedNamesVisitor(ast.NodeVisitor):
             self.generic_visit(node)
 
 
-class _ModuleBoundNamesAndCallsVisitor(ast.NodeVisitor):
+class _ModuleBoundNamesAndCallsVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:
         self.bound: set[str] = set()
         self.calls_by_line: dict[int, list[ast.Call]] = {}
         self.constants: set[object] = set()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.bound.add(node.name)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.bound.add(node.name)
         self.generic_visit(node)
 
@@ -221,9 +215,8 @@ class _ModuleBoundNamesAndCallsVisitor(ast.NodeVisitor):
         self.constants.add(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
-        ctx_check = _WriteCtxVisitor()
-        ctx_check.visit(node.ctx)
-        if ctx_check.is_write:
+        _ctx_check_is_write = _write_ctx_visitor_fn(node.ctx)
+        if _ctx_check_is_write:
             self.bound.add(node.id)
 
 
@@ -281,9 +274,8 @@ def _resolve_relative_import(
 
 
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
-    visitor = _ImportTargetsVisitor(current_module)
-    visitor.visit(tree)
-    return frozenset(visitor.targets)
+    _visitor_targets = _import_targets_visitor_fn(tree, current_module)
+    return frozenset(_visitor_targets)
 
 
 def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool:
@@ -352,7 +344,7 @@ class _NestedEscapeSummary:
     unbounded_escape: bool
 
 
-class _NestedFunctionScopeVisitor(ast.NodeVisitor):
+class _NestedFunctionScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect nested functions together with their immediate enclosing function AST."""
 
     def __init__(self, module_name: str) -> None:
@@ -383,9 +375,6 @@ class _NestedFunctionScopeVisitor(ast.NodeVisitor):
         self._scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
 
@@ -460,7 +449,7 @@ class _NestedSyntaxProbe(ast.NodeVisitor):
         return
 
 
-class _NestedEscapeVisitor(ast.NodeVisitor):
+class _NestedEscapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Classify all references to `leaf_name` inside its enclosing function."""
 
     def __init__(self, leaf_name: str, nested_symbol_node: ast.AST) -> None:
@@ -471,11 +460,6 @@ class _NestedEscapeVisitor(ast.NodeVisitor):
         self.unbounded = False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node is self._nested_node:
-            return
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if node is self._nested_node:
             return
         self.generic_visit(node)
@@ -609,7 +593,7 @@ def _raw_callable_header(
     return "".join(lines[start_line - 1 : (node.end_lineno or node.lineno)])
 
 
-class _CallableHeaderVisitor(ast.NodeVisitor):
+class _CallableHeaderVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every function's lightweight header entry without walking expression bodies."""
 
     def __init__(self, module_name: str, lines: tuple[str, ...]) -> None:
@@ -661,9 +645,6 @@ class _CallableHeaderVisitor(ast.NodeVisitor):
         self._scope_names.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_If(self, node: ast.If) -> None:

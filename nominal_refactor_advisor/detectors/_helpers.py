@@ -188,6 +188,9 @@ from nominal_refactor_advisor.detectors._substrate_support import (
 from nominal_refactor_advisor.detectors._substrate_support import (
     _class_ancestor_name_map,
 )
+from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 BaseBundleClassGroups: TypeAlias = dict[tuple[str, ...], list[ast.ClassDef]]
 NamedStringSequenceSpec: TypeAlias = tuple[str, int, tuple[str, ...]]
@@ -726,21 +729,15 @@ def _linear_query_loop(body: list[ast.stmt]) -> ast.For | None:
     return loop
 
 
-class _LoopIfTestCollector(ast.NodeVisitor):
-    """Collect `If.test` expressions inside a `For` loop without AST type switches."""
-
-    def __init__(self) -> None:
-        self.tests: list[ast.expr] = []
-
-    def visit_If(self, node: ast.If) -> None:
-        self.tests.append(node.test)
-        self.generic_visit(node)
+def _loop_if_test_collector(root: ast.AST) -> list[ast.expr]:
+    _result: list[ast.expr] = []
+    for node in iter_ast_nodes(root, ast.If):
+        _result.append(node.test)
+    return _result
 
 
 def _loop_if_tests(loop: ast.For) -> tuple[ast.expr, ...]:
-    collector = _LoopIfTestCollector()
-    collector.visit(loop)
-    return tuple(collector.tests)
+    return tuple(_loop_if_test_collector(loop))
 
 
 def _linear_query_return_expr(loop: ast.For, result_name: str) -> ast.AST | None:
@@ -1233,16 +1230,6 @@ def _dynamic_self_field_selection_candidates(
         ast.ClassDef,
         _dynamic_self_field_selection_candidates_for_class,
     )
-
-
-def _is_dataclass_class(node: ast.ClassDef) -> bool:
-    for decorator in node.decorator_list:
-        if name_id(decorator) == "dataclass":
-            return True
-        call = as_ast(decorator, ast.Call)
-        if call is not None and name_id(call.func) == "dataclass":
-            return True
-    return False
 
 
 def _reflective_lookup_shape(
@@ -2545,9 +2532,7 @@ class _MethodFamilyEvidence(
 
     _method_plans: tuple[_MethodFamilyMethodPlan, ...]
 
-    @property
-    def method_plans(self) -> tuple[_MethodFamilyMethodPlan, ...]:
-        return self._method_plans
+    method_plans = AliasProperty[tuple[_MethodFamilyMethodPlan, ...]]('_method_plans')
 
     @property
     def base_symbol(self) -> str:

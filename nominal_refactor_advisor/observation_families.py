@@ -110,6 +110,7 @@ from nominal_refactor_advisor.ast_tools import (
     _sentinel_type_observation,
     _sentinel_type_usage_observations,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 FamilyItemT = TypeVar("FamilyItemT")
 
@@ -2062,7 +2063,7 @@ _COERCER_DECORATOR_VALUE_STARTS = {
 }
 
 
-class _CoercerBoundaryProbe(ShallowAstNodeProbe):
+class _CoercerBoundaryProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Extract `isinstance` test, enclosing def, and enclosing class without AST switches."""
 
     def __init__(self) -> None:
@@ -2074,9 +2075,6 @@ class _CoercerBoundaryProbe(ShallowAstNodeProbe):
         self.is_isinstance_call = BuiltinCallName.ISINSTANCE.is_callee(node.func)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.function_node = node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.function_node = node
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

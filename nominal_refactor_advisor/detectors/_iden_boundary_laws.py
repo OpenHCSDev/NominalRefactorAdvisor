@@ -18,12 +18,13 @@ All four detectors are 100% structural and generic over any Python codebase:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
 import re
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
@@ -40,33 +41,31 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
-    collect_family_items,
     fast_ast_nodes,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.dataclass_projectors import DATACLASS_PROJECTOR_CALL_NAMES
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
+    SingleProjectionSpecDetector,
+    path_outside_scope as _path_outside_scope,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.relocation_hints import package_of_module
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 
 _MIN_RECORD_SCHEMA_FIELDS = 3
 _MIN_MULTI_KEY_SCHEMA_MATCH = 3
@@ -240,17 +239,6 @@ class IdenBoundaryModuleProjection(FastSlottedState):
     branched_attr_sites: tuple[tuple[str, str, SourceLocation], ...] = ()
 
 
-def _base_simple_name(expr: ast.expr) -> str:
-    current: ast.expr = expr
-    if isinstance(current, ast.Subscript):
-        current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
-    return ""
-
-
 def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
     for dec in decorators:
         if isinstance(dec, ast.Name) and dec.id == "dataclass":
@@ -260,12 +248,6 @@ def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
         if isinstance(dec, ast.Call) and _base_simple_name(dec.func) == "dataclass":
             return True
     return False
-
-
-def _is_classvar_annotation(annotation: ast.expr) -> bool:
-    if isinstance(annotation, ast.Subscript):
-        return _base_simple_name(annotation.value) == "ClassVar"
-    return _base_simple_name(annotation) == "ClassVar"
 
 
 def _is_classvar_bool_annotation(annotation: ast.expr) -> bool:
@@ -572,56 +554,46 @@ def _stored_name_ids(target: ast.AST) -> set[str]:
     return collector.stored
 
 
-class _DecoderFlowVisitor(ast.NodeVisitor):
-    """Collect intra-function assignment dependencies and class constructor calls."""
-
-    def __init__(self) -> None:
-        self.assignment_deps: list[tuple[set[str], set[str]]] = []
-        self.class_calls: list[tuple[str, set[str]]] = []
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        rhs_names = _loaded_name_ids(node.value)
-        lhs_names: set[str] = set()
-        for target in node.targets:
-            lhs_names.update(_stored_name_ids(target))
-        if lhs_names and rhs_names:
-            self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        for value in StatementValues.of((node,)).values:
-            lhs_names = _stored_name_ids(node.target)
-            rhs_names = _loaded_name_ids(value)
-            if lhs_names and rhs_names:
-                self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_comprehension(self, node: ast.comprehension) -> None:
-        lhs_names = _stored_name_ids(node.target)
-        rhs_names = _loaded_name_ids(node.iter)
-        if lhs_names and rhs_names:
-            self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_For(self, node: ast.For) -> None:
-        lhs_names = _stored_name_ids(node.target)
-        rhs_names = _loaded_name_ids(node.iter)
-        if lhs_names and rhs_names:
-            self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        called = _base_simple_name(node.func)
-        stripped = called.lstrip("_")
-        if stripped and stripped[0].isupper():
-            arg_names: set[str] = set()
-            for arg in node.args:
-                arg_names.update(_loaded_name_ids(arg))
-            for kw in node.keywords:
-                arg_names.update(_loaded_name_ids(kw.value))
-            if arg_names:
-                self.class_calls.append((called, arg_names))
-        self.generic_visit(node)
+def _decoder_flow_visitor_fn(_target: ast.AST) -> tuple[list[tuple[set[str], set[str]]], list[tuple[str, set[str]]]]:
+    assignment_deps: list[tuple[set[str], set[str]]] = []
+    class_calls: list[tuple[str, set[str]]] = []
+    for _ast_node in iter_ast_preorder(_target):
+        match _ast_node:
+            case ast.Assign() as node:
+                rhs_names = _loaded_name_ids(node.value)
+                lhs_names: set[str] = set()
+                for target in node.targets:
+                    lhs_names.update(_stored_name_ids(target))
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            case ast.AnnAssign() as node:
+                for value in StatementValues.of((node,)).values:
+                    lhs_names = _stored_name_ids(node.target)
+                    rhs_names = _loaded_name_ids(value)
+                    if lhs_names and rhs_names:
+                        assignment_deps.append((lhs_names, rhs_names))
+            case ast.comprehension() as node:
+                lhs_names = _stored_name_ids(node.target)
+                rhs_names = _loaded_name_ids(node.iter)
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            case ast.For() as node:
+                lhs_names = _stored_name_ids(node.target)
+                rhs_names = _loaded_name_ids(node.iter)
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            case ast.Call() as node:
+                called = _base_simple_name(node.func)
+                stripped = called.lstrip('_')
+                if stripped and stripped[0].isupper():
+                    arg_names: set[str] = set()
+                    for arg in node.args:
+                        arg_names.update(_loaded_name_ids(arg))
+                    for kw in node.keywords:
+                        arg_names.update(_loaded_name_ids(kw.value))
+                    if arg_names:
+                        class_calls.append((called, arg_names))
+    return (assignment_deps, class_calls)
 
 
 def _decoded_into_classes_by_receiver(
@@ -632,9 +604,8 @@ def _decoded_into_classes_by_receiver(
 
     if not receivers:
         return {}
-    visitor = _DecoderFlowVisitor()
-    visitor.visit(fn)
-    if not visitor.class_calls:
+    _visitor_assignment_deps, _visitor_class_calls = _decoder_flow_visitor_fn(fn)
+    if not _visitor_class_calls:
         return {}
 
     result: dict[str, tuple[str, ...]] = {}
@@ -643,12 +614,12 @@ def _decoded_into_classes_by_receiver(
         changed = True
         while changed:
             changed = False
-            for lhs_names, rhs_names in visitor.assignment_deps:
+            for lhs_names, rhs_names in _visitor_assignment_deps:
                 if rhs_names & tainted and not lhs_names <= tainted:
                     tainted.update(lhs_names)
                     changed = True
         matched = sorted(
-            {called for called, arg_names in visitor.class_calls if arg_names & tainted}
+            {called for called, arg_names in _visitor_class_calls if arg_names & tainted}
         )
         if matched:
             result[recv] = tuple(matched)
@@ -824,57 +795,57 @@ class _BranchedAttrLoadVisitor(AstNodeVisitor):
         self.generic_visit(node)
 
 
-class _ScopeBoundaryFactsVisitor(AstNodeVisitor):
-    """Collect local type hints, replace() calls, and branch tests within one scope."""
+def _scope_boundary_facts_visitor(_root: ast.AST, initial_types: dict[str, str]):
+    local_types: dict[str, str] = dict(initial_types)
+    calls: list[ast.Call] = []
+    branch_tests: list[ast.expr] = []
 
-    def __init__(self, initial_types: dict[str, str]) -> None:
-        self.local_types: dict[str, str] = dict(initial_types)
-        self.calls: list[ast.Call] = []
-        self.branch_tests: list[ast.expr] = []
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        ident = ExpressionReference.decoded(node.target).identifier
-        if ident:
-            ann_type = _single_annotation_type(node.annotation)
-            if ann_type:
-                self.local_types[ident] = ann_type
-        self.generic_visit(node)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        inferred = _call_result_type_name(node.value)
-        if inferred:
-            for tgt in single_name_targets(node):
-                self.local_types[tgt.id] = inferred
-        self.generic_visit(node)
-
-    def _visit_loop(self, node: ast.For | ast.AsyncFor) -> None:
+    def _visit_loop(node: ast.For | ast.AsyncFor) -> None:
         tgt_id = ExpressionReference.decoded(node.target).identifier
         iter_id = ExpressionReference.decoded(node.iter).identifier
-        if tgt_id and iter_id in self.local_types:
-            self.local_types.setdefault(tgt_id, self.local_types[iter_id])
-        self.generic_visit(node)
+        if tgt_id and iter_id in local_types:
+            local_types.setdefault(tgt_id, local_types[iter_id])
+        _visit_children(node)
 
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_loop(node)
+    def _visit_children(_cur: ast.AST) -> None:
+        for _ch in ast.iter_child_nodes(_cur):
+            _visit(_ch)
 
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._visit_loop(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-        self.generic_visit(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        self.branch_tests.append(node.test)
-        self.generic_visit(node)
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        self.branch_tests.append(node.test)
-        self.generic_visit(node)
-
-    def visit_While(self, node: ast.While) -> None:
-        self.branch_tests.append(node.test)
-        self.generic_visit(node)
+    def _visit(_node: ast.AST) -> None:
+        match _node:
+            case ast.AnnAssign():
+                ident = ExpressionReference.decoded(_node.target).identifier
+                if ident:
+                    ann_type = _single_annotation_type(_node.annotation)
+                    if ann_type:
+                        local_types[ident] = ann_type
+                _visit_children(_node)
+            case ast.Assign():
+                inferred = _call_result_type_name(_node.value)
+                if inferred:
+                    for tgt in single_name_targets(_node):
+                        local_types[tgt.id] = inferred
+                _visit_children(_node)
+            case ast.For():
+                _visit_loop(_node)
+            case ast.AsyncFor():
+                _visit_loop(_node)
+            case ast.Call():
+                calls.append(_node)
+                _visit_children(_node)
+            case ast.If():
+                branch_tests.append(_node.test)
+                _visit_children(_node)
+            case ast.IfExp():
+                branch_tests.append(_node.test)
+                _visit_children(_node)
+            case ast.While():
+                branch_tests.append(_node.test)
+                _visit_children(_node)
+            case _:
+                _visit_children(_node)
+    _visit(_root)
+    return (branch_tests, calls, local_types)
 
 
 def _record_scope_boundary_facts(
@@ -885,9 +856,8 @@ def _record_scope_boundary_facts(
     replace_kwarg_writes: list[tuple[str, frozenset[str]]],
     branched_attr_sites: list[tuple[str, str, SourceLocation]],
 ) -> None:
-    visitor = _ScopeBoundaryFactsVisitor(initial_types)
-    visitor.visit(root_node)
-    for call in visitor.calls:
+    _visitor_branch_tests, _visitor_calls, _visitor_local_types = _scope_boundary_facts_visitor(root_node, initial_types)
+    for call in _visitor_calls:
         kw_names = frozenset(CallKeywords.of(call.keywords).names)
         if not kw_names:
             continue
@@ -898,17 +868,17 @@ def _record_scope_boundary_facts(
             continue
         resolved = ""
         if call.args:
-            resolved = _resolve_expr_type(call.args[0], visitor.local_types, class_attr_types)
+            resolved = _resolve_expr_type(call.args[0], _visitor_local_types, class_attr_types)
         else:
             chain = func_ref.attribute_chain or ()
             if len(chain) == 2:
-                resolved = visitor.local_types.get(chain[0], "")
+                resolved = _visitor_local_types.get(chain[0], "")
         simple = resolved.rpartition(".")[2] if resolved else ""
         replace_kwarg_writes.append((simple, kw_names))
     attr_visitor = _BranchedAttrLoadVisitor(
-        file_path, visitor.local_types, class_attr_types, branched_attr_sites
+        file_path, _visitor_local_types, class_attr_types, branched_attr_sites
     )
-    for test_expr in visitor.branch_tests:
+    for test_expr in _visitor_branch_tests:
         attr_visitor.visit(test_expr)
 
 
@@ -1183,77 +1153,12 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
         ]
 
 
-def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
-    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
-
-
-class _IdenBoundaryDetector(CompactClassIndexMultiProjectionDetector):
+class _IdenBoundaryDetector(
+    SingleProjectionSpecDetector[IdenBoundaryModuleProjection],
+):
     """Shared substrate for IDEN boundary law detectors."""
 
-    supports_focused_report_scope = True
-    module_projection_families = (
-        IdenBoundaryModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[IdenBoundaryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[IdenBoundaryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(class_index, projections, in_scope_paths)
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = IdenBoundaryModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    focused_scope_local_only: bool = False
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_modules = tuple(
-            module for module in modules.modules if includes_path(module.path)
-        )
-        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
-        if not in_scope_paths:
-            return []
-        target_modules = in_scope_modules if self.focused_scope_local_only else modules.modules
-        class_index = CompactClassFamilyIndex.from_modules(target_modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            target_modules,
-            IdenBoundaryModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(module, IdenBoundaryModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = IdenBoundaryModuleFamily
 
 
 class StringlyTypedWireReadDetector(_IdenBoundaryDetector):
@@ -1652,7 +1557,14 @@ class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
     """IDEN-4: Flag comparisons, ratios, or deltas mixing distinct bare-primitive units or scopes."""
 
     detector_id = "bare_primitive_unit_scope_conflation"
-    focused_scope_local_only = True
+
+    def _focused_target_modules(
+        self,
+        modules: ParsedModuleSet,
+        in_scope_modules: tuple[ParsedModule, ...],
+    ) -> tuple[ParsedModule, ...]:
+        del modules
+        return in_scope_modules
 
     finding_spec = finding_spec_template(
         PatternId.BARE_PRIMITIVE_UNIT_SCOPE_CONFLATION,

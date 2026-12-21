@@ -30,7 +30,8 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector,
+    path_outside_scope as _path_outside_scope,
     CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
@@ -144,14 +145,12 @@ class _ModuleNameAndImportCollector(ast.NodeVisitor):
         self.visit(node.value)
 
 
-class _SubscriptBaseNameProbe(_SingleValueAstProbe[str]):
-    """Extract the base name from a subscripted base expression such as `Protocol[T]`."""
-
-    def __init__(self) -> None:
-        self.value = ""
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.value = _base_simple_name(node.value)
+def _subscript_base_name_probe(_node: ast.AST):
+    value = ''
+    match _node:
+        case ast.Subscript():
+            value = _base_simple_name(_node.value)
+    return value
 
 
 def _class_is_direct_protocol(node: ast.ClassDef) -> bool:
@@ -162,7 +161,7 @@ def _class_is_generic_protocol(node: ast.ClassDef) -> bool:
     if node.type_params:
         return True
     return any(
-        _SubscriptBaseNameProbe.of(base) in {_PROTOCOL_BASE_NAME, "Generic"}
+        _subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, "Generic"}
         for base in node.bases
     )
 
@@ -251,12 +250,8 @@ def _has_open_extension_lineage(
     return False
 
 
-def _path_outside_scope(paths: tuple[str, ...], in_scope_paths: frozenset[str]) -> bool:
-    return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
-
-
 class RedundantProtocolDetector(
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector[RedundantProtocolModuleProjection],
     ClassTargetFindingRecipeSynthesizer,
 ):
     """Flag dead unreferenced Protocols and single-owner acyclic Protocols (P165)."""
@@ -267,11 +262,7 @@ class RedundantProtocolDetector(
     )
 
     collapse_operation_type = CollapseProtocolOperation
-    supports_focused_report_scope = True
-    module_projection_families = (
-        RedundantProtocolModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    primary_projection_family = RedundantProtocolModuleFamily
 
     finding_spec = finding_spec_template(
         PatternId.REDUNDANT_PROTOCOL,
@@ -549,56 +540,6 @@ class RedundantProtocolDetector(
         if len(roots) != 1:
             return None
         return roots[0]
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[RedundantProtocolModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(
-                class_index, projections, in_scope_paths
-            )
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = RedundantProtocolModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path
-            for module in modules.modules
-            if includes_path(Path(module.file_path))
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            RedundantProtocolModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, RedundantProtocolModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
 
 
 class RedundantProtocolFindingRecipeSynthesizer(

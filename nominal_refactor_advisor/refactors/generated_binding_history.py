@@ -19,11 +19,8 @@ from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
     PayloadValueCodec,
     ObjectPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -49,14 +46,15 @@ from nominal_refactor_advisor.refactors.module_history import (
     RecordedGitBindingCutover,
 )
 from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
 class GitGeneratorFunction(CodemodPayloadRecord):
     """A function scope under an owned module declaration at an immutable commit."""
 
-    module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    module: GitModuleSource
+    qualname: str
 
     def __post_init__(self) -> None:
         functions = tuple(
@@ -73,8 +71,8 @@ class GitGeneratorFunction(CodemodPayloadRecord):
 class GitBindingInitializer(CodemodPayloadRecord):
     """An explicit startup call rooted in an immutable owned declaration."""
 
-    declaration: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
-    qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    declaration: GitDeclarationSource
+    qualname: str
 
     def __post_init__(self) -> None:
         if self.qualname.partition(".")[0] != self.declaration.name:
@@ -90,13 +88,9 @@ def _imported_source(source: GitModuleSource, path: Path, calls: tuple[str, ...]
 
 @dataclass(frozen=True, kw_only=True)
 class GitBindingWitnessFamily(CodemodPayloadRecord):
-    generator: GitGeneratorFunction = codemod_payload_field(PayloadRecordValueCodec(GitGeneratorFunction))
-    support_modules: tuple[GitModuleSource, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(GitModuleSource), default=()
-    )
-    initializers: tuple[GitBindingInitializer, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(GitBindingInitializer), default=()
-    )
+    generator: GitGeneratorFunction
+    support_modules: tuple[GitModuleSource, ...] = ()
+    initializers: tuple[GitBindingInitializer, ...] = ()
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
         return ()
@@ -140,7 +134,7 @@ class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[Proje
 class GitGeneratedBindingFamily(GitBindingWitnessFamily):
     """Class exports observed with a producer and registration owner in one frame."""
 
-    registration_owner: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    registration_owner: GitDeclarationSource
     projection: ClassFrameProjection = codemod_payload_field(FrameProjectionCodec(ClassFrameProjection))
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
@@ -174,9 +168,9 @@ class GitFactoryReturnBindingFamily(GitBindingWitnessFamily):
 class RecordedFunctionSource(CodemodPayloadRecord):
     """A persisted function input captured by content, independently of Git."""
 
-    path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    path: str
+    sha256: str
+    name: str
 
     def __post_init__(self) -> None:
         path = Path(self.path).resolve()
@@ -197,8 +191,8 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
     observer executes the ordinary lazy import, never a registration request.
     """
 
-    source: RecordedFunctionSource = codemod_payload_field(PayloadRecordValueCodec(RecordedFunctionSource))
-    directory_factory: GitBindingInitializer = codemod_payload_field(PayloadRecordValueCodec(GitBindingInitializer))
+    source: RecordedFunctionSource
+    directory_factory: GitBindingInitializer
     projection: LoadedSourceFrameProjection = codemod_payload_field(FrameProjectionCodec(LoadedSourceFrameProjection))
 
     def additional_modules(self) -> tuple[GitModuleSource, ...]:
@@ -223,9 +217,9 @@ class GitLoadedSourceBindingFamily(GitBindingWitnessFamily):
 class GitGeneratedBindingRuntime(CodemodPayloadRecord):
     """An explicit application interpreter and private immutable-source workspace."""
 
-    python_executable: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    workspace: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    timeout_seconds: int = codemod_payload_field(RequiredIntegerPayloadValueCodec(), default=120)
+    python_executable: str
+    workspace: str
+    timeout_seconds: int = 120
 
     def __post_init__(self) -> None:
         if self.timeout_seconds <= 0:
@@ -331,22 +325,16 @@ class GitObservedBindingSource(CodemodPayloadRecord):
 
 @dataclass(frozen=True, kw_only=True)
 class GitGeneratedClassBindingSource(GitObservedBindingSource):
-    published_namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    producer: GitModuleBindingSource = codemod_payload_field(GitModuleBindingSource.payload_value_codec())
-    family: GitGeneratedBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingFamily))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    published_namespace: GitModuleSource
+    producer: GitModuleBindingSource
+    family: GitGeneratedBindingFamily
+    name: str
 
-    @property
-    def module(self) -> GitModuleSource:
-        return self.published_namespace
+    module = AliasProperty[GitModuleSource]('published_namespace')
 
-    @property
-    def producer_module(self) -> GitModuleSource:
-        return self.producer.module
+    producer_module = AliasProperty[GitModuleSource]('producer.module')
 
-    @property
-    def producer_name(self) -> str:
-        return self.producer.name
+    producer_name = AliasProperty[str]('producer.name')
 
 
 class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
@@ -354,31 +342,25 @@ class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
 
     namespace: GitModuleSource
 
-    @property
-    def module(self) -> GitModuleSource:
-        return self.namespace
+    module = AliasProperty[GitModuleSource]('namespace')
 
-    @property
-    def producer_name(self) -> str:
-        return self.family.generator.qualname
+    producer_name = AliasProperty[str]('family.generator.qualname')
 
-    @property
-    def producer_module(self) -> GitModuleSource:
-        return self.family.generator.module
+    producer_module = AliasProperty[GitModuleSource]('family.generator.module')
 
 
 @dataclass(frozen=True)
 class GitFactoryReturnBindingSource(NamespaceGeneratorBindingMixin):
-    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    family: GitFactoryReturnBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingFamily))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    namespace: GitModuleSource
+    family: GitFactoryReturnBindingFamily
+    name: str
 
 
 @dataclass(frozen=True)
 class GitLoadedSourceBindingSource(NamespaceGeneratorBindingMixin):
-    namespace: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    family: GitLoadedSourceBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingFamily))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    namespace: GitModuleSource
+    family: GitLoadedSourceBindingFamily
+    name: str
 
     def __post_init__(self) -> None:
         if self.name != self.family.source.name:
@@ -401,20 +383,20 @@ class RecordedObservedBindingMove(CodemodPayloadRecord):
 
 @dataclass(frozen=True)
 class RecordedGitGeneratedClassMove(RecordedObservedBindingMove):
-    before: GitGeneratedClassBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedClassBindingSource))
-    after: GitGeneratedClassBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedClassBindingSource))
+    before: GitGeneratedClassBindingSource
+    after: GitGeneratedClassBindingSource
 
 
 @dataclass(frozen=True)
 class RecordedGitFactoryReturnMove(RecordedObservedBindingMove):
-    before: GitFactoryReturnBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingSource))
-    after: GitFactoryReturnBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitFactoryReturnBindingSource))
+    before: GitFactoryReturnBindingSource
+    after: GitFactoryReturnBindingSource
 
 
 @dataclass(frozen=True)
 class RecordedGitLoadedSourceMove(RecordedObservedBindingMove):
-    before: GitLoadedSourceBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingSource))
-    after: GitLoadedSourceBindingSource = codemod_payload_field(PayloadRecordValueCodec(GitLoadedSourceBindingSource))
+    before: GitLoadedSourceBindingSource
+    after: GitLoadedSourceBindingSource
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -423,7 +405,7 @@ class ObservedBindingImportsOperation(RecordedBindingImportsOperation):
     @abstractmethod
     def moves(self) -> tuple[RecordedObservedBindingMove, ...]: ...
 
-    runtime: GitGeneratedBindingRuntime = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingRuntime))
+    runtime: GitGeneratedBindingRuntime
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -441,24 +423,18 @@ class ReconcileGitGeneratedClassImportsOperation(ObservedBindingImportsOperation
     selected runtime, not arbitrary provider execution equivalence.
     """
 
-    moves: tuple[RecordedGitGeneratedClassMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitGeneratedClassMove), default=()
-    )
+    moves: tuple[RecordedGitGeneratedClassMove, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class ReconcileGitFactoryReturnImportsOperation(ObservedBindingImportsOperation):
     """Reconcile function exports witnessed at immutable factory returns."""
 
-    moves: tuple[RecordedGitFactoryReturnMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitFactoryReturnMove), default=()
-    )
+    moves: tuple[RecordedGitFactoryReturnMove, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class ReconcileGitLoadedSourceImportsOperation(ObservedBindingImportsOperation):
     """Reconcile lazy exports witnessed from captured persisted function source."""
 
-    moves: tuple[RecordedGitLoadedSourceMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitLoadedSourceMove), default=()
-    )
+    moves: tuple[RecordedGitLoadedSourceMove, ...] = ()

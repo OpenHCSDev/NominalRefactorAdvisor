@@ -29,6 +29,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.lexical_scopes import ModuleNamespaceScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,11 @@ class ReferenceRewrite(StrEnum):
         return self is ReferenceRewrite.ANY_INTERPRETER or (
             self is ReferenceRewrite.LAZY_INTERPRETER and interpreter.lazy_annotations
         )
+
+    def rewrite(self, class_rw, identities, detail, file_path):
+        if self is not ReferenceRewrite.NONE:
+            return class_rw
+        return ReferenceRewrite.ANY_INTERPRETER if identities.member_spelling_reference(detail, file_path) is not None else ReferenceRewrite.NONE
 
 
 @dataclass(frozen=True)
@@ -473,9 +479,7 @@ class SpelledModule:
     replaced: ast.expr | None
     suffix: str = ""
 
-    @property
-    def name(self) -> str:
-        return self.literal.value
+    name = AliasProperty[str]('literal.value')
 
     def module_reference(self, owner):
         """The expression that stands where the spelled module is, or None.

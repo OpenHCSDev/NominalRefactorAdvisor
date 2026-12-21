@@ -8,10 +8,6 @@ from dataclasses import dataclass
 from typing import cast
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -171,8 +167,8 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
     conversion or sentinel that differs between declarations; no sentinel at all (the
     view is a pure forwarder: inline-forwarder deletes it)."""
 
-    strict: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    strict: str
+    new_name: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         qualname = self.target.qualname

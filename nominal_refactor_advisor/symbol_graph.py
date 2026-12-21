@@ -19,6 +19,7 @@ from nominal_refactor_advisor.query_ast import _collect_imports, _DeclarationFre
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.query_records import ImportEdgeTuple
 from nominal_refactor_advisor.stratum_contract import StratumGraph, module_matches_prefix
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -1000,7 +1001,7 @@ def _edge_priority(kind: str) -> int:
 def _top_level_stmt_symbols(stmt: ast.stmt) -> tuple[tuple[str, int, str], ...]:
     """Extract top-level declared symbol `(name, line, decl_kind)` without isinstance chains."""
 
-    class _Probe(ast.NodeVisitor):
+    class _Probe(FunctionDefVisitorMixin, ast.NodeVisitor):
         def __init__(self) -> None:
             self.found: list[tuple[str, int, str]] = []
 
@@ -1008,9 +1009,6 @@ def _top_level_stmt_symbols(stmt: ast.stmt) -> tuple[tuple[str, int, str], ...]:
             self.found.append((node.name, node.lineno, "class"))
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            self.found.append((node.name, node.lineno, "function"))
-
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
             self.found.append((node.name, node.lineno, "function"))
 
         def visit_Assign(self, node: ast.Assign) -> None:

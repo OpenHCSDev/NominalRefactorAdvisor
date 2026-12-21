@@ -49,6 +49,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     _store_names,
 )
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 MovableDeclaration: TypeAlias = (
     ast.ClassDef
@@ -93,7 +94,7 @@ def _has_non_cooperative_super_reference(nodes: tuple[ast.AST, ...]) -> bool:
     )
 
 
-class ClassScopeDependency(StrEnum):
+class ClassScopeDependency(AttributedStrEnum):
     """Python syntax whose meaning can depend on its enclosing class owner."""
 
     SUPER_REFERENCE = (
@@ -119,18 +120,6 @@ class ClassScopeDependency(StrEnum):
 
     predicate: Callable[[tuple[ast.AST, ...]], bool]
     promotion_requirement: str
-
-    def __new__(
-        cls,
-        value: str,
-        predicate: Callable[[tuple[ast.AST, ...]], bool],
-        promotion_requirement: str,
-    ) -> ClassScopeDependency:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.predicate = predicate
-        member.promotion_requirement = promotion_requirement
-        return member
 
     @classmethod
     def from_node(
@@ -221,23 +210,13 @@ class ClassScopeDependency(StrEnum):
         return tuple(found)
 
 
-class ModuleBindingResolutionPhase(StrEnum):
+class ModuleBindingResolutionPhase(AttributedStrEnum):
     """Module snapshot from which one direct source reference resolves."""
 
     SOURCE_POSITION = "source_position", lambda line: line
     FINAL_MODULE = "final_module", lambda _line: None
 
     snapshot_line_resolver: Callable[[int], int | None]
-
-    def __new__(
-        cls,
-        value: str,
-        snapshot_line_resolver: Callable[[int], int | None],
-    ) -> ModuleBindingResolutionPhase:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.snapshot_line_resolver = snapshot_line_resolver
-        return member
 
     def snapshot_line_for(self, reference: ast.Name) -> int | None:
         return self.snapshot_line_at(reference.lineno)
@@ -246,7 +225,7 @@ class ModuleBindingResolutionPhase(StrEnum):
         return self.snapshot_line_resolver(line)
 
 
-class DeclarationDependencyUse(StrEnum):
+class DeclarationDependencyUse(AttributedStrEnum):
     """Execution context and evaluation policy of an external reference."""
 
     EXECUTION = "execution", True, False, lambda phase, _eager: phase
@@ -270,22 +249,6 @@ class DeclarationDependencyUse(StrEnum):
     phase_resolver: Callable[
         [ModuleBindingResolutionPhase, bool], ModuleBindingResolutionPhase
     ]
-
-    def __new__(
-        cls,
-        value: str,
-        is_direct_source: bool,
-        is_direct_annotation: bool,
-        phase_resolver: Callable[
-            [ModuleBindingResolutionPhase, bool], ModuleBindingResolutionPhase
-        ],
-    ) -> DeclarationDependencyUse:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.is_direct_source = is_direct_source
-        member.is_direct_annotation = is_direct_annotation
-        member.phase_resolver = phase_resolver
-        return member
 
     def binding_phase(
         self, phase: ModuleBindingResolutionPhase, *, eager_annotations: bool

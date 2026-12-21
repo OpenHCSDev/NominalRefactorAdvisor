@@ -23,9 +23,8 @@ from nominal_refactor_advisor.ast_field_decoders import (
 from nominal_refactor_advisor.value_graph import FastSlottedState
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    RequiredIntegerPayloadValueCodec,
-    codemod_payload_field,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -39,9 +38,7 @@ class ClassHeaderSourceSpan:
     def from_source(cls, node: ast.ClassDef, source: str) -> ClassHeaderSourceSpan:
         return cls(node=node, source_lines=tuple(source.splitlines(keepends=True)))
 
-    @property
-    def start_line(self) -> int:
-        return self.node.lineno
+    start_line = AliasProperty[int]('node.lineno')
 
     @property
     def end_line(self) -> int:
@@ -136,10 +133,10 @@ def unenclosed_python_tokens(
 class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
     """Validated UTF-8 byte span over one parsed source buffer."""
 
-    start_line_index: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_line_index: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    start_byte: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_byte: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    start_line_index: int
+    end_line_index: int
+    start_byte: int
+    end_byte: int
 
     @property
     def end_line(self) -> int:
@@ -342,17 +339,13 @@ class SourceLineSegmentAuthority:
     def layout(self) -> SourceTextLayout:
         return SourceTextLayout.of(self.source)
 
-    @property
-    def tokens(self) -> tuple[tokenize.TokenInfo, ...]:
-        return self.layout.tokens
+    tokens = AliasProperty[tuple[tokenize.TokenInfo, ...]]('layout.tokens')
 
     def iter_tokens(self) -> Iterator[tokenize.TokenInfo]:
         """Read source tokens lazily when only a prefix is required."""
         return tokenize.generate_tokens(io.StringIO(self.source).readline)
 
-    @property
-    def lines(self) -> tuple[str, ...]:
-        return self.layout.lines
+    lines = AliasProperty[tuple[str, ...]]('layout.lines')
 
     @cached_property
     def line_ending(self) -> str:

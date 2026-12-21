@@ -10,24 +10,17 @@ and delegate final structural verification directly to the existing codemod auth
 from __future__ import annotations
 
 import ast
-from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     CompactModuleIdentity,
     ParsedModule,
     ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -46,8 +39,7 @@ from nominal_refactor_advisor.detectors._class_overlap import (
 from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryContext,
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
+    SingleProjectionSpecDetector,
     DetectorConfig,
     finding_spec_template,
 )
@@ -67,13 +59,11 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import (
     WrapperCollapseMode,
     screen_single_caller_wrapper_candidate,
 )
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_namespace_class import CollapseNamespaceClassOperation
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({"object", "Generic"})
@@ -138,17 +128,15 @@ class ClassitisWrapperModuleProjection(CompactModuleIdentity):
     accessed_attrs: frozenset[str]
 
 
-class _MethodDefProbe(ShallowAstNodeProbe):
-    """Return method name when a class body statement is a sync or async def."""
-
-    def __init__(self) -> None:
-        self.method_name = ""
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.method_name = node.name
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.method_name = node.name
+def _method_def_probe(node: ast.AST):
+    match node:
+        case ast.FunctionDef():
+            return node.name
+        case ast.AsyncFunctionDef():
+            return node.name
+        case _:
+            del node
+            return ''
 
 
 class _AnnotationNameCollector(ast.NodeVisitor):
@@ -195,9 +183,8 @@ def _resolve_relative_import_module(
 def _count_non_lifecycle_methods(cls_node: ast.ClassDef) -> int:
     count = 0
     for stmt in cls_node.body:
-        probe = _MethodDefProbe()
-        probe.visit(stmt)
-        if probe.method_name and probe.method_name not in _LIFECYCLE_ONLY_METHODS:
+        probe = _method_def_probe(stmt)
+        if probe and probe not in _LIFECYCLE_ONLY_METHODS:
             count += 1
     return count
 
@@ -207,7 +194,7 @@ def _called_uppercase_name(call_node: ast.Call) -> str:
     return name if _looks_like_class_name(name) else ""
 
 
-class _ModuleFactsVisitor(AstNodeVisitor):
+class _ModuleFactsVisitor(FunctionDefVisitorMixin, AstNodeVisitor):
     """Single-pass AST visitor gathering imports, uppercase calls, refs, and attribute reads."""
 
     def __init__(self, module_name: str, file_path: str) -> None:
@@ -287,9 +274,6 @@ class _ModuleFactsVisitor(AstNodeVisitor):
         self._scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -458,68 +442,12 @@ def _outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool
     return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
 
 
-class _ClassitisWrapperDetector(CompactClassIndexMultiProjectionDetector):
+class _ClassitisWrapperDetector(
+    SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],
+):
     """Shared compact-index multi-projection substrate for P171 and P172."""
 
-    module_projection_families = (
-        ClassitisWrapperModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
-
-    @abstractmethod
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[ClassitisWrapperModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        raise NotImplementedError
-
-    def _build_all(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[ClassitisWrapperModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[RefactorFinding]:
-        return [
-            self.build_finding(summary, evidence)
-            for summary, evidence in self._match_specs(class_index, projections, in_scope_paths)
-        ]
-
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = ClassitisWrapperModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules.modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            ClassitisWrapperModuleFamily,
-        )
-        projections = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, ClassitisWrapperModuleFamily)
-        )
-        return self._build_all(class_index, projections, in_scope_paths)
+    primary_projection_family = ClassitisWrapperModuleFamily
 
 
 class StatelessNamespaceClassDetector(

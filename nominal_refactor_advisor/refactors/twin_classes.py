@@ -31,10 +31,6 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import ParsedModule, statements_without_docstring
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion
@@ -59,6 +55,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
 )
 from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectOperationABC
 from nominal_refactor_advisor.stored_records import StoredRecords
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 IDENTITY_FREE_DECORATORS = frozenset(
     (
@@ -164,9 +161,7 @@ class TwinIdentityUses:
     dropped_symbol: str
     proof: DeclarationAuthorityRenameProof
 
-    @property
-    def index(self) -> CompactClassFamilyIndex:
-        return self.snapshot.compact_class_index
+    index = AliasProperty[CompactClassFamilyIndex]('snapshot.compact_class_index')
 
     @property
     def symbols(self) -> frozenset[str]:
@@ -304,7 +299,7 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
     """Delete the target class, a twin of `kept` in its module, and point every
     read, subclass, import and export of it at `kept`."""
 
-    kept: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    kept: str
 
     @classmethod
     def between(

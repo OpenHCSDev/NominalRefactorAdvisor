@@ -26,9 +26,6 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -55,6 +52,11 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
     _AllExportFinder,
     _import_from_remaining_line,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
+from collections.abc import Iterable
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DATACLASS_DEFAULT_KEYS: frozenset[str] = frozenset({"default", "default_factory"})
@@ -209,9 +211,7 @@ class _CollapsedClassTarget:
     cls_obj: OverlapClass
     module_name: str
 
-    @property
-    def simple_name(self) -> str:
-        return self.cls_obj.facts.simple_name
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
 
 
 class _ModuleRefRewriteVisitor(ast.NodeVisitor):
@@ -1260,60 +1260,47 @@ _DECLARED_FAMILY_CODEC_OWNERS: frozenset[str] = frozenset(
 )
 
 
-class _AttrOwnerProbe(ast.NodeVisitor):
-    """Extract the simple owner name from an `ast.Attribute` node without `isinstance` or `getattr`."""
-
-    def __init__(self, probe: _CollapseAstProbe) -> None:
-        self._probe = probe
-        self.owner_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.owner_name = self._probe.name_id(node.value) or ""
+def _attr_owner_probe_fn(_target: ast.AST, probe: _CollapseAstProbe) -> str:
+    owner_name: str = ''
+    match _target:
+        case ast.Attribute() as node:
+            owner_name = probe.name_id(node.value) or ''
+    return owner_name
 
 
-class _DeclaredFamilyUsageProbe(ast.NodeVisitor):
-    """Detect any runtime use of `DeclaredFamily` registry/codec APIs or `issubclass` on a hierarchy."""
+def _declared_family_usage_probe(_root: ast.AST, tracked_names: frozenset[str]):
+    _tracked = tracked_names
+    hit_line: int = 0
+    hit_reason: str = ''
+    _probe = _CollapseAstProbe()
 
-    def __init__(self, tracked_names: frozenset[str]) -> None:
-        self._tracked = tracked_names
-        self.hit_line: int = 0
-        self.hit_reason: str = ""
-        self._probe = _CollapseAstProbe()
-
-    def _flag(self, lineno: int, reason: str) -> None:
-        if not self.hit_line:
-            self.hit_line = lineno
-            self.hit_reason = reason
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in _DECLARED_FAMILY_API_ATTRS:
-            owner_name = self._probe.name_id(node.value)
-            if owner_name in self._tracked:
-                self._flag(
-                    node.lineno,
-                    f"calls/reads `DeclaredFamily` API `{owner_name}.{node.attr}`",
-                )
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee_name = self._probe.name_id(node.func)
-        if callee_name == "issubclass":
-            for arg in node.args:
-                arg_name = self._probe.name_id(arg)
-                if arg_name in self._tracked:
-                    self._flag(node.lineno, f"calls `issubclass(..., {arg_name})`")
-        else:
-            owner_probe = _AttrOwnerProbe(self._probe)
-            owner_probe.visit(node.func)
-            if owner_probe.owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
-                for arg in node.args:
-                    arg_name = self._probe.name_id(arg)
-                    if arg_name in self._tracked:
-                        self._flag(
-                            node.lineno,
-                            f"passes `{arg_name}` to `{ast.unparse(node.func)}(...)`",
-                        )
-        self.generic_visit(node)
+    def _flag(lineno: int, reason: str) -> None:
+        nonlocal hit_line, hit_reason
+        if not hit_line:
+            hit_line = lineno
+            hit_reason = reason
+    for _node in iter_ast_preorder(_root):
+        match _node:
+            case ast.Attribute():
+                if _node.attr in _DECLARED_FAMILY_API_ATTRS:
+                    owner_name = _probe.name_id(_node.value)
+                    if owner_name in _tracked:
+                        _flag(_node.lineno, f'calls/reads `DeclaredFamily` API `{owner_name}.{_node.attr}`')
+            case ast.Call():
+                callee_name = _probe.name_id(_node.func)
+                if callee_name == 'issubclass':
+                    for arg in _node.args:
+                        arg_name = _probe.name_id(arg)
+                        if arg_name in _tracked:
+                            _flag(_node.lineno, f'calls `issubclass(..., {arg_name})`')
+                else:
+                    _owner_probe_owner_name = _attr_owner_probe_fn(_node.func, _probe)
+                    if _owner_probe_owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
+                        for arg in _node.args:
+                            arg_name = _probe.name_id(arg)
+                            if arg_name in _tracked:
+                                _flag(_node.lineno, f'passes `{arg_name}` to `{ast.unparse(_node.func)}(...)`')
+    return (hit_line, hit_reason)
 
 
 def _find_declared_family_usage_hit(
@@ -1328,10 +1315,9 @@ def _find_declared_family_usage_hit(
         tree_mod = probe_ast.as_module(parsed.module)
         if tree_mod is None:
             continue
-        usage_probe = _DeclaredFamilyUsageProbe(tracked_names)
-        usage_probe.visit(tree_mod)
-        if usage_probe.hit_line:
-            return (parsed.file_path, usage_probe.hit_line, usage_probe.hit_reason)
+        _usage_probe_hit_line, _usage_probe_hit_reason = _declared_family_usage_probe(tree_mod, tracked_names)
+        if _usage_probe_hit_line:
+            return (parsed.file_path, _usage_probe_hit_line, _usage_probe_hit_reason)
     return None
 
 
@@ -1486,10 +1472,7 @@ def _hollow_family_discovery_refusal_reason(
 class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
     """Collapse hollow config-only sibling subclasses into parameterized `Base(...)` calls."""
 
-    subclasses: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget),
-        default=(),
-    )
+    subclasses: tuple[SourceRewriteTarget, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -1717,12 +1700,8 @@ class _AbsorbedOptionalField:
 class ParallelBoundaryReplacement(CodemodPayloadRecord):
     """Declared producer/decoder boundary function retired and replaced by a canonical target."""
 
-    boundary: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    replacement: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    boundary: SourceRewriteTarget
+    replacement: SourceRewriteTarget
 
     def require_file_and_symbol_pair(self) -> tuple[str, str, str, str]:
         """Return validated (boundary_file, boundary_symbol, replacement_file, replacement_symbol)."""
@@ -1792,7 +1771,7 @@ class _ResolvedBoundaryReplacement:
         return f"from {self.replacement_parsed.module_name} import {self.replacement_name}"
 
 
-class _TopLevelFunctionSpanFinder(ast.NodeVisitor):
+class _TopLevelFunctionSpanFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Locate a module-level function definition and its full decorator-inclusive line span."""
 
     def __init__(self, target_name: str) -> None:
@@ -1804,11 +1783,6 @@ class _TopLevelFunctionSpanFinder(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name == self._target_name and self._span is None:
-            dec_lines = [d.lineno for d in node.decorator_list]
-            self._span = (min(dec_lines, default=node.lineno), node.end_lineno or node.lineno)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if node.name == self._target_name and self._span is None:
             dec_lines = [d.lineno for d in node.decorator_list]
             self._span = (min(dec_lines, default=node.lineno), node.end_lineno or node.lineno)
@@ -1826,22 +1800,18 @@ class _TopLevelFunctionSpanFinder(ast.NodeVisitor):
         return self._span
 
 
-class _DirectNameMatcher(ast.NodeVisitor):
-    """Match a direct top-level `ast.Name` assignment target without traversing sub-expressions."""
-
-    def __init__(self, target_name: str) -> None:
-        self._target_name = target_name
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self._target_name:
-            self.matched = True
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+def _direct_name_matcher(_roots: Iterable[ast.AST], target_name: str):
+    _target_name = target_name
+    matched = False
+    for _node in _roots:
+        match _node:
+            case ast.Name():
+                if _node.id == _target_name:
+                    matched = True
+    return matched
 
 
-class _TopLevelSymbolPresenceFinder(ast.NodeVisitor):
+class _TopLevelSymbolPresenceFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Check whether a symbol is declared or imported at module top level."""
 
     def __init__(self, target_name: str) -> None:
@@ -1856,25 +1826,18 @@ class _TopLevelSymbolPresenceFinder(ast.NodeVisitor):
         if node.name == self._target_name:
             self.found = True
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if node.name == self._target_name:
-            self.found = True
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if node.name == self._target_name:
             self.found = True
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        matcher = _DirectNameMatcher(self._target_name)
-        for tgt in node.targets:
-            matcher.visit(tgt)
-        if matcher.matched:
+        matcher = _direct_name_matcher(node.targets, self._target_name)
+        if matcher:
             self.found = True
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        matcher = _DirectNameMatcher(self._target_name)
-        matcher.visit(node.target)
-        if matcher.matched:
+        matcher = _direct_name_matcher((node.target,), self._target_name)
+        if matcher:
             self.found = True
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -2006,14 +1969,11 @@ class _AbsorbedOptionalFieldVisitor(ast.NodeVisitor):
         )
 
 
-class _StringConstantProbe(ast.NodeVisitor):
-    """Detect a string literal AST Constant without isinstance."""
-
-    def __init__(self) -> None:
-        self.is_str: bool = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_str = str(node.value) == node.value
+def _string_constant_probe(root: ast.AST) -> bool:
+    _result: bool = False
+    for node in iter_ast_nodes(root, ast.Constant):
+        _result = str(node.value) == node.value
+    return _result
 
 
 class _KeepFieldInsertLineVisitor(ast.NodeVisitor):
@@ -2026,9 +1986,7 @@ class _KeepFieldInsertLineVisitor(ast.NodeVisitor):
     def visit_Expr(self, node: ast.Expr) -> None:
         if self.insert_after_line != self._class_lineno:
             return
-        probe = _StringConstantProbe()
-        probe.visit(node.value)
-        if probe.is_str:
+        if _string_constant_probe(node.value):
             self.insert_after_line = node.end_lineno or node.lineno
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -2237,7 +2195,7 @@ def _validate_parallel_duplicate(
     )
 
 
-class _IdentityDiscriminationProbe(ast.NodeVisitor):
+class _IdentityDiscriminationProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Detect runtime checks that distinguish `keep_name` from a `dup_name` in the same function."""
 
     def __init__(self, keep_name: str, dup_names: frozenset[str]) -> None:
@@ -2268,9 +2226,6 @@ class _IdentityDiscriminationProbe(ast.NodeVisitor):
             self._seen_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_scope(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_scope(node)
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -2449,14 +2404,8 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
 class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
     """Merge one or more structurally duplicate classes onto one canonical owner class."""
 
-    duplicates: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget),
-        default=(),
-    )
-    boundary_replacements: tuple[ParallelBoundaryReplacement, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ParallelBoundaryReplacement),
-        default=(),
-    )
+    duplicates: tuple[SourceRewriteTarget, ...] = ()
+    boundary_replacements: tuple[ParallelBoundaryReplacement, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

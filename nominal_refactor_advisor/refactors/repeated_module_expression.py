@@ -22,10 +22,6 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -408,9 +404,9 @@ class ReuseModuleExpressionConstantOperation(RepositorySourceReprovedOperation):
     """Replace repeated composite module expressions with their existing owning module constant."""
 
     operation_key_value: ClassVar[str] = "reuse_module_expression_constant"
-    owner_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    constant_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    expression_key: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    owner_file_path: str
+    constant_name: str
+    expression_key: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

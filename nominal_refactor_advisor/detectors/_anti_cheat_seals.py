@@ -18,6 +18,7 @@ from nominal_refactor_advisor.ast_tools import (
     collect_family_items,
     fast_ast_nodes,
 )
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -64,6 +65,7 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCa
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 
 _MAX_FACADE_FIELDS = 3
 _MAX_FACADE_CALL_SITES = 2
@@ -321,18 +323,6 @@ def _annotation_simple_name(node: ast.expr | None) -> str | None:
             return left
         return None
     return None
-
-
-def _is_classvar_annotation(node: ast.expr | None) -> bool:
-    if node is None:
-        return False
-    if isinstance(node, ast.Subscript):
-        return _annotation_simple_name(node.value) == "ClassVar"
-    if isinstance(node, ast.Name):
-        return node.id == "ClassVar"
-    if isinstance(node, ast.Attribute):
-        return node.attr == "ClassVar"
-    return False
 
 
 def _is_bool_annotation(node: ast.expr | None) -> bool:
@@ -1112,6 +1102,14 @@ class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            AntiCheatSealsModuleFamily,
+        )
+        CollectedFamilyCacheContext.preload_family_batches(
+            modules.modules,
+            SlopFactoryModuleFamily,
+        )
         seal_mods = tuple(
             projection
             for module in modules.modules

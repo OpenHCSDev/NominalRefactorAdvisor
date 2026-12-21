@@ -209,18 +209,11 @@ class SiblingOverrideStepDetector(
             member_name=candidate.name,
             hook_name=hook_name,
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Every override of `{candidate.declaring.qualname}.{candidate.name}` "
+        return self.prove_operation_for_finding(
+            finding, context, operation, f"Every override of `{candidate.declaring.qualname}.{candidate.name}` "
                     f"shares hoistable step(s); move them once into "
-                    f"`{candidate.declaring.qualname}.{candidate.name}` calling `{hook_name}`."
-                ),
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+                    f"`{candidate.declaring.qualname}.{candidate.name}` calling `{hook_name}`.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 __all__ = ("OmittedStep", "SiblingOverrideStepCandidate", "SiblingOverrideStepDetector")

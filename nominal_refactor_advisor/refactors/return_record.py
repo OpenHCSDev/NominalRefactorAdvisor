@@ -6,7 +6,6 @@ import ast
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import singledispatch
 
 from nominal_refactor_advisor.ast_field_decoders import (
     capture_names,
@@ -15,12 +14,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -31,85 +24,45 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.semantic_match import is_ast, name_id
 
 
-@singledispatch
 def _is_store_ctx(_ctx: ast.expr_context) -> bool:
-    return False
+    return is_ast(_ctx, (ast.Store, ast.Del))
 
 
-@_is_store_ctx.register(ast.Store)
-@_is_store_ctx.register(ast.Del)
-def _is_store_ctx_mut(_ctx: ast.expr_context) -> bool:
-    return True
-
-
-@singledispatch
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
-    return False
+    return is_ast(_ctx, ast.Load)
 
 
-@_is_load_ctx.register(ast.Load)
-def _is_load_ctx_load(_ctx: ast.expr_context) -> bool:
-    return True
-
-
-@singledispatch
 def _is_nested_scope(_node: ast.AST) -> bool:
-    return False
+    return is_ast(_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
 
 
-@_is_nested_scope.register(ast.FunctionDef)
-@_is_nested_scope.register(ast.AsyncFunctionDef)
-@_is_nested_scope.register(ast.ClassDef)
-@_is_nested_scope.register(ast.Lambda)
-def _is_nested_scope_yes(_node: ast.AST) -> bool:
-    return True
-
-
-@singledispatch
 def _name_id(_node: ast.AST) -> str | None:
+    return name_id(_node)
+
+
+def _call_target_name(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name():
+            return node.id
+        case ast.Attribute():
+            return node.attr
     return None
 
 
-@_name_id.register(ast.Name)
-def _name_id_ident(node: ast.Name) -> str | None:
-    return node.id
-
-
-@singledispatch
-def _call_target_name(_node: ast.AST) -> str | None:
+def _tuple_elements(node: ast.AST) -> tuple[ast.expr, ...] | None:
+    match node:
+        case ast.Tuple():
+            return tuple(node.elts)
     return None
 
 
-@_call_target_name.register(ast.Name)
-def _call_target_name_ident(node: ast.Name) -> str | None:
-    return node.id
-
-
-@_call_target_name.register(ast.Attribute)
-def _call_target_name_attr(node: ast.Attribute) -> str | None:
-    return node.attr
-
-
-@singledispatch
-def _tuple_elements(_node: ast.AST) -> tuple[ast.expr, ...] | None:
-    return None
-
-
-@_tuple_elements.register(ast.Tuple)
-def _tuple_elements_tuple(node: ast.Tuple) -> tuple[ast.expr, ...] | None:
-    return tuple(node.elts)
-
-
-@singledispatch
-def _extract_return_node(_node: ast.AST, _out: list[ast.Return]) -> None:
-    return
-
-
-@_extract_return_node.register(ast.Return)
-def _extract_return_node_ret(node: ast.Return, out: list[ast.Return]) -> None:
-    out.append(node)
+def _extract_return_node(node: ast.AST, out: list[ast.Return]) -> None:
+    match node:
+        case ast.Return():
+            out.append(node)
 
 
 def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
@@ -130,77 +83,36 @@ def _collect_function_returns(
     return tuple(sorted(found, key=lambda ret: ret.lineno))
 
 
-@singledispatch
-def _tuple_return_annotations(_node: ast.AST) -> tuple[str, ...] | None:
+def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
+    match node:
+        case ast.Subscript():
+            base_name = _call_target_name(node.value)
+            if base_name is None or base_name.casefold() != tuple.__name__:
+                return None
+            elts = _tuple_elements(node.slice)
+            if elts is None:
+                return (ast.unparse(node.slice),)
+            return tuple((ast.unparse(elt) for elt in elts))
     return None
 
 
-@_tuple_return_annotations.register(ast.Subscript)
-def _tuple_return_annotations_sub(node: ast.Subscript) -> tuple[str, ...] | None:
-    base_name = _call_target_name(node.value)
-    if base_name is None or base_name.casefold() != tuple.__name__:
-        return None
-    elts = _tuple_elements(node.slice)
-    if elts is None:
-        return (ast.unparse(node.slice),)
-    return tuple(ast.unparse(elt) for elt in elts)
+def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]], enclosing_cls: ast.ClassDef | None) -> None:
+    match node:
+        case ast.Module():
+            for stmt in node.body:
+                _collect_func_defs(stmt, prefix, out, enclosing_cls)
+        case ast.ClassDef():
+            del enclosing_cls
+            next_prefix = f'{prefix}.{node.name}' if prefix else node.name
+            for stmt in node.body:
+                _collect_func_defs(stmt, next_prefix, out, node)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            qual = f'{prefix}.{node.name}' if prefix else node.name
+            out.append((qual, node, enclosing_cls))
 
 
-@singledispatch
-def _collect_func_defs(
-    _node: ast.AST,
-    _prefix: str,
-    _out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]],
-    _enclosing_cls: ast.ClassDef | None,
-) -> None:
-    return
-
-
-@_collect_func_defs.register(ast.Module)
-def _collect_func_defs_mod(
-    node: ast.Module,
-    prefix: str,
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]],
-    enclosing_cls: ast.ClassDef | None,
-) -> None:
-    for stmt in node.body:
-        _collect_func_defs(stmt, prefix, out, enclosing_cls)
-
-
-@_collect_func_defs.register(ast.ClassDef)
-def _collect_func_defs_cls(
-    node: ast.ClassDef,
-    prefix: str,
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]],
-    enclosing_cls: ast.ClassDef | None,
-) -> None:
-    del enclosing_cls
-    next_prefix = f"{prefix}.{node.name}" if prefix else node.name
-    for stmt in node.body:
-        _collect_func_defs(stmt, next_prefix, out, node)
-
-
-@_collect_func_defs.register(ast.FunctionDef)
-@_collect_func_defs.register(ast.AsyncFunctionDef)
-def _collect_func_defs_fn(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    prefix: str,
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]],
-    enclosing_cls: ast.ClassDef | None,
-) -> None:
-    qual = f"{prefix}.{node.name}" if prefix else node.name
-    out.append((qual, node, enclosing_cls))
-
-
-@singledispatch
 def _is_import_stmt(_stmt: ast.AST) -> bool:
-    return False
-
-
-@_is_import_stmt.register(ast.Import)
-@_is_import_stmt.register(ast.ImportFrom)
-def _is_import_stmt_yes(_stmt: ast.AST) -> bool:
-    return True
+    return is_ast(_stmt, (ast.Import, ast.ImportFrom))
 
 
 def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> int:
@@ -216,40 +128,18 @@ def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> i
     return end
 
 
-@singledispatch
-def _collect_name_events(
-    _node: ast.AST,
-    _stores: dict[str, list[int]],
-    _loads: list[ast.Name],
-    _all_names: set[str],
-) -> None:
-    return
-
-
-@_collect_name_events.register(ast.Name)
-def _collect_name_events_name(
-    node: ast.Name,
-    stores: dict[str, list[int]],
-    loads: list[ast.Name],
-    all_names: set[str],
-) -> None:
-    all_names.add(node.id)
-    if _is_store_ctx(node.ctx):
-        stores[node.id].append(node.lineno)
-    elif _is_load_ctx(node.ctx):
-        loads.append(node)
-
-
-@_collect_name_events.register(ast.ExceptHandler)
-def _collect_name_events_except(
-    node: ast.ExceptHandler,
-    stores: dict[str, list[int]],
-    _loads: list[ast.Name],
-    all_names: set[str],
-) -> None:
-    for exc_name in capture_names(node):
-        all_names.add(exc_name)
-        stores[exc_name].append(node.lineno)
+def _collect_name_events(node: ast.AST, stores: dict[str, list[int]], loads: list[ast.Name], all_names: set[str]) -> None:
+    match node:
+        case ast.Name():
+            all_names.add(node.id)
+            if _is_store_ctx(node.ctx):
+                stores[node.id].append(node.lineno)
+            elif _is_load_ctx(node.ctx):
+                loads.append(node)
+        case ast.ExceptHandler():
+            for exc_name in capture_names(node):
+                all_names.add(exc_name)
+                stores[exc_name].append(node.lineno)
 
 
 def _param_names(args: ast.arguments) -> set[str]:
@@ -264,46 +154,34 @@ def _param_names(args: ast.arguments) -> set[str]:
     }
 
 
-@singledispatch
-def _as_matching_call(_node: ast.AST, _target_fn_name: str) -> ast.Call | None:
-    return None
-
-
-@_as_matching_call.register(ast.Call)
-def _as_matching_call_call(node: ast.Call, target_fn_name: str) -> ast.Call | None:
-    if _call_target_name(node.func) == target_fn_name:
-        return node
-    return None
-
-
-@singledispatch
-def _unpack_call_assign(
-    _stmt: ast.AST,
-    _target_fn_name: str,
-) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
-    return None
-
-
-@_unpack_call_assign.register(ast.Assign)
-def _unpack_call_assign_stmt(
-    stmt: ast.Assign,
-    target_fn_name: str,
-) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
-    if len(stmt.targets) != 1:
-        return None
-    call = _as_matching_call(stmt.value, target_fn_name)
-    if call is None:
-        return None
-    elts = _tuple_elements(stmt.targets[0])
-    if elts is None:
-        return None
-    names: list[str] = []
-    for elt in elts:
-        ident = _name_id(elt)
-        if ident is None:
+def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
+    match node:
+        case ast.Call():
+            if _call_target_name(node.func) == target_fn_name:
+                return node
             return None
-        names.append(ident)
-    return (stmt, tuple(names), call)
+    return None
+
+
+def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
+    match stmt:
+        case ast.Assign():
+            if len(stmt.targets) != 1:
+                return None
+            call = _as_matching_call(stmt.value, target_fn_name)
+            if call is None:
+                return None
+            elts = _tuple_elements(stmt.targets[0])
+            if elts is None:
+                return None
+            names: list[str] = []
+            for elt in elts:
+                ident = _name_id(elt)
+                if ident is None:
+                    return None
+                names.append(ident)
+            return (stmt, tuple(names), call)
+    return None
 
 
 def _collect_caller_unpacks(
@@ -451,12 +329,9 @@ def _flat_nullable_record_diagnostic(
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     """Replace a tuple-returning function with a frozen dataclass return record and migrate unpack callers."""
 
-    record_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    field_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    binding_name: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    record_name: str
+    field_names: tuple[str, ...]
+    binding_name: str = ""
 
     def _validate_inputs(self) -> tuple[str, tuple[str, ...]]:
         if not self.record_name.isidentifier():

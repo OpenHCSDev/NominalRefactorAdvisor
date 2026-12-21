@@ -27,11 +27,6 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -402,10 +397,8 @@ class NarrowImportExceptionOperation(RepositorySourceReprovedOperation):
     """Narrow a broad `except` on a pure-import `try:` block to `except ImportError:`."""
 
     operation_key_value: ClassVar[str] = "narrow_import_exception"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    handler_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    target: SourceRewriteTarget
+    handler_line: int
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -423,10 +416,8 @@ class UnwrapProvedAttributeTryOperation(RepositorySourceReprovedOperation):
     """Unwrap an EAFP `except AttributeError:` whose attribute chain is provably bound."""
 
     operation_key_value: ClassVar[str] = "unwrap_proved_attribute_try"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    handler_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    target: SourceRewriteTarget
+    handler_line: int
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

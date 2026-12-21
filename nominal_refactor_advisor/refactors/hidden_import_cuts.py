@@ -23,11 +23,6 @@ from typing import Generic, TypeVar
 from nominal_refactor_advisor.ast_field_decoders import end_line_numbers
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
@@ -62,6 +57,7 @@ from nominal_refactor_advisor.refactors.module_move import (
     RelocateSymbolsToModuleOperation,
     RelocateSymbolsToNewModuleOperation,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -71,9 +67,7 @@ class HubEdge:
     refusal: ClosesCycle
     names: tuple[str, ...]
 
-    @property
-    def reader(self) -> str:
-        return self.refusal.hidden.module.module_name
+    reader = AliasProperty[str]('refusal.hidden.module.module_name')
 
     @staticmethod
     def hub_of(refusal: ClosesCycle) -> str | None:
@@ -236,8 +230,8 @@ class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation)
     on the moved source, now accepts, each step proved on the source the
     previous one left."""
 
-    moved: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    destination: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    moved: tuple[str, ...]
+    destination: str
 
     def relocation(
         self, snapshot: CodemodSourceSnapshot

@@ -59,6 +59,7 @@ from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.fork_point_types import CommitCodeIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 def _digest_text(text: str) -> str:
@@ -500,7 +501,7 @@ class ModuleDeclarationUnits:
         return frozenset(targets)
 
 
-class _ModuleUnitCollector(ast.NodeVisitor):
+class _ModuleUnitCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect declaration unit texts, base lists, import edges, and name loads from an AST."""
 
     CLASS_VAR_NAME: ClassVar[str] = "ClassVar"
@@ -541,9 +542,6 @@ class _ModuleUnitCollector(ast.NodeVisitor):
                 self.name_imports[alias.asname or alias.name] = (module, alias.name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_function(node, "")
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_function(node, "")
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -605,7 +603,7 @@ class _ModuleUnitCollector(ast.NodeVisitor):
         _ClassBodyUnitCollector(self, qualified, docstring_stmt=doc_stmt).visit_body(node.body)
 
 
-class _ClassBodyUnitCollector(ast.NodeVisitor):
+class _ClassBodyUnitCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect class-level members, fields, nested classes, and side effects."""
 
     def __init__(
@@ -624,9 +622,6 @@ class _ClassBodyUnitCollector(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._module._record_function(node, f"{self._qualified}.")
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._module._record_function(node, f"{self._qualified}.")
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

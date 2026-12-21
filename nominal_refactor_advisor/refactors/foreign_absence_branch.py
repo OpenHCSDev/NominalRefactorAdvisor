@@ -12,7 +12,7 @@ import ast
 import copy
 import keyword as keyword_module
 import re
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -32,13 +32,6 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -101,7 +94,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     InstanceDispatchKind,
     LocalEscapeCheckedNonPropagatingSiteMixin,
     MethodTargetProofABC,
-    ModuleEnclosure,
     NestedFunctionEnclosure,
     ProofMethodTargetABC,
     OrElseGuardedRenderMixin,
@@ -121,7 +113,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _expr_call,
     _expr_name_id,
     _is_none_const_expr,
-    OuterReceiverAlias,
     ResolvedMethodAnnotations,
     TypeTestDispatchProof,
     _all_returns_proved_non_none,
@@ -146,7 +137,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _normalized_body_dumps,
     _outer_receiver_aliases,
     _reads_before_assign_in_block,
-    _render_indented_statements,
     _render_method,
     _rewrite_bare_returns_for_assigning_targets,
     _rewrite_loop_continues_to_returns,
@@ -155,6 +145,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     require_non_trampoline_dispatch,
     _trivial_pure_return,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 NON_CONCRETE_OWNER_BASES = frozenset(
     (
@@ -363,9 +354,7 @@ class AbsenceBranchSite(PushableCallSiteMixin):
     method_body: tuple[ast.stmt, ...]
     is_whole_function: bool
 
-    @property
-    def returns_bool(self) -> bool:
-        return False
+    returns_bool = ConstantProperty[bool](False)
 
     yields_items: ClassVar[bool] = False
 
@@ -495,9 +484,7 @@ class ElifAbsenceBranchSite(ElifSiteMixin, AbsenceBranchSite):
     def subject_allowed(self) -> bool:
         return self.inner.subject_allowed()
 
-    @property
-    def returns_bool(self) -> bool:
-        return self.inner.returns_bool
+    returns_bool = AliasProperty[bool]('inner.returns_bool')
 
     def guard_exprs(self) -> tuple[ast.expr, ...]:
         return self.inner.guard_exprs()
@@ -659,9 +646,7 @@ _UNPUSHABLE_EXPR_NODES = (
 class _BoolReturningAbsenceSiteMixin:
     """Shared `returns_bool = True` capability for boolean-returning absence sites."""
 
-    @property
-    def returns_bool(self) -> bool:
-        return True
+    returns_bool = ConstantProperty[bool](True)
 
 
 @dataclass(frozen=True)
@@ -1209,9 +1194,7 @@ class BoolOpAbsenceBranchSite(_SingleExprAbsenceBranchSite):
     node: ast.BoolOp
     is_bool_expr: bool = False
 
-    @property
-    def returns_bool(self) -> bool:
-        return self.is_bool_expr
+    returns_bool = AliasProperty[bool]('is_bool_expr')
 
 
 @dataclass(frozen=True)
@@ -2904,31 +2887,24 @@ class _AbsenceTrampolineBodyAudit(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _SimpleTrampolineStmtProbe(ShallowAstNodeProbe):
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.is_simple = False
-
-    def visit_Return(self, node: ast.Return) -> None:
-        del node
-        self.is_simple = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        call = _expr_call(node.value)
-        callee = None if call is None else _expr_name_id(call.func)
-        self.is_simple = callee is not None and callee in self._param_names
-
-    def visit_If(self, node: ast.If) -> None:
-        self.is_simple = all(
-            _is_simple_trampoline_stmt(child, self._param_names)
-            for child in (*node.body, *node.orelse)
-        )
+def _simple_trampoline_stmt_probe(node: ast.AST, param_names: frozenset[str]):
+    match node:
+        case ast.Return():
+            del node
+            return True
+        case ast.Expr():
+            call = _expr_call(node.value)
+            callee = None if call is None else _expr_name_id(call.func)
+            return callee is not None and callee in param_names
+        case ast.If():
+            return all((_is_simple_trampoline_stmt(child, param_names) for child in (*node.body, *node.orelse)))
+        case _:
+            del node, param_names
+            return False
 
 
 def _is_simple_trampoline_stmt(stmt: ast.stmt, param_names: frozenset[str]) -> bool:
-    probe = _SimpleTrampolineStmtProbe(param_names)
-    probe.visit(stmt)
-    return probe.is_simple
+    return _simple_trampoline_stmt_probe(stmt, param_names)
 
 
 def _optional_callback_trampoline_reason(
@@ -2985,9 +2961,7 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
     matching_existing_methods: tuple[str, ...] = ()
     dispatch_kind: DispatchKind = InstanceDispatchKind()
 
-    @property
-    def method_name(self) -> str:
-        return self.method_target.method_name
+    method_name = AliasProperty[str]('method_target.method_name')
 
     @classmethod
     def proved(
@@ -3226,17 +3200,11 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
 class PushForeignAbsenceBranchOperation(RepositorySourceReprovedOperation):
     """Push a foreign absence-probe branch onto the scanned class that owns the probed field."""
 
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    owner: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    subject_source: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    test_line: int
+    owner: SourceRewriteTarget
+    method_name: str
+    docstring: str | None = None
+    subject_source: str | None = None
 
     def __post_init__(self) -> None:
         if self.test_line < 1:

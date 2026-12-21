@@ -105,10 +105,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStrEnumPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
@@ -148,6 +144,8 @@ from nominal_refactor_advisor.semantic_identity import (
 )
 from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 _SEMANTIC_STRING_LITERAL_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
 _CLASS_SUFFIXES = (
@@ -172,7 +170,7 @@ IndexedClassDeclarationT = TypeVar(
 )
 
 
-class SemanticAuthorityKind(StrEnum):
+class SemanticAuthorityKind(AttributedStrEnum):
     """Nominal owner categories that can anchor semantic facts."""
 
     CLASS_FAMILY = (
@@ -213,21 +211,10 @@ class SemanticAuthorityKind(StrEnum):
         "replace the detector-observed mirror with a graph-certified derivation path",
     )
 
-    def __new__(
-        cls,
-        value: str,
-        is_class_family_like: bool,
-        reporting_capability_gap: str,
-        mirrored_fact_label: str,
-        missing_derivation_instruction: str,
-    ) -> SemanticAuthorityKind:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._is_class_family_like = is_class_family_like
-        member._reporting_capability_gap = reporting_capability_gap
-        member._mirrored_fact_label = mirrored_fact_label
-        member._missing_derivation_instruction = missing_derivation_instruction
-        return member
+    _is_class_family_like: bool
+    _reporting_capability_gap: str
+    _mirrored_fact_label: str
+    _missing_derivation_instruction: str
 
     @property
     def is_class_family_like(self) -> bool:
@@ -856,18 +843,10 @@ class Declared(AuthorityClaimStatus):
     requires_discovery = False
 
 
-class AuthorityClaimProvenance(StrEnum):
+class AuthorityClaimProvenance(AttributedStrEnum):
     """Whether a graph authority can prove a source-level authority claim."""
 
-    def __new__(
-        cls,
-        value: str,
-        proves_claim: bool,
-    ) -> AuthorityClaimProvenance:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._proves_claim = proves_claim
-        return member
+    _proves_claim: bool
 
     SOURCE_DECLARATION = ("source_declaration", True)
     DETECTOR_SOURCE_EVIDENCE = ("detector_source_evidence", True)
@@ -905,7 +884,7 @@ class PresentationProjectionPolicy(Flag):
     UNIFORM_CLASS_ATTRIBUTE_ROSTER = auto()
 
 
-class PresentationProjectionKind(StrEnum):
+class PresentationProjectionKind(AttributedStrEnum):
     """Raw presentation shapes that may mirror a semantic authority."""
 
     CALL_LITERAL = (
@@ -950,17 +929,8 @@ class PresentationProjectionKind(StrEnum):
         PresentationProjectionPolicy.BRANCH_LIKE,
     )
 
-    def __new__(
-        cls,
-        value: str,
-        surface_label: str,
-        policy: PresentationProjectionPolicy,
-    ) -> PresentationProjectionKind:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._surface_label = surface_label
-        member._policy = policy
-        return member
+    _surface_label: str
+    _policy: PresentationProjectionPolicy
 
     @property
     def class_family_call_policy_applies(self) -> bool:
@@ -1063,24 +1033,15 @@ class PresentationProjectionSiteKind(StrEnum):
         return f"{owner_symbol}:{self.value}"
 
 
-class PresentationTokenKind(StrEnum):
+class PresentationTokenKind(AttributedStrEnum):
     """Source syntax category for one normalized presentation token."""
 
     STRING_LITERAL = ("string_literal", True, False)
     NAME_REFERENCE = ("name_reference", False, False)
     QUALIFIED_ATTRIBUTE = ("qualified_attribute", False, True)
 
-    def __new__(
-        cls,
-        value: str,
-        is_string_literal: bool,
-        is_qualified_attribute: bool,
-    ) -> PresentationTokenKind:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._is_string_literal = is_string_literal
-        member._is_qualified_attribute = is_qualified_attribute
-        return member
+    _is_string_literal: bool
+    _is_qualified_attribute: bool
 
     @property
     def is_string_literal(self) -> bool:
@@ -1534,23 +1495,11 @@ class SemanticAuthority(SemanticAuthorityReference):
 class AuthorityClaim(CodemodPayloadRecord):
     """Structured claim that a named authority exists or is being declared."""
 
-    claimed_symbol: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    authority_kind: SemanticAuthorityKind | None = codemod_payload_field(
-        OptionalStrEnumPayloadValueCodec(SemanticAuthorityKind),
-        default=None,
-    )
-    file_path: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
-    qualname: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
-    authority_id: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    claimed_symbol: str
+    authority_kind: SemanticAuthorityKind | None = None
+    file_path: str = ""
+    qualname: str = ""
+    authority_id: str = ""
 
     def __post_init__(self) -> None:
         if self.authority_kind is not None and not isinstance(
@@ -1707,9 +1656,7 @@ class AuthorityClaimResolution(DataclassJsonReport):
     proof_edges: tuple[AuthorityProofEdge, ...] = ()
     discovery_required: AuthorityDiscoveryRequired | None = None
 
-    @property
-    def is_actionable(self) -> bool:
-        return self.status.is_actionable
+    is_actionable = AliasProperty[bool]('status.is_actionable')
 
     def __post_init__(self) -> None:
         authority_count = len(frozenset(edge.authority_id for edge in self.proof_edges))
@@ -3045,9 +2992,7 @@ class SemanticDerivationCertificate(SemanticDescentCertificate):
     status = DescentStatus.DESCENDS_TO_AUTHORITY
     edge: SemanticDerivationEdge
 
-    @property
-    def proof_edges(self) -> tuple[AuthorityProofEdge, ...]:
-        return self.edge.proof_edges
+    proof_edges = AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')
 
 
 @dataclass(frozen=True)

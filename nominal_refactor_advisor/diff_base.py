@@ -194,6 +194,9 @@ from nominal_refactor_advisor.diff_base_reuse import DiffRootBaselineKey
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
 from typing import cast
 import pickle
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
 _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
@@ -322,20 +325,16 @@ def _class_header_digest(node: ast.ClassDef) -> str:
 type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-class _DirectMethodNodeProbe(ShallowAstNodeProbe):
-    """Collect direct method AST nodes of one class body without descending into nested classes."""
-
-    def __init__(self) -> None:
-        self.methods: dict[str, _MethodAst] = {}
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.methods[node.name] = node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.methods[node.name] = node
+def _direct_method_node_probe(_roots: Iterable[ast.AST]):
+    methods: dict[str, _MethodAst] = {}
+    for _node in _roots:
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                methods[_node.name] = _node
+    return methods
 
 
-class _TopLevelDeclCollector(ast.NodeVisitor):
+class _TopLevelDeclCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect top-level class and function AST nodes so digests run lazily only on relocation candidates."""
 
     def __init__(self) -> None:
@@ -343,15 +342,10 @@ class _TopLevelDeclCollector(ast.NodeVisitor):
         self.functions: dict[str, _MethodAst] = {}
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        probe = _DirectMethodNodeProbe()
-        for stmt in node.body:
-            probe.visit(stmt)
-        self.classes[node.name] = (node, probe.methods)
+        probe = _direct_method_node_probe(node.body)
+        self.classes[node.name] = (node, probe)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.functions[node.name] = node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.functions[node.name] = node
 
 
@@ -1260,7 +1254,7 @@ class StructuralCouplingDelta(CodeSizeDelta):
         return tuple(out)
 
 
-class _DeclarationSpanCollector(ast.NodeVisitor):
+class _DeclarationSpanCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect `(start_line, end_line)` spans for classes and functions in one module."""
 
     def __init__(self) -> None:
@@ -1275,9 +1269,6 @@ class _DeclarationSpanCollector(ast.NodeVisitor):
         self._record(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record(node)
 
 
@@ -1488,9 +1479,7 @@ class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
     added_helpers: tuple[str, ...]
     untouched_template_sites: tuple[str, ...]
 
-    @property
-    def blocks_fail_on_new(self) -> bool:
-        return True
+    blocks_fail_on_new = ConstantProperty[bool](True)
 
     def render_callout_lines(self) -> tuple[str, ...]:
         helpers_text = ", ".join(f"`{h}`" for h in self.added_helpers[:4])
@@ -3692,9 +3681,7 @@ class ZeroCallerCapabilityMethod(_LocatedGateFinding):
     capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE)
     observation_tags = (ObservationTag.METHOD_ROLE,)
 
-    @property
-    def summary(self) -> str:
-        return self.text
+    summary = AliasProperty[str]('text')
 
 
 @dataclass(frozen=True)
@@ -4141,24 +4128,23 @@ class _ModuleDiffGateFacts(_StatementBlockWalker):
                 )
 
 
-class _CallTargetCollector(ast.NodeVisitor):
-    """Collect simple callee names and `Owner.method` labels inside one function body."""
+def _call_target_collector(_roots: Iterable[ast.AST]):
+    targets: set[str] = set()
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Call():
+                    text = ast.unparse(_node.func)
+                    tail = text.rsplit('.', 1)[-1]
+                    targets.add(tail)
+                    if '.' in text:
+                        parts = text.split('.')
+                        if len(parts) >= 2:
+                            targets.add(f'{parts[-2]}.{parts[-1]}')
+    return targets
 
-    def __init__(self) -> None:
-        self.targets: set[str] = set()
 
-    def visit_Call(self, node: ast.Call) -> None:
-        text = ast.unparse(node.func)
-        tail = text.rsplit(".", 1)[-1]
-        self.targets.add(tail)
-        if "." in text:
-            parts = text.split(".")
-            if len(parts) >= 2:
-                self.targets.add(f"{parts[-2]}.{parts[-1]}")
-        self.generic_visit(node)
-
-
-class _ModuleDiffGateContextFacts(ast.NodeVisitor):
+class _ModuleDiffGateContextFacts(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Lightweight context scan collecting only needed attr/name refs and target domain factories,
     without calling `ast.dump` or `_CallTargetCollector` on every function in the repository."""
 
@@ -4221,9 +4207,6 @@ class _ModuleDiffGateContextFacts(ast.NodeVisitor):
         self._scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -4467,10 +4450,8 @@ def _newly_introduced_adoption_and_factory_findings(
             ):
                 continue
             if called_targets is None:
-                body_calls = _CallTargetCollector()
-                for stmt in fn_node.body:
-                    body_calls.visit(stmt)
-                called_targets = body_calls.targets
+                body_calls = _call_target_collector(fn_node.body)
+                called_targets = body_calls
             direct_ctor_or_parse = ret_name in called_targets or any(
                 f"{ret_name}.{pm}" in called_targets for pm in _RAW_PARSE_METHOD_NAMES
             )

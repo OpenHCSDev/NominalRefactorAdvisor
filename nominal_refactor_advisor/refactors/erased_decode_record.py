@@ -22,10 +22,6 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import (
@@ -646,9 +642,7 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
     """
 
     operation_key_value: ClassVar[str] = "type_erased_decode_record"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    target: SourceRewriteTarget
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

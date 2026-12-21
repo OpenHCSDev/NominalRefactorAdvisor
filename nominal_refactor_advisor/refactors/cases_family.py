@@ -32,14 +32,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     match_patterns,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import (
-    NoStatementValue,
-    ShallowAstNodeProbe,
-    StatementValue,
-    StatementValueQuestion,
-    StatementValues,
-    SuppliedValue,
-)
+from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -78,6 +71,10 @@ from nominal_refactor_advisor.semantic_descent import (
     SemanticAuthorityKind,
 )
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 BOOLEAN_CALLS = frozenset(
     (
@@ -90,9 +87,7 @@ BOOLEAN_CALLS = frozenset(
 
 
 class CallbackName(Question):
-    @property
-    def prompt(self) -> str:
-        return "parameter name for the fall-through the family calls back"
+    prompt = ConstantProperty[str]('parameter name for the fall-through the family calls back')
 
 
 class Unknown:
@@ -2456,7 +2451,7 @@ class FreeBody(Enclosure):
 FREE_BODY = FreeBody()
 
 
-class ScopeCollector(ast.NodeVisitor):
+class ScopeCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Maps each node of a module to the scope its bare names are read in."""
 
     def __init__(self, module: ParsedModule) -> None:
@@ -2470,9 +2465,6 @@ class ScopeCollector(ast.NodeVisitor):
         self._visit_within(ClassBody(node, self.bindings[node.lineno]), node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def _visit_function(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -2766,7 +2758,7 @@ class _MemberRefCollector(ast.NodeVisitor):
             return
         names: list[str] = []
         for element in elements:
-            member_name = _MemberAttrNameVisitor.extract(
+            member_name = _member_attr_name_visitor_fn(
                 element, self._class_names, self._prefixes
             )
             if not member_name:
@@ -2787,44 +2779,22 @@ class _MemberRefCollector(ast.NodeVisitor):
         self._collect_elements([node])
 
 
-class _MemberAttrNameVisitor(ast.NodeVisitor):
-    """Extract ``member`` from ``<prefix>.<member>`` when ``prefix`` names the enum."""
-
-    def __init__(self, class_names: dict[str, str], prefixes: frozenset[str]) -> None:
-        self._class_names = class_names
-        self._prefixes = prefixes
-        self._member_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if is_name(node.value, self._prefixes) and node.attr in self._class_names:
-            self._member_name = node.attr
-
-    @classmethod
-    def extract(
-        cls, node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]
-    ) -> str:
-        visitor = cls(class_names, prefixes)
-        visitor.visit(node)
-        return visitor._member_name
+def _member_attr_name_visitor_fn(node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]) -> str:
+    _member_name: str = ''
+    match node:
+        case ast.Attribute() as node:
+            if is_name(node.value, prefixes) and node.attr in class_names:
+                _member_name = node.attr
+    return _member_name
 
 
-class _HeldFieldNameVisitor(ast.NodeVisitor):
-    """Extract ``field`` from ``<receiver>.<field>`` when ``field`` is in ``held``."""
-
-    def __init__(self, receiver: str, held: frozenset[str]) -> None:
-        self._receiver = receiver
-        self._held = held
-        self._field_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if is_name(node.value, [self._receiver]) and node.attr in self._held:
-            self._field_name = node.attr
-
-    @classmethod
-    def extract(cls, node: ast.AST, receiver: str, held: frozenset[str]) -> str:
-        visitor = cls(receiver, held)
-        visitor.visit(node)
-        return visitor._field_name
+def _held_field_name_visitor_fn(node: ast.AST, receiver: str, held: frozenset[str]) -> str:
+    _field_name: str = ''
+    match node:
+        case ast.Attribute() as node:
+            if is_name(node.value, [receiver]) and node.attr in held:
+                _field_name = node.attr
+    return _field_name
 
 
 class _CompareOpKindVisitor(ast.NodeVisitor):
@@ -2859,50 +2829,30 @@ class _CompareOpKindVisitor(ast.NodeVisitor):
         self.membership = True
 
 
-class _HeldMemberCompareVisitor(ast.NodeVisitor):
-    """Match ``self.<field> is/==/in/is not/!=/not in <Enum.X | collection>`` (or symmetric)."""
-
-    def __init__(
-        self,
-        receiver: str,
-        held: frozenset[str],
-        model: CaseModel,
-        enum_names: frozenset[str],
-    ) -> None:
-        self._receiver = receiver
-        self._held = held
-        self._model = model
-        self._enum_names = enum_names
-        self.match: tuple[str, frozenset[str], bool] | None = None
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1 or len(node.comparators) != 1:
-            return
-        op_visitor = _CompareOpKindVisitor()
-        op_visitor.visit(node.ops[0])
-        if not op_visitor.matched:
-            return
-        left_field = _HeldFieldNameVisitor.extract(
-            node.left, self._receiver, self._held
-        )
-        if left_field:
-            members = CasesFamily.member_refs_with(
-                self._model, node.comparators[0], self._enum_names
-            )
-            if members is not None:
-                self.match = (left_field, members, op_visitor.negated)
-            return
-        if op_visitor.membership:
-            return
-        right_field = _HeldFieldNameVisitor.extract(
-            node.comparators[0], self._receiver, self._held
-        )
-        if right_field:
-            members = CasesFamily.member_refs_with(
-                self._model, node.left, self._enum_names
-            )
-            if members is not None:
-                self.match = (right_field, members, op_visitor.negated)
+def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None:
+    match: tuple[str, frozenset[str], bool] | None = None
+    match _target:
+        case ast.Compare() as node:
+            if len(node.ops) != 1 or len(node.comparators) != 1:
+                return match
+            op_visitor = _CompareOpKindVisitor()
+            op_visitor.visit(node.ops[0])
+            if not op_visitor.matched:
+                return match
+            left_field = _held_field_name_visitor_fn(node.left, receiver, held)
+            if left_field:
+                members = CasesFamily.member_refs_with(model, node.comparators[0], enum_names)
+                if members is not None:
+                    match = (left_field, members, op_visitor.negated)
+                return match
+            if op_visitor.membership:
+                return match
+            right_field = _held_field_name_visitor_fn(node.comparators[0], receiver, held)
+            if right_field:
+                members = CasesFamily.member_refs_with(model, node.left, enum_names)
+                if members is not None:
+                    match = (right_field, members, op_visitor.negated)
+    return match
 
 
 def _match_held_member_compare(
@@ -2912,33 +2862,26 @@ def _match_held_member_compare(
     model: CaseModel,
     enum_names: frozenset[str],
 ) -> tuple[str, frozenset[str], bool] | None:
-    visitor = _HeldMemberCompareVisitor(receiver, frozenset(held), model, enum_names)
-    visitor.visit(node)
-    return visitor.match
+    _visitor_match = _held_member_compare_visitor_fn(node, receiver, frozenset(held), model, enum_names)
+    return _visitor_match
 
 
-class _IfTestNodeProbe(ShallowAstNodeProbe):
-    """Extract the `test` expression from an `ast.If` statement."""
-
-    def __init__(self) -> None:
-        self.tests: tuple[ast.expr, ...] = ()
-
-    def visit_If(self, node: ast.If) -> None:
-        self.tests = (node.test,)
+def _if_test_node_probe(node: ast.AST) -> tuple[ast.expr, ...]:
+    node = as_ast(node, ast.If)
+    return () if node is None else ((node.test,))
 
 
-class _FieldAttributeRenamesCollector(ast.NodeVisitor):
-    """Collect `cls.<attr>` renames for attribute reads off `site.field_read(...)`."""
-
-    def __init__(self, site: Site, model: CaseModel) -> None:
-        self._site = site
-        self._model = model
-        self.renames: dict[int, str] = {}
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._site.field_read(node.value):
-            self.renames[id(node)] = f"cls.{self._model.attribute_name(node.attr)}"
-        self.generic_visit(node)
+def _field_attribute_renames_collector(_roots: Iterable[ast.AST], site: Site, model: CaseModel):
+    _site = site
+    _model = model
+    renames: dict[int, str] = {}
+    for _root in _roots:
+        for _node in iter_ast_preorder(_root):
+            match _node:
+                case ast.Attribute():
+                    if _site.field_read(_node.value):
+                        renames[id(_node)] = f'cls.{_model.attribute_name(_node.attr)}'
+    return renames
 
 
 @dataclass(frozen=True)
@@ -3100,10 +3043,8 @@ class Site:
         answer: Answers,
         handled: set[int],
     ) -> MethodBodies:
-        collector = _FieldAttributeRenamesCollector(self, model)
-        for root in self._field_read_roots():
-            collector.visit(root)
-        field_attr_renames = collector.renames
+        collector = _field_attribute_renames_collector(self._field_read_roots(), self, model)
+        field_attr_renames = collector
         plan = self._plan_install(family, model, rewrite, answer, field_attr_renames)
         resolve: Callable[[str], str] = lambda annotation: self.resolvable(
             model, annotation
@@ -3378,9 +3319,7 @@ class Guard(Site):
         self.callback = answer(CallbackName(self.module, self.node))
 
     def _field_read_roots(self) -> Iterable[ast.AST]:
-        probe = _IfTestNodeProbe()
-        probe.visit(self.node)
-        return probe.tests
+        return _if_test_node_probe(self.node)
 
     def _plan_install(
         self,

@@ -21,11 +21,6 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredIntegerPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
@@ -86,7 +81,7 @@ FoundT = TypeVar("FoundT")
 class ScopeBranchOperation(SourceReprovedOperation):
     """Rewrite the branch at `line` of the scope the target names."""
 
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    line: int
 
     target_description: ClassVar[str]
 
@@ -212,14 +207,9 @@ class ScopeBranchFindingRecipeSynthesizer(
         operation = self.operation_type(
             target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=self.recipe_reason,
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, self.recipe_reason, recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 
@@ -591,7 +581,7 @@ class FoldEnumMembersOperation(RepositorySourceReprovedOperation):
     all of them.
     """
 
-    members: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    members: tuple[str, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

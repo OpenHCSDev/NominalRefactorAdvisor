@@ -25,14 +25,11 @@ from nominal_refactor_advisor.ast_projection import (
     LoadContextProbe,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -57,23 +54,9 @@ from nominal_refactor_advisor.refactors.parameter_rename import (
     overriding_declarations,
     parameter_body_names,
 )
+from nominal_refactor_advisor.semantic_match import is_ast
 
 
-class _AsyncFunctionProbe(ShallowAstNodeProbe):
-    """Whether a function definition is `async def`."""
-
-    def __init__(self) -> None:
-        self.found = False
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.found = True
-
-    @classmethod
-    def is_async(cls, fn: FunctionNode) -> bool:
-        probe = cls()
-        probe.visit(fn)
-        return probe.found
 
 
 class _StarredExprProbe(ShallowAstNodeProbe):
@@ -492,7 +475,7 @@ def _render_dataclass_source(
         method_name,
         remaining,
         return_suffix,
-        _AsyncFunctionProbe.is_async(fn),
+        is_ast(fn, ast.AsyncFunctionDef),
     )
 
     fn_start_line = fn.lineno
@@ -633,26 +616,16 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
     the old free function with zero shims, and rewrite every proved call site and import
     across the repository."""
 
-    class_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    class_name: str
     method_name: str = codemod_payload_field(
         RequiredStringPayloadValueCodec(), default="build"
     )
-    base_class: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    consumer_expression: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    add_import: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    consumer_import: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    base_class: str | None = None
+    consumer_expression: str | None = None
+    add_import: str | None = None
+    consumer_import: str | None = None
     frozen: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=True)
-    parameters: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
+    parameters: tuple[str, ...] = ()
 
     def source_edits_from_snapshot(
         self,

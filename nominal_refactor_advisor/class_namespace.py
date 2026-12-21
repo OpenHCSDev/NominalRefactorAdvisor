@@ -54,6 +54,7 @@ from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.value_expression import (
     LiteralExpressionEffects as LiteralExpressionEffects,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.class_index import ModuleNominalBindingView
@@ -134,9 +135,7 @@ class DecoratorClassNamespaceEffect(ClassNamespaceEffect, ABC):
     application_event_types = (CompactMutation,)
     native_declarations = NativeDecoratorContract.admitted_native_declarations()
 
-    @property
-    def operand(self) -> ast.expr:
-        return self.node
+    operand = AliasProperty[ast.expr]('node')
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
         environment.require_native(self.operand, self.native_declarations)

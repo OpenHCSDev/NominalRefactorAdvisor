@@ -5,10 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -38,9 +34,7 @@ class ModuleRelocationBatchOperation(RepositorySourceReprovedOperation):
     The native compiler checks the combined imports and lexical scopes afterwards.
     """
 
-    relocations: tuple[WholeModuleRelocationOperationABC, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(WholeModuleRelocationOperationABC)
-    )
+    relocations: tuple[WholeModuleRelocationOperationABC, ...]
 
     def source_file_creations(
         self, context: CodemodSelectorContext

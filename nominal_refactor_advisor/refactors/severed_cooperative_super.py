@@ -23,10 +23,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -40,6 +36,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.semantic_match import as_ast
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -48,11 +45,11 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 class SeveredCooperativeSuperSpec(CodemodPayloadRecord):
     """Exact location of a subclass method severing an inherited cooperative mixin."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    subclass_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    mixin_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    subclass_qualname: str
+    method_name: str
+    mixin_qualname: str
 
 
 @dataclass(frozen=True)
@@ -225,15 +222,9 @@ class _DefaultReturnExprProbe(ast.NodeVisitor):
         return
 
 
-class _EllipsisExprProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_ellipsis = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_ellipsis = node.value is Ellipsis
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+def _ellipsis_expr_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (node.value is Ellipsis)
 
 
 class _MethodBodyDefaultProbe(ast.NodeVisitor):
@@ -263,9 +254,7 @@ class _MethodBodyDefaultProbe(ast.NodeVisitor):
 
     def visit_Expr(self, node: ast.Expr) -> None:
         self._non_delete_count += 1
-        ellipsis_probe = _EllipsisExprProbe()
-        ellipsis_probe.visit(node.value)
-        if not ellipsis_probe.is_ellipsis:
+        if not _ellipsis_expr_probe(node.value):
             self._all_noop = False
 
     def visit_Return(self, node: ast.Return) -> None:
@@ -620,12 +609,8 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
     """Restore cooperative `super()` chaining in a subclass overriding a void or tuple-append mixin."""
 
     operation_key_value: ClassVar[str] = "restore_cooperative_super"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site: SeveredCooperativeSuperSpec = codemod_payload_field(
-        PayloadRecordValueCodec(SeveredCooperativeSuperSpec)
-    )
+    target: SourceRewriteTarget
+    site: SeveredCooperativeSuperSpec
 
     def source_edits_from_snapshot(
         self,

@@ -67,6 +67,7 @@ from nominal_refactor_advisor.worker_plan import (
     DetectorAnalysisWorkerPlan,
     _analysis_process_pool_mp_context,
     _fork_map_batches,
+    fork_run_tasks,
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -158,6 +159,7 @@ from nominal_refactor_advisor.source_identity import (
     resolved_source_path_text,
     source_path_text,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -175,9 +177,7 @@ class _PreparedProjectionSequence(DeferredBatchSequence[object]):
         super().__init__()
         self._items = items
 
-    @property
-    def batch_count(self) -> int:
-        return 1
+    batch_count = ConstantProperty[int](1)
 
     def _load_batch(self, index: int) -> tuple[object, ...]:
         if index != 0:
@@ -1369,99 +1369,30 @@ class DetectorTypeShardRunner:
         w = min(max(1, worker_count), len(pooled_types))
         batches = tuple(pooled_types[offset::w] for offset in range(w))
         worker_state = self.worker_state
-        froze_here = gc.isenabled() and gc.get_freeze_count() == 0
-        if froze_here:
-            gc.freeze()
-        children: dict[int, tuple[int, int, bytearray]] = {}
-        results_by_offset: list[list[list[RefactorFinding]] | None] = [None] * w
-        try:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            for offset in range(w):
-                reader, writer = os.pipe()
-                pid = os.fork()
-                if pid == 0:
-                    os.close(reader)
-                    for open_fd in children:
-                        os.close(open_fd)
-                    gc.disable()
-                    if ScanCache.active() is None:
-                        ScanCache.initialize_worker()
-                    try:
-                        try:
-                            payload = pickle.dumps(
-                                (
-                                    True,
-                                    [
-                                        worker_state.detect_with(detector_type)
-                                        for detector_type in batches[offset]
-                                    ],
-                                )
-                            )
-                        except BaseException:  # noqa: BLE001
-                            payload = pickle.dumps((False, traceback.format_exc()))
-                        with os.fdopen(writer, "wb") as out:
-                            out.write(payload)
-                        flush_family_sqlite_stores()
-                        sys.stdout.flush()
-                        sys.stderr.flush()
-                    finally:
-                        os._exit(0)
-                os.close(writer)
-                children[reader] = (offset, pid, bytearray())
+        in_process_results: list[list[RefactorFinding]] = []
 
-            in_process_results = [
+        def _run_in_process() -> None:
+            in_process_results.extend(
                 worker_state.detect_with(detector_type)
                 for detector_type in in_process_types
-            ]
+            )
 
-            with selectors.DefaultSelector() as selector:
-                for fd in children:
-                    selector.register(fd, selectors.EVENT_READ)
-                while children:
-                    for sel_key, _ in selector.select():
-                        fd = sel_key.fd
-                        offset, pid, buf = children[fd]
-                        chunk = os.read(fd, 1 << 20)
-                        if chunk:
-                            buf += chunk
-                            continue
-                        selector.unregister(fd)
-                        os.close(fd)
-                        del children[fd]
-                        _, status = os.waitpid(pid, 0)
-                        if not buf:
-                            raise RuntimeError(
-                                f"forked concurrent analysis worker exited without result (wait status {status})"
-                            )
-                        ok, value = pickle.loads(bytes(buf))
-                        if not ok:
-                            raise RuntimeError(
-                                f"forked concurrent analysis worker failed:\n{value}"
-                            )
-                        results_by_offset[offset] = value
-        except BaseException:
-            for fd, (_offset, pid, _buf) in list(children.items()):
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    os.waitpid(pid, 0)
-                except ChildProcessError:
-                    pass
-            raise
-        finally:
-            if froze_here:
-                gc.unfreeze()
+        results_by_offset = fork_run_tasks(
+            [
+                (
+                    lambda batch=batch: [
+                        worker_state.detect_with(detector_type)
+                        for detector_type in batch
+                    ]
+                )
+                for batch in batches
+            ],
+            parent_task=_run_in_process,
+            worker_label="forked concurrent analysis worker",
+        )
 
         pooled_results: list[list[RefactorFinding]] = [[] for _ in pooled_types]
         for offset, batch_results in enumerate(results_by_offset):
-            assert batch_results is not None
             for batch_index, findings in enumerate(batch_results):
                 pooled_results[offset + batch_index * w] = findings
         return pooled_results, in_process_results
@@ -8062,6 +7993,11 @@ class FastCacheReusePolicy(StrEnum):
     EXACT_ONLY = "exact_only"
     EVIDENCE_LOCAL_PARTIAL = "evidence_local_partial"
 
+    def previous_answer(self, owner, held: HeldPreviousFindings):
+        if self is not FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL:
+            return FAST_CACHE_MISS
+        return owner.serve(owner._partial_result(held))
+
 
 @dataclass(frozen=True, kw_only=True)
 class CachedPathAnalysisRequest(ParseCacheDirectory):
@@ -8092,9 +8028,7 @@ class FastCachedPathAnalysisAuthority:
 
     def previous_answer(self, held: HeldPreviousFindings) -> FastCacheAnswer:
         """Reuse the family's latest findings only when the request's policy allows it."""
-        if self._request.reuse_policy is not FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL:
-            return FAST_CACHE_MISS
-        return self.serve(self._partial_result(held))
+        return self._request.reuse_policy.previous_answer(self, held)
 
     def serve(self, result: ReusedCacheResult) -> FastCacheAnswer:
         """Serve a reused result once the request's graph demand is met."""

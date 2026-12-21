@@ -44,15 +44,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    EmptyDefaultStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -83,6 +74,8 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     require_static_c3,
 )
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 _ABC_META = f"{ABCMeta.__module__}.{ABCMeta.__name__}"
 _INERT_COMPOSITE_METACLASSES: frozenset[str] = frozenset({_ABC_META, ABSTRACT_HOOKS_META})
@@ -314,7 +307,7 @@ class EnclosingClassIntrospectionSite(DirectBaseIntrospectionSite):
         cls_probed_roots.add(self.enclosing_class)
 
 
-class _DirectBaseIntrospectionCollector(ast.NodeVisitor):
+class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect direct `__bases__` membership checks and non-recursive `__subclasses__()` calls."""
 
     def __init__(self, module_name: str) -> None:
@@ -393,9 +386,6 @@ class _DirectBaseIntrospectionCollector(ast.NodeVisitor):
             self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_fn(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_fn(node)
 
     def _record_target(
@@ -863,12 +853,10 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
     """`class Composite(X, Y, Z)` declared above `target`, spelling each base as
     `target`'s header does; nothing uses it yet, so nothing changes."""
 
-    bases: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    composite_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    metaclass_keyword: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(), default=""
-    )
+    bases: tuple[str, ...]
+    composite_name: str
+    docstring: str
+    metaclass_keyword: str = ""
 
     def base_spellings(
         self, snapshot: CodemodSourceSnapshot, listed: ListedBases, source: str
@@ -1368,10 +1356,8 @@ class CompositeSlot:
 class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
     """`target` lists `composite` in place of the bundle `bases`, at its proved slot."""
 
-    composite: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    bases: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    composite: SourceRewriteTarget
+    bases: tuple[str, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -1452,13 +1438,9 @@ class _InPlaceComposite(_CompositePlacement):
 
     file_path: str
 
-    @property
-    def destination_path(self) -> str:
-        return self.file_path
+    destination_path = AliasProperty[str]('file_path')
 
-    @property
-    def relocation(self) -> None:
-        return None
+    relocation = ConstantProperty[None](None)
 
     def steps(
         self,
@@ -1474,15 +1456,9 @@ class _RelocatedComposite(_CompositePlacement):
 
     move: RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation
 
-    @property
-    def destination_path(self) -> str:
-        return self.move.destination_path
+    destination_path = AliasProperty[str]('move.destination_path')
 
-    @property
-    def relocation(
-        self,
-    ) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation:
-        return self.move
+    relocation = AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move')
 
     def steps(
         self,
@@ -1501,14 +1477,12 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
     expressions or parameterization shapes need a separate proof. `target` is the first source.
     """
 
-    sources: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
-    bases: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    composite_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    home_module: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    partial: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
+    sources: tuple[SourceRewriteTarget, ...]
+    bases: tuple[str, ...]
+    composite_name: str
+    docstring: str
+    home_module: str
+    partial: bool = False
     """The module the composite is declared in: the first source's own, or
     another one, existing or new, it moves to once declared."""
 

@@ -96,29 +96,6 @@ def _focused_carrier_class_indexes(
 
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
-def _focused_product_flow_repository(
-    focused_modules: tuple[ParsedModule, ...],
-    all_modules: ParsedModuleSet,
-) -> ProductFlowRepository:
-    (
-        headers,
-        class_index,
-        class_resolver,
-        public_exposure_index,
-        by_module_name,
-    ) = _focused_carrier_class_indexes(all_modules)
-    repository = LazyCompactProductFlowRepository(
-        focused_modules=focused_modules,
-        class_projections=headers,
-    )
-    repository.__dict__["class_index"] = class_index
-    repository.__dict__["class_resolver"] = class_resolver
-    repository.__dict__["public_exposure_index"] = public_exposure_index
-    repository.__dict__["class_projections_by_module_name"] = by_module_name
-    return repository
-
-
-@ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
 def _cached_focused_product_flow_modules(
     modules: ParsedModuleSet,
     target_names: frozenset[str],
@@ -224,25 +201,6 @@ class CarrierCollapseCandidateDetector(
             ParsedModuleSet.of(focused),
             (CompactProductFlowModuleProjectionFamily,),
         )
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        focused_modules = self._focused_product_flow_modules(
-            modules, includes_path, config
-        )
-        if not focused_modules:
-            return []
-        repository = _focused_product_flow_repository(focused_modules, modules)
-        return [
-            finding
-            for component in self._proven_components(repository)
-            for finding in (self._finding_for_candidate(component),)
-            if any(includes_path(Path(loc.file_path)) for loc in finding.evidence)
-        ]
 
     def _candidate_items(
         self,

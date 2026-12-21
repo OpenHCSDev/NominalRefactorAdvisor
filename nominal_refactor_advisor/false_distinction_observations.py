@@ -66,6 +66,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 StatementList = Sequence[ast.stmt]
 ScopeNode = ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
@@ -336,9 +337,7 @@ class IfLadderArms(StatementArms):
     def tests(self) -> tuple[ast.expr, ...]:
         return tuple(rung.test for rung in self.ladder)
 
-    @property
-    def kept(self) -> StatementList:
-        return self.node.body
+    kept = AliasProperty[StatementList]('node.body')
 
     @classmethod
     def found(cls, node: ast.If) -> Iterator[IfLadderArms]:
@@ -499,9 +498,7 @@ class TypeTestRung:
             ):
                 yield cls(branch, subject, (single,))
 
-    @property
-    def body(self) -> StatementList:
-        return self.branch.body
+    body = AliasProperty[StatementList]('branch.body')
 
 
 @dataclass(frozen=True)
@@ -1152,9 +1149,7 @@ class EmptySubclass:
                 return True
         return False
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
 
 @dataclass(frozen=True)

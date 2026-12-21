@@ -312,69 +312,6 @@ class DataclassFieldShadowedByDescriptorDetector(CompactClassIndexMultiProjectio
             for site in _shadowed_fields(class_index, binding_modules)
         ]
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = [module for module in modules if includes_path(module.path)]
-        if not target_modules:
-            return []
-        target_bindings = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(module, ClassBindingProjectionFamily)
-        )
-        target_unbound = {
-            site.class_symbol
-            for mod in target_bindings
-            for site in mod.sites
-            if site.unbound_field
-        }
-        target_descriptors = {
-            site.class_symbol
-            for mod in target_bindings
-            for site in mod.sites
-            if site.descriptor
-        }
-        if not target_unbound and not target_descriptors:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        authority = class_index.declared_mro_authority
-        candidate_fields: set[str] = set(target_unbound)
-        for descriptor_cls in target_descriptors:
-            candidate_fields.update(class_index.descendant_symbols(descriptor_cls))
-        if not candidate_fields:
-            return []
-        needed_symbols: set[str] = set(candidate_fields)
-        for field_cls in candidate_fields:
-            if field_cls in class_index.classes_by_symbol:
-                for ancestor in authority.lookup_prefix(field_cls)[1:]:
-                    needed_symbols.add(ancestor.symbol)
-        needed_files = {
-            class_index.classes_by_symbol[sym].file_path
-            for sym in needed_symbols
-            if sym in class_index.classes_by_symbol
-        }
-        needed_modules = [module for module in modules if module.file_path in needed_files]
-        binding_modules = tuple(
-            projection
-            for module in needed_modules
-            for projection in collect_family_items(module, ClassBindingProjectionFamily)
-        )
-        findings = [
-            self._finding_for_shadowed_site(site)
-            for site in _shadowed_fields(
-                class_index,
-                binding_modules,
-                allowed_field_classes=frozenset(candidate_fields),
-            )
-            if includes_path(Path(site.field.file_path))
-            or includes_path(Path(site.descriptor.file_path))
-        ]
-        return self._normalize_findings(findings, config)
-
 
 __all__ = (
     "ClassBindingModule",

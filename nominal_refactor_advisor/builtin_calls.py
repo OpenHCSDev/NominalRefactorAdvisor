@@ -12,6 +12,7 @@ from typing import Callable, ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class BuiltinCallName(StrEnum):
@@ -296,9 +297,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
         """Mutators this call uses for dynamic type method injection."""
         return ()
 
-    @property
-    def queried_type_subject(self) -> ast.expr | None:
-        return None
+    queried_type_subject = ConstantProperty[ast.expr | None](None)
 
     @classmethod
     def type_query_subject(cls, node: ast.AST | None) -> ast.expr | None:
@@ -345,9 +344,7 @@ class AttributeAccessCall(BuiltinCall):
     def name_argument(self) -> ast.expr:
         return self.node.args[1]
 
-    @property
-    def description(self) -> str:
-        return self.builtin
+    description = AliasProperty[str]('builtin')
 
     def as_attribute_access(self) -> AttributeAccessCall:
         return self
@@ -464,9 +461,7 @@ class TypeQuery(TypeCall):
     def queried(self) -> ast.expr:
         return self.node.args[0]
 
-    @property
-    def queried_type_subject(self) -> ast.expr:
-        return self.queried
+    queried_type_subject = AliasProperty[ast.expr]('queried')
 
 
 @dataclass(frozen=True)

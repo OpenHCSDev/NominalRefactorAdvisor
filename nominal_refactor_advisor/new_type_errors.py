@@ -38,6 +38,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeErrors
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 UNANALYZED_BASE_ARTIFACTS = ('for "__init_subclass__" of "object"',)
@@ -69,9 +70,7 @@ class TypeErrorsWritten(DiffGateFinding):
     capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
     observation_tags = (ObservationTag.PARTIAL_VIEW,)
 
-    @property
-    def relation(self) -> str:
-        return "mypy errors in the head build that the base build lacks, matched by file and message"
+    relation = ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message')
 
     @property
     def summary(self) -> str:

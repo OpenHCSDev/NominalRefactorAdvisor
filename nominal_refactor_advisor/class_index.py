@@ -233,6 +233,9 @@ from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.source_geometry import (
     ClassHeaderSourceSpan as ClassHeaderSourceSpan,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 class CompactProductAuthorityViolation(StrEnum):
@@ -668,9 +671,7 @@ class CompactDataclassDeclaration(CompactDataclassFacet):
             raise NotStandardDataclass(reason)
         return self
 
-    @property
-    def generates_construction(self) -> bool:
-        return True
+    generates_construction = ConstantProperty[bool](True)
 
     @property
     def declared_by(self) -> str:
@@ -751,15 +752,9 @@ class NoDataclassDeclaration(CompactDataclassFacet, SingletonValue):
     def require_standard(self, reason: str) -> CompactDataclassDeclaration:
         raise NotStandardDataclass(reason)
 
-    @property
-    def generates_construction(self) -> bool:
-        return False
+    generates_construction = ConstantProperty[bool](False)
 
-    @property
-    def declared_by(self) -> str:
-        """What declares the class, in a reason's words."""
-
-        return "no dataclass decorator"
+    declared_by = ConstantProperty[str]('no dataclass decorator')
 
     def refuse_inherited_fields(self, heir_qualname: str) -> None:
         return None
@@ -1024,9 +1019,7 @@ class BoundNominalReference(CompactNominalReference):
     def names_builtin(self, expected_parts: tuple[str, ...]) -> bool:
         return self.resolved_parts[0] == "builtins" and self.resolved_parts == expected_parts
 
-    @property
-    def builtin_qualified_name(self) -> str:
-        return self.qualified_name
+    builtin_qualified_name = AliasProperty[str]('qualified_name')
 
     def known_symbol_beyond(
         self,
@@ -1065,9 +1058,7 @@ class UnboundNominalReference(CompactNominalReference):
 
     source_parts: tuple[str, ...]
 
-    @property
-    def resolved_parts(self) -> tuple[str, ...]:
-        return self.source_parts
+    resolved_parts = AliasProperty[tuple[str, ...]]('source_parts')
 
     def sort_into(
         self,
@@ -1669,9 +1660,7 @@ class CompactProductAuthorityResolution(ABC):
 
     class_symbol: str
 
-    @property
-    def authority(self) -> CompactProductAuthority | None:
-        return None
+    authority = ConstantProperty[CompactProductAuthority | None](None)
 
 
 @dataclass(frozen=True)
@@ -1692,9 +1681,7 @@ class ResolvedCompactProductAuthority(CompactProductAuthorityResolution):
 
     resolved_authority: CompactProductAuthority
 
-    @property
-    def authority(self) -> CompactProductAuthority:
-        return self.resolved_authority
+    authority = AliasProperty[CompactProductAuthority]('resolved_authority')
 
 
 @dataclass(frozen=True)
@@ -2252,9 +2239,7 @@ class CompactModuleStarImportOrigin(ABC):
             return UnresolvedStarImportOrigin()
         return ResolvedStarImportOrigin(module_name)
 
-    @property
-    def resolved_module_name(self) -> str | None:
-        return None
+    resolved_module_name = ConstantProperty[str | None](None)
 
     @abstractmethod
     def exposure_in(
@@ -2290,9 +2275,7 @@ class CompactModuleStarImportOrigin(ABC):
 class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
     module_name: str
 
-    @property
-    def resolved_module_name(self) -> str:
-        return self.module_name
+    resolved_module_name = AliasProperty[str]('module_name')
 
     def exposure_in(
         self, authority: RepositoryPublicExposureAuthority, binding_name: str
@@ -2819,7 +2802,7 @@ class CompactModuleClassProjection(
         return values
 
 
-class ClassMethodPromotionSafeDecorator(StrEnum):
+class ClassMethodPromotionSafeDecorator(AttributedStrEnum):
     """Class decorators proven not to depend on direct method ownership."""
 
     DATACLASS = ("dataclass", frozenset(("dataclasses",)), True)
@@ -2827,18 +2810,6 @@ class ClassMethodPromotionSafeDecorator(StrEnum):
 
     import_module_names: frozenset[str]
     preserves_product_schema: bool
-
-    def __new__(
-        cls,
-        value: str,
-        import_module_names: frozenset[str],
-        preserves_product_schema: bool,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.import_module_names = import_module_names
-        member.preserves_product_schema = preserves_product_schema
-        return member
 
     @classmethod
     def for_qualified_name(cls, qualified_name: str | None) -> Self | None:
@@ -4554,7 +4525,7 @@ def declared_nominal_base_count(declaration: ClassDeclaration) -> int:
     )
 
 
-class CompactNominalBindingKind(StrEnum):
+class CompactNominalBindingKind(AttributedStrEnum):
     """Kinds of exact module bindings and their exported-alias behavior."""
 
     MODULE_IMPORT = "module_import", True, True
@@ -4565,29 +4536,14 @@ class CompactNominalBindingKind(StrEnum):
     projects_as_import_alias: bool
     binds_module: bool
 
-    def __new__(
-        cls, value: str, projects_as_import_alias: bool, binds_module: bool
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.projects_as_import_alias = projects_as_import_alias
-        member.binds_module = binds_module
-        return member
 
-
-class ModuleNominalBindingSnapshotPolicy(StrEnum):
+class ModuleNominalBindingSnapshotPolicy(AttributedStrEnum):
     """Typed ambiguity policy for exact proof versus named-import projection."""
 
     EXACT = "exact", True
     NAMED_IMPORT_PROJECTION = "named_import_projection", False
 
     invalidates_on_star_import: bool
-
-    def __new__(cls, value: str, invalidates_on_star_import: bool) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.invalidates_on_star_import = invalidates_on_star_import
-        return member
 
 
 @dataclass(frozen=True, slots=True)
@@ -9349,7 +9305,7 @@ def _field_member_collision_lines(
     return tuple(sorted(collision_lines))
 
 
-class _DynamicSchemaVisitor(ast.NodeVisitor):
+class _DynamicSchemaVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect class-body lines that dynamically mutate `__annotations__` or execute code."""
 
     _ANNOTATION_MUTATORS = frozenset(
@@ -9369,9 +9325,6 @@ class _DynamicSchemaVisitor(ast.NodeVisitor):
         return None
 
     def visit_FunctionDef(self, child: ast.FunctionDef) -> None:
-        return None
-
-    def visit_AsyncFunctionDef(self, child: ast.AsyncFunctionDef) -> None:
         return None
 
     def visit_Lambda(self, child: ast.Lambda) -> None:
@@ -10899,11 +10852,12 @@ def _best_base_class_family_index(
         tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex]
     ],
 ) -> tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None:
-    best_diff = 65
-    best_entry: tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None = None
     key_len = len(key)
+    max_diff = max(64, min(key_len // 4, 256))
+    best_diff = max_diff + 1
+    best_entry: tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None = None
     for base_projs, base_ids, base_index in candidates:
-        if abs(key_len - len(base_projs)) > 64:
+        if abs(key_len - len(base_projs)) > max_diff:
             continue
         diff_count = sum(1 for item_id in key if item_id not in base_ids)
         if diff_count < best_diff:

@@ -38,6 +38,7 @@ from nominal_refactor_advisor.semantic_description_length import (
     ExistingAuthorityMethodPromotionCompressionProfile,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 ClosedLeafMethodAuthorityPredicate: TypeAlias = Callable[
@@ -46,7 +47,7 @@ ClosedLeafMethodAuthorityPredicate: TypeAlias = Callable[
 ]
 
 
-class ClosedLeafMethodAuthorityViolation(StrEnum):
+class ClosedLeafMethodAuthorityViolation(AttributedStrEnum):
     """One failed proof obligation for promoting leaf methods to an ancestor."""
 
     TOO_FEW_PARTICIPANTS = (
@@ -117,17 +118,8 @@ class ClosedLeafMethodAuthorityViolation(StrEnum):
         ),
     )
 
-    def __new__(
-        cls,
-        value: str,
-        explanation: str,
-        predicate: ClosedLeafMethodAuthorityPredicate,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._explanation = explanation
-        member._predicate = predicate
-        return member
+    _explanation: str
+    _predicate: ClosedLeafMethodAuthorityPredicate
 
     @property
     def explanation(self) -> str:
@@ -800,9 +792,7 @@ class ExactMethodRoleComponentBuilder:
 
     exact_method_builder: ExactLeafMethodAncestorPromotionComponentBuilder
 
-    @property
-    def class_index(self) -> CompactClassFamilyIndex:
-        return self.exact_method_builder.class_index
+    class_index = AliasProperty[CompactClassFamilyIndex]('exact_method_builder.class_index')
 
     @cached_property
     def proven_components(self) -> tuple[ExactMethodRoleComponent, ...]:
@@ -912,9 +902,7 @@ class ParallelMirroredLeafFamilyComponentBuilder:
     minimum_product_role_count: ClassVar[int] = 3
     exact_method_builder: ExactLeafMethodAncestorPromotionComponentBuilder
 
-    @property
-    def class_index(self) -> CompactClassFamilyIndex:
-        return self.exact_method_builder.class_index
+    class_index = AliasProperty[CompactClassFamilyIndex]('exact_method_builder.class_index')
 
     @classmethod
     def from_projections(

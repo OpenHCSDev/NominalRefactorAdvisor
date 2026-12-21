@@ -8,21 +8,15 @@ targets silently turns the policy scope into a no-op (`IMPL-10`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
-    ParsedModuleSet,
 )
 from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -31,7 +25,6 @@ from nominal_refactor_advisor.detectors._relocation_escapes import (
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -39,6 +32,7 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import as_ast
 
 
 @dataclass(frozen=True)
@@ -49,42 +43,33 @@ class TargetContextFacts:
     nonempty_first_arg_methods: frozenset[str]
 
 
-class _EmptyCollectionProbe(ShallowAstNodeProbe):
-    """True when an expression is literally `()` or `[]`."""
-
-    def __init__(self) -> None:
-        self.is_empty = False
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.is_empty = len(node.elts) == 0
-
-    def visit_List(self, node: ast.List) -> None:
-        self.is_empty = len(node.elts) == 0
-
-    @classmethod
-    def matches(cls, expr: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(expr)
-        return probe.is_empty
+def _empty_collection_probe(node: ast.AST):
+    match node:
+        case ast.Tuple():
+            return len(node.elts) == 0
+        case ast.List():
+            return len(node.elts) == 0
+        case _:
+            del node
+            return False
 
 
-class _WithCallArgProbe(ShallowAstNodeProbe):
-    """Inspect a `with` item context expression when it is an attribute call with positional args."""
-
-    def __init__(self) -> None:
-        self.call: ast.Call | None = None
-        self.method_name = ""
-        self.first_arg_empty = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if not node.args:
-            return
-        projection = ExpressionReference.decoded(node.func).attribute_projection
-        if not projection:
-            return
-        self.call = node
-        self.method_name = projection[1]
-        self.first_arg_empty = _EmptyCollectionProbe.matches(node.args[0])
+def _with_call_arg_probe(node: ast.AST):
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return (None, '', False)
+    _r_call: ast.Call | None = None
+    _r_method_name = ''
+    _r_first_arg_empty = False
+    if not node.args:
+        return (_r_call, _r_method_name, _r_first_arg_empty)
+    projection = ExpressionReference.decoded(node.func).attribute_projection
+    if not projection:
+        return (_r_call, _r_method_name, _r_first_arg_empty)
+    _r_call = node
+    _r_method_name = projection[1]
+    _r_first_arg_empty = _empty_collection_probe(node.args[0])
+    return (_r_call, _r_method_name, _r_first_arg_empty)
 
 
 class _TargetContextVisitor(ast.NodeVisitor):
@@ -103,13 +88,12 @@ class _TargetContextVisitor(ast.NodeVisitor):
 
     def _inspect_with(self, node: ast.With | ast.AsyncWith) -> None:
         for item in node.items:
-            probe = _WithCallArgProbe()
-            probe.visit(item.context_expr)
-            if probe.call and probe.method_name:
-                if probe.first_arg_empty:
-                    self.empty_calls.append((probe.call, probe.method_name))
+            _probe_call, _probe_method_name, _probe_first_arg_empty = _with_call_arg_probe(item.context_expr)
+            if _probe_call and _probe_method_name:
+                if _probe_first_arg_empty:
+                    self.empty_calls.append((_probe_call, _probe_method_name))
                 else:
-                    self.nonempty.add(probe.method_name)
+                    self.nonempty.add(_probe_method_name)
         self.generic_visit(node)
 
     def visit_With(self, node: ast.With) -> None:
@@ -186,35 +170,6 @@ class EmptyLiteralTargetCallDetector(
             ):
                 req_mods.add(mod_name)
         return {EmptyLiteralTargetCallSiteFamily: frozenset(req_mods)}
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_sites = tuple(
-            site
-            for module in modules
-            if includes_path(module.path)
-            for site in EmptyLiteralTargetCallSiteFamily.sites(module)
-        )
-        if not target_sites:
-            return []
-        target_methods = frozenset(site.group for site in target_sites)
-        declared: set[str] = set()
-        nonempty: set[str] = set()
-        for module in modules:
-            source = module.source
-            if not any(name in source for name in target_methods):
-                continue
-            facts = EmptyLiteralTargetCallSiteFamily.facts(module)
-            declared.update(facts.declared_methods & target_methods)
-            nonempty.update(facts.nonempty_first_arg_methods & target_methods)
-            if declared >= target_methods and nonempty >= target_methods:
-                break
-        findings = self.findings_from_sites(target_sites, frozenset(declared & nonempty))
-        return self._normalize_findings(findings, config)
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, TargetContextFacts]]

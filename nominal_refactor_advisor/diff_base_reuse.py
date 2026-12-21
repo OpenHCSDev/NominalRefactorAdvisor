@@ -29,6 +29,7 @@ from nominal_refactor_advisor.cache_checkout import (
     checkout_relative_paths,
     semantic_root_labels,
 )
+from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.diff_report_inputs import AnalysisTargetFields
 from nominal_refactor_advisor.fork_point_types import CommitCodeIdentity
@@ -135,12 +136,8 @@ class DiffCommitBaselineKey(
 
 
 @dataclass(frozen=True)
-class _DiffFindingsBaselineKey(ReuseKey[tuple[RefactorFinding, ...]]):
+class _DiffFindingsBaselineKey(ReprCacheTokenMixin, ReuseKey[tuple[RefactorFinding, ...]]):
     """Shared merge-base findings key with deterministic blake2s token and identity reuse."""
-
-    @cached_property
-    def cache_token(self) -> str:
-        return hashlib.blake2s(repr(self).encode("utf-8"), digest_size=16).hexdigest()
 
     def reused(self, value: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
         return value

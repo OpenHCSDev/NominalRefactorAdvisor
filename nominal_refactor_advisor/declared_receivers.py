@@ -86,6 +86,10 @@ from nominal_refactor_advisor.typeshed_stubs import (
     StubRoot,
     installed_stub_root,
 )
+from functools import singledispatch
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_ast
+from collections.abc import Iterable
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -2747,113 +2751,78 @@ TYPED_DECODE_METHODS = frozenset(
 )
 
 
-class _FunctionScopeFactsCollector(ShallowAstNodeProbe):
-    """Index function-local bound names, binding nodes, and global/nonlocal names in one pass."""
+def _function_scope_facts_collector(_roots: Iterable[ast.AST]):
+    bound: set[str] = set()
+    globals_nonlocals: set[str] = set()
+    binding_lists: dict[str, list[ast.AST]] = {}
 
-    def __init__(self) -> None:
-        self.bound: set[str] = set()
-        self.globals_nonlocals: set[str] = set()
-        self.binding_lists: dict[str, list[ast.AST]] = {}
-
-    def _index(self, name: str, node: ast.AST) -> None:
-        bucket = self.binding_lists.get(name)
+    def _index(name: str, node: ast.AST) -> None:
+        bucket = binding_lists.get(name)
         if bucket is None:
-            self.binding_lists[name] = [node]
+            binding_lists[name] = [node]
         else:
             bucket.append(node)
 
-    def _index_targets(self, targets: Sequence[ast.expr], node: ast.AST) -> None:
+    def _index_targets(targets: Sequence[ast.expr], node: ast.AST) -> None:
         for name in _target_names(targets):
-            self._index(name, node)
+            _index(name, node)
 
-    def _record_named(self, name: str | None, node: ast.AST) -> None:
+    def _record_named(name: str | None, node: ast.AST) -> None:
         if name:
-            self.bound.add(name)
-            self._index(name, node)
+            bound.add(name)
+            _index(name, node)
 
-    def visit_Name(self, node: ast.Name) -> None:
-        probe = _StoreOrDelContextProbe()
-        probe.visit(node.ctx)
-        if probe.is_binding:
-            self.bound.add(node.id)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self._index_targets(node.targets, node)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._index_targets((node.target,), node)
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self._index_targets((node.target,), node)
-
-    def visit_For(self, node: ast.For) -> None:
-        self._index_targets((node.target,), node)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._index_targets((node.target,), node)
-
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self._index_targets((node.target,), node)
-
-    def visit_withitem(self, node: ast.withitem) -> None:
-        target = node.optional_vars
-        if target:
-            self._index_targets((target,), node)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        self._record_named(node.name, node)
-
-    def _record_import(self, node: ast.Import | ast.ImportFrom) -> None:
+    def _record_import(node: ast.Import | ast.ImportFrom) -> None:
         for name in ImportBoundNameProjection(node).names():
-            self._record_named(name, node)
+            _record_named(name, node)
+    for _node in _roots:
+        match _node:
+            case ast.Name():
+                if _store_or_del_context_probe(_node.ctx):
+                    bound.add(_node.id)
+            case ast.Assign():
+                _index_targets(_node.targets, _node)
+            case ast.AnnAssign():
+                _index_targets((_node.target,), _node)
+            case ast.NamedExpr():
+                _index_targets((_node.target,), _node)
+            case ast.For():
+                _index_targets((_node.target,), _node)
+            case ast.AsyncFor():
+                _index_targets((_node.target,), _node)
+            case ast.AugAssign():
+                _index_targets((_node.target,), _node)
+            case ast.withitem():
+                target = _node.optional_vars
+                if target:
+                    _index_targets((target,), _node)
+            case ast.ExceptHandler():
+                _record_named(_node.name, _node)
+            case ast.Import():
+                _record_import(_node)
+            case ast.ImportFrom():
+                _record_import(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                _record_named(_node.name, _node)
+            case ast.ClassDef():
+                _record_named(_node.name, _node)
+            case ast.Delete():
+                _index_targets(_node.targets, _node)
+            case ast.MatchAs():
+                _record_named(_node.name, _node)
+            case ast.MatchStar():
+                _record_named(_node.name, _node)
+            case ast.MatchMapping():
+                _record_named(_node.rest, _node)
+            case ast.Global():
+                globals_nonlocals.update(_node.names)
+            case ast.Nonlocal():
+                globals_nonlocals.update(_node.names)
+    return (binding_lists, bound, globals_nonlocals)
 
-    def visit_Import(self, node: ast.Import) -> None:
-        self._record_import(node)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self._record_import(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_named(node.name, node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_named(node.name, node)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._record_named(node.name, node)
-
-    def visit_Delete(self, node: ast.Delete) -> None:
-        self._index_targets(node.targets, node)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        self._record_named(node.name, node)
-
-    def visit_MatchStar(self, node: ast.MatchStar) -> None:
-        self._record_named(node.name, node)
-
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        self._record_named(node.rest, node)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self.globals_nonlocals.update(node.names)
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self.globals_nonlocals.update(node.names)
-
-
-class _StoreOrDelContextProbe(ShallowAstNodeProbe):
-    """True when an expression context is `ast.Store` or `ast.Del`."""
-
-    def __init__(self) -> None:
-        self.is_binding = False
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self.is_binding = True
-
-    def visit_Del(self, node: ast.Del) -> None:
-        del node
-        self.is_binding = True
+def _store_or_del_context_probe(node: ast.AST) -> bool:
+    return is_ast(node, (ast.Store, ast.Del))
 
 
 class AssignmentScopeReference(ForeignAdapter):
@@ -2936,16 +2905,14 @@ class ReceiverPathBuilder:
         cached = self._function_scopes.get(key)
         if cached is not None:
             return cached
-        collector = _FunctionScopeFactsCollector()
-        for node in _own_nodes(function):
-            collector.visit(node)
+        _collector_binding_lists, _collector_bound, _collector_globals_nonlocals = _function_scope_facts_collector(_own_nodes(function))
         bindings_by_name = {
-            name: tuple(nodes) for name, nodes in collector.binding_lists.items()
+            name: tuple(nodes) for name, nodes in _collector_binding_lists.items()
         }
         facts = (
             bindings_by_name,
-            frozenset(collector.bound),
-            frozenset(collector.globals_nonlocals),
+            frozenset(_collector_bound),
+            frozenset(_collector_globals_nonlocals),
             _parameter_names(function.args),
         )
         self._function_scopes[key] = facts

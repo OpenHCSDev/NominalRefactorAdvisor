@@ -13,7 +13,7 @@ from dataclasses import (
     dataclass,
     field,
 )
-from functools import cached_property, singledispatch
+from functools import cached_property
 from heapq import merge
 from typing import (
     ClassVar,
@@ -51,6 +51,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.semantic_match import is_ast
 
 
 class CompactClassMemberDeclaration(NamedTuple):
@@ -145,16 +146,8 @@ class CompactClassMemberDeclaration(NamedTuple):
         return caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
 
 
-@singledispatch
 def _is_lambda_ast(node: ast.AST) -> bool:
-    del node
-    return False
-
-
-@_is_lambda_ast.register(ast.Lambda)
-def _is_lambda_node(node: ast.Lambda) -> bool:
-    del node
-    return True
+    return is_ast(node, ast.Lambda)
 
 
 def _is_lambda_source(expression_source: str) -> bool:
@@ -165,26 +158,16 @@ def _is_lambda_source(expression_source: str) -> bool:
     return _is_lambda_ast(node)
 
 
-@singledispatch
 def _is_non_callable_literal_ast(node: ast.AST) -> bool:
-    del node
-    return False
-
-
-@_is_non_callable_literal_ast.register(ast.Tuple)
-@_is_non_callable_literal_ast.register(ast.List)
-@_is_non_callable_literal_ast.register(ast.Dict)
-@_is_non_callable_literal_ast.register(ast.Set)
-@_is_non_callable_literal_ast.register(ast.Constant)
-@_is_non_callable_literal_ast.register(ast.JoinedStr)
-def _is_proved_non_callable_ast_literal(node: ast.AST) -> bool:
-    del node
-    return True
-
-
-@_is_non_callable_literal_ast.register(ast.UnaryOp)
-def _is_proved_non_callable_unary_literal(node: ast.UnaryOp) -> bool:
-    return _is_non_callable_literal_ast(node.operand)
+    match node:
+        case ast.Tuple() | ast.List() | ast.Dict() | ast.Set() | ast.Constant() | ast.JoinedStr():
+            del node
+            return True
+        case ast.UnaryOp():
+            return _is_non_callable_literal_ast(node.operand)
+        case _:
+            del node
+            return False
 
 
 def _is_non_callable_literal_source(expression_source: str) -> bool:

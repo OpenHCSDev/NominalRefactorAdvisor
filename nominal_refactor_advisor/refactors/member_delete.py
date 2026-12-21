@@ -23,10 +23,6 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import cast, Self
 
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -503,7 +499,7 @@ class DeleteClassMemberOperation(RepositorySourceReprovedOperation):
     each, and, for a dataclass field, its keyword at every proved construction. Refuses,
     naming every site, while anything still reads it."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot,

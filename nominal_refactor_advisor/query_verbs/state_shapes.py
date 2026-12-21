@@ -66,6 +66,7 @@ from nominal_refactor_advisor.query_verbs.shared_members import (
     SharedDeclarations,
     _pascal_token,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 _MIN_SHARED_WORDS = 2
@@ -1269,7 +1270,7 @@ def _load_file_ast_facts_batch(
     return result
 
 
-class _RawConverterCallScanner(ast.NodeVisitor):
+class _RawConverterCallScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Extract pure field-forwarding constructor calls per function with local source type hints."""
 
     def __init__(
@@ -1303,9 +1304,6 @@ class _RawConverterCallScanner(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scan_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._scan_function(node)
 
     def _scan_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:

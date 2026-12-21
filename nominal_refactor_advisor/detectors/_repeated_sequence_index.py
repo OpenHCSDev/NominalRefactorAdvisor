@@ -16,6 +16,7 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import ObservationTag
+from nominal_refactor_advisor.semantic_match import is_ast
 
 _MAX_TRIVIAL_LITERAL_LEN = 4
 
@@ -28,14 +29,8 @@ class _IndexHit:
     loop_vars: tuple[str, ...]
 
 
-@singledispatch
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
-    return False
-
-
-@_is_load_ctx.register(ast.Load)
-def _is_load_ctx_load(_ctx: ast.Load) -> bool:
-    return True
+    return is_ast(_ctx, ast.Load)
 
 
 @singledispatch
@@ -48,15 +43,11 @@ def _is_str_value_str(_value: str) -> bool:
     return True
 
 
-@singledispatch
-def _collect_loaded_name(_node: ast.AST, _out: set[str]) -> None:
-    return
-
-
-@_collect_loaded_name.register(ast.Name)
-def _collect_loaded_name_ident(node: ast.Name, out: set[str]) -> None:
-    if _is_load_ctx(node.ctx):
-        out.add(node.id)
+def _collect_loaded_name(node: ast.AST, out: set[str]) -> None:
+    match node:
+        case ast.Name():
+            if _is_load_ctx(node.ctx):
+                out.add(node.id)
 
 
 def _loaded_names(node: ast.AST) -> set[str]:
@@ -66,14 +57,10 @@ def _loaded_names(node: ast.AST) -> set[str]:
     return names
 
 
-@singledispatch
-def _collect_target_name(_node: ast.AST, _out: set[str]) -> None:
-    return
-
-
-@_collect_target_name.register(ast.Name)
-def _collect_target_name_ident(node: ast.Name, out: set[str]) -> None:
-    out.add(node.id)
+def _collect_target_name(node: ast.AST, out: set[str]) -> None:
+    match node:
+        case ast.Name():
+            out.add(node.id)
 
 
 def _target_names(node: ast.AST) -> set[str]:
@@ -83,42 +70,24 @@ def _target_names(node: ast.AST) -> set[str]:
     return names
 
 
-@singledispatch
-def _is_trivial_literal_receiver(_node: ast.expr) -> bool:
+def _is_trivial_literal_receiver(node: ast.expr) -> bool:
+    match node:
+        case ast.Tuple() | ast.List() | ast.Set():
+            return len(node.elts) <= _MAX_TRIVIAL_LITERAL_LEN
+        case ast.Constant():
+            return _is_str_value(node.value)
     return False
 
 
-@_is_trivial_literal_receiver.register(ast.Tuple)
-@_is_trivial_literal_receiver.register(ast.List)
-@_is_trivial_literal_receiver.register(ast.Set)
-def _is_trivial_seq_receiver(node: ast.Tuple | ast.List | ast.Set) -> bool:
-    return len(node.elts) <= _MAX_TRIVIAL_LITERAL_LEN
-
-
-@_is_trivial_literal_receiver.register(ast.Constant)
-def _is_trivial_const_receiver(node: ast.Constant) -> bool:
-    return _is_str_value(node.value)
-
-
-@singledispatch
-def _attr_owner_text(_expr: ast.expr) -> str | None:
+def _attr_owner_text(expr: ast.expr) -> str | None:
+    match expr:
+        case ast.Attribute():
+            return ast.unparse(expr)
     return None
 
 
-@_attr_owner_text.register(ast.Attribute)
-def _attr_owner_text_attr(expr: ast.Attribute) -> str | None:
-    return ast.unparse(expr)
-
-
-@singledispatch
 def _is_membership_op(_op: ast.cmpop) -> bool:
-    return False
-
-
-@_is_membership_op.register(ast.In)
-@_is_membership_op.register(ast.NotIn)
-def _is_membership_op_hit(_op: ast.In | ast.NotIn) -> bool:
-    return True
+    return is_ast(_op, (ast.In, ast.NotIn))
 
 
 def _record_attr_owner(expr: ast.expr, owners: list[str], seen: set[str]) -> None:
@@ -128,32 +97,22 @@ def _record_attr_owner(expr: ast.expr, owners: list[str], seen: set[str]) -> Non
         owners.append(text)
 
 
-@singledispatch
-def _record_map_owner_node(_node: ast.AST, _owners: list[str], _seen: set[str]) -> None:
-    return
-
-
-@_record_map_owner_node.register(ast.Subscript)
-def _record_map_owner_subscript(node: ast.Subscript, owners: list[str], seen: set[str]) -> None:
-    if _is_load_ctx(node.ctx):
-        _record_attr_owner(node.value, owners, seen)
-
-
-@_record_map_owner_node.register(ast.Call)
-def _record_map_owner_call(node: ast.Call, owners: list[str], seen: set[str]) -> None:
-    if not node.args:
-        return
-    receiver = _named_attr_receiver(node.func, "get")
-    if receiver is not None:
-        _record_attr_owner(receiver, owners, seen)
-
-
-@_record_map_owner_node.register(ast.Compare)
-def _record_map_owner_compare(node: ast.Compare, owners: list[str], seen: set[str]) -> None:
-    if len(node.ops) != 1 or len(node.comparators) != 1:
-        return
-    if _is_membership_op(node.ops[0]):
-        _record_attr_owner(node.comparators[0], owners, seen)
+def _record_map_owner_node(node: ast.AST, owners: list[str], seen: set[str]) -> None:
+    match node:
+        case ast.Subscript():
+            if _is_load_ctx(node.ctx):
+                _record_attr_owner(node.value, owners, seen)
+        case ast.Call():
+            if not node.args:
+                return
+            receiver = _named_attr_receiver(node.func, 'get')
+            if receiver is not None:
+                _record_attr_owner(receiver, owners, seen)
+        case ast.Compare():
+            if len(node.ops) != 1 or len(node.comparators) != 1:
+                return
+            if _is_membership_op(node.ops[0]):
+                _record_attr_owner(node.comparators[0], owners, seen)
 
 
 def _nearby_map_owners(scope: ast.AST) -> tuple[str, ...]:
@@ -165,14 +124,11 @@ def _nearby_map_owners(scope: ast.AST) -> tuple[str, ...]:
     return tuple(owners)
 
 
-@singledispatch
-def _named_attr_receiver(_expr: ast.expr, _attr: str) -> ast.expr | None:
+def _named_attr_receiver(expr: ast.expr, attr: str) -> ast.expr | None:
+    match expr:
+        case ast.Attribute():
+            return expr.value if expr.attr == attr else None
     return None
-
-
-@_named_attr_receiver.register(ast.Attribute)
-def _named_attr_receiver_attr(expr: ast.Attribute, attr: str) -> ast.expr | None:
-    return expr.value if expr.attr == attr else None
 
 
 def _extract_index_hit(node: ast.Call, active_loop_vars: frozenset[str]) -> _IndexHit | None:
@@ -208,106 +164,45 @@ def _walk_generators(
     return cur
 
 
-@singledispatch
-def _collect_loop_index_hits(
-    node: ast.AST,
-    active_loop_vars: frozenset[str],
-    out: list[_IndexHit],
-) -> None:
-    for child in ast.iter_child_nodes(node):
-        _collect_loop_index_hits(child, active_loop_vars, out)
+def _collect_loop_index_hits(node: ast.AST, active_loop_vars: frozenset[str], out: list[_IndexHit]) -> None:
+    match node:
+        case ast.For() | ast.AsyncFor():
+            _collect_loop_index_hits(node.iter, active_loop_vars, out)
+            inner_vars = active_loop_vars | _target_names(node.target)
+            for stmt in node.body:
+                _collect_loop_index_hits(stmt, inner_vars, out)
+            for stmt in node.orelse:
+                _collect_loop_index_hits(stmt, active_loop_vars, out)
+        case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
+            cur = _walk_generators(node.generators, active_loop_vars, out)
+            _collect_loop_index_hits(node.elt, cur, out)
+        case ast.DictComp():
+            cur = _walk_generators(node.generators, active_loop_vars, out)
+            _collect_loop_index_hits(node.key, cur, out)
+            _collect_loop_index_hits(node.value, cur, out)
+        case ast.Call():
+            hit = _extract_index_hit(node, active_loop_vars)
+            if hit is not None:
+                out.append(hit)
+            for child in ast.iter_child_nodes(node):
+                _collect_loop_index_hits(child, active_loop_vars, out)
+        case _:
+            for child in ast.iter_child_nodes(node):
+                _collect_loop_index_hits(child, active_loop_vars, out)
 
 
-@_collect_loop_index_hits.register(ast.For)
-@_collect_loop_index_hits.register(ast.AsyncFor)
-def _collect_loop_index_for(
-    node: ast.For | ast.AsyncFor,
-    active_loop_vars: frozenset[str],
-    out: list[_IndexHit],
-) -> None:
-    _collect_loop_index_hits(node.iter, active_loop_vars, out)
-    inner_vars = active_loop_vars | _target_names(node.target)
-    for stmt in node.body:
-        _collect_loop_index_hits(stmt, inner_vars, out)
-    for stmt in node.orelse:
-        _collect_loop_index_hits(stmt, active_loop_vars, out)
-
-
-@_collect_loop_index_hits.register(ast.ListComp)
-@_collect_loop_index_hits.register(ast.SetComp)
-@_collect_loop_index_hits.register(ast.GeneratorExp)
-def _collect_loop_index_comp(
-    node: ast.ListComp | ast.SetComp | ast.GeneratorExp,
-    active_loop_vars: frozenset[str],
-    out: list[_IndexHit],
-) -> None:
-    cur = _walk_generators(node.generators, active_loop_vars, out)
-    _collect_loop_index_hits(node.elt, cur, out)
-
-
-@_collect_loop_index_hits.register(ast.DictComp)
-def _collect_loop_index_dictcomp(
-    node: ast.DictComp,
-    active_loop_vars: frozenset[str],
-    out: list[_IndexHit],
-) -> None:
-    cur = _walk_generators(node.generators, active_loop_vars, out)
-    _collect_loop_index_hits(node.key, cur, out)
-    _collect_loop_index_hits(node.value, cur, out)
-
-
-@_collect_loop_index_hits.register(ast.Call)
-def _collect_loop_index_call(
-    node: ast.Call,
-    active_loop_vars: frozenset[str],
-    out: list[_IndexHit],
-) -> None:
-    hit = _extract_index_hit(node, active_loop_vars)
-    if hit is not None:
-        out.append(hit)
-    for child in ast.iter_child_nodes(node):
-        _collect_loop_index_hits(child, active_loop_vars, out)
-
-
-@singledispatch
-def _collect_function_scopes(
-    _node: ast.AST,
-    _class_prefix: str,
-    _out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    return
-
-
-@_collect_function_scopes.register(ast.Module)
-def _collect_function_scopes_module(
-    node: ast.Module,
-    class_prefix: str,
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    for stmt in node.body:
-        _collect_function_scopes(stmt, class_prefix, out)
-
-
-@_collect_function_scopes.register(ast.ClassDef)
-def _collect_function_scopes_class(
-    node: ast.ClassDef,
-    class_prefix: str,
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    next_prefix = f"{class_prefix}.{node.name}" if class_prefix else node.name
-    for stmt in node.body:
-        _collect_function_scopes(stmt, next_prefix, out)
-
-
-@_collect_function_scopes.register(ast.FunctionDef)
-@_collect_function_scopes.register(ast.AsyncFunctionDef)
-def _collect_function_scopes_func(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    class_prefix: str,
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    qualname = f"{class_prefix}.{node.name}" if class_prefix else node.name
-    out.append((qualname, node))
+def _collect_function_scopes(node: ast.AST, class_prefix: str, out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]) -> None:
+    match node:
+        case ast.Module():
+            for stmt in node.body:
+                _collect_function_scopes(stmt, class_prefix, out)
+        case ast.ClassDef():
+            next_prefix = f'{class_prefix}.{node.name}' if class_prefix else node.name
+            for stmt in node.body:
+                _collect_function_scopes(stmt, next_prefix, out)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            qualname = f'{class_prefix}.{node.name}' if class_prefix else node.name
+            out.append((qualname, node))
 
 
 class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):

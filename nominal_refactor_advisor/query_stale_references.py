@@ -30,6 +30,7 @@ from nominal_refactor_advisor.query_report_rows import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__"})
 """Members that let instances answer attribute reads no declaration names."""
@@ -109,9 +110,7 @@ class _MemberRead(StaleReference):
     expression: str
     member: str
 
-    @property
-    def symbol(self) -> str:
-        return self.expression
+    symbol = AliasProperty[str]('expression')
 
 
 @dataclass(frozen=True)
@@ -181,9 +180,7 @@ class _CallArgumentMismatch(StaleReference):
 
     callee: str
 
-    @property
-    def symbol(self) -> str:
-        return self.callee
+    symbol = AliasProperty[str]('callee')
 
 
 @dataclass(frozen=True)

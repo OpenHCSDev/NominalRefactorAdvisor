@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import ast
 import difflib
-import gc
 import hashlib
 import multiprocessing
 import os
-import pickle
-import select
-import selectors
-import signal
 import stat
 import re
 import sys
 import time
 import tempfile
-import traceback
 import weakref
 from abc import (
     ABC,
@@ -58,9 +52,9 @@ from nominal_refactor_advisor.codemod_cross_repo_safety import (
     require_no_uncovered_cross_repo_consumers,
 )
 from nominal_refactor_advisor.worker_plan import (
-    NraHostProcesses,
     RecipeSynthesisWorkerPlan,
-    _child_private_kib,
+    SynthesisWorkerMemoryCost,
+    fork_run_tasks,
 )
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -119,10 +113,8 @@ from nominal_refactor_advisor.codemod_import_graph import (
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import (
@@ -1769,24 +1761,15 @@ class SourceRewriteBatchContainer(SourceRewriteReferences):
 class RefactorRecipe(SourceRewriteBatchContainer):
     """Executable batch of source rewrites and post-refactor invariants."""
 
-    recipe_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    operations: tuple[RefactorRecipeOperation, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RefactorRecipeOperation),
-        default=(),
-    )
+    recipe_id: str
+    operations: tuple[RefactorRecipeOperation, ...] = ()
     guard_suite: ArchitectureGuardSuite = codemod_payload_field(
         ArchitectureGuardSuitePayloadValueCodec(),
         field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD,
         default_factory=ArchitectureGuardSuite,
     )
-    reason: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
-    authority_claims: tuple[AuthorityClaim, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(AuthorityClaim),
-        default=(),
-    )
+    reason: str = ""
+    authority_claims: tuple[AuthorityClaim, ...] = ()
 
     def has_effective_rewrites(
         self,
@@ -2094,10 +2077,7 @@ class CodemodPlanRoot(JsonReport):
 class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     """Caller-supplied codemod plan plus post-refactor guard invariants."""
 
-    recipes: tuple[RefactorRecipe, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RefactorRecipe),
-        default=(),
-    )
+    recipes: tuple[RefactorRecipe, ...] = ()
     guard_suite: ArchitectureGuardSuite = codemod_payload_field(
         ArchitectureGuardSuitePayloadValueCodec(),
         field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD,
@@ -2265,9 +2245,7 @@ class CodemodPlanDocumentPreflight:
 
     edit_batch: NominalEditBatch | None
 
-    @property
-    def rewrites(self) -> tuple[PlannedSourceRewrite, ...]:
-        return self.required_edit_batch.planned_rewrites
+    rewrites = AliasProperty[tuple[PlannedSourceRewrite, ...]]('required_edit_batch.planned_rewrites')
 
     @property
     def required_edit_batch(self) -> NominalEditBatch:
@@ -2555,9 +2533,7 @@ class _ProjectedCodemodPayloadRecord(CodemodPayloadRecord):
 class _SynthesizedPlanDocumentWrapper(_ProjectedCodemodPayloadRecord):
     """Typed envelope wrapping one ready-to-apply CodemodPlanDocument."""
 
-    document: CodemodPlanDocument = codemod_payload_field(
-        PayloadRecordValueCodec(CodemodPlanDocument)
-    )
+    document: CodemodPlanDocument
 
 
 @dataclass(frozen=True)
@@ -2572,10 +2548,7 @@ class _SynthesizedClassPlanEnvelope(_ProjectedCodemodPayloadRecord):
         PayloadRecordValueCodec(CodemodPlanDocument),
         default=None,
     )
-    classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(_SynthesizedPlanDocumentWrapper),
-        default=(),
-    )
+    classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = ()
 
     def resolved_document(self) -> CodemodPlanDocument | None:
         if self.finding_recipe_plan is not None:
@@ -3341,9 +3314,7 @@ class SourceRewriteSimulationResult(DataclassJsonReport):
 
     preflight_report: CodemodPlanPreflightReport
 
-    @property
-    def guard_subject(self) -> str:
-        return "Codemod simulation"
+    guard_subject = ConstantProperty[str]('Codemod simulation')
 
     @json_report_property()
     def is_clean(self) -> bool:
@@ -3405,9 +3376,7 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
         ):
             raise ValueError("document simulation guard evidence has different rules")
 
-    @property
-    def required_after_snapshot(self) -> CodemodSourceSnapshot:
-        return self.after_snapshot_projection.snapshot
+    required_after_snapshot = AliasProperty[CodemodSourceSnapshot]('after_snapshot_projection.snapshot')
 
     def without_retained_snapshot(
         self,
@@ -3807,9 +3776,7 @@ class FindingRecipeSetAssessment(DataclassJsonReport):
         if self != expected_assessment:
             raise ValueError("recipe-set assessment does not describe its simulation")
 
-    @property
-    def proved(self) -> bool:
-        return self.disposition.proved
+    proved = AliasProperty[bool]('disposition.proved')
 
 
 @dataclass(frozen=True)
@@ -4008,9 +3975,7 @@ class FindingRecipeSynthesisRecord(DataclassJsonReport):
     def recipe(self) -> RefactorRecipe | None:
         return self.evaluation.recipe
 
-    @property
-    def candidate_recipes(self) -> tuple[RefactorRecipe, ...]:
-        return self.evaluation.candidate_recipes
+    candidate_recipes = AliasProperty[tuple[RefactorRecipe, ...]]('evaluation.candidate_recipes')
 
     @json_report_property()
     def proof_obstacles(self) -> tuple[FindingRecipeProofObstacle, ...]:
@@ -4042,9 +4007,7 @@ class FindingRecipePlanCandidate:
 
     record: FindingRecipeSynthesisRecord
 
-    @property
-    def finding_id(self) -> str:
-        return self.record.finding_id
+    finding_id = AliasProperty[str]('record.finding_id')
 
     @property
     def stable_identity_key(
@@ -4459,9 +4422,7 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
         buckets.sort(key=lambda b: (-b.lost_loc, -b.count, b.reason_pattern))
         return tuple(buckets)
 
-    @property
-    def requires_trajectory_proof(self) -> bool:
-        return self.planning_horizon.requires_trajectory_proof
+    requires_trajectory_proof = AliasProperty[bool]('planning_horizon.requires_trajectory_proof')
 
     @json_report_property()
     def application_blocked(self) -> bool:
@@ -4589,9 +4550,7 @@ class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
 
     status = FindingRecipeSynthesisStatus.NO_EVALUATOR
 
-    @property
-    def rejection_reason(self) -> str:
-        return self.status.default_reason
+    rejection_reason = AliasProperty[str]('status.default_reason')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4600,13 +4559,9 @@ class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
 
     evaluation_declaration_type: type[object]
 
-    @property
-    def evaluation_declaration_name(self) -> str:
-        return self.evaluation_declaration_type.__name__
+    evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
 
-    @property
-    def required_evaluation_declaration_type(self) -> type[object]:
-        return self.evaluation_declaration_type
+    required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
 
     @property
     def refactor_concept_type(self) -> type[RefactorConcept] | None:
@@ -4633,9 +4588,7 @@ class RejectedRecipeEvaluation(ReasonedRecipeRejectionMixin, DeclaredRecipeEvalu
     needs: tuple[NeededInput, ...] = field()
     obstacles: tuple[FindingRecipeProofObstacle, ...] = ()
 
-    @property
-    def proof_obstacles(self) -> tuple[FindingRecipeProofObstacle, ...]:
-        return self.obstacles
+    proof_obstacles = AliasProperty[tuple[FindingRecipeProofObstacle, ...]]('obstacles')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4682,13 +4635,9 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
         if self.preflight.is_clean:
             raise ValueError("A rejected proposal requires failed preflight evidence")
 
-    @property
-    def proposal(self) -> RefactorRecipe:
-        return self.proposed_recipe
+    proposal = AliasProperty[RefactorRecipe]('proposed_recipe')
 
-    @property
-    def proposal_preflight(self) -> CodemodPlanPreflightReport:
-        return self.preflight
+    proposal_preflight = AliasProperty[CodemodPlanPreflightReport]('preflight')
 
     @property
     def rejection_reason(self) -> str:
@@ -4733,21 +4682,13 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             preflight=preflight,
         )
 
-    @property
-    def required_recipe(self) -> RefactorRecipe:
-        return self.executable_recipe
+    required_recipe = AliasProperty[RefactorRecipe]('executable_recipe')
 
-    @property
-    def required_executable_declaration_type(self) -> type[object]:
-        return self.evaluation_declaration_type
+    required_executable_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
 
-    @property
-    def recipe_id(self) -> str:
-        return self.executable_recipe.recipe_id
+    recipe_id = AliasProperty[str]('executable_recipe.recipe_id')
 
-    @property
-    def recipe(self) -> RefactorRecipe:
-        return self.executable_recipe
+    recipe = AliasProperty[RefactorRecipe]('executable_recipe')
 
     @property
     def candidate_recipes(self) -> tuple[RefactorRecipe, ...]:
@@ -4960,9 +4901,7 @@ class ConflictingTrajectoryBranchEvaluation(NonPlanningExecutableRecipeEvaluatio
         FindingRecipePlanningHorizon.UNPROVED
     )
 
-    @property
-    def conflict_evidence(self) -> CurrentSnapshotRecipeConflictEvidence:
-        return self.evidence
+    conflict_evidence = AliasProperty[CurrentSnapshotRecipeConflictEvidence]('evidence')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5687,12 +5626,6 @@ class FindingRecipePlanBuilder:
             tuple(prioritized_indices[worker_idx::num_workers])
             for worker_idx in range(num_workers)
         ]
-        gc_was_enabled = gc.isenabled()
-        froze_here = gc_was_enabled and gc.get_freeze_count() == 0
-        if froze_here:
-            gc.freeze()
-        if gc_was_enabled:
-            gc.disable()
         synth_budget = self.frontier_budget.max_synthesis_seconds
         synth_deadline = None if synth_budget is None else time.monotonic() + synth_budget
 
@@ -5712,110 +5645,54 @@ class FindingRecipePlanBuilder:
                 selector_context=snapshot,
             ).evaluate()
 
+        def _run_synthesis_bucket(
+            bucket: tuple[int, ...],
+        ) -> tuple[tuple[tuple[int, FindingRecipeSynthesisRecord], ...], dict[Hashable, object]]:
+            child_records = tuple((idx, _evaluate_or_skip(idx)) for idx in bucket)
+            child_derivs: dict[Hashable, object] = {}
+            for key, value in snapshot._operation_derivations.items():
+                if key in initial_keys:
+                    continue
+                if (
+                    isinstance(value, tuple)
+                    and all(
+                        isinstance(item, (NominalSourceEdit, TextFileChange))
+                        for item in value
+                    )
+                ) or (
+                    isinstance(value, tuple)
+                    and len(value) == 4
+                    and isinstance(value[0], bool)
+                    and isinstance(value[2], frozenset)
+                ):
+                    child_derivs[key] = value
+            return child_records, child_derivs
+
         StructuralProgress(
             f"Synthesizing codemod recipes ({len(parallel_scoped)} findings, {num_workers} workers)"
         ).publish()
-        parent_rss_kib = NraHostProcesses.current_rss_kib()
-        max_child_kib = 0
-        children: dict[int, tuple[int, bytearray]] = {}
         ordered_records: list[FindingRecipeSynthesisRecord | None] = [None] * len(scoped)
-        try:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            for bucket in buckets[1:]:
-                reader, writer = os.pipe()
-                pid = os.fork()
-                if pid == 0:
-                    os.close(reader)
-                    for fd in list(children):
-                        os.close(fd)
-                    gc.disable()
-                    try:
-                        try:
-                            child_records = tuple(
-                                (idx, _evaluate_or_skip(idx))
-                                for idx in bucket
-                            )
-                            child_derivs: dict[Hashable, object] = {}
-                            for key, value in snapshot._operation_derivations.items():
-                                if key in initial_keys:
-                                    continue
-                                if (
-                                    isinstance(value, tuple)
-                                    and all(
-                                        isinstance(item, (NominalSourceEdit, TextFileChange))
-                                        for item in value
-                                    )
-                                ) or (
-                                    isinstance(value, tuple)
-                                    and len(value) == 4
-                                    and isinstance(value[0], bool)
-                                    and isinstance(value[2], frozenset)
-                                ):
-                                    child_derivs[key] = value
-                            child_peak_kib = _child_private_kib(parent_rss_kib)
-                            payload = pickle.dumps(
-                                (True, (child_records, child_derivs, child_peak_kib))
-                            )
-                        except BaseException:  # noqa: BLE001
-                            payload = pickle.dumps((False, traceback.format_exc()))
-                        with os.fdopen(writer, "wb") as out:
-                            out.write(payload)
-                        sys.stdout.flush()
-                        sys.stderr.flush()
-                    finally:
-                        os._exit(0)
-                os.close(writer)
-                children[reader] = (pid, bytearray())
 
+        def _run_parent_bucket() -> None:
             for idx in buckets[0]:
                 ordered_records[idx] = _evaluate_or_skip(idx)
 
-            with selectors.DefaultSelector() as selector:
-                for fd in children:
-                    selector.register(fd, selectors.EVENT_READ)
-                while children:
-                    for key, _ in selector.select():
-                        fd = key.fd
-                        pid, buf = children[fd]
-                        chunk = os.read(fd, 1 << 20)
-                        if chunk:
-                            buf += chunk
-                            continue
-                        selector.unregister(fd)
-                        os.close(fd)
-                        del children[fd]
-                        os.waitpid(pid, 0)
-                        if not buf:
-                            raise RuntimeError(
-                                "parallel recipe synthesis worker exited without result"
-                            )
-                        ok, payload_val = pickle.loads(bytes(buf))
-                        if not ok:
-                            raise RuntimeError(
-                                f"parallel recipe synthesis worker failed:\n{payload_val}"
-                            )
-                        child_records, child_derivs, child_peak_kib = payload_val
-                        if child_peak_kib > max_child_kib:
-                            max_child_kib = child_peak_kib
-                        for idx, record in child_records:
-                            ordered_records[idx] = record
-                        for deriv_key, deriv_val in child_derivs.items():
-                            snapshot._operation_derivations.setdefault(deriv_key, deriv_val)
-        finally:
-            for fd, (pid, _buf) in children.items():
-                os.close(fd)
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                os.waitpid(pid, 0)
-            if gc_was_enabled:
-                gc.enable()
-            if froze_here:
-                gc.unfreeze()
-        if max_child_kib > 0:
-            synthesis_plan.memory_cost.remember_peak(max_child_kib)
+        child_batches = fork_run_tasks(
+            [
+                (lambda bucket=bucket: _run_synthesis_bucket(bucket))
+                for bucket in buckets[1:]
+            ],
+            parent_task=_run_parent_bucket,
+            memory_cost=synthesis_plan.memory_cost,
+            flush_sqlite=False,
+            initialize_scan_cache=False,
+            worker_label="parallel recipe synthesis worker",
+        )
+        for child_records, child_derivs in child_batches:
+            for idx, record in child_records:
+                ordered_records[idx] = record
+            for deriv_key, deriv_val in child_derivs.items():
+                snapshot._operation_derivations.setdefault(deriv_key, deriv_val)
         for idx in serial_indices:
             ordered_records[idx] = _evaluate_or_skip(idx)
         return tuple(cast(FindingRecipeSynthesisRecord, rec) for rec in ordered_records)
@@ -6027,141 +5904,110 @@ class CurrentSnapshotRecipeBatchEvaluation:
         budget_s = self.frontier_budget.max_simulation_seconds
         deadline = None if budget_s is None else time.monotonic() + budget_s
 
-        children: dict[int, tuple[int, bytearray]] = {}
         ordered: list[FindingRecipeSetSimulation | None] = [None] * count
-        froze_here = not gc.get_freeze_count()
-        gc_was_enabled = gc.isenabled()
-        if froze_here:
-            gc.collect()
-            gc.freeze()
-            gc.disable()
-        try:
-            for bucket in active_buckets:
-                read_fd, write_fd = os.pipe()
-                pid = os.fork()
-                if pid == 0:
-                    os.close(read_fd)
-                    for prev_fd in children:
-                        os.close(prev_fd)
-                    try:
-                        payload_items: list[
-                            tuple[
-                                int,
-                                FindingRecipeSetAssessment,
-                                tuple[
-                                    CodemodPlanDocument,
-                                    CodemodPlanPreflightReport,
-                                    CodemodSimulationReport,
-                                    ArchitectureGuardReport,
-                                    tuple[NominalSourceEdit, ...],
-                                    dict[str, str],
-                                ]
-                                | None,
-                            ]
-                        ] = []
-                        for idx in bucket:
-                            if deadline is not None and time.monotonic() >= deadline:
-                                sim = self._budget_exhausted_simulation(idx)
-                            else:
-                                sim = self._simulate_recipe_set((idx,))
-                            doc_sim = sim.document_simulation
-                            if doc_sim is None:
-                                payload_items.append((idx, sim.assessment, None))
-                            else:
-                                payload_items.append(
-                                    (
-                                        idx,
-                                        sim.assessment,
-                                        (
-                                            doc_sim.document,
-                                            doc_sim.preflight_report,
-                                            doc_sim.simulation,
-                                            doc_sim.architecture_guard_report,
-                                            doc_sim.edit_batch.edits,
-                                            dict(
-                                                doc_sim.after_snapshot_projection.source_overlay_by_file_path
-                                            ),
-                                        ),
-                                    )
-                                )
-                        data = pickle.dumps(
-                            ("ok", payload_items),
-                            protocol=pickle.HIGHEST_PROTOCOL,
-                        )
-                    except BaseException as exc:
-                        data = pickle.dumps(
-                            ("err", f"{type(exc).__name__}: {exc}"),
-                            protocol=pickle.HIGHEST_PROTOCOL,
-                        )
-                    with os.fdopen(write_fd, "wb") as stream:
-                        stream.write(data)
-                    os._exit(0)
-                os.close(write_fd)
-                children[read_fd] = (pid, bytearray())
 
-            while children:
-                ready_fds, _, _ = select.select(list(children.keys()), [], [])
-                for fd in ready_fds:
-                    chunk = os.read(fd, 1 << 20)
-                    if chunk:
-                        children[fd][1].extend(chunk)
-                    else:
-                        pid, buf = children.pop(fd)
-                        os.close(fd)
-                        _, status = os.waitpid(pid, 0)
-                        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
-                            raise RuntimeError(
-                                f"candidate simulation worker {pid} exited abnormally ({status})"
-                            )
-                        tag, payload_val = pickle.loads(bytes(buf))
-                        if tag != "ok":
-                            raise RuntimeError(
-                                f"candidate simulation worker failed: {payload_val}"
-                            )
-                        for idx, assessment, doc_tuple in payload_val:
-                            if doc_tuple is None:
-                                sim = FindingRecipeSetSimulation(assessment)
-                            else:
-                                (
-                                    doc,
-                                    preflight,
-                                    rewrite_sim,
-                                    guard_report,
-                                    edits,
-                                    overlay,
-                                ) = doc_tuple
-                                doc_sim = CodemodPlanDocumentSimulation(
-                                    document=doc,
-                                    preflight_report=preflight,
-                                    simulation=rewrite_sim,
-                                    architecture_guard_report=guard_report,
-                                    after_snapshot_projection=CodemodAfterSnapshotProjection(
-                                        base_snapshot=snapshot,
-                                        source_overlay_by_file_path=overlay,
-                                    ),
-                                    edit_batch=NominalEditBatch(
-                                        compiler=snapshot,
-                                        edits=edits,
-                                    ),
-                                )
-                                sim = FindingRecipeSetSimulation(
-                                    assessment=assessment,
-                                    document_simulation=doc_sim,
-                                )
-                            ordered[idx] = sim
-                            self.recipe_set_simulation_cache[(idx,)] = sim
-        finally:
-            for fd, (pid, _buf) in children.items():
-                os.close(fd)
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                os.waitpid(pid, 0)
-            if gc_was_enabled:
-                gc.enable()
-            if froze_here:
-                gc.unfreeze()
+        def _run_simulation_bucket(
+            bucket: Sequence[int],
+        ) -> list[
+            tuple[
+                int,
+                FindingRecipeSetAssessment,
+                tuple[
+                    CodemodPlanDocument,
+                    CodemodPlanPreflightReport,
+                    CodemodSimulationReport,
+                    ArchitectureGuardReport,
+                    tuple[NominalSourceEdit, ...],
+                    dict[str, str],
+                ]
+                | None,
+            ]
+        ]:
+            payload_items: list[
+                tuple[
+                    int,
+                    FindingRecipeSetAssessment,
+                    tuple[
+                        CodemodPlanDocument,
+                        CodemodPlanPreflightReport,
+                        CodemodSimulationReport,
+                        ArchitectureGuardReport,
+                        tuple[NominalSourceEdit, ...],
+                        dict[str, str],
+                    ]
+                    | None,
+                ]
+            ] = []
+            for idx in bucket:
+                if deadline is not None and time.monotonic() >= deadline:
+                    sim = self._budget_exhausted_simulation(idx)
+                else:
+                    sim = self._simulate_recipe_set((idx,))
+                doc_sim = sim.document_simulation
+                if doc_sim is None:
+                    payload_items.append((idx, sim.assessment, None))
+                else:
+                    payload_items.append(
+                        (
+                            idx,
+                            sim.assessment,
+                            (
+                                doc_sim.document,
+                                doc_sim.preflight_report,
+                                doc_sim.simulation,
+                                doc_sim.architecture_guard_report,
+                                doc_sim.edit_batch.edits,
+                                dict(
+                                    doc_sim.after_snapshot_projection.source_overlay_by_file_path
+                                ),
+                            ),
+                        )
+                    )
+            return payload_items
+
+        bucket_results = fork_run_tasks(
+            [
+                (lambda bucket=bucket: _run_simulation_bucket(bucket))
+                for bucket in active_buckets
+            ],
+            memory_cost=SynthesisWorkerMemoryCost.here(),
+            flush_sqlite=False,
+            initialize_scan_cache=False,
+            worker_label="candidate simulation worker",
+        )
+        for payload_val in bucket_results:
+            for idx, assessment, doc_tuple in payload_val:
+                if doc_tuple is None:
+                    sim = FindingRecipeSetSimulation(assessment)
+                else:
+                    (
+                        doc,
+                        preflight,
+                        rewrite_sim,
+                        guard_report,
+                        edits,
+                        overlay,
+                    ) = doc_tuple
+                    doc_sim = CodemodPlanDocumentSimulation(
+                        document=doc,
+                        preflight_report=preflight,
+                        simulation=rewrite_sim,
+                        architecture_guard_report=guard_report,
+                        after_snapshot_projection=CodemodAfterSnapshotProjection(
+                            base_snapshot=snapshot,
+                            source_overlay_by_file_path=overlay,
+                        ),
+                        edit_batch=NominalEditBatch(
+                            compiler=snapshot,
+                            edits=edits,
+                        ),
+                    )
+                    sim = FindingRecipeSetSimulation(
+                        assessment=assessment,
+                        document_simulation=doc_sim,
+                    )
+                ordered[idx] = sim
+                self.recipe_set_simulation_cache[(idx,)] = sim
         return tuple(cast(FindingRecipeSetSimulation, item) for item in ordered)
 
     @cached_property

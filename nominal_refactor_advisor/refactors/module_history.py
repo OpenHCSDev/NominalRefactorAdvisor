@@ -28,10 +28,6 @@ from nominal_refactor_advisor.codemod_payload import (
     ClassNamedDiscriminatorMixin,
     CodemodPayloadRecord,
     DiscriminatedPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -374,7 +370,7 @@ class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceRepro
     rewrites are checked here; arbitrary provider execution equivalence is not.
     """
 
-    caller_root: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    caller_root: str
 
     def __post_init__(self) -> None:
         caller = Path(self.caller_root).resolve()
@@ -436,9 +432,9 @@ class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
     identities come from the recorded package files, not the current checkout.
     """
 
-    provider_repository: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    source_revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    target_revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    provider_repository: str
+    source_revision: str
+    target_revision: str
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -470,9 +466,9 @@ class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
 class GitModuleSource(CodemodPayloadRecord):
     """A tracked module at one immutable commit, including its package identity."""
 
-    repository: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    repository: str
+    revision: str
+    path: str
 
     def __post_init__(self) -> None:
         repository = Repository(Path(self.repository).resolve())
@@ -505,8 +501,8 @@ class GitModuleSource(CodemodPayloadRecord):
 class RecordedGitModuleMove(CodemodPayloadRecord):
     """An explicitly declared cutover; repositories need not share Git history."""
 
-    before: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    after: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    before: GitModuleSource
+    after: GitModuleSource
 
     def recorded_move(self) -> _RecordedModuleMove:
         return _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())
@@ -521,9 +517,7 @@ class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
     matching names alone never discovers or authorizes a cutover.
     """
 
-    moves: tuple[RecordedGitModuleMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitModuleMove)
-    )
+    moves: tuple[RecordedGitModuleMove, ...]
 
     def recorded_moves(
         self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()
@@ -546,8 +540,8 @@ class GitModuleBindingSource(
     discriminator_field_name: ClassVar[str] = "binding"
     discriminator_label: ClassVar[str] = "Git module binding"
 
-    module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    module: GitModuleSource
+    name: str
 
     def __post_init__(self) -> None:
         table = self.module.binding_table()
@@ -600,8 +594,8 @@ class GitClassDecorationBindingSource(GitModuleBindingSource):
 class RecordedGitDeclarationMove(CodemodPayloadRecord):
     """An explicit same-name declaration cutover between recorded providers."""
 
-    before: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
-    after: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    before: GitDeclarationSource
+    after: GitDeclarationSource
 
     def __post_init__(self) -> None:
         if self.before.name != self.after.name:
@@ -766,9 +760,7 @@ def discover_historical_declaration_moves(
 class ReconcileGitDeclarationImportsOperation(_DirectGitBindingImportsOperation):
     """Reconcile source declarations; generated or imported names remain invalid."""
 
-    moves: tuple[RecordedGitDeclarationMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitDeclarationMove)
-    )
+    moves: tuple[RecordedGitDeclarationMove, ...]
 
     @classmethod
     def from_unresolved_imports(
@@ -832,8 +824,8 @@ def _reexport_import_step(
 class GitReexportSource(CodemodPayloadRecord):
     """An immutable re-export binding proved by following its from-import chain to a declaration."""
 
-    module: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    module: GitModuleSource
+    name: str
 
     def __post_init__(self) -> None:
         if self.name in self.module.binding_table().declared_names:
@@ -863,8 +855,8 @@ class GitReexportSource(CodemodPayloadRecord):
 class RecordedGitReexportMove(CodemodPayloadRecord):
     """An explicit cutover from a proved immutable re-export to its destination declaration."""
 
-    before: GitReexportSource = codemod_payload_field(PayloadRecordValueCodec(GitReexportSource))
-    after: GitDeclarationSource = codemod_payload_field(PayloadRecordValueCodec(GitDeclarationSource))
+    before: GitReexportSource
+    after: GitDeclarationSource
 
     def __post_init__(self) -> None:
         if self.before.name != self.after.name:
@@ -875,6 +867,4 @@ class RecordedGitReexportMove(CodemodPayloadRecord):
 class ReconcileGitReexportImportsOperation(_DirectGitBindingImportsOperation):
     """Reconcile callers of proved immutable re-exports without relaxing GitDeclarationSource."""
 
-    moves: tuple[RecordedGitReexportMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecordedGitReexportMove)
-    )
+    moves: tuple[RecordedGitReexportMove, ...]

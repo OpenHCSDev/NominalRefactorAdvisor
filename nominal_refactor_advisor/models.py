@@ -12,6 +12,7 @@ import keyword
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import (
     dataclass,
     field,
@@ -221,13 +222,6 @@ class EnvironmentReadKind(StrEnum):
         _owner, separator, method_name = self.value.partition(".")
         return method_name if separator else None
 
-@dataclass(frozen=True)
-class SourceLocationZipDescriptorShape(SemanticRecord):
-    """Shared schema for zipped source-location descriptor declarations."""
-
-    line_numbers_attribute_name: str
-    symbol_names_attribute_name: str
-
 
 @dataclass(frozen=True)
 class ImpactDelta(SemanticRecord):
@@ -388,8 +382,6 @@ class FindingMetrics(SemanticRecord):
 
     @property
     def picked_base(self) -> DeclaredBasePick | None:
-        """The picker's intermediate base choice, when these metrics accept one."""
-
         return None
 
     def estimated_removable_loc(self) -> int:
@@ -424,20 +416,7 @@ class FindingMetrics(SemanticRecord):
         """Stable `--diff-base` matching key for this finding across edits."""
 
         primary = finding.primary_evidence
-        if finding.pattern_id is PatternId.DEAD_MODULE:
-            return (
-                finding.detector_id,
-                str(finding.pattern_id.value),
-                finding.title,
-                "" if primary is None else primary.file_path,
-            )
-        return (
-            finding.detector_id,
-            str(finding.pattern_id.value),
-            finding.title,
-            "" if primary is None else primary.file_path,
-            "" if primary is None else primary.symbol,
-        )
+        return finding.pattern_id.diff_delta_key(finding, primary)
 
     def relocated_diff_delta_key(
         self, finding: RefactorFinding
@@ -861,9 +840,7 @@ class CarriedReferenceRewrites(DeclarationReferenceMetrics):
 
     rewrites: tuple[tuple[str, tuple[str, ...]], ...]
 
-    @property
-    def carried_rewrites(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        return self.rewrites
+    carried_rewrites = AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')
 
 
 @dataclass(frozen=True)
@@ -1284,9 +1261,7 @@ class DeclaredBasePickMetrics(FindingMetrics):
 
     base_pick: DeclaredBasePick | None = field(default=None, kw_only=True)
 
-    @property
-    def picked_base(self) -> DeclaredBasePick | None:
-        return self.base_pick
+    picked_base = AliasProperty[DeclaredBasePick | None]('base_pick')
 
     def with_base_pick(self, pick: DeclaredBasePick) -> Self:
         return replace(self, base_pick=pick)
