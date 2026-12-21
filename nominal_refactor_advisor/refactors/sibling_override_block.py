@@ -10,6 +10,7 @@ procedure (IMPL-12, Paper1 Theorem 4.6).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -51,27 +52,10 @@ _BUILTIN_NAMES = frozenset(dir(builtins))
 _MIN_BLOCK_DUMP_LEN = 200
 
 
-@dataclass(frozen=True)
-class SiblingBlockOccurrenceSpec(CodemodPayloadRecord):
-    """One sibling class method containing the repeated 2-statement chained block."""
-
-    file_path: str
-    class_qualname: str
-    method_name: str
-    first_stmt_line: int
+SiblingBlockOccurrenceSpec = declare_record('SiblingBlockOccurrenceSpec', [('file_path', 'str'), ('class_qualname', 'str'), ('method_name', 'str'), ('first_stmt_line', 'int')], _bases=(CodemodPayloadRecord,))
 
 
-@dataclass(frozen=True)
-class SiblingOverrideBlockSite:
-    """One repeated 2-statement chained computation shared by >=2 independent sibling overrides."""
-
-    ancestor_file_path: str
-    ancestor_qualname: str
-    ancestor_line: int
-    method_name: str
-    output_var: str
-    input_params: tuple[str, ...]
-    occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
+SiblingOverrideBlockSite = declare_record('SiblingOverrideBlockSite', [('ancestor_file_path', 'str'), ('ancestor_qualname', 'str'), ('ancestor_line', 'int'), ('method_name', 'str'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('occurrences', 'tuple[SiblingBlockOccurrenceSpec, ...]')])
 
 
 class MethodBindingKind:
@@ -224,13 +208,7 @@ def _ordered_method_params(func: FunctionNode) -> tuple[str, ...]:
     )
 
 
-@dataclass(frozen=True)
-class _ExtractedBlockCandidate:
-    s1: ast.stmt
-    s2: ast.stmt
-    output_var: str
-    input_params: tuple[str, ...]
-    key_dump: tuple[str, str]
+_ExtractedBlockCandidate = declare_record('_ExtractedBlockCandidate', [('s1', 'ast.stmt'), ('s2', 'ast.stmt'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')])
 
 
 def _chained_blocks_in_method(

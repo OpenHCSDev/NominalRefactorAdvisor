@@ -12,6 +12,7 @@ the declaration that reads back.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import ABC, abstractmethod
@@ -95,24 +96,13 @@ class ReadsBack(NeedsInput):
         )
 
 
-class DraggedReadsBack(ReadsBack):
-    """Only declarations the roots need, which move with them, read back: the
-    roots go down once they stop needing those, or those stop reading back."""
-
-    shape = "`{hub}`'s {roots} read nothing back themselves; declarations they drag along do"
+DraggedReadsBack = declare_member('DraggedReadsBack', (ReadsBack,), shape="`{hub}`'s {roots} read nothing back themselves; declarations they drag along do")
 
 
-class SoleReaderKept(ReadsBack):
-    """The moved code reads back only from the one reader, which cannot take it."""
-
-    shape = "{roots} read back only from {below}, which cannot take them"
+SoleReaderKept = declare_member('SoleReaderKept', (ReadsBack,), shape='{roots} read back only from {below}, which cannot take them')
 
 
-class OneReaderReadsBack(ReadsBack):
-    """The moved code reads back toward one module that must load it: the
-    modules between them are the cycle to cut, one inversion."""
-
-    shape = "{roots} read back toward {below} alone"
+OneReaderReadsBack = declare_member('OneReaderReadsBack', (ReadsBack,), shape='{roots} read back toward {below} alone')
 
 
 class CentralClassReadsBack(ReadsBack):
@@ -134,11 +124,7 @@ class CentralClassReadsBack(ReadsBack):
         )
 
 
-class HubFanReadsBack(ReadsBack):
-    """The moved code reads back toward several modules that must load it:
-    inverting what it reads is a decision about their layering, not a move."""
-
-    shape = "{roots} read back toward {below}: a hub fan, inverting it is a design input"
+HubFanReadsBack = declare_member('HubFanReadsBack', (ReadsBack,), shape='{roots} read back toward {below}: a hub fan, inverting it is a design input')
 
 
 @dataclass(frozen=True)

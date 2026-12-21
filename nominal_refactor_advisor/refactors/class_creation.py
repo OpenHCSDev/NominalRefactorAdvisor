@@ -20,6 +20,7 @@ expression it could not prove.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders, GlobalTypeVariableSources, _AstReadShapeVisitor
@@ -663,13 +664,7 @@ methods call their arguments, so this table declares it."""
 BUILTIN_CONTAINERS = {f"builtins.{kind.__name__}": kind for kind in REFERENCE_STORES}
 
 
-@dataclass(frozen=True)
-class FunctionDecorator:
-    """What a modelled decorator makes of the value it decorates: a value of
-    `returns` (None: the same value), with `stores` set on it."""
-
-    returns: type | None
-    stores: frozenset[str] = frozenset()
+FunctionDecorator = declare_record('FunctionDecorator', [('returns', 'type | None'), ('stores', 'frozenset[str]', frozenset())])
 
 
 FUNCTION_DECORATORS = {
@@ -884,27 +879,10 @@ class MroWalk:
         return cls(order, order, order[0] if order else "", frozenset())
 
 
-@dataclass(frozen=True)
-class CreationCode:
-    """One function that runs while a class is created, with its source."""
-
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-    location: str
-    owner: CompactIndexedClass | None
-    """The scanned class declaring it, for resolving `cls.` and `mcs.` calls."""
-    is_method: bool = True
-    parsed_module: ParsedModule | None = None
+CreationCode = declare_record('CreationCode', [('node', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('location', 'str'), ('owner', 'CompactIndexedClass | None'), ('is_method', 'bool', True), ('parsed_module', 'ParsedModule | None', None)])
 
 
-@dataclass(frozen=True)
-class BuiltinContainer:
-    """A value proved to be a builtin container, with the type arguments its
-    declaration names, read where `owner`'s module binds names at `line`."""
-
-    kind: type
-    arguments: tuple[ast.expr, ...]
-    owner: CompactIndexedClass
-    line: int
+BuiltinContainer = declare_record('BuiltinContainer', [('kind', 'type'), ('arguments', 'tuple[ast.expr, ...]'), ('owner', 'CompactIndexedClass'), ('line', 'int')])
 
 
 class DirectSubclassEffect(ABC):

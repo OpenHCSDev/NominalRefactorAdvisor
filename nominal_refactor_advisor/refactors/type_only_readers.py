@@ -9,6 +9,7 @@ that reads a member only the class declares refuses the retype, named.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -62,9 +63,7 @@ from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, Pr
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
 
 
-class TypeOnlyReadRefused(NeedsInput):
-    """A guarded import every one of whose names the module reads at most as a
-    type, which no base below it can serve: each subclass names why."""
+TypeOnlyReadRefused = declare_member('TypeOnlyReadRefused', (NeedsInput,))
 
 
 class NoLowerBase(TypeOnlyReadRefused):
@@ -590,15 +589,7 @@ PROPERTY_DECORATORS = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class ContractMember:
-    """One member stub or typed attribute declared on an extracted contract ABC."""
-
-    name: str
-    source: str
-    is_abstract: bool
-    required_imports: tuple[str, ...]
-    read_modules: frozenset[str]
+ContractMember = declare_record('ContractMember', [('name', 'str'), ('source', 'str'), ('is_abstract', 'bool'), ('required_imports', 'tuple[str, ...]'), ('read_modules', 'frozenset[str]')])
 
 
 @dataclass(frozen=True)

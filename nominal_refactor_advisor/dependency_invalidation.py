@@ -28,6 +28,7 @@ dependency on any consumer repository):
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import dis
@@ -143,17 +144,7 @@ def _signature_skeleton(node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST
     )
 
 
-@dataclass
-class _ModuleDeltaAccumulator:
-    """Mutable collector filled in a single polymorphic pass over touched `DeclarationUnit` keys."""
-
-    classes: set[str] = field(default_factory=set)
-    members: set[str] = field(default_factory=set)
-    top_level: set[str] = field(default_factory=set)
-    interface_names: set[str] = field(default_factory=set)
-    changed_unannotated: set[str] = field(default_factory=set)
-    has_side_effect: bool = False
-    has_non_function_change: bool = False
+_ModuleDeltaAccumulator = declare_record('_ModuleDeltaAccumulator', [('classes', 'set[str]', field(default_factory=set)), ('members', 'set[str]', field(default_factory=set)), ('top_level', 'set[str]', field(default_factory=set)), ('interface_names', 'set[str]', field(default_factory=set)), ('changed_unannotated', 'set[str]', field(default_factory=set)), ('has_side_effect', 'bool', False), ('has_non_function_change', 'bool', False)], frozen=False)
 
 
 class _TrackedUsageUnit:
@@ -358,10 +349,7 @@ class FieldUnit(_ClassMemberDeclarationUnit):
         return cls._owner_is_used(qualified, reads)
 
 
-class FamilyUnit(_TrackedUsageUnit, DeclarationUnit):
-    """Transitive repository subclass membership of a base class."""
-
-    value = "family"
+FamilyUnit = declare_member('FamilyUnit', (_TrackedUsageUnit, DeclarationUnit), value='family')
 
 
 class SideEffectUnit(DeclarationUnit):
@@ -1691,18 +1679,7 @@ class SerializedArtifactBundle:
         )
 
 
-@dataclass(frozen=True)
-class ForkPointArtifactKey:
-    """Immutable fork-point artifact key carrying full provenance (never PR-specific report_roots).
-
-    ``lineage`` uses worktree-independent ``CommitCodeIdentity(fork_point, code)``, and
-    ``provenance`` holds the exact compiler/source provenance record (e.g. ``ForkPointKey``
-    carrying ``SourceState``, working directory, provider search order, and compiler options).
-    """
-
-    lineage: CommitCodeIdentity
-    slot_name: str
-    provenance: Hashable
+ForkPointArtifactKey = declare_record('ForkPointArtifactKey', [('lineage', 'CommitCodeIdentity'), ('slot_name', 'str'), ('provenance', 'Hashable')])
 
 
 ArtifactT = TypeVar("ArtifactT")
@@ -1824,21 +1801,10 @@ def _as_type(obj: object) -> type[object]:
     return obj if isinstance(obj, type) else type(obj)
 
 
-@dataclass(frozen=True)
-class CodeUnit:
-    """One executed repository function/method identified by repo-relative path and qualname."""
-
-    path: str
-    name: str
+CodeUnit = declare_record('CodeUnit', [('path', 'str'), ('name', 'str')])
 
 
-@dataclass(frozen=True)
-class _ObservedReadSurface:
-    """Shared read-set surface inherited by `ExecutedUnits` and `BuildReads`."""
-
-    names: frozenset[str]
-    imported: frozenset[str]
-    families: frozenset[str]
+_ObservedReadSurface = declare_record('_ObservedReadSurface', [('names', 'frozenset[str]'), ('imported', 'frozenset[str]'), ('families', 'frozenset[str]')])
 
 
 @dataclass(frozen=True)

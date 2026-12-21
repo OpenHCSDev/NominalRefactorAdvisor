@@ -1,6 +1,7 @@
 """Syntax-only Python builtin call identities and decoded argument shapes."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC
@@ -393,11 +394,7 @@ class Hasattr(AttributeLookup):
     signature = (BuiltinCallName.HASATTR, 2)
 
 
-@dataclass(frozen=True)
-class AttributeMutation(AttributeAccessCall):
-    """Writes or deletes the attribute."""
-
-    looks_up = False
+AttributeMutation = declare_record('AttributeMutation', _bases=(AttributeAccessCall,), namespace={'looks_up': False})
 
 
 @dataclass(frozen=True)
@@ -435,10 +432,7 @@ class NamespaceCall(BuiltinCall):
         return (f"{self.builtin}[]", f"{self.builtin}()", slice_node)
 
 
-@dataclass(frozen=True)
-class Globals(NamespaceCall):
-    signature = (BuiltinCallName.GLOBALS, 0)
-    is_globals = True
+Globals = declare_record('Globals', _bases=(NamespaceCall,), namespace={'signature': (BuiltinCallName.GLOBALS, 0), 'is_globals': True})
 
 
 @dataclass(frozen=True)
@@ -446,11 +440,7 @@ class Locals(NamespaceCall):
     signature = (BuiltinCallName.LOCALS, 0)
 
 
-@dataclass(frozen=True)
-class TypeCall(BuiltinCall):
-    """A call of ``type``: a query of one object or the creation of a class."""
-
-    is_type_call = True
+TypeCall = declare_record('TypeCall', _bases=(BuiltinCall,), namespace={'is_type_call': True})
 
 
 @dataclass(frozen=True)

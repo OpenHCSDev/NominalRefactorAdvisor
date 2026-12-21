@@ -11,6 +11,7 @@ plus symbol-level co-location vs semantic cycle classification and `min_legal_st
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import json
@@ -248,12 +249,7 @@ def _build_boundary_chain_steps(
     return steps
 
 
-@dataclass(frozen=True)
-class BoundaryStepFailure:
-    """One boundary split step that failed preflight when `--drop-failing` is active."""
-
-    step: tuple[str, ...]
-    reason: str
+BoundaryStepFailure = declare_record('BoundaryStepFailure', [('step', 'tuple[str, ...]'), ('reason', 'str')])
 
 
 @dataclass(frozen=True)

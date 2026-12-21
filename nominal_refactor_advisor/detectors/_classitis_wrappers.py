@@ -8,6 +8,7 @@ and delegate final structural verification directly to the existing codemod auth
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -88,44 +89,16 @@ _EXCLUDED_BASE_NAMES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class SingleCallerWrapperCandidate:
-    """One top-level zero-base concrete class with >= 1 non-lifecycle method."""
-
-    class_name: str
-    line: int
-    method_count: int
+SingleCallerWrapperCandidate = declare_record('SingleCallerWrapperCandidate', [('class_name', 'str'), ('line', 'int'), ('method_count', 'int')])
 
 
-@dataclass(frozen=True)
-class NamespaceClassCandidate(SingleCallerWrapperCandidate):
-    """One top-level stateless namespace-bag class candidate in a module."""
-
-    constant_count: int
-    own_member_names: tuple[str, ...]
+NamespaceClassCandidate = declare_record('NamespaceClassCandidate', [('constant_count', 'int'), ('own_member_names', 'tuple[str, ...]')], _bases=(SingleCallerWrapperCandidate,))
 
 
-@dataclass(frozen=True, slots=True)
-class UppercaseCallSite:
-    """One call expression targeting an uppercase class-like name."""
-
-    called_name: str
-    line: int
-    enclosing_scope: str
+UppercaseCallSite = declare_record('UppercaseCallSite', [('called_name', 'str'), ('line', 'int'), ('enclosing_scope', 'str')], slots=True)
 
 
-@dataclass(frozen=True)
-class ClassitisWrapperModuleProjection(CompactModuleIdentity):
-    """Compact cached per-module facts for P171 (`stateless_namespace_class`) and P172 (`single_caller_wrapper`)."""
-
-    is_test_module: bool
-    namespace_candidates: tuple[NamespaceClassCandidate, ...]
-    wrapper_candidates: tuple[SingleCallerWrapperCandidate, ...]
-    imported_symbols: tuple[tuple[str, str], ...]
-    imported_modules: tuple[str, ...]
-    uppercase_calls: tuple[UppercaseCallSite, ...]
-    non_import_upper_refs: tuple[tuple[str, str], ...]
-    accessed_attrs: frozenset[str]
+ClassitisWrapperModuleProjection = declare_record('ClassitisWrapperModuleProjection', [('is_test_module', 'bool'), ('namespace_candidates', 'tuple[NamespaceClassCandidate, ...]'), ('wrapper_candidates', 'tuple[SingleCallerWrapperCandidate, ...]'), ('imported_symbols', 'tuple[tuple[str, str], ...]'), ('imported_modules', 'tuple[str, ...]'), ('uppercase_calls', 'tuple[UppercaseCallSite, ...]'), ('non_import_upper_refs', 'tuple[tuple[str, str], ...]'), ('accessed_attrs', 'frozenset[str]')], _bases=(CompactModuleIdentity,))
 
 
 def _method_def_probe(node: ast.AST):

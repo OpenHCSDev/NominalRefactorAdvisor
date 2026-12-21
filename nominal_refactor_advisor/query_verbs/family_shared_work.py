@@ -9,6 +9,7 @@ Implements:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -251,18 +252,7 @@ def _collect_subtree_ops(node: ast.AST) -> tuple[str, ...]:
     return tuple(ops)
 
 
-@dataclass(frozen=True)
-class _StmtDigest:
-    kind: str
-    start_line: int
-    end_line: int
-    span_loc: int
-    header_text: str
-    header_ops: frozenset[str]
-    all_ops: frozenset[str]
-    lhs_names: frozenset[str]
-    body_children: tuple[_StmtDigest, ...] = ()
-    else_children: tuple[_StmtDigest, ...] = ()
+_StmtDigest = declare_record('_StmtDigest', [('kind', 'str'), ('start_line', 'int'), ('end_line', 'int'), ('span_loc', 'int'), ('header_text', 'str'), ('header_ops', 'frozenset[str]'), ('all_ops', 'frozenset[str]'), ('lhs_names', 'frozenset[str]'), ('body_children', 'tuple[_StmtDigest, ...]', ()), ('else_children', 'tuple[_StmtDigest, ...]', ())])
 
 
 def _digest_stmt(stmt: ast.AST) -> _StmtDigest:
@@ -1278,14 +1268,7 @@ def _first_receiver_annotation_types(fn_node: ast.FunctionDef | ast.AsyncFunctio
     return ()
 
 
-@dataclass(frozen=True)
-class _DispatchHandlerInfo:
-    op_name: str
-    receiver_types: tuple[str, ...]
-    handler_name: str
-    start_line: int
-    end_line: int
-    stmt_count: int
+_DispatchHandlerInfo = declare_record('_DispatchHandlerInfo', [('op_name', 'str'), ('receiver_types', 'tuple[str, ...]'), ('handler_name', 'str'), ('start_line', 'int'), ('end_line', 'int'), ('stmt_count', 'int')])
 
 
 @dataclass(frozen=True)

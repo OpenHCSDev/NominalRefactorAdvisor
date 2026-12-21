@@ -1,6 +1,7 @@
 """Leaf records, schema constants, and pure helpers for `nra query`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import builtins
 import difflib
@@ -602,10 +603,7 @@ class AccessMode(LabelledKind, metaclass=AutoRegisterMeta):
     """How one recorded field access touches its member; access records carry its `label`."""
 
 
-class DeclareAccess(AccessMode):
-    """A class-body declaration of the member."""
-
-    label = "declare"
+DeclareAccess = declare_member('DeclareAccess', (AccessMode,), label='declare')
 
 
 class UseAccess(AccessMode):

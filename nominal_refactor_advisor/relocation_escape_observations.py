@@ -12,6 +12,7 @@ each family's module record carries.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -123,12 +124,7 @@ class ScanSiteFamily(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class DefinitionNames:
-    """Every class the scan declares by simple name, and each module's functions."""
-
-    class_names: frozenset[str]
-    function_names_by_module: dict[str, frozenset[str]]
+DefinitionNames = declare_record('DefinitionNames', [('class_names', 'frozenset[str]'), ('function_names_by_module', 'dict[str, frozenset[str]]')])
 
 
 @dataclass(frozen=True)
@@ -179,12 +175,7 @@ class NumberedFunctionSite(NumberedDefinitionSite):
         return self.group in names.function_names_by_module.get(self.module_name, frozenset())
 
 
-@dataclass(frozen=True)
-class ModuleDefinitionNames:
-    """The classes and the functions one module declares, by simple name."""
-
-    class_names: tuple[str, ...]
-    function_names: tuple[str, ...]
+ModuleDefinitionNames = declare_record('ModuleDefinitionNames', [('class_names', 'tuple[str, ...]'), ('function_names', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -259,13 +250,7 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class FamilyMethodRead:
-    """One attribute read and its lexical function and top-level class."""
-
-    name: str
-    consumer: str
-    owner: str
+FamilyMethodRead = declare_record('FamilyMethodRead', [('name', 'str'), ('consumer', 'str'), ('owner', 'str')])
 
 
 @dataclass(frozen=True)
@@ -823,15 +808,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class ClassMethods:
-    """One class by simple name: the bases it is written with, and the methods it
-    declares any other way than by returning one attribute of its receiver
-    (computing bodies and stubs alike: either makes the name an interface)."""
-
-    name: str
-    bases: tuple[str, ...]
-    declared_otherwise: tuple[str, ...]
+ClassMethods = declare_record('ClassMethods', [('name', 'str'), ('bases', 'tuple[str, ...]'), ('declared_otherwise', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)

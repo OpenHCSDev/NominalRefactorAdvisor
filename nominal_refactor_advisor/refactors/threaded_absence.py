@@ -8,6 +8,7 @@ family member decided once by the caller.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -703,11 +704,7 @@ class _FromOptionalArgWrap(_CallArgWrapping):
     uses_from_optional = ConstantProperty[bool](True)
 
 
-@dataclass(frozen=True)
-class _RewrittenCallArg:
-    file_path: str
-    arg_expr: ast.expr
-    wrapping: _CallArgWrapping
+_RewrittenCallArg = declare_record('_RewrittenCallArg', [('file_path', 'str'), ('arg_expr', 'ast.expr'), ('wrapping', '_CallArgWrapping')])
 
 
 def _is_syntactically_non_none(expr: ast.expr) -> bool:
@@ -999,14 +996,7 @@ class _PassiveOverrideParamEdit(_ParamSignatureRewriteMixin):
     """Parameter annotation/default rewrite for a passive (stub/unused/del-only) override."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ProvedBranch(PushedBranchCallCaptureMixin):
-    """One proved absence branch ready to become a method on the Held/Absent family."""
-
-    probe_line: int
-    site: ThreadedAbsenceBranchSite
-    absent_body: tuple[ast.stmt, ...]
-    held_body: tuple[ast.stmt, ...]
+_ProvedBranch = declare_record('_ProvedBranch', [('probe_line', 'int'), ('site', 'ThreadedAbsenceBranchSite'), ('absent_body', 'tuple[ast.stmt, ...]'), ('held_body', 'tuple[ast.stmt, ...]')], _bases=(PushedBranchCallCaptureMixin,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1022,22 +1012,10 @@ class _FamilyMethodSpec(_ProvedBranch, _ParamSignatureRewriteMixin, EnclosedFunc
         return _is_noop_body(self.absent_body)
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ResolvedFamilyHierarchyMixin:
-    """Shared resolved hierarchy anchor and cross-file reachability facts."""
-
-    family_anchor_line: int
-    reaching_symbols: frozenset[str]
-    owner_qualnames_by_file: Mapping[str, frozenset[str]]
+_ResolvedFamilyHierarchyMixin = declare_record('_ResolvedFamilyHierarchyMixin', [('family_anchor_line', 'int'), ('reaching_symbols', 'frozenset[str]'), ('owner_qualnames_by_file', 'Mapping[str, frozenset[str]]')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ResolvedThreadedHierarchy(_ResolvedFamilyHierarchyMixin):
-    """Connected single-function or overriding hierarchy for a threaded parameter."""
-
-    passive_overrides: tuple[_PassiveOverrideParamEdit, ...]
-    branching_overrides: tuple[_FamilyMethodSpec, ...]
-    passthrough_super_args: frozenset[tuple[str, int, int]]
+_ResolvedThreadedHierarchy = declare_record('_ResolvedThreadedHierarchy', [('passive_overrides', 'tuple[_PassiveOverrideParamEdit, ...]'), ('branching_overrides', 'tuple[_FamilyMethodSpec, ...]'), ('passthrough_super_args', 'frozenset[tuple[str, int, int]]')], _bases=(_ResolvedFamilyHierarchyMixin,), kw_only=True)
 
 
 class _OverrideParamPlacement(ABC):
@@ -2465,22 +2443,10 @@ def _existing_shared_presence_hint(snapshot: CodemodSourceSnapshot) -> str:
     return ""
 
 
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilySpecMixin:
-    """Shared target family name and docstring for codemods introducing a Held/Absent nominal family."""
-
-    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+NewNominalFamilySpecMixin = declare_record('NewNominalFamilySpecMixin', [('family_name', 'str', codemod_payload_field(RequiredStringPayloadValueCodec())), ('family_docstring', 'str', codemod_payload_field(RequiredStringPayloadValueCodec()))], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilyMethodSpecMixin(NewNominalFamilySpecMixin):
-    """Shared family and method naming spec for Held/Absent family proofs and operations."""
-
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+NewNominalFamilyMethodSpecMixin = declare_record('NewNominalFamilyMethodSpecMixin', [('method_name', 'str', codemod_payload_field(RequiredStringPayloadValueCodec())), ('method_docstring', 'str | None', codemod_payload_field(OptionalStringPayloadValueCodec(), default=None))], _bases=(NewNominalFamilySpecMixin,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3224,11 +3190,7 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
         return tuple(all_edits)
 
 
-@dataclass(frozen=True, kw_only=True)
-class NewNominalFamilyOperationABC(
-    RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin
-):
-    """Shared payload schema for codemods introducing a Held/Absent nominal family."""
+NewNominalFamilyOperationABC = declare_record('NewNominalFamilyOperationABC', _bases=(RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

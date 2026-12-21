@@ -1,6 +1,7 @@
 """Nominal count records derived from emitted refactoring findings."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import Counter
 from collections.abc import Iterable
@@ -10,20 +11,10 @@ from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.models import RefactorFinding
 
 
-@dataclass(frozen=True)
-class FindingPatternCount(SemanticRecord):
-    """Cached finding count for one canonical pattern id."""
-
-    pattern_id: int
-    count: int
+FindingPatternCount = declare_record('FindingPatternCount', [('pattern_id', 'int'), ('count', 'int')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class FindingDetectorCount(SemanticRecord):
-    """Observed finding count for one detector family."""
-
-    detector_id: str
-    count: int
+FindingDetectorCount = declare_record('FindingDetectorCount', [('detector_id', 'str'), ('count', 'int')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)

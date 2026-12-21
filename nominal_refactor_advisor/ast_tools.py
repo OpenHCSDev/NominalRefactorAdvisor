@@ -7,6 +7,7 @@ directly.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import weakref
@@ -149,31 +150,16 @@ FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 _DEFAULT_PARSE_WORKERS = 1
 
 
-@dataclass(frozen=True)
-class SemanticHashCacheSchema:
-    """Nominal schema identity for persisted source semantic-hash entries."""
-
-    version: int = 5
+SemanticHashCacheSchema = declare_record('SemanticHashCacheSchema', [('version', 'int', 5)])
 
 
-@dataclass(frozen=True, kw_only=True)
-class FileStat:
-    """A source file's path, modification time and size: one stat identity."""
-
-    path: str
-    mtime_ns: int
-    size: int
+FileStat = declare_record('FileStat', [('path', 'str'), ('mtime_ns', 'int'), ('size', 'int')], kw_only=True)
 
 
 semantic_hash_cache_schema = SemanticHashCacheSchema()
 
 
-@dataclass(frozen=True)
-class CollectedFamilyCacheSchema:
-    """Schema identity for persisted collected-family item projections."""
-
-    version: int = 38
-    max_payload_bytes: int = 100_000
+CollectedFamilyCacheSchema = declare_record('CollectedFamilyCacheSchema', [('version', 'int', 38), ('max_payload_bytes', 'int', 100000)])
 
 
 @dataclass(frozen=True)
@@ -607,16 +593,7 @@ _PYTHON_MODULE_INPUTS: ContextVar[PythonModuleInputs] = ContextVar(
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class PythonModuleParseContext(ParseCacheDirectory):
-    """Parse-time context shared by sequential and concurrent module loading."""
-
-    analysis_root: Path
-    inputs: PythonModuleInputs = field(
-        default_factory=PythonModuleInputs.current, compare=False, repr=False
-    )
-
-    source_root = AliasProperty[Path]('analysis_root')
+PythonModuleParseContext = declare_record('PythonModuleParseContext', [('analysis_root', 'Path'), ('inputs', 'PythonModuleInputs', field(default_factory=PythonModuleInputs.current, compare=False, repr=False))], _bases=(ParseCacheDirectory,), kw_only=True, namespace={'source_root': AliasProperty[Path]('analysis_root')})
 
 
 def _collected_family_implementation_module_names(
@@ -789,12 +766,7 @@ def release_process_heap_pages() -> None:
         trim(0)
 
 
-@dataclass(frozen=True)
-class CompactModuleIdentity:
-    """Shared source identity for AST-free per-module projections."""
-
-    module_name: str
-    file_path: str
+CompactModuleIdentity = declare_record('CompactModuleIdentity', [('module_name', 'str'), ('file_path', 'str')])
 
 
 class ParsedModuleFact(ABC):
@@ -1850,17 +1822,10 @@ class EagerNameLoadCollector(EagerFunctionAnnotationVisitor):
         StatementValue.of(node).visit_with(self)
 
 
-@dataclass(frozen=True)
-class AstCallObservation:
-    call: ast.Call
-    matched_name: str
+AstCallObservation = declare_record('AstCallObservation', [('call', 'ast.Call'), ('matched_name', 'str')])
 
 
-@dataclass(frozen=True)
-class _BuilderCallContext:
-    call: ast.Call
-    callee_name: str
-    field_pairs: tuple[tuple[str, ast.AST], ...]
+_BuilderCallContext = declare_record('_BuilderCallContext', [('call', 'ast.Call'), ('callee_name', 'str'), ('field_pairs', 'tuple[tuple[str, ast.AST], ...]')])
 
 
 AstScopedNode: TypeAlias = ast.AST
@@ -2044,10 +2009,7 @@ class ClassScopedAstObservation(ScopedAstObservation):
         return spec.build_scoped_function(parsed_module, function, self)
 
 
-@dataclass(frozen=True)
-class ClassAstObservation:
-    node: ast.ClassDef
-    is_dataclass_family: bool
+ClassAstObservation = declare_record('ClassAstObservation', [('node', 'ast.ClassDef'), ('is_dataclass_family', 'bool')])
 
 
 class ClassFunctionStackNodeVisitor(ast.NodeVisitor, ABC):
@@ -2381,13 +2343,7 @@ def _site_items_have_sites(items: tuple[object, ...], config: object) -> bool:
     return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
 
 
-class PresenceSiteModuleFamilyMixin:
-    """Cross-module site family whose context modules are needed only when target
-    modules contain at least one site."""
-
-    report_presence_predicate: ClassVar[
-        Callable[[tuple[object, ...], object], bool] | None
-    ] = staticmethod(_site_items_have_sites)
+PresenceSiteModuleFamilyMixin = declare_member('PresenceSiteModuleFamilyMixin', report_presence_predicate=staticmethod(_site_items_have_sites))
 
 
 class CollectedFamily(
@@ -5721,16 +5677,7 @@ REGISTRATION_DECORATOR_FAMILY = AstNameFamily(
 )
 
 
-@dataclass(frozen=True)
-class LexicalSyntaxScope:
-    """Interned lexical owner state shared by every node in one scope."""
-
-    owner_node_index: int = 0
-    names: tuple[str, ...] = ()
-    class_names: tuple[str, ...] = ()
-    function_names: tuple[str, ...] = ()
-    function_node_indices: tuple[int, ...] = ()
-    executable_function_index: int = -1
+LexicalSyntaxScope = declare_record('LexicalSyntaxScope', [('owner_node_index', 'int', 0), ('names', 'tuple[str, ...]', ()), ('class_names', 'tuple[str, ...]', ()), ('function_names', 'tuple[str, ...]', ()), ('function_node_indices', 'tuple[int, ...]', ()), ('executable_function_index', 'int', -1)])
 
 
 _REVERSED_AST_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {}
@@ -6485,10 +6432,7 @@ class LiteralDispatchCaseMatcher:
 LITERAL_DISPATCH_CASE_MATCHER = LiteralDispatchCaseMatcher()
 
 
-@dataclass(frozen=True)
-class _LiteralDispatchCompare:
-    left: ast.AST
-    right: ast.AST
+_LiteralDispatchCompare = declare_record('_LiteralDispatchCompare', [('left', 'ast.AST'), ('right', 'ast.AST')])
 
 
 class _LiteralDispatchCompareStep(EffectStep[ast.AST, _LiteralDispatchCompare]):

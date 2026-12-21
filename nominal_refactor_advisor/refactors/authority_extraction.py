@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -26,11 +27,7 @@ from nominal_refactor_advisor.semantic_descent import (
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceDerivedAuthorityProjectionOperation(RepositorySourceReprovedOperation):
-    """Exact authority/projection pair whose edits derive from current source."""
-
-    projection_target: SourceRewriteTarget
+SourceDerivedAuthorityProjectionOperation = declare_record('SourceDerivedAuthorityProjectionOperation', [('projection_target', 'SourceRewriteTarget')], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

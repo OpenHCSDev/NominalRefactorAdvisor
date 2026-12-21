@@ -7,6 +7,7 @@ morphisms can be cancelled before a codemod materialises a rewrite.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -29,13 +30,7 @@ from nominal_refactor_advisor.source_index import (
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProductForwardIdentity:
-    """Product carrier/source/field identity shared by forward projections."""
-
-    carrier_name: str
-    source_name: str
-    field_names: tuple[str, ...]
+ProductForwardIdentity = declare_record('ProductForwardIdentity', [('carrier_name', 'str'), ('source_name', 'str'), ('field_names', 'tuple[str, ...]')], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

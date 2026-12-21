@@ -1,6 +1,7 @@
 """Reproducible cold/warm focused-scan benchmark runner."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import json
@@ -21,32 +22,10 @@ from nominal_refactor_advisor.json_reports import (
 )
 
 
-@dataclass(frozen=True)
-class FocusedScanBenchmarkRun(DataclassJsonReport):
-    """Observed process and payload metrics for one benchmark pass."""
-
-    label: str
-    wall_seconds: float
-    peak_rss_mb: float | None
-    return_code: int
-    timed_out: bool
-    finding_count: int | None
-    scan_mode: str | None
-    scan_complete: bool | None
-    parse_seconds: float | None
-    analysis_seconds: float | None
-    analysis_cache_status: str | None
-    payload_error: str | None = None
+FocusedScanBenchmarkRun = declare_record('FocusedScanBenchmarkRun', [('label', 'str'), ('wall_seconds', 'float'), ('peak_rss_mb', 'float | None'), ('return_code', 'int'), ('timed_out', 'bool'), ('finding_count', 'int | None'), ('scan_mode', 'str | None'), ('scan_complete', 'bool | None'), ('parse_seconds', 'float | None'), ('analysis_seconds', 'float | None'), ('analysis_cache_status', 'str | None'), ('payload_error', 'str | None', None)], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class FocusedScanBenchmarkReport(DataclassJsonReport):
-    """Cold/warm measurements produced from one isolated cache directory."""
-
-    targets: tuple[str, ...]
-    cache_root: str
-    cold: FocusedScanBenchmarkRun
-    warm: FocusedScanBenchmarkRun
+FocusedScanBenchmarkReport = declare_record('FocusedScanBenchmarkReport', [('targets', 'tuple[str, ...]'), ('cache_root', 'str'), ('cold', 'FocusedScanBenchmarkRun'), ('warm', 'FocusedScanBenchmarkRun')], _bases=(DataclassJsonReport,))
 
 def rss_bytes(root_pid: int) -> int | None:
     if not Path("/proc").is_dir():

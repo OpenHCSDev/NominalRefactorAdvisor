@@ -1,6 +1,7 @@
 """Index-backed stale-reference and member-read coverage analysis."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from abc import ABC, ABCMeta, abstractmethod
 from collections import defaultdict
@@ -103,14 +104,7 @@ class StaleReference(QueryReportRow, DiffGateFinding):
         return f"  {self.location}  {self.summary}"
 
 
-@dataclass(frozen=True)
-class _MemberRead(StaleReference):
-    """A read `expression` of `member`."""
-
-    expression: str
-    member: str
-
-    symbol = AliasProperty[str]('expression')
+_MemberRead = declare_record('_MemberRead', [('expression', 'str'), ('member', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('expression')})
 
 
 @dataclass(frozen=True)
@@ -174,13 +168,7 @@ class DeletedMemberRead(_MemberRead):
         )
 
 
-@dataclass(frozen=True)
-class _CallArgumentMismatch(StaleReference):
-    """Shared callee identity for call-site argument contract mismatches."""
-
-    callee: str
-
-    symbol = AliasProperty[str]('callee')
+_CallArgumentMismatch = declare_record('_CallArgumentMismatch', [('callee', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('callee')})
 
 
 @dataclass(frozen=True)
@@ -255,32 +243,19 @@ class _FamilyMembers:
         return MissingFamilyReadCoverage()
 
 
-@dataclass(frozen=True)
-class ReadCoverage(QueryPayload, ABC):
-    """The existing detector's answer, including the reason it cannot give one."""
-
-    verdict: str = field(init=False)
-    explanation: str = field(init=False)
+ReadCoverage = declare_record('ReadCoverage', [('verdict', 'str', field(init=False)), ('explanation', 'str', field(init=False))], _bases=(QueryPayload, ABC))
 
 
-class UnresolvedReceiverReadCoverage(ReadCoverage):
-    verdict = "OPEN"
-    explanation = "receiver/MRO unresolved; distinct union arms are not expanded by this index"
+UnresolvedReceiverReadCoverage = declare_member('UnresolvedReceiverReadCoverage', (ReadCoverage,), verdict='OPEN', explanation='receiver/MRO unresolved; distinct union arms are not expanded by this index')
 
 
-class OpenFamilyReadCoverage(ReadCoverage):
-    verdict = "OPEN"
-    explanation = "dynamic attributes or unread external ancestry leave family coverage unproved"
+OpenFamilyReadCoverage = declare_member('OpenFamilyReadCoverage', (ReadCoverage,), verdict='OPEN', explanation='dynamic attributes or unread external ancestry leave family coverage unproved')
 
 
-class MissingFamilyReadCoverage(ReadCoverage):
-    verdict = "UNDECLARED"
-    explanation = "the existing detector finds no member declaration in this receiver family"
+MissingFamilyReadCoverage = declare_member('MissingFamilyReadCoverage', (ReadCoverage,), verdict='UNDECLARED', explanation='the existing detector finds no member declaration in this receiver family')
 
 
-class DeclaredFamilyReadCoverage(ReadCoverage):
-    verdict = "FAMILY DECLARES"
-    explanation = "some class in the receiver family declares this member; not a runtime lookup proof"
+DeclaredFamilyReadCoverage = declare_member('DeclaredFamilyReadCoverage', (ReadCoverage,), verdict='FAMILY DECLARES', explanation='some class in the receiver family declares this member; not a runtime lookup proof')
 
 
 @dataclass(frozen=True)

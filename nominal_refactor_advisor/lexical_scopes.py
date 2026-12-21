@@ -1,6 +1,7 @@
 """Nominal lexical lookup and ordered class namespace control-flow state."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 
@@ -147,10 +148,7 @@ class FunctionBindingProjection(ScopeBindingProjection, LexicalScopeABC):
         )
 
 
-class TypeParameterScope(FunctionBindingProjection):
-    """PEP 695 annotation scopes retain access to their enclosing class namespace."""
-
-    hides_enclosing_class_namespace = False
+TypeParameterScope = declare_member('TypeParameterScope', (FunctionBindingProjection,), hides_enclosing_class_namespace=False)
 
 
 @dataclass(frozen=True)

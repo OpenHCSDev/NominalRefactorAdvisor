@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 
@@ -171,47 +172,21 @@ class AliasFunctionOperation(RepositorySourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionDecoratorsOperation(
-    DeclarationDecoratorsPayload, FunctionMutationOperationABC
-):
-    """Function-only decorator mutation using the shared source and payload authority."""
-
-    source_authority = FunctionDecoratorsSourceAuthority
+ReplaceFunctionDecoratorsOperation = declare_record('ReplaceFunctionDecoratorsOperation', _bases=(DeclarationDecoratorsPayload, FunctionMutationOperationABC), kw_only=True, namespace={'source_authority': FunctionDecoratorsSourceAuthority})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
-    """Replace function parameters and return annotation, preserving its body."""
-
-    signature_suffix: str
-
-    source_authority = FunctionSignatureSourceAuthority
-    replacement_source = AliasProperty[str]("signature_suffix")
+ReplaceFunctionSignatureOperation = declare_record('ReplaceFunctionSignatureOperation', [('signature_suffix', 'str')], _bases=(FunctionMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionSignatureSourceAuthority, 'replacement_source': AliasProperty[str]('signature_suffix')})
 
 
 
 
-@dataclass(frozen=True, kw_only=True)
-class FunctionBodyMutationOperationABC(FunctionMutationOperationABC):
-    """Function-suite mutation family carrying authored body statements."""
-
-    body_source: str
-    replacement_source = AliasProperty[str]("body_source")
+FunctionBodyMutationOperationABC = declare_record('FunctionBodyMutationOperationABC', [('body_source', 'str')], _bases=(FunctionMutationOperationABC,), kw_only=True, namespace={'replacement_source': AliasProperty[str]('body_source')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionBodyOperation(FunctionBodyMutationOperationABC):
-    """Replace a function or method body while preserving its signature."""
-
-    source_authority = FunctionBodySourceAuthority
+ReplaceFunctionBodyOperation = declare_record('ReplaceFunctionBodyOperation', _bases=(FunctionBodyMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionBodySourceAuthority})
 
 
-@dataclass(frozen=True, kw_only=True)
-class PrependFunctionBodyOperation(FunctionBodyMutationOperationABC):
-    """Insert statements after a function's docstring, retaining its existing body."""
-
-    source_authority = FunctionBodyPrefixSourceAuthority
+PrependFunctionBodyOperation = declare_record('PrependFunctionBodyOperation', _bases=(FunctionBodyMutationOperationABC,), kw_only=True, namespace={'source_authority': FunctionBodyPrefixSourceAuthority})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -250,37 +225,18 @@ class DeclaredCallMutationOperationABC(
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
-    """Replace arguments of declaration-resolved calls in one selected scope."""
-
-    arguments_source: str = ""
-    source_authority = DeclaredCallArgumentsRewrite
-    replacement_source = AliasProperty[str]("arguments_source")
+ReplaceDeclaredCallArgumentsOperation = declare_record('ReplaceDeclaredCallArgumentsOperation', [('arguments_source', 'str', '')], _bases=(DeclaredCallMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallArgumentsRewrite, 'replacement_source': AliasProperty[str]('arguments_source')})
 
 
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCallExpressionMutationOperationABC(DeclaredCallMutationOperationABC):
-    """Declared-call mutation family carrying an authored replacement expression."""
-
-    expression_source: str
-    replacement_source = AliasProperty[str]("expression_source")
+DeclaredCallExpressionMutationOperationABC = declare_record('DeclaredCallExpressionMutationOperationABC', [('expression_source', 'str')], _bases=(DeclaredCallMutationOperationABC,), kw_only=True, namespace={'replacement_source': AliasProperty[str]('expression_source')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallOperation(DeclaredCallExpressionMutationOperationABC):
-    """Replace resolved calls with an authored expression; equivalence is author-owned."""
-
-    source_authority = DeclaredCallExpressionRewrite
+ReplaceDeclaredCallOperation = declare_record('ReplaceDeclaredCallOperation', _bases=(DeclaredCallExpressionMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallExpressionRewrite})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallTargetOperation(DeclaredCallExpressionMutationOperationABC):
-    """Replace a resolved call's callable; new behaviour and binding are author-owned."""
-
-    source_authority = DeclaredCallTargetRewrite
+ReplaceDeclaredCallTargetOperation = declare_record('ReplaceDeclaredCallTargetOperation', _bases=(DeclaredCallExpressionMutationOperationABC,), kw_only=True, namespace={'source_authority': DeclaredCallTargetRewrite})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -329,29 +285,13 @@ class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
-    """Rewrite parameter reads; signature and caller migrations remain explicit."""
-
-    parameter_name: str
-    binding_type = FunctionParameterBinding
-    binding_name = AliasProperty[str]("parameter_name")
+ProjectFunctionParameterOperation = declare_record('ProjectFunctionParameterOperation', [('parameter_name', 'str')], _bases=(FunctionBindingProjectionOperationABC,), kw_only=True, namespace={'binding_type': FunctionParameterBinding, 'binding_name': AliasProperty[str]('parameter_name')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProjectFunctionLocalOperation(FunctionBindingProjectionOperationABC):
-    """Rewrite a single-assignment local's reads onto a parameter access path."""
-
-    local_name: str
-    binding_type = FunctionLocalBinding
-    binding_name = AliasProperty[str]("local_name")
+ProjectFunctionLocalOperation = declare_record('ProjectFunctionLocalOperation', [('local_name', 'str')], _bases=(FunctionBindingProjectionOperationABC,), kw_only=True, namespace={'binding_type': FunctionLocalBinding, 'binding_name': AliasProperty[str]('local_name')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProjectFunctionLocalExpressionOperation(ProjectFunctionLocalOperation):
-    """Substitute an authored expression; evaluation/effect equivalence is author-owned."""
-
-    read_projection_type = AuthoredExpressionReadProjection
+ProjectFunctionLocalExpressionOperation = declare_record('ProjectFunctionLocalExpressionOperation', _bases=(ProjectFunctionLocalOperation,), kw_only=True, namespace={'read_projection_type': AuthoredExpressionReadProjection})
 
 
 @dataclass(frozen=True, kw_only=True)

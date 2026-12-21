@@ -5,6 +5,7 @@ across the split implementation modules.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import re
 from abc import ABC, abstractmethod
@@ -2114,15 +2115,7 @@ class _MethodFamilyMethodGroupProfile(ResidueHookNamesCarrier):
         )
 
 
-@dataclass(frozen=True)
-class _MethodFamilyPlanBaseline:
-    """Reusable full-scan state for incremental ``_MethodFamilyMethodPlan``."""
-
-    by_path: dict[str, CompactModuleClassProjection]
-    methods_by_class: dict[str, dict[str, CompactClassMethod]]
-    class_symbols_by_base: dict[tuple[str, str], tuple[str, ...]]
-    plans_by_base: dict[tuple[str, str], tuple[_MethodFamilyMethodPlan, ...]]
-    all_plans: tuple[_MethodFamilyMethodPlan, ...]
+_MethodFamilyPlanBaseline = declare_record('_MethodFamilyPlanBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('methods_by_class', 'dict[str, dict[str, CompactClassMethod]]'), ('class_symbols_by_base', 'dict[tuple[str, str], tuple[str, ...]]'), ('plans_by_base', 'dict[tuple[str, str], tuple[_MethodFamilyMethodPlan, ...]]'), ('all_plans', 'tuple[_MethodFamilyMethodPlan, ...]')])
 
 
 @ScanCache.cached
@@ -3253,11 +3246,7 @@ def _pipeline_body_stages(
     return tuple(stages)
 
 
-@dataclass(frozen=True)
-class _PipelineStageSource:
-    kind: str
-    call: ast.Call
-    output_arity: int
+_PipelineStageSource = declare_record('_PipelineStageSource', [('kind', 'str'), ('call', 'ast.Call'), ('output_arity', 'int')])
 
 
 def _pipeline_stage_source(statement: ast.stmt) -> _PipelineStageSource | None:

@@ -1,6 +1,7 @@
 """Current-source reproof contracts for semantic codemod operations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from collections.abc import Callable
@@ -46,12 +47,7 @@ from typing import Any
 SourceReproofValueT = TypeVar("SourceReproofValueT")
 
 
-@dataclass(frozen=True)
-class ReproofCauseDiagnostic(CodemodPayloadRecord):
-    """Presentation of one actual cause; absent classification remains absent."""
-
-    violation: CapturedReferenceViolation | None
-    message: str
+ReproofCauseDiagnostic = declare_record('ReproofCauseDiagnostic', [('violation', 'CapturedReferenceViolation | None'), ('message', 'str')], _bases=(CodemodPayloadRecord,))
 
 
 @dataclass(frozen=True)
@@ -222,13 +218,7 @@ class SourceReprovedOperation(RefactorRecipeOperation):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, kw_only=True)
-class RepositorySourceReprovedOperation(SourceReprovedOperation):
-    """Source-reproved operation whose proof requires repository-wide context."""
-
-    source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
-        CodemodSourceDependencyScope.REPOSITORY
-    )
+RepositorySourceReprovedOperation = declare_record('RepositorySourceReprovedOperation', [('source_dependency_scope', 'ClassVar[CodemodSourceDependencyScope]', CodemodSourceDependencyScope.REPOSITORY)], _bases=(SourceReprovedOperation,), kw_only=True)
 
 
 

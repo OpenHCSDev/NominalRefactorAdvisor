@@ -4,6 +4,7 @@ for at least `--unused-days N` days (or never hit).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import time
@@ -140,12 +141,7 @@ class _ObservedGhostRow(_GhostPathRow):
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _StaleGhostRow(_ObservedGhostRow):
-    """Observed path whose last hit exceeds the `--unused-days` threshold."""
-
-    status_label: ClassVar[str] = "STALE"
-    sort_rank: ClassVar[int] = 0
+_StaleGhostRow = declare_record('_StaleGhostRow', [('status_label', 'ClassVar[str]', 'STALE'), ('sort_rank', 'ClassVar[int]', 0)], _bases=(_ObservedGhostRow,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)

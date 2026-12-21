@@ -1,6 +1,7 @@
 """Declaration-derived implementation dependencies for persistent cache keys."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import atexit
@@ -405,13 +406,7 @@ class AnswerFreeDeclaration:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _DependencyNode:
-    """What one declared value contributes: its owner modules and the values it reaches."""
-
-    value: object
-    module_names: tuple[str, ...]
-    dependencies: tuple[object, ...]
+_DependencyNode = declare_record('_DependencyNode', [('value', 'object'), ('module_names', 'tuple[str, ...]'), ('dependencies', 'tuple[object, ...]')], slots=True)
 
 
 @dataclass

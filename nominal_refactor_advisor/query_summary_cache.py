@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -812,10 +813,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         self.reported_at = time.perf_counter()
 
 
-@dataclass(frozen=True)
-class _BoundQuerySummary:
-    record: QueryModuleRecord
-    summary: ModuleSummary
+_BoundQuerySummary = declare_record('_BoundQuerySummary', [('record', 'QueryModuleRecord'), ('summary', 'ModuleSummary')])
 
 
 class _QuerySource(ABC):

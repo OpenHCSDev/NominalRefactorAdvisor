@@ -6,6 +6,7 @@ reason about partial views, confusability, and coherence.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -53,12 +54,7 @@ _ObservationAxis: TypeAlias = tuple[ObservationKind, StructuralExecutionLevel]
 _FiberGroupKey: TypeAlias = tuple[ObservationKind, StructuralExecutionLevel, str]
 
 
-@dataclass(frozen=True)
-class _CoherenceCohortCacheKey:
-    observation_kind: ObservationKind
-    execution_level: StructuralExecutionLevel
-    minimum_witnesses: int
-    minimum_fibers: int
+_CoherenceCohortCacheKey = declare_record('_CoherenceCohortCacheKey', [('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('minimum_witnesses', 'int'), ('minimum_fibers', 'int')])
 
 
 @dataclass(frozen=True)
@@ -139,16 +135,7 @@ _WitnessGroupsByAxis: TypeAlias = dict[
 ]
 
 
-@dataclass(frozen=True)
-class ObservationCohort(SemanticRecord):
-    """Coherent cluster of fibers that share the same witness family."""
-
-    observation_kind: ObservationKind
-    execution_level: StructuralExecutionLevel
-    nominal_witnesses: tuple[str, ...]
-    fibers: tuple[ObservationFiber, ...]
-    observed_names = CollectionAttributeProjection[str]("fibers", "observed_name")
-    fiber_keys = CollectionAttributeProjection[str]("fibers", "fiber_key")
+ObservationCohort = declare_record('ObservationCohort', [('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('nominal_witnesses', 'tuple[str, ...]'), ('fibers', 'tuple[ObservationFiber, ...]')], _bases=(SemanticRecord,), namespace={'observed_names': CollectionAttributeProjection[str]('fibers', 'observed_name'), 'fiber_keys': CollectionAttributeProjection[str]('fibers', 'fiber_key')})
 
 
 @dataclass(frozen=True)

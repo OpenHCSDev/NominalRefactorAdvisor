@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -283,34 +284,13 @@ class PromoteGuardedImportOperation(RefactorRecipeOperation):
         )
 
 
-@dataclass(frozen=True)
-class PromotedGuardedImportReport(DataclassJsonReport):
-    """Which guarded names a promotion moves to runtime."""
-
-    file_path: str
-    module_name: str
-    import_names: tuple[str, ...]
+PromotedGuardedImportReport = declare_record('PromotedGuardedImportReport', [('file_path', 'str'), ('module_name', 'str'), ('import_names', 'tuple[str, ...]')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTopLevelSymbolClosureMoveCarrier:
-    """Shared source/destination carrier for closure-checked symbol moves."""
-
-    source_path: str
-    destination_path: str
-    rationale: str = ""
+SourceTopLevelSymbolClosureMoveCarrier = declare_record('SourceTopLevelSymbolClosureMoveCarrier', [('source_path', 'str'), ('destination_path', 'str'), ('rationale', 'str', '')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTopLevelSymbolClosureMoveRequest:
-    """Agent-authored request for one dependency-checked symbol move."""
-
-    selection: SourceTopLevelSymbolMoveSelection
-    destination_path: str
-    maximum_moved_symbol_count: int | None
-    rationale: str = ""
-
-    source_path = AliasProperty[str]('selection.source_path')
+SourceTopLevelSymbolClosureMoveRequest = declare_record('SourceTopLevelSymbolClosureMoveRequest', [('selection', 'SourceTopLevelSymbolMoveSelection'), ('destination_path', 'str'), ('maximum_moved_symbol_count', 'int | None'), ('rationale', 'str', '')], kw_only=True, namespace={'source_path': AliasProperty[str]('selection.source_path')})
 
 
 def _stranded_noqa_f401_imports(
@@ -1824,20 +1804,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         return f"{spacing.leading_separator}{moved_source}{spacing.trailing_separator}"
 
 
-@dataclass(frozen=True, kw_only=True)
-class RetainedCallOperation(RepositorySourceReprovedOperation):
-    """A module operation that rewrites strings naming the module, except in the
-    claim of a call named in `retained_calls`: its first positional argument
-    records the module's old identity on purpose (evidence that the path is gone,
-    such as PathsAbsent's paths or PatternAbsent's pattern) inside an otherwise
-    live file, and stays as written. The call's other arguments say where to
-    look, and follow the move like any other mention: a search scope left on the
-    old path would read a file that no longer exists and hold vacuously."""
-
-    retained_calls: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(),
-        default=(),
-    )
+RetainedCallOperation = declare_record('RetainedCallOperation', [('retained_calls', 'tuple[str, ...]', codemod_payload_field(StringArrayPayloadValueCodec(), default=()))], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
 
 
 def _package_inits(graph: SourceModuleImportGraph, path: str) -> frozenset[str]:
@@ -3174,76 +3141,28 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class MoveSymbolsToModuleOperation(
-    ExistingModuleSymbolMoveOperationABC,
-    ExplicitModuleSymbolSelectionOperationABC,
-    SourceBindingPreservingModuleSymbolMoveOperationABC,
-):
-    """Move an explicitly complete symbol set into an existing module."""
+MoveSymbolsToModuleOperation = declare_record('MoveSymbolsToModuleOperation', _bases=(ExistingModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class RelocateSymbolsToModuleOperation(
-    ExistingModuleSymbolMoveOperationABC,
-    ExplicitModuleSymbolSelectionOperationABC,
-    SourceBindingRelocatingModuleSymbolMoveOperationABC,
-):
-    """Move exact symbols and remove their former source-module bindings."""
+RelocateSymbolsToModuleOperation = declare_record('RelocateSymbolsToModuleOperation', _bases=(ExistingModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class RelocateSymbolsToNewModuleOperation(
-    NewModuleSymbolMoveOperationABC,
-    ExplicitModuleSymbolSelectionOperationABC,
-    SourceBindingRelocatingModuleSymbolMoveOperationABC,
-):
-    """Create a module, move exact symbols, and remove their former bindings."""
+RelocateSymbolsToNewModuleOperation = declare_record('RelocateSymbolsToNewModuleOperation', _bases=(NewModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class MoveSymbolClosureToModuleOperation(
-    ExistingModuleSymbolMoveOperationABC,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    SourceBindingPreservingModuleSymbolMoveOperationABC,
-):
-    """Move a root-derived dependency closure into an existing module."""
+MoveSymbolClosureToModuleOperation = declare_record('MoveSymbolClosureToModuleOperation', _bases=(ExistingModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExtractSymbolsToNewModuleOperation(
-    NewModuleSymbolMoveOperationABC,
-    ExplicitModuleSymbolSelectionOperationABC,
-    SourceBindingPreservingModuleSymbolMoveOperationABC,
-):
-    """Create a module and move an explicitly complete symbol set into it."""
+ExtractSymbolsToNewModuleOperation = declare_record('ExtractSymbolsToNewModuleOperation', _bases=(NewModuleSymbolMoveOperationABC, ExplicitModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExtractSymbolClosureToNewModuleOperation(
-    NewModuleSymbolMoveOperationABC,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    SourceBindingPreservingModuleSymbolMoveOperationABC,
-):
-    """Create a module and derive the moved closure from semantic roots."""
+ExtractSymbolClosureToNewModuleOperation = declare_record('ExtractSymbolClosureToNewModuleOperation', _bases=(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class RelocateSymbolClosureToModuleOperation(
-    ExistingModuleSymbolMoveOperationABC,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    SourceBindingRelocatingModuleSymbolMoveOperationABC,
-):
-    """Move a root-derived dependency closure into an existing module and remove former bindings."""
+RelocateSymbolClosureToModuleOperation = declare_record('RelocateSymbolClosureToModuleOperation', _bases=(ExistingModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class RelocateSymbolClosureToNewModuleOperation(
-    NewModuleSymbolMoveOperationABC,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    SourceBindingRelocatingModuleSymbolMoveOperationABC,
-):
-    """Create a module, move a root-derived dependency closure, and remove former bindings."""
+RelocateSymbolClosureToNewModuleOperation = declare_record('RelocateSymbolClosureToNewModuleOperation', _bases=(NewModuleSymbolMoveOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3269,28 +3188,10 @@ class AutomaticModuleDestinationOperationABC(NewModuleSymbolMoveOperationABC):
         })
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExtractSymbolClosureOperation(
-    AutomaticModuleDestinationOperationABC,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    SourceBindingPreservingModuleSymbolMoveOperationABC,
-):
-    """Extract a closure into the destination present at execution time."""
-
-    existing_operation_type = MoveSymbolClosureToModuleOperation
-    new_operation_type = ExtractSymbolClosureToNewModuleOperation
+ExtractSymbolClosureOperation = declare_record('ExtractSymbolClosureOperation', _bases=(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True, namespace={'existing_operation_type': MoveSymbolClosureToModuleOperation, 'new_operation_type': ExtractSymbolClosureToNewModuleOperation})
 
 
-@dataclass(frozen=True, kw_only=True)
-class RelocateSymbolClosureOperation(
-    AutomaticModuleDestinationOperationABC,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    SourceBindingRelocatingModuleSymbolMoveOperationABC,
-):
-    """Relocate a closure into the destination present at execution time."""
-
-    existing_operation_type = RelocateSymbolClosureToModuleOperation
-    new_operation_type = RelocateSymbolClosureToNewModuleOperation
+RelocateSymbolClosureOperation = declare_record('RelocateSymbolClosureOperation', _bases=(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingRelocatingModuleSymbolMoveOperationABC), kw_only=True, namespace={'existing_operation_type': RelocateSymbolClosureToModuleOperation, 'new_operation_type': RelocateSymbolClosureToNewModuleOperation})
 
 
 @dataclass(frozen=True)
@@ -4312,12 +4213,7 @@ class _ModuleIdentityStrings:
         return self.successor_path[len(root):]
 
 
-@dataclass(frozen=True)
-class DissolvedModuleReport(DataclassJsonReport):
-    """Where a dissolved module's names went."""
-
-    deleted_path: str
-    owner_paths_by_name: tuple[tuple[str, str], ...]
+DissolvedModuleReport = declare_record('DissolvedModuleReport', [('deleted_path', 'str'), ('owner_paths_by_name', 'tuple[tuple[str, str], ...]')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)

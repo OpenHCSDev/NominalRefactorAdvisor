@@ -6,6 +6,7 @@ targets silently turns the policy scope into a no-op (`IMPL-10`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping, Sequence
@@ -35,12 +36,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 
 
-@dataclass(frozen=True)
-class TargetContextFacts:
-    """Scanned class methods and context-manager methods called with a non-empty first arg."""
-
-    declared_methods: frozenset[str]
-    nonempty_first_arg_methods: frozenset[str]
+TargetContextFacts = declare_record('TargetContextFacts', [('declared_methods', 'frozenset[str]'), ('nonempty_first_arg_methods', 'frozenset[str]')])
 
 
 def _empty_collection_probe(node: ast.AST):

@@ -5,6 +5,7 @@ and declared member bindings/AST bodies with zero project-specific vocabulary.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -359,15 +360,7 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
         return synthesizer.executable_evaluation(recipe)
 
 
-@dataclass(frozen=True)
-class _PrefixStructuralIndex:
-    """Repository-wide CamelCase token and family-member prefix statistics."""
-
-    last_token_counts: Counter[str]
-    compound_prefix_counts: Counter[str]
-    prefix_family_witnesses: dict[str, set[str]]
-    module_core_suffixes: dict[tuple[str, tuple[str, ...]], set[str]]
-    repo_core_suffixes: dict[tuple[str, ...], set[str]]
+_PrefixStructuralIndex = declare_record('_PrefixStructuralIndex', [('last_token_counts', 'Counter[str]'), ('compound_prefix_counts', 'Counter[str]'), ('prefix_family_witnesses', 'dict[str, set[str]]'), ('module_core_suffixes', 'dict[tuple[str, tuple[str, ...]], set[str]]'), ('repo_core_suffixes', 'dict[tuple[str, ...], set[str]]')])
 
 
 def _prefix_structural_maps(

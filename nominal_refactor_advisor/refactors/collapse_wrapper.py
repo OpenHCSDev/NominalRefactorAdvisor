@@ -14,6 +14,7 @@ Handles two exact Paper 1 Theorem 4.6 wrapper shapes:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
 
@@ -613,15 +614,7 @@ class _BoundFieldValue:
         )
 
 
-@dataclass
-class _FieldCallAccumulator:
-    """Mutable accumulator for `dataclasses.field(...)` keyword options."""
-
-    name: str
-    default_expr: ast.expr | None = None
-    default_factory_expr: ast.expr | None = None
-    kw_only: bool = False
-    init_param: bool = True
+_FieldCallAccumulator = declare_record('_FieldCallAccumulator', [('name', 'str'), ('default_expr', 'ast.expr | None', None), ('default_factory_expr', 'ast.expr | None', None), ('kw_only', 'bool', False), ('init_param', 'bool', True)], frozen=False)
 
 
 def _apply_field_default(acc: _FieldCallAccumulator, value: ast.expr) -> None:
@@ -2000,23 +1993,10 @@ def _make_ephemeral_use(
     return _EphemeralAttrUse(attr_node=attr_node, member_name=member_name)
 
 
-@dataclass(frozen=True)
-class _LocalVarEphemeralSite:
-    """Local-variable form `w = Wrapper(...)` followed by `w.<member>` uses."""
-
-    local_var_name: str
-    ctor_stmt: ast.stmt
-    var_attr_uses: tuple[_EphemeralUse, ...]
-    temp_local_bindings: tuple[tuple[str, str, str], ...]
-    caller_field_expr: Mapping[str, str]
+_LocalVarEphemeralSite = declare_record('_LocalVarEphemeralSite', [('local_var_name', 'str'), ('ctor_stmt', 'ast.stmt'), ('var_attr_uses', 'tuple[_EphemeralUse, ...]'), ('temp_local_bindings', 'tuple[tuple[str, str, str], ...]'), ('caller_field_expr', 'Mapping[str, str]')])
 
 
-@dataclass(frozen=True)
-class _ChainedEphemeralSite:
-    """Chained one-shot form `Wrapper(...).method(...)` or `Wrapper(...).prop`."""
-
-    chained_use: _EphemeralUse
-    caller_field_expr: Mapping[str, str]
+_ChainedEphemeralSite = declare_record('_ChainedEphemeralSite', [('chained_use', '_EphemeralUse'), ('caller_field_expr', 'Mapping[str, str]')])
 
 
 def _render_lifted_classvar_stmt(

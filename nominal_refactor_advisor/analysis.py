@@ -1,6 +1,7 @@
 """Programmatic analysis entrypoints shared by CLI and proof tooling."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import Counter, defaultdict
 from collections.abc import (
@@ -162,12 +163,7 @@ from nominal_refactor_advisor.source_identity import (
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
-@dataclass(frozen=True)
-class DetectorWorkerContext:
-    """Immutable parsed source and configuration shared by detector workers."""
-
-    modules: ParsedModuleSet
-    config: DetectorConfig
+DetectorWorkerContext = declare_record('DetectorWorkerContext', [('modules', 'ParsedModuleSet'), ('config', 'DetectorConfig')])
 
 
 class _PreparedProjectionSequence(DeferredBatchSequence[object]):
@@ -1869,18 +1865,7 @@ class CompactProjectionCacheSource(CollectedFamilyCacheContext):
         return module
 
 
-@dataclass(frozen=True)
-class CompactProjectionBuildRequest:
-    """One independently constructible module shard for an exact cold scan."""
-
-    source: CompactProjectionCacheSource
-    missing_families: tuple[type[CollectedFamily], ...]
-    config: DetectorConfig
-    local_detector_types: tuple[type[IssueDetector], ...] = ()
-    family_demands: tuple[tuple[type[CollectedFamily], object], ...] = ()
-    family_demand_signatures: tuple[tuple[type[CollectedFamily], str], ...] = ()
-    bundle_families: tuple[type[CollectedFamily], ...] = ()
-    return_items: bool = False
+CompactProjectionBuildRequest = declare_record('CompactProjectionBuildRequest', [('source', 'CompactProjectionCacheSource'), ('missing_families', 'tuple[type[CollectedFamily], ...]'), ('config', 'DetectorConfig'), ('local_detector_types', 'tuple[type[IssueDetector], ...]', ()), ('family_demands', 'tuple[tuple[type[CollectedFamily], object], ...]', ()), ('family_demand_signatures', 'tuple[tuple[type[CollectedFamily], str], ...]', ()), ('bundle_families', 'tuple[type[CollectedFamily], ...]', ()), ('return_items', 'bool', False)])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1936,20 +1921,7 @@ class VerifiedAstFreeProjectionBatch(CompactFamilyProjectionBatch):
         return None
 
 
-@dataclass(frozen=True)
-class CompactProjectionBuildResult:
-    """AST-free worker result, retaining facts only for incomplete publication.
-
-    A complete bundle is consumed through its source cache. Otherwise the
-    collected batches carry every requested fact back to the parent process.
-    """
-
-    path: Path
-    projection_batches: tuple[CompactFamilyProjectionReceipt, ...]
-    cache_bundle_complete: bool
-    local_findings: tuple[RefactorFinding, ...]
-    local_analysis_seconds: float
-    total_seconds: float
+CompactProjectionBuildResult = declare_record('CompactProjectionBuildResult', [('path', 'Path'), ('projection_batches', 'tuple[CompactFamilyProjectionReceipt, ...]'), ('cache_bundle_complete', 'bool'), ('local_findings', 'tuple[RefactorFinding, ...]'), ('local_analysis_seconds', 'float'), ('total_seconds', 'float')])
 
 
 @ScanCache.scope()
@@ -3525,14 +3497,7 @@ class UnpersistedAnalysisResult(CachedAnalysisResult):
         return question.unpersisted(self)
 
 
-@dataclass(frozen=True)
-class CompactPathAnalysisResult(PersistedAnalysisResult):
-    """Exact streamed findings and split preparation/analysis timings."""
-
-    preparation_seconds: float
-    analysis_seconds: float
-    projection_count: int
-    semantic_descent_graph: SemanticDescentGraphHolding = NO_HELD_GRAPH
+CompactPathAnalysisResult = declare_record('CompactPathAnalysisResult', [('preparation_seconds', 'float'), ('analysis_seconds', 'float'), ('projection_count', 'int'), ('semantic_descent_graph', 'SemanticDescentGraphHolding', NO_HELD_GRAPH)], _bases=(PersistedAnalysisResult,))
 
 
 @ScanCache.scope()
@@ -5847,12 +5812,7 @@ class AnalysisCacheResolutionAuthority(
             )
 
 
-@dataclass(frozen=True)
-class IncrementalAnalysisResult:
-    """Exact detector findings plus the shard-cache reuse status."""
-
-    findings: list[RefactorFinding]
-    cache_status: type[AnalysisCacheStatus]
+IncrementalAnalysisResult = declare_record('IncrementalAnalysisResult', [('findings', 'list[RefactorFinding]'), ('cache_status', 'type[AnalysisCacheStatus]')])
 
 
 @ScanCache.scope()
@@ -7999,20 +7959,7 @@ class FastCacheReusePolicy(StrEnum):
         return owner.serve(owner._partial_result(held))
 
 
-@dataclass(frozen=True, kw_only=True)
-class CachedPathAnalysisRequest(ParseCacheDirectory):
-    """Nominal request for cache-first filesystem path analysis."""
-
-    roots: tuple[Path, ...]
-    config: DetectorConfig
-    analysis_workers: int
-    source_policy: PythonSourcePathPolicy | None
-    report_roots: tuple[Path, ...] = ()
-    reuse_policy: FastCacheReusePolicy = FastCacheReusePolicy.EXACT_ONLY
-    semantic_descent_source: SemanticDescentGraphAnalysisSource = field(
-        default_factory=SemanticDescentGraphAnalysisSource
-    )
-    graph_demand: SemanticDescentGraphDemand = NO_GRAPH_DEMAND
+CachedPathAnalysisRequest = declare_record('CachedPathAnalysisRequest', [('roots', 'tuple[Path, ...]'), ('config', 'DetectorConfig'), ('analysis_workers', 'int'), ('source_policy', 'PythonSourcePathPolicy | None'), ('report_roots', 'tuple[Path, ...]', ()), ('reuse_policy', 'FastCacheReusePolicy', FastCacheReusePolicy.EXACT_ONLY), ('semantic_descent_source', 'SemanticDescentGraphAnalysisSource', field(default_factory=SemanticDescentGraphAnalysisSource)), ('graph_demand', 'SemanticDescentGraphDemand', NO_GRAPH_DEMAND)], _bases=(ParseCacheDirectory,), kw_only=True)
 
 
 class FastCachedPathAnalysisAuthority:

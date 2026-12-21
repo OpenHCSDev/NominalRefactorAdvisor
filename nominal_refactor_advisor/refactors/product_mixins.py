@@ -8,6 +8,7 @@ operation with zero outside pairs (Paper 1 Proposition 4.2, Corollary 4.12).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -134,13 +135,7 @@ def _apply_edits_to_snapshot(
     return snapshot.with_virtual_sources(rewritten_sources)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProductAxisGeometry(CodemodPayloadRecord):
-    """Shared anchor, member block, and composing classes for one orthogonal capability axis."""
-
-    anchor: SourceRewriteTarget
-    member_names: tuple[str, ...]
-    composers: tuple[SourceRewriteTarget, ...]
+ProductAxisGeometry = declare_record('ProductAxisGeometry', [('anchor', 'SourceRewriteTarget'), ('member_names', 'tuple[str, ...]'), ('composers', 'tuple[SourceRewriteTarget, ...]')], _bases=(CodemodPayloadRecord,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

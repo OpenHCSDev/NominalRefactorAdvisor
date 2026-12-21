@@ -1,6 +1,7 @@
 """Generic anti-cheat detectors sealing common NRA evasion patterns (P148-P152)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -197,83 +198,25 @@ _NOOP_LIFECYCLE_METHODS = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class FacadeCandidateRecord(FastSlottedState):
-    """Structural summary of a candidate single-owner pass-through facade class."""
-
-    class_symbol: str
-    simple_name: str
-    location: SourceLocation
-    owner_field_name: str
-    owner_type_name: str
-    field_count: int
-    is_frozen_slotted_two_field: bool
-    non_dunder_method_count: int
-    delegating_method_count: int
-    has_independent_mutable_state: bool
-    is_excluded_hierarchy: bool
-    other_state_fields: tuple[str, ...] = ()
+FacadeCandidateRecord = declare_record('FacadeCandidateRecord', [('class_symbol', 'str'), ('simple_name', 'str'), ('location', 'SourceLocation'), ('owner_field_name', 'str'), ('owner_type_name', 'str'), ('field_count', 'int'), ('is_frozen_slotted_two_field', 'bool'), ('non_dunder_method_count', 'int'), ('delegating_method_count', 'int'), ('has_independent_mutable_state', 'bool'), ('is_excluded_hierarchy', 'bool'), ('other_state_fields', 'tuple[str, ...]', ())], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class PrivateAttrFreeFuncRecord(FastSlottedState):
-    """Top-level function taking a typed repo class as arg 1 and reading/writing its private attrs."""
-
-    func_name: str
-    location: SourceLocation
-    first_param_type: str
-    private_attrs: tuple[str, ...]
+PrivateAttrFreeFuncRecord = declare_record('PrivateAttrFreeFuncRecord', [('func_name', 'str'), ('location', 'SourceLocation'), ('first_param_type', 'str'), ('private_attrs', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ReflectionEscapeSiteRecord(FastSlottedState):
-    """Literal-attribute getattr/hasattr/setattr call on a statically typed target."""
-
-    builtin_name: str
-    target_type_name: str
-    attr_literal: str
-    location: SourceLocation
+ReflectionEscapeSiteRecord = declare_record('ReflectionEscapeSiteRecord', [('builtin_name', 'str'), ('target_type_name', 'str'), ('attr_literal', 'str'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class SilentExceptSiteRecord(FastSlottedState):
-    """Silent except handler swallowing broad or nominal-decoder errors into a trivial fallback."""
-
-    caught_names: tuple[str, ...]
-    fallback_kind: str
-    wraps_nominal_decoder: bool
-    location: SourceLocation
+SilentExceptSiteRecord = declare_record('SilentExceptSiteRecord', [('caught_names', 'tuple[str, ...]'), ('fallback_kind', 'str'), ('wraps_nominal_decoder', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ClassVarTagRecord(FastSlottedState):
-    """Non-boolean ClassVar literal/enum tag declared on a class."""
-
-    class_symbol: str
-    attr_name: str
-    value_repr: str
-    is_explicit_classvar: bool
-    location: SourceLocation
+ClassVarTagRecord = declare_record('ClassVarTagRecord', [('class_symbol', 'str'), ('attr_name', 'str'), ('value_repr', 'str'), ('is_explicit_classvar', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ClassMethodBodyRecord(FastSlottedState):
-    """Summary of a concrete method body on a class for detecting silent no-op overrides."""
-
-    class_symbol: str
-    method_name: str
-    is_noop: bool
-    is_abstract_or_protocol: bool
-    location: SourceLocation
+ClassMethodBodyRecord = declare_record('ClassMethodBodyRecord', [('class_symbol', 'str'), ('method_name', 'str'), ('is_noop', 'bool'), ('is_abstract_or_protocol', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class AttrBranchSiteRecord(FastSlottedState):
-    """Consumer branch comparing a named attribute against a literal or enum value."""
-
-    attr_name: str
-    compared_values: tuple[str, ...]
-    location: SourceLocation
+AttrBranchSiteRecord = declare_record('AttrBranchSiteRecord', [('attr_name', 'str'), ('compared_values', 'tuple[str, ...]'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)

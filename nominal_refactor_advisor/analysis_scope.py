@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -152,13 +153,7 @@ _INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar(
 )
 
 
-@dataclass(frozen=True)
-class UncoveredContextRoot:
-    """One enclosing or sibling context root omitted from `analysis_roots`, with provenance."""
-
-    root: Path
-    relation: str
-    triggered_by: tuple[Path, ...]
+UncoveredContextRoot = declare_record('UncoveredContextRoot', [('root', 'Path'), ('relation', 'str'), ('triggered_by', 'tuple[Path, ...]')])
 
 
 @dataclass(frozen=True)

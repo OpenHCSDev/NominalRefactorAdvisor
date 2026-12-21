@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -62,10 +63,7 @@ def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext |
     )
 
 
-class ParentBatchAllocation:
-    """Compute batches retained by the process that receives worker results."""
-
-    parent_batch_count = ConstantProperty[int](1)
+ParentBatchAllocation = declare_member('ParentBatchAllocation', parent_batch_count=ConstantProperty[int](1))
 
 
 def _claim_work_chunk(work_r: int) -> int | None:
@@ -752,24 +750,10 @@ class WorkerMemoryCost:
         staged.replace(self.record)
 
 
-@dataclass(frozen=True)
-class QueryWorkerMemoryCost(WorkerMemoryCost):
-    """Peak private memory of lightweight query-summary workers, separate from full detector scans."""
-
-    _RECORD_DIRECTORY: ClassVar[str] = "query-worker-private-peak"
+QueryWorkerMemoryCost = declare_record('QueryWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'query-worker-private-peak')], _bases=(WorkerMemoryCost,))
 
 
-@dataclass(frozen=True)
-class SynthesisWorkerMemoryCost(WorkerMemoryCost):
-    """Peak private memory of forked codemod recipe synthesis workers.
-
-    Recipe synthesis mutates AST, overlap-verdict, and operation-derivation caches
-    in each forked child, so COW growth scales 1:1 with prewarmed parent RSS."""
-
-    _RECORD_DIRECTORY: ClassVar[str] = "synthesis-worker-private-peak"
-    _COW_LARGE_PARENT_KIB: ClassVar[int] = 262_144
-    _COW_FLOOR_NUMERATOR: ClassVar[int] = 1
-    _COW_FLOOR_DENOMINATOR: ClassVar[int] = 1
+SynthesisWorkerMemoryCost = declare_record('SynthesisWorkerMemoryCost', [('_RECORD_DIRECTORY', 'ClassVar[str]', 'synthesis-worker-private-peak'), ('_COW_LARGE_PARENT_KIB', 'ClassVar[int]', 262144), ('_COW_FLOOR_NUMERATOR', 'ClassVar[int]', 1), ('_COW_FLOOR_DENOMINATOR', 'ClassVar[int]', 1)], _bases=(WorkerMemoryCost,))
 
 
 @dataclass(frozen=True)

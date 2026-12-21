@@ -325,14 +325,29 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
             bases = _expr_tuple(kw_by_name["bases"])
         elif first_base is not None:
             bases = [first_base]
-        else:
+        elif (
+            "member" in callee
+            and len(call.args) >= 2
+            and isinstance(call.args[0], ast.Constant)
+            and isinstance(call.args[0].value, str)
+        ):
+            bases = _expr_tuple(call.args[1])
+        elif "record" not in callee and "dataclass" not in callee:
             return None
         fields_expr = kw_by_name.get("fields") or kw_by_name.get("_fields")
+        if (
+            fields_expr is None
+            and ("record" in callee or "dataclass" in callee)
+            and len(call.args) >= 2
+            and isinstance(call.args[0], ast.Constant)
+            and isinstance(call.args[0].value, str)
+        ):
+            fields_expr = call.args[1]
         if fields_expr is not None:
             body.extend(_make_dataclass_field_stmts(fields_expr, statement))
         if "namespace" in kw_by_name:
             body.extend(_dict_literal_assigns(kw_by_name["namespace"], statement))
-        skip_kw = frozenset({"_bases", "bases", "fields", "_fields", "namespace", "module", "_module", "frozen", "slots", "kw_only", "eq", "order"})
+        skip_kw = frozenset({"_bases", "bases", "fields", "_fields", "namespace", "module", "_module", "_kwds", "frozen", "slots", "kw_only", "eq", "order"})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
                 body.append(

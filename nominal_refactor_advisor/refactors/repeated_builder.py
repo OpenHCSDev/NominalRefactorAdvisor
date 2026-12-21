@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -176,12 +177,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-@dataclass(frozen=True)
-class RepeatedCallAuthorityParameter:
-    """Shared generated parameter identity for repeated-call authorities."""
-
-    name: str
-    annotation: str
+RepeatedCallAuthorityParameter = declare_record('RepeatedCallAuthorityParameter', [('name', 'str'), ('annotation', 'str')])
 
 
 def _repeated_builder_value_source(
@@ -224,23 +220,10 @@ RepeatedAuthorityParameterT = TypeVar(
 )
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityParameter(RepeatedCallAuthorityParameter):
-    """One generated builder-authority parameter projected from call sites."""
-
-    source_field_name: str
-    value_projection: RepeatedBuilderParameterProjection = (
-        RepeatedBuilderParameterProjection.VALUE
-    )
-    unwrap_single_tuple: bool = False
+RepeatedBuilderAuthorityParameter = declare_record('RepeatedBuilderAuthorityParameter', [('source_field_name', 'str'), ('value_projection', 'RepeatedBuilderParameterProjection', RepeatedBuilderParameterProjection.VALUE), ('unwrap_single_tuple', 'bool', False)], _bases=(RepeatedCallAuthorityParameter,))
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderConstructorArgument:
-    """One constructor argument emitted by the generated builder authority."""
-
-    field_name: str
-    value_source: str
+RepeatedBuilderConstructorArgument = declare_record('RepeatedBuilderConstructorArgument', [('field_name', 'str'), ('value_source', 'str')])
 
 
 
@@ -611,12 +594,7 @@ class ExistingMethodOwner(SymbolOwnerCandidateABC):
         )
 
 
-@dataclass(frozen=True)
-class ConsumerFamilyBuilderInvocationSignature:
-    """Exact instance-method signature available to inherited call sites."""
-
-    receiver_name: str
-    parameter_names: tuple[str, ...]
+ConsumerFamilyBuilderInvocationSignature = declare_record('ConsumerFamilyBuilderInvocationSignature', [('receiver_name', 'str'), ('parameter_names', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -1027,24 +1005,10 @@ class InheritedConsumerBuilderAuthorityDescent(
         return projection.required_replacement(self.candidate, geometry)
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderSourceProjectionTemplate:
-    """One constructor call normalized by replacing its source root with `source`."""
-
-    root_name: str
-    source_annotation: str
-    source_symbol: str
-    normalized_value_fingerprints: tuple[str, ...]
-    value_sources_by_field: tuple[tuple[str, str], ...]
+RepeatedBuilderSourceProjectionTemplate = declare_record('RepeatedBuilderSourceProjectionTemplate', [('root_name', 'str'), ('source_annotation', 'str'), ('source_symbol', 'str'), ('normalized_value_fingerprints', 'tuple[str, ...]'), ('value_sources_by_field', 'tuple[tuple[str, str], ...]')])
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderInvariantFieldPlan:
-    """One field slot in an invariant-selector builder authority."""
-
-    constructor_argument: RepeatedBuilderConstructorArgument
-    parameter: RepeatedBuilderAuthorityParameter | None = None
-    constant_value: ast.AST | None = None
+RepeatedBuilderInvariantFieldPlan = declare_record('RepeatedBuilderInvariantFieldPlan', [('constructor_argument', 'RepeatedBuilderConstructorArgument'), ('parameter', 'RepeatedBuilderAuthorityParameter | None', None), ('constant_value', 'ast.AST | None', None)])
 
 
 @dataclass(frozen=True)
@@ -2377,16 +2341,7 @@ def _all_method_param_names(method: FunctionNode) -> frozenset[str]:
     )
 
 
-@dataclass(frozen=True)
-class _SiblingReceiptMethod:
-    owner: OverlapClass
-    method: FunctionNode
-    participant: ResolvedFunctionProjectionTarget
-    returns: tuple[ast.Return, ...]
-    calls: tuple[ast.Call, ...]
-    scope: ClassBodyModuleScope
-    class_bound_names: frozenset[str]
-    source: str
+_SiblingReceiptMethod = declare_record('_SiblingReceiptMethod', [('owner', 'OverlapClass'), ('method', 'FunctionNode'), ('participant', 'ResolvedFunctionProjectionTarget'), ('returns', 'tuple[ast.Return, ...]'), ('calls', 'tuple[ast.Call, ...]'), ('scope', 'ClassBodyModuleScope'), ('class_bound_names', 'frozenset[str]'), ('source', 'str')])
 
 
 @dataclass(frozen=True)

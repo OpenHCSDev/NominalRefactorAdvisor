@@ -6,6 +6,7 @@ before its errors are published; no baseline AST server stays resident.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import fcntl
 import functools
@@ -103,19 +104,10 @@ def _errors_to_rel_map(
     }
 
 
-@dataclass(frozen=True)
-class CommitCodeIdentity:
-    """The fork-point commit and NRA code identifying a worktree-independent lineage."""
-
-    fork_point: str
-    code: str
+CommitCodeIdentity = declare_record('CommitCodeIdentity', [('fork_point', 'str'), ('code', 'str')])
 
 
-@dataclass(frozen=True)
-class ForkPointIdentity(CommitCodeIdentity):
-    """The checkout, fork-point commit and NRA code identifying a diff lineage."""
-
-    repo_root: str
+ForkPointIdentity = declare_record('ForkPointIdentity', [('repo_root', 'str')], _bases=(CommitCodeIdentity,))
 
 
 @dataclass(frozen=True)
@@ -757,13 +749,7 @@ class ForkPointBaselineCache:
             raise
 
 
-@dataclass(frozen=True)
-class ForkPointSeed:
-    """An admitted baseline's texts and retained compiler input authority."""
-
-    key: ForkPointKey
-    base: TextState
-    inputs: PythonModuleInputs
+ForkPointSeed = declare_record('ForkPointSeed', [('key', 'ForkPointKey'), ('base', 'TextState'), ('inputs', 'PythonModuleInputs')])
 
 
 class _SeedOutcome(ABC):

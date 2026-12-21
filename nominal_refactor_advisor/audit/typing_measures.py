@@ -1,6 +1,7 @@
 """Measures read through the module's own typing bindings: raw string subscripts, written
 ``typing.Any`` and names imported only for the type checker."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import typing
@@ -257,13 +258,7 @@ class AnyInTypeExpression(MroDispatch):
         self.dispatch_sync(quoted.body)
 
 
-@dataclass(frozen=True)
-class AnyUse:
-    """One written ``typing.Any`` and the declaration or reference owning it."""
-
-    line: int
-    site: str
-    owner: str
+AnyUse = declare_record('AnyUse', [('line', 'int'), ('site', 'str'), ('owner', 'str')])
 
 
 class DeclaredTypeSites(MroDispatch):

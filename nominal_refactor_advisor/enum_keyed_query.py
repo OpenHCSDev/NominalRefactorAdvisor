@@ -1,6 +1,7 @@
 """Proof objects for query facades displaced from their nominal enum keys."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -31,13 +32,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.source_location import SourceLocation
 
 
-@dataclass(frozen=True)
-class EnumKeyedQueryConsumer:
-    """One direct index into a class-owned map keyed by an enum value."""
-
-    line: int
-    column: int
-    owner_symbol: str
+EnumKeyedQueryConsumer = declare_record('EnumKeyedQueryConsumer', [('line', 'int'), ('column', 'int'), ('owner_symbol', 'str')])
 
 
 @dataclass(frozen=True)
@@ -106,28 +101,13 @@ class EnumKeyedDerivedMapFacadeComponent:
         return f"{self.map_owner_symbol}.{self.reverse_method_name}"
 
 
-@dataclass(frozen=True)
-class _EnumKeyedMapMethod:
-    owner: IndexedClass
-    method: ast.FunctionDef
-    enum_class: IndexedClass
-    value_annotation: ast.expr
-    binding_witnesses: tuple[ModuleNominalBindingWitness, ...]
+_EnumKeyedMapMethod = declare_record('_EnumKeyedMapMethod', [('owner', 'IndexedClass'), ('method', 'ast.FunctionDef'), ('enum_class', 'IndexedClass'), ('value_annotation', 'ast.expr'), ('binding_witnesses', 'tuple[ModuleNominalBindingWitness, ...]')])
 
 
-@dataclass(frozen=True)
-class _EnumKeyedReverseQuery:
-    method: ast.FunctionDef
-    key_variable_name: str
-    value_variable_name: str
-    binding_witnesses: tuple[ModuleNominalBindingWitness, ...]
+_EnumKeyedReverseQuery = declare_record('_EnumKeyedReverseQuery', [('method', 'ast.FunctionDef'), ('key_variable_name', 'str'), ('value_variable_name', 'str'), ('binding_witnesses', 'tuple[ModuleNominalBindingWitness, ...]')])
 
 
-@dataclass(frozen=True)
-class EnumKeyedDerivedMapFacadeModuleProjection(CompactModuleIdentity):
-    """Module-local facade shapes with explicit repository proof obligations."""
-
-    components: tuple[EnumKeyedDerivedMapFacadeComponent, ...]
+EnumKeyedDerivedMapFacadeModuleProjection = declare_record('EnumKeyedDerivedMapFacadeModuleProjection', [('components', 'tuple[EnumKeyedDerivedMapFacadeComponent, ...]')], _bases=(CompactModuleIdentity,))
 
 
 @dataclass(frozen=True)

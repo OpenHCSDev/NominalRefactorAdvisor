@@ -8,6 +8,7 @@ the scanned repository is dead code carried across refactors (TIME-6).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from typing import cast
@@ -111,22 +112,10 @@ def _non_trivial_base_names(bases: Sequence[ast.expr]) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
-@dataclass(frozen=True)
-class PrivateNameReads:
-    """Private identifier reads (`_*`) and class inheritance headers collected from one scanned module."""
-
-    names: frozenset[str]
-    defined_classes: frozenset[str] = frozenset()
-    class_bases: tuple[tuple[str, tuple[str, ...]], ...] = ()
+PrivateNameReads = declare_record('PrivateNameReads', [('names', 'frozenset[str]'), ('defined_classes', 'frozenset[str]', frozenset()), ('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]', ())])
 
 
-@dataclass(frozen=True)
-class _PrivateMethodScanContext:
-    """Joined private-name reads and scanned class inheritance closure for `DeadPrivateMethodDetector`."""
-
-    referenced_names: frozenset[str]
-    defined_classes: frozenset[str]
-    classes_with_external_base: frozenset[str]
+_PrivateMethodScanContext = declare_record('_PrivateMethodScanContext', [('referenced_names', 'frozenset[str]'), ('defined_classes', 'frozenset[str]'), ('classes_with_external_base', 'frozenset[str]')])
 
 
 class _PrivateNameReferenceProbe(ast.NodeVisitor):

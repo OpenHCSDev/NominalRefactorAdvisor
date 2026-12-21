@@ -1,6 +1,7 @@
 """Adoption-matrix, producer, pre-edit file-context, and argv-builder audit verbs for `nra query`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import fnmatch
@@ -87,15 +88,7 @@ class ClassGraph:
         )
 
 
-@dataclass(frozen=True)
-class ConsumerUnit:
-    """One column of the matrix: the classes a consumer declares, the modules it owns, and
-    the methods of its classes that restate a capability's methods."""
-
-    name: str
-    classes: frozenset[str]
-    modules: frozenset[str]
-    hand_sites: tuple[HandWiredSite, ...]
+ConsumerUnit = declare_record('ConsumerUnit', [('name', 'str'), ('classes', 'frozenset[str]'), ('modules', 'frozenset[str]'), ('hand_sites', 'tuple[HandWiredSite, ...]')])
 
 
 @dataclass(frozen=True)
@@ -310,13 +303,7 @@ class AdoptionCells(CapabilityReportRow):
         }
 
 
-@dataclass(frozen=True)
-class ZeroCallerCapabilityMethod(CapabilityReportRow):
-    """One public concrete capability method with zero external callers."""
-
-    method: str
-    subclass_count: int
-    unresolved_external_bases: tuple[str, ...] = ()
+ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('method', 'str'), ('subclass_count', 'int'), ('unresolved_external_bases', 'tuple[str, ...]', ())], _bases=(CapabilityReportRow,))
 
 
 @dataclass(frozen=True)
@@ -337,24 +324,7 @@ class CapabilityAdoptionRow(CapabilityReportRow):
         return {**super().to_payload(), "adopted_count": self.adopted_count}
 
 
-@dataclass(frozen=True, slots=True)
-class AdoptionMatrixSnapshot:
-    """Typed adoption-matrix calculation shared by `adoption-matrix` and `leverage`."""
-
-    unit_mode: str
-    cap_globs: tuple[str, ...]
-    consumer_prefixes: tuple[str, ...]
-    consumer_unit_names: tuple[str, ...]
-    capability_count: int
-    hops: int
-    zero_caller_rows: tuple[ZeroCallerCapabilityMethod, ...]
-    partial_rows: tuple[CapabilityAdoptionRow, ...]
-    full_rows: tuple[CapabilityAdoptionRow, ...]
-    unadopted_rows: tuple[CapabilityAdoptionRow, ...]
-    cell_rows: tuple[AdoptionCells, ...]
-    hand_wired_rows: tuple[AdoptionCells, ...]
-    sibling_roots: tuple[str, ...] = ()
-    external_abc_excluded_count: int = 0
+AdoptionMatrixSnapshot = declare_record('AdoptionMatrixSnapshot', [('unit_mode', 'str'), ('cap_globs', 'tuple[str, ...]'), ('consumer_prefixes', 'tuple[str, ...]'), ('consumer_unit_names', 'tuple[str, ...]'), ('capability_count', 'int'), ('hops', 'int'), ('zero_caller_rows', 'tuple[ZeroCallerCapabilityMethod, ...]'), ('partial_rows', 'tuple[CapabilityAdoptionRow, ...]'), ('full_rows', 'tuple[CapabilityAdoptionRow, ...]'), ('unadopted_rows', 'tuple[CapabilityAdoptionRow, ...]'), ('cell_rows', 'tuple[AdoptionCells, ...]'), ('hand_wired_rows', 'tuple[AdoptionCells, ...]'), ('sibling_roots', 'tuple[str, ...]', ()), ('external_abc_excluded_count', 'int', 0)], slots=True)
 
 
 @dataclass(frozen=True)

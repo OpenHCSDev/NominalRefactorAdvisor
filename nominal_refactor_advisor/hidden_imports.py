@@ -12,6 +12,7 @@ that cycle starts from, or the binding that makes moving it unsound.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -1033,15 +1034,7 @@ class HiddenImportPlan(ParsedModuleSetFact):
         return tuple(edits)
 
 
-@dataclass(frozen=True)
-class CompactHiddenImport:
-    """AST-free summary of one guarded or function-local import."""
-
-    lineno: int
-    is_import_from: bool
-    bindings: tuple[ImportedBinding, ...]
-    candidate_targets: tuple[str, ...]
-    static_unpromotable: bool
+CompactHiddenImport = declare_record('CompactHiddenImport', [('lineno', 'int'), ('is_import_from', 'bool'), ('bindings', 'tuple[ImportedBinding, ...]'), ('candidate_targets', 'tuple[str, ...]'), ('static_unpromotable', 'bool')])
 
 
 @dataclass(frozen=True)
@@ -1140,35 +1133,10 @@ class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):
         ]
 
 
-@dataclass(frozen=True)
-class CompactHiddenImportModuleSummary:
-    """One module's judged hidden imports for `HiddenImportDetector`."""
-
-    file_path: str
-    module_name: str
-    first_accepted_line: int
-    accepted_count: int
-    cycle_reaching: tuple[str, ...]
-    unpromotable_count: int
+CompactHiddenImportModuleSummary = declare_record('CompactHiddenImportModuleSummary', [('file_path', 'str'), ('module_name', 'str'), ('first_accepted_line', 'int'), ('accepted_count', 'int'), ('cycle_reaching', 'tuple[str, ...]'), ('unpromotable_count', 'int')])
 
 
-@dataclass(frozen=True)
-class _CompactHiddenImportBaseline:
-    """Reusable full-scan state for incremental ``CompactHiddenImportPlan``."""
-
-    by_path: dict[str, HiddenImportModuleFacts]
-    known: frozenset[str]
-    sorted_mods: tuple[str, ...]
-    mod_to_idx: dict[str, int]
-    paths_by_module: dict[str, str]
-    initial_edges: dict[str, frozenset[str]]
-    initial_adj_mask: tuple[int, ...]
-    exports_by_module: dict[str, RuntimeBindings]
-    unscanned_by_module: dict[str, tuple[str, ...]]
-    initial_reach_mask: tuple[int | None, ...]
-    referenced_export_members: dict[str, frozenset[str]]
-    forbidden_edges: tuple[ForbiddenImportEdge, ...]
-    plan: CompactHiddenImportPlan
+_CompactHiddenImportBaseline = declare_record('_CompactHiddenImportBaseline', [('by_path', 'dict[str, HiddenImportModuleFacts]'), ('known', 'frozenset[str]'), ('sorted_mods', 'tuple[str, ...]'), ('mod_to_idx', 'dict[str, int]'), ('paths_by_module', 'dict[str, str]'), ('initial_edges', 'dict[str, frozenset[str]]'), ('initial_adj_mask', 'tuple[int, ...]'), ('exports_by_module', 'dict[str, RuntimeBindings]'), ('unscanned_by_module', 'dict[str, tuple[str, ...]]'), ('initial_reach_mask', 'tuple[int | None, ...]'), ('referenced_export_members', 'dict[str, frozenset[str]]'), ('forbidden_edges', 'tuple[ForbiddenImportEdge, ...]'), ('plan', 'CompactHiddenImportPlan')])
 
 
 @ScanCache.cached

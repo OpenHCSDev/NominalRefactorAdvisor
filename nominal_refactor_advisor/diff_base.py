@@ -1,6 +1,7 @@
 """Compare NRA findings on changed Python files against a git base ref."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 import ast
@@ -2629,24 +2630,10 @@ def run_class_zero_audit(
                     )
 
 
-@dataclass(frozen=True)
-class UnverifiedZeroCallerCandidate(DataclassJsonReport):
-    """New capability method with 0 callers in a partial-scope subset."""
-
-    location: str
-    symbol: str
-    scanned_module_count: int
+UnverifiedZeroCallerCandidate = declare_record('UnverifiedZeroCallerCandidate', [('location', 'str'), ('symbol', 'str'), ('scanned_module_count', 'int')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class UncoveredContextRootDetail(DataclassJsonReport):
-    """Actionable provenance and `--with` flag for an uncovered context root."""
-
-    root: str
-    relation: str
-    triggered_by: tuple[str, ...]
-    suggested_with: str
-    reason: str
+UncoveredContextRootDetail = declare_record('UncoveredContextRootDetail', [('root', 'str'), ('relation', 'str'), ('triggered_by', 'tuple[str, ...]'), ('suggested_with', 'str'), ('reason', 'str')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -3660,28 +3647,7 @@ def _package_init_cycle_layering_advice(cycle_text: str) -> str | None:
     return None
 
 
-@dataclass(frozen=True)
-class ZeroCallerCapabilityMethod(_LocatedGateFinding):
-    text: str
-
-    pattern_id = PatternId.ZERO_CALLER_CAPABILITY_METHOD
-    detector_id = "zero_caller_capability_method"
-    title = "Diff introduces a zero-caller suitcase capability method"
-    why = (
-        "Adding a public method on a capability/policy/mixin class with zero "
-        "external callers leaves an unused suitcase alongside existing free "
-        "functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10)."
-    )
-    capability_gap = (
-        "wire at least one live consumer to the capability method and delete any parallel copy"
-    )
-    relation_context = (
-        "new public non-override capability method added in changed file with 0 external callers"
-    )
-    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE)
-    observation_tags = (ObservationTag.METHOD_ROLE,)
-
-    summary = AliasProperty[str]('text')
+ZeroCallerCapabilityMethod = declare_record('ZeroCallerCapabilityMethod', [('text', 'str')], _bases=(_LocatedGateFinding,), namespace={'pattern_id': PatternId.ZERO_CALLER_CAPABILITY_METHOD, 'detector_id': 'zero_caller_capability_method', 'title': 'Diff introduces a zero-caller suitcase capability method', 'why': 'Adding a public method on a capability/policy/mixin class with zero external callers leaves an unused suitcase alongside existing free functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10).', 'capability_gap': 'wire at least one live consumer to the capability method and delete any parallel copy', 'relation_context': 'new public non-override capability method added in changed file with 0 external callers', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': AliasProperty[str]('text')})
 
 
 @dataclass(frozen=True)

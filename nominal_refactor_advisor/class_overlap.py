@@ -35,6 +35,7 @@ enum and never move.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import math
@@ -457,10 +458,7 @@ class NewBaseClassOverlapMoveABC(ClassOverlapMove):
         return ()
 
 
-class PromoteToSharedBase(NewBaseClassOverlapMoveABC):
-    """The block moves into the base the two alone share: no identity changes."""
-
-    value = "promote_to_shared_base"
+PromoteToSharedBase = declare_member('PromoteToSharedBase', (NewBaseClassOverlapMoveABC,), value='promote_to_shared_base')
 
 
 class ExtractMixin(NewBaseClassOverlapMoveABC):

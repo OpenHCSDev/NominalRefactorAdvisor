@@ -9,6 +9,7 @@ match and which fact they name.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 import ast
@@ -2372,25 +2373,10 @@ _GENERIC_EXTERNAL_METHODS: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class PartialPolicyBypassGroup:
-    """One `(family_root, raw_method, policy_method)` pair where peer consumer(s)
-    honor the family policy alongside `raw_method` while >= 2 consumers bypass it."""
-
-    family_root: str
-    family_qualname: str
-    raw_method: str
-    policy_method: str
-    policy_location: SourceLocation
-    adopters: tuple[SourceLocation, ...]
-    bypassers: tuple[SourceLocation, ...]
+PartialPolicyBypassGroup = declare_record('PartialPolicyBypassGroup', [('family_root', 'str'), ('family_qualname', 'str'), ('raw_method', 'str'), ('policy_method', 'str'), ('policy_location', 'SourceLocation'), ('adopters', 'tuple[SourceLocation, ...]'), ('bypassers', 'tuple[SourceLocation, ...]')])
 
 
-@dataclass(frozen=True)
-class PartialPolicyBypassContext:
-    """All partial owner-policy bypass groups detected across the scan."""
-
-    groups: tuple[PartialPolicyBypassGroup, ...]
+PartialPolicyBypassContext = declare_record('PartialPolicyBypassContext', [('groups', 'tuple[PartialPolicyBypassGroup, ...]')])
 
 
 def _partial_policy_bypass_context(

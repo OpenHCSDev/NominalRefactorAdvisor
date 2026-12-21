@@ -1,6 +1,7 @@
 """Replay recorded provider-module moves onto callers without loading either app."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.codemod_composed_imports import ModuleTree
 
@@ -602,13 +603,7 @@ class RecordedGitDeclarationMove(CodemodPayloadRecord):
             raise ValueError("Recorded import cutovers require the same declaration name")
 
 
-@dataclass(frozen=True)
-class RecordedGitBindingCutover:
-    """One already-proved named binding cutover, shared by history witnesses."""
-
-    before: GitModuleSource
-    after: GitModuleSource
-    name: str
+RecordedGitBindingCutover = declare_record('RecordedGitBindingCutover', [('before', 'GitModuleSource'), ('after', 'GitModuleSource'), ('name', 'str')])
 
 
 @dataclass(frozen=True)
@@ -863,8 +858,4 @@ class RecordedGitReexportMove(CodemodPayloadRecord):
             raise ValueError("Recorded import cutovers require the same binding name")
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReconcileGitReexportImportsOperation(_DirectGitBindingImportsOperation):
-    """Reconcile callers of proved immutable re-exports without relaxing GitDeclarationSource."""
-
-    moves: tuple[RecordedGitReexportMove, ...]
+ReconcileGitReexportImportsOperation = declare_record('ReconcileGitReexportImportsOperation', [('moves', 'tuple[RecordedGitReexportMove, ...]')], _bases=(_DirectGitBindingImportsOperation,), kw_only=True)

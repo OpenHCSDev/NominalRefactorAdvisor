@@ -16,6 +16,7 @@ missing record or family owner so zero `exact_key_set` findings stall in
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 
 import ast
@@ -300,14 +301,7 @@ def import_dataclasses_edit(
     )
 
 
-@dataclass(frozen=True, kw_only=True)
-class FilePathImportEditsFields:
-    """Own the file_path, import_edits, owner, replacement_expr declarations."""
-
-    file_path: str
-    owner: CompactIndexedClass
-    replacement_expr: str
-    import_edits: tuple[NominalSourceEdit, ...]
+FilePathImportEditsFields = declare_record('FilePathImportEditsFields', [('file_path', 'str'), ('owner', 'CompactIndexedClass'), ('replacement_expr', 'str'), ('import_edits', 'tuple[NominalSourceEdit, ...]')], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

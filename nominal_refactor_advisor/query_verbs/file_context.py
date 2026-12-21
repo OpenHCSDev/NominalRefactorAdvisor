@@ -1,6 +1,7 @@
 """Pre-edit file-context and MRO integrity alert verb (`nra query file-context`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import abc
 import argparse
@@ -334,12 +335,7 @@ def _injects_subclass_attrs(
     )
 
 
-@dataclass(frozen=True)
-class _ClosedMro:
-    """Attributes a class's MRO declares, and whether instance lookups can still reach undeclared ones."""
-
-    attrs: frozenset[str]
-    instance_lookup_open: bool
+_ClosedMro = declare_record('_ClosedMro', [('attrs', 'frozenset[str]'), ('instance_lookup_open', 'bool')])
 
 
 def _closed_mro(

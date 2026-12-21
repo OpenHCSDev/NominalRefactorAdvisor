@@ -6,6 +6,7 @@ a `*_tensor`/`*_deferred` sibling exists starves the GPU and pegs CPU (IMPL-13).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -47,11 +48,7 @@ _DIRECT_SYNC_ATTRS = frozenset({"item", "tolist", "cpu", "numpy"})
 _DEFERRED_SUFFIXES = ("_tensor", "_tensors", "_deferred")
 
 
-@dataclass(frozen=True)
-class SyncSiblingFacts:
-    """Method names in one module whose declaring class also provides a `*_tensor`/`*_deferred` sibling."""
-
-    sibling_map: tuple[tuple[str, str], ...]
+SyncSiblingFacts = declare_record('SyncSiblingFacts', [('sibling_map', 'tuple[tuple[str, str], ...]')])
 
 
 def _attr_receiver_probe(node: ast.AST):

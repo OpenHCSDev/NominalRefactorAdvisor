@@ -730,38 +730,8 @@ class LoopBreakControlFlow(DispatchControlFlow):
         return _return_expr_node(f"(True, {return_expr})")
 
 
-@dataclass(frozen=True)
-class DispatchPolymorphismExtraction(ABC):
-    """AST-derived dispatch data for one mechanically convertible function."""
-
-    arms: tuple[DispatchPolymorphismArm, ...]
-    fallback_statements: tuple[ast.stmt, ...]
-    replaced_statements: tuple[ast.stmt, ...]
-    captured_locals: tuple[str, ...]
-    call_site_framing: DispatchCallSiteFraming = field(
-        default=DirectCallSiteFraming(),
-        kw_only=True,
-    )
-    control_flow: DispatchControlFlow = field(
-        default=DirectControlFlow(),
-        kw_only=True,
-    )
-
-    @property
-    def cases(self) -> DispatchPolymorphismCases:
-        return tuple(case for arm in self.arms for case in arm.cases)
-
-    def case_statement_lines(
-        self,
-        statements: tuple[ast.stmt, ...],
-    ) -> tuple[str, ...]:
-        body_lines = tuple(f"        {line}" for line in _unparsed_lines(statements))
-        if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES):
-            return body_lines
-        return (
-            *body_lines,
-            *self.control_flow.void_case_exit_lines(),
-        )
+class DispatchMatchMode(ABC):
+    """Whether dispatch arms require a per-case `matches(...)` predicate guard."""
 
     def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]:
         del matches_signature
@@ -777,56 +747,83 @@ class DispatchPolymorphismExtraction(ABC):
         del arm, matches_signature, rewrite_statements
         return ()
 
-    def with_scope_return(self) -> DispatchPolymorphismExtraction:
-        return self
-
-    def with_elif_else_framing(self) -> DispatchPolymorphismExtraction:
-        return replace(self, call_site_framing=ElifElseCallSiteFraming())
-
     @abstractmethod
-    def dispatch_call_lines(
+    def format_terminal(
         self,
         *,
+        lookup_line: str,
         case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
         call_arguments: str,
+        return_line: str,
+        fallback_lines: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def format_branch(
+        self,
+        *,
+        lookup_line: str,
+        case_type_binding: str,
+        call_arguments: str,
+        hit_lines: tuple[str, ...],
+        fallback_lines: tuple[str, ...],
     ) -> tuple[str, ...]:
         raise NotImplementedError
 
 
 @dataclass(frozen=True)
-class TerminalDispatchExtraction(DispatchPolymorphismExtraction):
-    """Terminal dispatch where every arm and the fallback return or raise."""
+class DirectMatchMode(DispatchMatchMode):
+    """Unconditional registry lookup match."""
 
-    def dispatch_call_lines(
+    def format_terminal(
         self,
         *,
+        lookup_line: str,
         case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
         call_arguments: str,
+        return_line: str,
+        fallback_lines: tuple[str, ...],
     ) -> tuple[str, ...]:
-        fallback_lines = _unparsed_lines(self.fallback_statements)
+        del call_arguments
         return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
+            lookup_line,
             f"if {case_type_binding} is None:",
             *(f"    {line}" for line in fallback_lines),
-            f"return {case_type_binding}().{method_name}({call_arguments})",
+            return_line,
+        )
+
+    def format_branch(
+        self,
+        *,
+        lookup_line: str,
+        case_type_binding: str,
+        call_arguments: str,
+        hit_lines: tuple[str, ...],
+        fallback_lines: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        del call_arguments
+        if fallback_lines:
+            return (
+                lookup_line,
+                f"if {case_type_binding} is None:",
+                *(f"    {line}" for line in fallback_lines),
+                "else:",
+                *(f"    {line}" for line in hit_lines),
+            )
+        return (
+            lookup_line,
+            f"if {case_type_binding} is not None:",
+            *(f"    {line}" for line in hit_lines),
         )
 
 
-class _GuardedDispatchMatchesMixin(DispatchPolymorphismExtraction):
-    """Shared `matches(...)` protocol for guarded dispatch extractions."""
+@dataclass(frozen=True)
+class GuardedMatchMode(DispatchMatchMode):
+    """Registry lookup guarded by per-case `matches(...)`."""
 
     def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]:
-        return (
-            "",
-            f"    {matches_signature}:",
-            "        return True",
-        )
+        return ("", f"    {matches_signature}:", "        return True")
 
     def extra_case_lines(
         self,
@@ -845,36 +842,99 @@ class _GuardedDispatchMatchesMixin(DispatchPolymorphismExtraction):
             *(f"        {line}" for line in _unparsed_lines(rewritten)),
         )
 
-
-@dataclass(frozen=True)
-class GuardedTerminalDispatchExtraction(_GuardedDispatchMatchesMixin):
-    """Terminal dispatch whose arms may require a per-case predicate guard."""
-
-    def dispatch_call_lines(
+    def format_terminal(
         self,
         *,
+        lookup_line: str,
         case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
         call_arguments: str,
+        return_line: str,
+        fallback_lines: tuple[str, ...],
     ) -> tuple[str, ...]:
         lines = [
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            (
-                f"if {case_type_binding} is not None and "
-                f"{case_type_binding}().matches({call_arguments}):"
-            ),
-            f"    return {case_type_binding}().{method_name}({call_arguments})",
+            lookup_line,
+            f"if {case_type_binding} is not None and {case_type_binding}().matches({call_arguments}):",
+            f"    {return_line}",
         ]
-        if self.fallback_statements:
-            lines.extend(_unparsed_lines(self.fallback_statements))
+        if fallback_lines:
+            lines.extend(fallback_lines)
+        return tuple(lines)
+
+    def format_branch(
+        self,
+        *,
+        lookup_line: str,
+        case_type_binding: str,
+        call_arguments: str,
+        hit_lines: tuple[str, ...],
+        fallback_lines: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        lines = [
+            lookup_line,
+            f"if {case_type_binding} is not None and {case_type_binding}().matches({call_arguments}):",
+            *(f"    {line}" for line in hit_lines),
+        ]
+        if fallback_lines:
+            lines.append("else:")
+            lines.extend(f"    {line}" for line in fallback_lines)
         return tuple(lines)
 
 
 @dataclass(frozen=True)
-class GuardedVoidDispatchExtraction(_GuardedDispatchMatchesMixin):
-    """Side-effect dispatch whose arms may require a per-case predicate guard."""
+class DispatchPolymorphismExtraction(ABC):
+    """AST-derived dispatch data for one mechanically convertible function."""
+
+    arms: tuple[DispatchPolymorphismArm, ...]
+    fallback_statements: tuple[ast.stmt, ...]
+    replaced_statements: tuple[ast.stmt, ...]
+    captured_locals: tuple[str, ...]
+    call_site_framing: DispatchCallSiteFraming = field(
+        default=DirectCallSiteFraming(),
+        kw_only=True,
+    )
+    control_flow: DispatchControlFlow = field(
+        default=DirectControlFlow(),
+        kw_only=True,
+    )
+    match_mode: DispatchMatchMode = field(
+        default=DirectMatchMode(),
+        kw_only=True,
+    )
+
+    @property
+    def cases(self) -> DispatchPolymorphismCases:
+        return tuple(case for arm in self.arms for case in arm.cases)
+
+    def case_statement_lines(self, statements: tuple[ast.stmt, ...]) -> tuple[str, ...]:
+        body_lines = tuple(f"        {line}" for line in _unparsed_lines(statements))
+        if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES):
+            return body_lines
+        return (*body_lines, *self.control_flow.void_case_exit_lines())
+
+    def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]:
+        return self.match_mode.extra_base_lines(matches_signature=matches_signature)
+
+    def extra_case_lines(
+        self,
+        arm: DispatchPolymorphismArm,
+        *,
+        matches_signature: str,
+        rewrite_statements: Callable[[tuple[ast.stmt, ...]], tuple[ast.stmt, ...]],
+    ) -> tuple[str, ...]:
+        return self.match_mode.extra_case_lines(
+            arm,
+            matches_signature=matches_signature,
+            rewrite_statements=rewrite_statements,
+        )
+
+    def with_scope_return(self) -> DispatchPolymorphismExtraction:
+        return self
+
+    def with_elif_else_framing(self) -> DispatchPolymorphismExtraction:
+        return replace(self, call_site_framing=ElifElseCallSiteFraming())
+
+    def _hit_lines(self, call_expr: str) -> tuple[str, ...]:
+        return self.control_flow.void_invoke_lines(call_expr)
 
     def dispatch_call_lines(
         self,
@@ -886,19 +946,18 @@ class GuardedVoidDispatchExtraction(_GuardedDispatchMatchesMixin):
         call_arguments: str,
     ) -> tuple[str, ...]:
         call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            (
-                f"if {case_type_binding} is not None and "
-                f"{case_type_binding}().matches({call_arguments}):"
-            ),
-            *(f"    {line}" for line in self.control_flow.void_invoke_lines(call_expr)),
+        return self.match_mode.format_branch(
+            lookup_line=f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
+            case_type_binding=case_type_binding,
+            call_arguments=call_arguments,
+            hit_lines=self._hit_lines(call_expr),
+            fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else (),
         )
 
 
 @dataclass(frozen=True)
-class GuardedFallbackVoidDispatchExtraction(_GuardedDispatchMatchesMixin):
-    """Guarded side-effect dispatch with an inline fallback when no guarded case matches."""
+class TerminalDispatchExtraction(DispatchPolymorphismExtraction):
+    """Terminal dispatch where every arm returns or raises."""
 
     def dispatch_call_lines(
         self,
@@ -909,17 +968,12 @@ class GuardedFallbackVoidDispatchExtraction(_GuardedDispatchMatchesMixin):
         method_name: str,
         call_arguments: str,
     ) -> tuple[str, ...]:
-        fallback_lines = _unparsed_lines(self.fallback_statements)
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            (
-                f"if {case_type_binding} is not None and "
-                f"{case_type_binding}().matches({call_arguments}):"
-            ),
-            *(f"    {line}" for line in self.control_flow.void_invoke_lines(call_expr)),
-            "else:",
-            *(f"    {line}" for line in fallback_lines),
+        return self.match_mode.format_terminal(
+            lookup_line=f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
+            case_type_binding=case_type_binding,
+            call_arguments=call_arguments,
+            return_line=f"return {case_type_binding}().{method_name}({call_arguments})",
+            fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else (),
         )
 
 
@@ -950,47 +1004,7 @@ class ConditionalExprDispatchExtraction(DispatchPolymorphismExtraction):
 
 @dataclass(frozen=True)
 class VoidDispatchExtraction(DispatchPolymorphismExtraction):
-    """Side-effect dispatch with no fallback and no local bindings escaping."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            f"if {case_type_binding} is not None:",
-            *(f"    {line}" for line in self.control_flow.void_invoke_lines(call_expr)),
-        )
-
-
-@dataclass(frozen=True)
-class FallbackVoidDispatchExtraction(DispatchPolymorphismExtraction):
-    """Side-effect dispatch with an inline fallback branch and no escaping locals."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        fallback_lines = _unparsed_lines(self.fallback_statements)
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            f"if {case_type_binding} is None:",
-            *(f"    {line}" for line in fallback_lines),
-            "else:",
-            *(f"    {line}" for line in self.control_flow.void_invoke_lines(call_expr)),
-        )
+    """Side-effect dispatch with optional fallback and optional guard."""
 
 
 @dataclass(frozen=True)
@@ -1009,46 +1023,22 @@ class AssigningDispatchExtraction(DispatchPolymorphismExtraction):
             return self.assigned_names[0]
         return f"({self.target_source})"
 
-    def case_statement_lines(
-        self,
-        statements: tuple[ast.stmt, ...],
-    ) -> tuple[str, ...]:
+    def case_statement_lines(self, statements: tuple[ast.stmt, ...]) -> tuple[str, ...]:
         body_lines = tuple(f"        {line}" for line in _unparsed_lines(statements))
         if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES):
             return body_lines
-        return (
-            *body_lines,
-            *self.control_flow.assign_case_exit_lines(self.return_expression_source),
-        )
+        return (*body_lines, *self.control_flow.assign_case_exit_lines(self.return_expression_source))
+
+    def _hit_lines(self, call_expr: str) -> tuple[str, ...]:
+        return self.control_flow.assign_invoke_lines(call_expr, self.target_source)
 
 
 @dataclass(frozen=True)
 class YieldDispatchExtraction(DispatchPolymorphismExtraction):
     """Generator dispatch where arms yield values and the host delegates via `yield from`."""
 
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        if self.fallback_statements:
-            fallback_lines = _unparsed_lines(self.fallback_statements)
-            return (
-                f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-                f"if {case_type_binding} is None:",
-                *(f"    {line}" for line in fallback_lines),
-                "else:",
-                f"    yield from {case_type_binding}().{method_name}({call_arguments})",
-            )
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            f"if {case_type_binding} is not None:",
-            f"    yield from {case_type_binding}().{method_name}({call_arguments})",
-        )
+    def _hit_lines(self, call_expr: str) -> tuple[str, ...]:
+        return (f"yield from {call_expr}",)
 
     def with_scope_return(self) -> DispatchPolymorphismExtraction:
         return ReturningYieldDispatchExtraction(
@@ -1084,120 +1074,6 @@ class ReturningYieldDispatchExtraction(YieldDispatchExtraction):
                 call_arguments=call_arguments,
             ),
             "return",
-        )
-
-
-@dataclass(frozen=True)
-class GuardedAssigningDispatchExtraction(AssigningDispatchExtraction):
-    """Assigning dispatch with no fallback, updating already-bound targets on hit."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            f"if {case_type_binding} is not None:",
-            *(
-                f"    {line}"
-                for line in self.control_flow.assign_invoke_lines(call_expr, self.target_source)
-            ),
-        )
-
-
-@dataclass(frozen=True)
-class FallbackAssigningDispatchExtraction(AssigningDispatchExtraction):
-    """Assigning dispatch with an inline fallback binding the same targets."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        fallback_lines = _unparsed_lines(self.fallback_statements)
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            f"if {case_type_binding} is None:",
-            *(f"    {line}" for line in fallback_lines),
-            "else:",
-            *(
-                f"    {line}"
-                for line in self.control_flow.assign_invoke_lines(call_expr, self.target_source)
-            ),
-        )
-
-
-@dataclass(frozen=True)
-class MatchedGuardedAssigningDispatchExtraction(
-    _GuardedDispatchMatchesMixin,
-    AssigningDispatchExtraction,
-):
-    """Guarded assigning dispatch with no fallback, updating already-bound targets on guarded match."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            (
-                f"if {case_type_binding} is not None and "
-                f"{case_type_binding}().matches({call_arguments}):"
-            ),
-            *(
-                f"    {line}"
-                for line in self.control_flow.assign_invoke_lines(call_expr, self.target_source)
-            ),
-        )
-
-
-@dataclass(frozen=True)
-class GuardedFallbackAssigningDispatchExtraction(
-    _GuardedDispatchMatchesMixin,
-    AssigningDispatchExtraction,
-):
-    """Guarded assigning dispatch with an inline fallback binding the same targets."""
-
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        fallback_lines = _unparsed_lines(self.fallback_statements)
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return (
-            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            (
-                f"if {case_type_binding} is not None and "
-                f"{case_type_binding}().matches({call_arguments}):"
-            ),
-            *(
-                f"    {line}"
-                for line in self.control_flow.assign_invoke_lines(call_expr, self.target_source)
-            ),
-            "else:",
-            *(f"    {line}" for line in fallback_lines),
         )
 
 
@@ -1891,11 +1767,12 @@ class _DispatchExtractor:
             if self.selects_axis_within(fallback):
                 return None
             arm_tuple = tuple(arms)
-            return GuardedTerminalDispatchExtraction(
+            return TerminalDispatchExtraction(
                 arms=arm_tuple,
                 fallback_statements=chain_else,
                 replaced_statements=(body[0],),
                 captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order),
+                match_mode=GuardedMatchMode(),
             )
         if not self.is_preservable_fallback(
             fallback, prefix_definitely_bound, prefix_all_bound
@@ -2056,13 +1933,14 @@ class _DispatchExtractor:
                 if self.selects_axis_within(fallback):
                     return None
                 arm_tuple = tuple(arms)
-                return GuardedTerminalDispatchExtraction(
+                return TerminalDispatchExtraction(
                     arms=arm_tuple,
                     fallback_statements=(),
                     replaced_statements=body[:index],
                     captured_locals=self._captured_locals_for(
                         arm_tuple, prefix_bound_order
                     ),
+                    match_mode=GuardedMatchMode(),
                 )
             if not self.is_preservable_fallback(
                 fallback, prefix_definitely_bound, prefix_all_bound
@@ -2600,41 +2478,19 @@ class _DispatchExtractor:
                 for arm in arms
             )
 
+        match_mode: DispatchMatchMode = GuardedMatchMode() if has_guarded else DirectMatchMode()
         if not escaped:
             rewritten_arms = rewrite_arms(
                 continue_return=control_flow.void_continue_return(),
                 break_return=control_flow.void_break_return(),
             )
-            if has_guarded:
-                if fallback:
-                    return GuardedFallbackVoidDispatchExtraction(
-                        arms=rewritten_arms,
-                        fallback_statements=fallback,
-                        replaced_statements=replaced_statements,
-                        captured_locals=captured_locals,
-                        control_flow=control_flow,
-                    )
-                return GuardedVoidDispatchExtraction(
-                    arms=rewritten_arms,
-                    fallback_statements=(),
-                    replaced_statements=replaced_statements,
-                    captured_locals=captured_locals,
-                    control_flow=control_flow,
-                )
-            if fallback:
-                return FallbackVoidDispatchExtraction(
-                    arms=rewritten_arms,
-                    fallback_statements=fallback,
-                    replaced_statements=replaced_statements,
-                    captured_locals=captured_locals,
-                    control_flow=control_flow,
-                )
             return VoidDispatchExtraction(
                 arms=rewritten_arms,
-                fallback_statements=(),
+                fallback_statements=fallback,
                 replaced_statements=replaced_statements,
                 captured_locals=captured_locals,
                 control_flow=control_flow,
+                match_mode=match_mode,
             )
         for arm in arms:
             if any(
@@ -2677,33 +2533,16 @@ class _DispatchExtractor:
                 _definitely_bound_names_in_order(fallback)
             ):
                 return None
-            extraction_cls: type[AssigningDispatchExtraction] = (
-                GuardedFallbackAssigningDispatchExtraction
-                if has_guarded
-                else FallbackAssigningDispatchExtraction
-            )
-            return extraction_cls(
-                arms=rewritten_arms,
-                fallback_statements=fallback,
-                replaced_statements=replaced_statements,
-                captured_locals=captured_with_escaped,
-                assigned_names=assigned_names,
-                control_flow=control_flow,
-            )
-        if required_in_every_arm:
+        elif required_in_every_arm:
             return None
-        guarded_cls: type[AssigningDispatchExtraction] = (
-            MatchedGuardedAssigningDispatchExtraction
-            if has_guarded
-            else GuardedAssigningDispatchExtraction
-        )
-        return guarded_cls(
+        return AssigningDispatchExtraction(
             arms=rewritten_arms,
-            fallback_statements=(),
+            fallback_statements=fallback,
             replaced_statements=replaced_statements,
             captured_locals=captured_with_escaped,
             assigned_names=assigned_names,
             control_flow=control_flow,
+            match_mode=match_mode,
         )
 
     def disjunctive_guarded_arms(

@@ -18,6 +18,7 @@ All three rules share one single-pass compact projection family
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -127,41 +128,16 @@ _MIN_ORPHAN_ROOT_SUBCLASSES = 3
 _MIN_EVICTION_ROOT_SUBCLASSES = 2
 
 
-@dataclass(frozen=True)
-class CacheDeleteOperation:
-    """One filesystem or SQL delete call observed inside a class method."""
-
-    method_name: str
-    lineno: int
-    op_label: str
+CacheDeleteOperation = declare_record('CacheDeleteOperation', [('method_name', 'str'), ('lineno', 'int'), ('op_label', 'str')])
 
 
-@dataclass(frozen=True)
-class CacheMethodParameters:
-    """Normalized non-infrastructure parameter list of a key or build method."""
-
-    method_name: str
-    lineno: int
-    params: tuple[str, ...]
+CacheMethodParameters = declare_record('CacheMethodParameters', [('method_name', 'str'), ('lineno', 'int'), ('params', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class ClassCacheFactSite(RestatingSite):
-    """Per-class compact disk-cache observation site."""
-
-    class_symbol: str
-    simple_name: str
-    disk_io_ops: tuple[str, ...]
-    delete_ops: tuple[CacheDeleteOperation, ...]
-    key_methods: tuple[CacheMethodParameters, ...]
-    build_methods: tuple[CacheMethodParameters, ...]
+ClassCacheFactSite = declare_record('ClassCacheFactSite', [('class_symbol', 'str'), ('simple_name', 'str'), ('disk_io_ops', 'tuple[str, ...]'), ('delete_ops', 'tuple[CacheDeleteOperation, ...]'), ('key_methods', 'tuple[CacheMethodParameters, ...]'), ('build_methods', 'tuple[CacheMethodParameters, ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class DiskCacheSafetyModule(RestatingSiteModule):
-    """Per-module compact container of `ClassCacheFactSite` items."""
-
-    sites: tuple[ClassCacheFactSite, ...]
+DiskCacheSafetyModule = declare_record('DiskCacheSafetyModule', [('sites', 'tuple[ClassCacheFactSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _has_cache_class_suffix(name: str) -> bool:

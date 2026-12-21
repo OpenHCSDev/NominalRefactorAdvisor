@@ -4,6 +4,7 @@ Dispatches every `QueryVerb` the `query_verbs` package registers over `Repositor
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import argparse
 import importlib
@@ -102,10 +103,7 @@ def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))
 
 
-class QueryProgress(CliProgress):
-    """The query command's progress label, derived from its command declaration."""
-
-    command_prefix = QueryVerb.command_prefix
+QueryProgress = declare_member('QueryProgress', (CliProgress,), command_prefix=QueryVerb.command_prefix)
 
 
 class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):

@@ -9,6 +9,7 @@ surface at the top of cut prescriptions across detectors and `nra query deps`.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import deque
@@ -118,28 +119,13 @@ _EMPTY_NAME_MAP: Mapping[str, frozenset[str]] = {}
 _BARE_OR_STAR_PENALTY = 999
 
 
-@dataclass(frozen=True, slots=True)
-class ModuleLightweightDeclarations:
-    """Top-level type aliases and standalone empty marker classes of one module."""
-
-    type_aliases: tuple[str, ...]
-    marker_classes: tuple[str, ...]
+ModuleLightweightDeclarations = declare_record('ModuleLightweightDeclarations', [('type_aliases', 'tuple[str, ...]'), ('marker_classes', 'tuple[str, ...]')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ImportEdgeRecord:
-    """Shared target, source line, and imported member names of one import edge."""
-
-    target: str
-    lineno: int
-    members: tuple[str, ...]
+ImportEdgeRecord = declare_record('ImportEdgeRecord', [('target', 'str'), ('lineno', 'int'), ('members', 'tuple[str, ...]')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class TopLevelImportEdge(ImportEdgeRecord):
-    """One direct top-level import statement edge emitted by a module."""
-
-    is_import_from: bool
+TopLevelImportEdge = declare_record('TopLevelImportEdge', [('is_import_from', 'bool')], _bases=(ImportEdgeRecord,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,6 +12,7 @@ keyword argument at a consumer call site either:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -45,18 +46,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 ScalarLiteralValue: TypeAlias = int | float | str | bool
 
 
-@dataclass(frozen=True)
-class OwnerDefaultConstant:
-    """One owner-class `ALL_CAPS` constant bound as the default of a constructor parameter."""
-
-    owner_symbol: str
-    owner_qualname: str
-    owner_file_path: str
-    constant_line: int
-    constant_name: str
-    param_name: str
-    literal_value: ScalarLiteralValue
-    literal_repr: str
+OwnerDefaultConstant = declare_record('OwnerDefaultConstant', [('owner_symbol', 'str'), ('owner_qualname', 'str'), ('owner_file_path', 'str'), ('constant_line', 'int'), ('constant_name', 'str'), ('param_name', 'str'), ('literal_value', 'ScalarLiteralValue'), ('literal_repr', 'str')])
 
 
 @dataclass(frozen=True)
@@ -459,14 +449,7 @@ def _remove_keyword_arg_source(
     return kw_start, kw_end, ""
 
 
-@dataclass(frozen=True)
-class OwnerDefaultCallSiteSpec(CodemodPayloadRecord):
-    """One constructor call site passing a bare scalar literal for an owner-defaulted kwarg."""
-
-    file_path: str
-    line: int
-    param_name: str
-    constant_name: str
+OwnerDefaultCallSiteSpec = declare_record('OwnerDefaultCallSiteSpec', [('file_path', 'str'), ('line', 'int'), ('param_name', 'str'), ('constant_name', 'str')], _bases=(CodemodPayloadRecord,))
 
 
 @dataclass(frozen=True, kw_only=True)

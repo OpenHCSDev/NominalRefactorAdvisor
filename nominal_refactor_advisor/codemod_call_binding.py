@@ -1,6 +1,7 @@
 """Reprove changed callable interfaces against the final native invocation family."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -326,22 +327,10 @@ def _is_unshadowed_pure_builtin_call(
 
 
 
-@dataclass(frozen=True)
-class _NestedFunctionLocation:
-    symbol: str
-    leaf_name: str
-    nested_node: ast.AST
-    enclosing_symbol: str
-    enclosing_node: ast.AST
+_NestedFunctionLocation = declare_record('_NestedFunctionLocation', [('symbol', 'str'), ('leaf_name', 'str'), ('nested_node', 'ast.AST'), ('enclosing_symbol', 'str'), ('enclosing_node', 'ast.AST')])
 
 
-@dataclass(frozen=True)
-class _NestedEscapeSummary:
-    enclosing_symbols: frozenset[str]
-    escaped_attr_names: frozenset[str]
-    escaped_target_names: frozenset[str]
-    leaf_names: frozenset[str]
-    unbounded_escape: bool
+_NestedEscapeSummary = declare_record('_NestedEscapeSummary', [('enclosing_symbols', 'frozenset[str]'), ('escaped_attr_names', 'frozenset[str]'), ('escaped_target_names', 'frozenset[str]'), ('leaf_names', 'frozenset[str]'), ('unbounded_escape', 'bool')])
 
 
 class _NestedFunctionScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):

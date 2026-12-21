@@ -1,6 +1,7 @@
 """Source-preserving rendering for Python declaration mutations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import copy
@@ -568,10 +569,7 @@ class ClassBodySourceAuthority(ClassSourceAuthority):
         )
 
 
-class ClassBodyTailSourceAuthority(ClassBodySourceAuthority):
-    """Append declarations after existing body execution, reusing suite geometry."""
-
-    member_insertion_offset = AliasProperty[int]("body_end_offset")
+ClassBodyTailSourceAuthority = declare_member('ClassBodyTailSourceAuthority', (ClassBodySourceAuthority,), member_insertion_offset=AliasProperty[int]('body_end_offset'))
 
 
 @dataclass(frozen=True)
@@ -746,12 +744,7 @@ class DeclarationRegionSourceAuthority(NamedDeclarationSourceAuthority, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class FunctionRegionSourceAuthority(
-    FunctionSourceAuthority,
-    DeclarationRegionSourceAuthority,
-):
-    """A declaration region restricted to functions and methods."""
+FunctionRegionSourceAuthority = declare_record('FunctionRegionSourceAuthority', _bases=(FunctionSourceAuthority, DeclarationRegionSourceAuthority))
 
 
 @dataclass(frozen=True)
@@ -817,11 +810,7 @@ class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
         )
 
 
-@dataclass(frozen=True)
-class FunctionDecoratorsSourceAuthority(
-    FunctionRegionSourceAuthority, DeclarationDecoratorsSourceAuthority
-):
-    """Function-only refinement of the shared decorator source region."""
+FunctionDecoratorsSourceAuthority = declare_record('FunctionDecoratorsSourceAuthority', _bases=(FunctionRegionSourceAuthority, DeclarationDecoratorsSourceAuthority))
 
 
 @dataclass(frozen=True)

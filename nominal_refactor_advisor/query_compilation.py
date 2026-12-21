@@ -1,6 +1,7 @@
 """Source-neutral query compilation inputs and their complete module facts."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -39,13 +40,7 @@ def query_runtime_identity() -> tuple[str, str, str]:
     )
 
 
-@dataclass(frozen=True)
-class ModuleCompilationStamp:
-    """Authenticated source digest and runtime environment shared by compilation inputs."""
-
-    source_digest: str
-    producer_revision: str
-    interpreter: tuple[str, str, str]
+ModuleCompilationStamp = declare_record('ModuleCompilationStamp', [('source_digest', 'str'), ('producer_revision', 'str'), ('interpreter', 'tuple[str, str, str]')])
 
 
 
@@ -278,14 +273,7 @@ class ModuleSummaryPreparation(ABC):
     ) -> None: ...
 
 
-@dataclass(frozen=True)
-class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
-    """Text and positioned syntax share the compilation's one authenticated input."""
-
-    inputs: SummaryInput
-    source_text: QuerySourceText
-
-    syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
+PositionedModuleSummary = declare_record('PositionedModuleSummary', [('inputs', 'SummaryInput'), ('source_text', 'QuerySourceText')], _bases=(ModuleSummaryPreparation, QuerySourceSnapshot), namespace={'syntax_input': AliasProperty[QuerySyntaxInput]('inputs')})
 
 
 @dataclass(frozen=True)

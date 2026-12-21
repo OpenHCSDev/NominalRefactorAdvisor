@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import shlex
 
@@ -213,13 +214,7 @@ _DEAD_CLASS_SAFE_DECORATORS: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class CollapseImpactRow(QueryPayload):
-    """Shared location and net LOC / class-count delta for net-negative collapse candidates."""
-
-    location: str
-    estimated_net_loc: int
-    net_classes: int
+CollapseImpactRow = declare_record('CollapseImpactRow', [('location', 'str'), ('estimated_net_loc', 'int'), ('net_classes', 'int')], _bases=(QueryPayload,))
 
 
 @dataclass(frozen=True)
@@ -234,12 +229,7 @@ class ExecutableCollapseRow(CollapseImpactRow):
         """Codemod chain argv tuple for this collapse target."""
 
 
-@dataclass(frozen=True)
-class ClassCollapseRow(ExecutableCollapseRow):
-    """Executable class-scoped collapse row that emits one `nra codemod chain` step."""
-
-    cls_fqn: str
-    local_qualname: str
+ClassCollapseRow = declare_record('ClassCollapseRow', [('cls_fqn', 'str'), ('local_qualname', 'str')], _bases=(ExecutableCollapseRow,))
 
 
 _DATACLASS_GENERATED_DUNDERS: frozenset[str] = frozenset(
@@ -287,12 +277,7 @@ class SingleConsumerCollapseExclusion(QueryPayload):
         )
 
 
-@dataclass(frozen=True)
-class SingleConsumerCollapseMap(QueryPayload):
-    """Eligible collapse leads and the indexed evidence withholding other leads."""
-
-    candidates: tuple[SingleConsumerCollapseRow, ...]
-    excluded: tuple[SingleConsumerCollapseExclusion, ...]
+SingleConsumerCollapseMap = declare_record('SingleConsumerCollapseMap', [('candidates', 'tuple[SingleConsumerCollapseRow, ...]'), ('excluded', 'tuple[SingleConsumerCollapseExclusion, ...]')], _bases=(QueryPayload,))
 
 
 @dataclass(frozen=True)
@@ -604,11 +589,7 @@ class ParallelClassMergeRow(ClassCollapseRow):
         )
 
 
-@dataclass(frozen=True)
-class ModuleCollapseRow(ExecutableCollapseRow):
-    """Executable whole-module collapse row emitting one `nra codemod chain` step."""
-
-    module_name: str
+ModuleCollapseRow = declare_record('ModuleCollapseRow', [('module_name', 'str')], _bases=(ExecutableCollapseRow,))
 
 
 @dataclass(frozen=True)
@@ -3569,11 +3550,7 @@ def _find_pure_forwarders(
     return rows
 
 
-@dataclass(frozen=True)
-class BypassLeaf(QueryPayload):
-    leaf: str
-    location: str
-    bypasses: tuple[str, ...]
+BypassLeaf = declare_record('BypassLeaf', [('leaf', 'str'), ('location', 'str'), ('bypasses', 'tuple[str, ...]')], _bases=(QueryPayload,))
 
 
 _THIN_LEAF_MAX_LOC = 15
@@ -3586,27 +3563,10 @@ _ARCH_FAMILY_MIN_THIN_LOC = 120
 _ARCH_FAMILY_MIN_DUP_METHODS = 4
 
 
-@dataclass(frozen=True, kw_only=True)
-class _NominalLeafSplit(QueryPayload):
-    """Thin-leaf nominal-use split shared by class-family generators and bypass roots."""
-
-    zero_nominal_leaf_count: int = 0
-    zero_nominal_leaf_loc: int = 0
-    nominal_contract_leaf_count: int = 0
-    strict_nominal_leaf_count: int = 0
+_NominalLeafSplit = declare_record('_NominalLeafSplit', [('zero_nominal_leaf_count', 'int', 0), ('zero_nominal_leaf_loc', 'int', 0), ('nominal_contract_leaf_count', 'int', 0), ('strict_nominal_leaf_count', 'int', 0)], _bases=(QueryPayload,), kw_only=True)
 
 
-@dataclass(frozen=True)
-class ArchitecturalGeneratorRow(_NominalLeafSplit, _ProposedDesignMixin):
-    """Rolled-up high-LOC architectural lever across a subsystem, cross-layer axis, or class family."""
-
-    axis: str
-    label: str
-    estimated_loc: int
-    item_count: int
-    class_count: int
-    breakdown: str
-    next_command: str
+ArchitecturalGeneratorRow = declare_record('ArchitecturalGeneratorRow', [('axis', 'str'), ('label', 'str'), ('estimated_loc', 'int'), ('item_count', 'int'), ('class_count', 'int'), ('breakdown', 'str'), ('next_command', 'str')], _bases=(_NominalLeafSplit, _ProposedDesignMixin))
 
 
 @dataclass(frozen=True)
@@ -5332,12 +5292,7 @@ _DEFAULT_FULL_MAX_MODULES = 400
 _PhaseT = TypeVar("_PhaseT")
 
 
-@dataclass(frozen=True)
-class LeveragePhaseTiming:
-    """Recorded wall-clock duration for one leverage query phase."""
-
-    phase: str
-    elapsed_ms: float
+LeveragePhaseTiming = declare_record('LeveragePhaseTiming', [('phase', 'str'), ('elapsed_ms', 'float')])
 
 
 class _LeveragePhaseTimer:

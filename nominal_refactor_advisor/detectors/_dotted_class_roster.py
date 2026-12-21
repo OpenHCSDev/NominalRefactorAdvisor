@@ -1,6 +1,7 @@
 """Detect hand-typed dotted class-name string rosters restating capability membership (MEMB-2)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -34,20 +35,10 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
-@dataclass(frozen=True)
-class DottedClassRosterSite(RestatingSite):
-    """Per-module compact projection of one dotted class-path literal roster."""
-
-    roster_name: str
-    entries: tuple[str, ...]
-    compared_with_dotted_name: bool
+DottedClassRosterSite = declare_record('DottedClassRosterSite', [('roster_name', 'str'), ('entries', 'tuple[str, ...]'), ('compared_with_dotted_name', 'bool')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class DottedClassRosterModule(RestatingSiteModule):
-    """All dotted class-path literal rosters collected from one module."""
-
-    sites: tuple[DottedClassRosterSite, ...]
+DottedClassRosterModule = declare_record('DottedClassRosterModule', [('sites', 'tuple[DottedClassRosterSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 class DottedClassRosterProjectionFamily(
@@ -78,20 +69,7 @@ class DottedClassRosterProjectionFamily(
             )
 
 
-@dataclass(frozen=True)
-class DottedClassRosterCandidate:
-    """One module- or class-level literal listing dotted class paths in the repository."""
-
-    file_path: str
-    line: int
-    name: str
-    qualname: str
-    total_entries: int
-    resolved_symbols: tuple[str, ...]
-    unresolved_entries: tuple[str, ...]
-    common_family_symbol: str | None
-    minimal_cover_symbols: tuple[str, ...]
-    compared_with_dotted_name: bool
+DottedClassRosterCandidate = declare_record('DottedClassRosterCandidate', [('file_path', 'str'), ('line', 'int'), ('name', 'str'), ('qualname', 'str'), ('total_entries', 'int'), ('resolved_symbols', 'tuple[str, ...]'), ('unresolved_entries', 'tuple[str, ...]'), ('common_family_symbol', 'str | None'), ('minimal_cover_symbols', 'tuple[str, ...]'), ('compared_with_dotted_name', 'bool')])
 
 
 class DottedClassRosterDetector(

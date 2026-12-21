@@ -9,6 +9,7 @@ Catches:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -97,14 +98,7 @@ class SiblingMethodBodyRecord(FastSlottedState):
         return owner, method
 
 
-@dataclass(frozen=True, slots=True)
-class NearDuplicateTemplateModuleProjection(FastSlottedState):
-    """Single-pass AST-free per-module summary for P164."""
-
-    file_path: str
-    module_name: str
-    template_blocks: tuple[TemplateBlockRecord, ...]
-    sibling_methods: tuple[SiblingMethodBodyRecord, ...]
+NearDuplicateTemplateModuleProjection = declare_record('NearDuplicateTemplateModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('template_blocks', 'tuple[TemplateBlockRecord, ...]'), ('sibling_methods', 'tuple[SiblingMethodBodyRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
 def _normalize_template_clauses(raw_template: str) -> tuple[str, ...]:

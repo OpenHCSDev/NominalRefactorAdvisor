@@ -15,6 +15,7 @@ Both detectors are 100% compact-context (`AST_RETAINING = 0`):
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Sequence
@@ -229,13 +230,7 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
         return frozenset(matched)
 
 
-@dataclass(frozen=True)
-class _CandidateHandlerTable:
-    name: str
-    lineno: int
-    owner_symbol: str
-    key_samples: tuple[str, ...]
-    entry_count: int
+_CandidateHandlerTable = declare_record('_CandidateHandlerTable', [('name', 'str'), ('lineno', 'int'), ('owner_symbol', 'str'), ('key_samples', 'tuple[str, ...]'), ('entry_count', 'int')])
 
 
 def _collect_handler_tables_in_scope(

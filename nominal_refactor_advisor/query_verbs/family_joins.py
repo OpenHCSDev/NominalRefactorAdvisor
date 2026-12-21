@@ -8,6 +8,7 @@ companion members.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Sequence
@@ -38,21 +39,10 @@ def _string_constant_value(node: ast.Constant) -> tuple[bool, str]:
     return True, text
 
 
-@dataclass(frozen=True)
-class _DirectKeyExpr:
-    """An attribute or zero-arg method call on a receiver (`x.attr` or `x.method()`)."""
-
-    attr_name: str
-    is_call: bool
+_DirectKeyExpr = declare_record('_DirectKeyExpr', [('attr_name', 'str'), ('is_call', 'bool')])
 
 
-@dataclass(frozen=True)
-class _HelperForwardSite:
-    """One call or `partial(helper, ...)` passing a key expression to a helper."""
-
-    callee_name: str
-    arg_index: int
-    key_expr: _DirectKeyExpr
+_HelperForwardSite = declare_record('_HelperForwardSite', [('callee_name', 'str'), ('arg_index', 'int'), ('key_expr', '_DirectKeyExpr')])
 
 
 @dataclass(frozen=True)

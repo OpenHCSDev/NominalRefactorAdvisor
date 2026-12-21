@@ -1,6 +1,7 @@
 """Lexical dependency projection for movable Python declarations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -804,11 +805,7 @@ class FunctionParameterBindings(ParameterBindingSelection, FunctionNamedBindings
     """Unmodified parameters removed together for one lexical traversal."""
 
 
-@dataclass(frozen=True)
-class FunctionParameterBinding(FunctionBindingABC, ParameterBindingSelection):
-    """One unmodified parameter using the shared parameter-removal authority."""
-
-    selection_type = FunctionParameterBindings
+FunctionParameterBinding = declare_record('FunctionParameterBinding', _bases=(FunctionBindingABC, ParameterBindingSelection), namespace={'selection_type': FunctionParameterBindings})
 
 
 class LocalBindingSelection(FunctionBindingsABC):

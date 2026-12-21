@@ -8,6 +8,7 @@ parametric factories (Paper 1 §2; `BOUND-4`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Sequence
@@ -64,22 +65,10 @@ _PARSE_ARG_KEYWORDS = frozenset({"text", "raw", "spec", "source", "program", "ex
 _FACTORY_PREFIXES = ("sample_", "from_", "build_", "create_", "make_", "default_")
 
 
-@dataclass(frozen=True)
-class FormatThenParseSite(RestatingSite):
-    """One `OwnedClass.parse(<assembled string>)` roundtrip collected from a module."""
-
-    module_name: str
-    enclosing_class_symbol: str
-    receiver_parts: tuple[str, ...]
-    parse_method: str
-    assembly_kind: str
+FormatThenParseSite = declare_record('FormatThenParseSite', [('module_name', 'str'), ('enclosing_class_symbol', 'str'), ('receiver_parts', 'tuple[str, ...]'), ('parse_method', 'str'), ('assembly_kind', 'str')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class FormatThenParseModule(RestatingSiteModule):
-    """All `format_then_parse` sites collected from one module."""
-
-    sites: tuple[FormatThenParseSite, ...]
+FormatThenParseModule = declare_record('FormatThenParseModule', [('sites', 'tuple[FormatThenParseSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _is_string_literal_probe(node: ast.AST):

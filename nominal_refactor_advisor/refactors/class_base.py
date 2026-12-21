@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import inspect
@@ -478,36 +479,10 @@ class CollapseClassAuthorityOperationABC(DirectClassBaseReplacementOperationABC)
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class CollapseRedundantClassAuthorityOperation(CollapseClassAuthorityOperationABC):
-    """Replace and delete one behaviorally redundant local class authority."""
-
-    collapse_proof_type: ClassVar[
-        type[RedundantClassAuthorityCollapseProof]
-        | type[IntermediateClassAuthorityCollapseProof]
-    ] = RedundantClassAuthorityCollapseProof
-    obsolete_import_rationale: ClassVar[str] = (
-        "Remove an import used only by the displaced class authority."
-    )
-    delete_target_rationale: ClassVar[str] = (
-        "Delete the displaced redundant class authority."
-    )
+CollapseRedundantClassAuthorityOperation = declare_record('CollapseRedundantClassAuthorityOperation', [('collapse_proof_type', 'ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]', RedundantClassAuthorityCollapseProof), ('obsolete_import_rationale', 'ClassVar[str]', 'Remove an import used only by the displaced class authority.'), ('delete_target_rationale', 'ClassVar[str]', 'Delete the displaced redundant class authority.')], _bases=(CollapseClassAuthorityOperationABC,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class CollapseIntermediateClassAuthorityOperation(CollapseClassAuthorityOperationABC):
-    """Delete one behavior-free class between its children and direct ancestor."""
-
-    collapse_proof_type: ClassVar[
-        type[RedundantClassAuthorityCollapseProof]
-        | type[IntermediateClassAuthorityCollapseProof]
-    ] = IntermediateClassAuthorityCollapseProof
-    obsolete_import_rationale: ClassVar[str] = (
-        "Remove an import used only by the displaced intermediary."
-    )
-    delete_target_rationale: ClassVar[str] = (
-        "Delete the behavior-free intermediate class authority."
-    )
+CollapseIntermediateClassAuthorityOperation = declare_record('CollapseIntermediateClassAuthorityOperation', [('collapse_proof_type', 'ClassVar[type[RedundantClassAuthorityCollapseProof] | type[IntermediateClassAuthorityCollapseProof]]', IntermediateClassAuthorityCollapseProof), ('obsolete_import_rationale', 'ClassVar[str]', 'Remove an import used only by the displaced intermediary.'), ('delete_target_rationale', 'ClassVar[str]', 'Delete the behavior-free intermediate class authority.')], _bases=(CollapseClassAuthorityOperationABC,), kw_only=True)
 
 
 _BaseEntryT = TypeVar("_BaseEntryT")

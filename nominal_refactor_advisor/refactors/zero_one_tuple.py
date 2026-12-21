@@ -10,6 +10,7 @@ unpacking/comprehension/iterable consumers remain.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -247,13 +248,7 @@ class _HierarchyOverrideMember:
         return tuple(reps)
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ZeroOneHierarchySpecMixin:
-    """Shared target file, element type, and override members for a 0/1 tuple hierarchy."""
-
-    family_file_path: str
-    element_type: ast.expr
-    members: tuple[_HierarchyOverrideMember, ...]
+_ZeroOneHierarchySpecMixin = declare_record('_ZeroOneHierarchySpecMixin', [('family_file_path', 'str'), ('element_type', 'ast.expr'), ('members', 'tuple[_HierarchyOverrideMember, ...]')], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

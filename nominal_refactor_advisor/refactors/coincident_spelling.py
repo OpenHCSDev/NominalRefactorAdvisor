@@ -9,6 +9,7 @@ declares the same spelling. The spelling text is unchanged, so behaviour is too.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping
@@ -34,14 +35,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
 
 
-@dataclass(frozen=True)
-class SpelledComparison:
-    """One ``X.declared_name`` read inside a comparison: the consumer it sits in,
-    the class expression, and the class that expression resolves to."""
-
-    consumer: str
-    expression: ast.expr
-    symbol: str
+SpelledComparison = declare_record('SpelledComparison', [('consumer', 'str'), ('expression', 'ast.expr'), ('symbol', 'str')])
 
 
 @dataclass(frozen=True)

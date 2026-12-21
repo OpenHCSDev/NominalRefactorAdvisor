@@ -5,6 +5,7 @@ an application order or a locally attractive first transformation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Iterator
 from collections import defaultdict
@@ -63,32 +64,10 @@ class _FindingCluster:
         )
 
 
-@dataclass(frozen=True)
-class RefactorExecutionEdge(SemanticRecord):
-    """Weighted graph edge joining findings into one execution class."""
-
-    left_finding_id: str
-    right_finding_id: str
-    weight: int
-    reasons: tuple[str, ...]
+RefactorExecutionEdge = declare_record('RefactorExecutionEdge', [('left_finding_id', 'str'), ('right_finding_id', 'str'), ('weight', 'int'), ('reasons', 'tuple[str, ...]')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class RefactorExecutionClassSurface(RefactorPatternEvidenceCarrier):
-    """Shared graph-connected structural evidence surface."""
-
-    class_id: str
-    subsystem: str
-    finding_ids: tuple[str, ...]
-    finding_count: int
-    evidence_file_count: int
-    evidence_site_count: int
-    symbol_root_count: int
-    internal_edge_count: int
-    internal_edge_weight: int
-    graph_density: float
-    supporting_findings: tuple[str, ...]
-    evidence: tuple[SourceLocation, ...]
+RefactorExecutionClassSurface = declare_record('RefactorExecutionClassSurface', [('class_id', 'str'), ('subsystem', 'str'), ('finding_ids', 'tuple[str, ...]'), ('finding_count', 'int'), ('evidence_file_count', 'int'), ('evidence_site_count', 'int'), ('symbol_root_count', 'int'), ('internal_edge_count', 'int'), ('internal_edge_weight', 'int'), ('graph_density', 'float'), ('supporting_findings', 'tuple[str, ...]'), ('evidence', 'tuple[SourceLocation, ...]')], _bases=(RefactorPatternEvidenceCarrier,))
 
 
 @dataclass(frozen=True)
@@ -96,14 +75,7 @@ class RefactorExecutionClass(RefactorExecutionClassSurface):
     """One graph-connected finding class without scheduling semantics."""
 
 
-@dataclass(frozen=True)
-class RefactorExecutionPlanReport(SemanticRecord):
-    """Graph-grounded structural partition derived from source evidence."""
-
-    classes: tuple[RefactorExecutionClass, ...]
-    edges: tuple[RefactorExecutionEdge, ...]
-    total_finding_count: int
-    connected_component_count: int
+RefactorExecutionPlanReport = declare_record('RefactorExecutionPlanReport', [('classes', 'tuple[RefactorExecutionClass, ...]'), ('edges', 'tuple[RefactorExecutionEdge, ...]'), ('total_finding_count', 'int'), ('connected_component_count', 'int')], _bases=(SemanticRecord,))
 
 
 _MetricValueT = TypeVar("_MetricValueT")
@@ -456,10 +428,7 @@ class _FindingRelationAuthorityAxis(Enum):
     SYMBOL_ROOT = "symbol_root"
 
 
-@dataclass(frozen=True)
-class _FindingRelationAuthorityKey:
-    axis: _FindingRelationAuthorityAxis
-    value: Path | str
+_FindingRelationAuthorityKey = declare_record('_FindingRelationAuthorityKey', [('axis', '_FindingRelationAuthorityAxis'), ('value', 'Path | str')])
 
 
 @dataclass(frozen=True)

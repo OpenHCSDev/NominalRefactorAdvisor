@@ -7,6 +7,7 @@ compiler or parser modules.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import functools
 import hashlib
@@ -41,14 +42,7 @@ from nominal_refactor_advisor.sdk_environment import current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
-@dataclass(frozen=True)
-class SubmittedInputReceipt:
-    """Small derived status metadata; transitions do not rewrite source bytes."""
-
-    roots: tuple[Path, ...]
-    module_count: int
-    source_bytes: int
-    workload_digest: str = ""
+SubmittedInputReceipt = declare_record('SubmittedInputReceipt', [('roots', 'tuple[Path, ...]'), ('module_count', 'int'), ('source_bytes', 'int'), ('workload_digest', 'str', '')])
 
 
 class ActivatedCorpus(ABC):

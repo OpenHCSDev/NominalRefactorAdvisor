@@ -7,6 +7,7 @@ re-exported here for callers that also construct analysis-scoped requests.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import hashlib
@@ -219,11 +220,6 @@ class AnalysisInvocation(HeavyRequestOwner):
         return self.request_owner.create_request()
 
 
-@dataclass(frozen=True, kw_only=True)
-class ParsedAnalysisInvocation(AnalysisInvocation):
-    """Parser output and its original argument vector belong to one invocation."""
-
-    args: argparse.Namespace
-    argv: tuple[str, ...]
+ParsedAnalysisInvocation = declare_record('ParsedAnalysisInvocation', [('args', 'argparse.Namespace'), ('argv', 'tuple[str, ...]')], _bases=(AnalysisInvocation,), kw_only=True)
 
 

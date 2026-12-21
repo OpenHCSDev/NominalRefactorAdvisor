@@ -1,6 +1,7 @@
 """Detect and repair omitted optional capability kwargs on class/static helpers."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -34,29 +35,10 @@ from nominal_refactor_advisor.refactors.sibling_override_block import (
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-@dataclass(frozen=True)
-class _OptionalKwargMethod:
-    """One `@classmethod`/`@staticmethod` declaring keyword-only `= None` capability params."""
-
-    owner_symbol: str
-    owner_file_path: str
-    owner_line: int
-    method_name: str
-    optional_kwonly_names: tuple[str, ...]
+_OptionalKwargMethod = declare_record('_OptionalKwargMethod', [('owner_symbol', 'str'), ('owner_file_path', 'str'), ('owner_line', 'int'), ('method_name', 'str'), ('optional_kwonly_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class OmittedOptionalArgSite:
-    """One call site omitting an optional capability kwarg already bound at the caller."""
-
-    caller_file_path: str
-    caller_symbol: str
-    caller_function: FunctionNode
-    call: ast.Call
-    call_line: int
-    callee: _OptionalKwargMethod
-    omitted_param: str
-    binding_source: str
+OmittedOptionalArgSite = declare_record('OmittedOptionalArgSite', [('caller_file_path', 'str'), ('caller_symbol', 'str'), ('caller_function', 'FunctionNode'), ('call', 'ast.Call'), ('call_line', 'int'), ('callee', '_OptionalKwargMethod'), ('omitted_param', 'str'), ('binding_source', 'str')])
 
 
 def _is_test_path(file_path: str) -> bool:

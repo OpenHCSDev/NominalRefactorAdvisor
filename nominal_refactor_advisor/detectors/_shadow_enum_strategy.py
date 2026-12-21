@@ -8,6 +8,7 @@ hierarchy (`nra codemod collapse-shadow-enum-strategy`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -38,15 +39,7 @@ _ENUM_BASE_LEAF_NAMES: frozenset[str] = frozenset(
 _ENUM_VALUE_ATTR_NAMES: frozenset[str] = frozenset({"value"})
 
 
-@dataclass(frozen=True)
-class ShadowEnumLeafBinding:
-    """One concrete leaf class mapped to one member of the mirrored Enum."""
-
-    leaf_symbol: str
-    leaf_qualname: str
-    leaf_file_path: str
-    leaf_line: int
-    enum_member_name: str
+ShadowEnumLeafBinding = declare_record('ShadowEnumLeafBinding', [('leaf_symbol', 'str'), ('leaf_qualname', 'str'), ('leaf_file_path', 'str'), ('leaf_line', 'int'), ('enum_member_name', 'str')])
 
 
 @dataclass(frozen=True)

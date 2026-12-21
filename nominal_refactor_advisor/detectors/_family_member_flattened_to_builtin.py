@@ -6,6 +6,7 @@ gets `True` for both, so it installs plain GPU checkpointing for the member whos
 says CPU offload. The family declares two members; the consumer sees one."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -69,11 +70,7 @@ def _class_leaf(annotation: ast.expr | None) -> str:
     return ""
 
 
-@dataclass(frozen=True)
-class Scalar:
-    """A scalar a class body binds to an attribute."""
-
-    value: Literal
+Scalar = declare_record('Scalar', [('value', 'Literal')])
 
 
 def _scalar(node: ast.expr | None) -> Scalar | None:
@@ -101,55 +98,22 @@ def _union_names(node: ast.expr) -> Iterator[str]:
             yield name
 
 
-@dataclass(frozen=True)
-class FamilyAttributeSite(DetailNamedSite, RestatingSite):
-    """A class body that declares attribute `name` for its family."""
-
-    class_symbol: str
+FamilyAttributeSite = declare_record('FamilyAttributeSite', [('class_symbol', 'str')], _bases=(DetailNamedSite, RestatingSite))
 
 
-@dataclass(frozen=True)
-class FamilyLiteralSite(FamilyAttributeSite):
-    """A class body that binds `name` to a scalar."""
-
-    value: Literal
+FamilyLiteralSite = declare_record('FamilyLiteralSite', [('value', 'Literal')], _bases=(FamilyAttributeSite,))
 
 
-@dataclass(frozen=True)
-class FamilyKindsSite(FamilyAttributeSite):
-    """A class body that annotates `name` as `ClassVar` of a union of builtin kinds."""
-
-    kinds: tuple[str, ...]
+FamilyKindsSite = declare_record('FamilyKindsSite', [('kinds', 'tuple[str, ...]')], _bases=(FamilyAttributeSite,))
 
 
-@dataclass(frozen=True)
-class TypedFieldSite(DetailNamedSite, RestatingSite):
-    """A class body that annotates attribute `name` as holding class `class_leaf` or its type."""
-
-    class_leaf: str
+TypedFieldSite = declare_record('TypedFieldSite', [('class_leaf', 'str')], _bases=(DetailNamedSite, RestatingSite))
 
 
-@dataclass(frozen=True)
-class CoercionSite(RestatingSite):
-    """`builtin(receiver.attr)`, or `receiver.attr` tested for truth, with what the receiver is.
-
-    The receiver is a parameter annotated with a class (`receiver_class`) or a value read
-    from an attribute (`receiver_field`); any other receiver is not collected."""
-
-    builtin: str
-    attr: str
-    receiver_class: str
-    receiver_field: str
+CoercionSite = declare_record('CoercionSite', [('builtin', 'str'), ('attr', 'str'), ('receiver_class', 'str'), ('receiver_field', 'str')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class FlatteningModule(RestatingSiteModule):
-    """Family literals and kinds, typed fields and builtin coercions from one module."""
-
-    sites: tuple[FamilyLiteralSite, ...]
-    kinds: tuple[FamilyKindsSite, ...]
-    fields: tuple[TypedFieldSite, ...]
-    coercions: tuple[CoercionSite, ...]
+FlatteningModule = declare_record('FlatteningModule', [('sites', 'tuple[FamilyLiteralSite, ...]'), ('kinds', 'tuple[FamilyKindsSite, ...]'), ('fields', 'tuple[TypedFieldSite, ...]'), ('coercions', 'tuple[CoercionSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 class _FunctionScope:
@@ -281,14 +245,7 @@ class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
 
 
 
-@dataclass(frozen=True)
-class CollapsedMembers:
-    """Members of one family whose distinct values one builtin maps to one value."""
-
-    site: CoercionSite
-    root: str
-    result: Literal
-    members: tuple[FamilyLiteralSite, ...]
+CollapsedMembers = declare_record('CollapsedMembers', [('site', 'CoercionSite'), ('root', 'str'), ('result', 'Literal'), ('members', 'tuple[FamilyLiteralSite, ...]')])
 
 
 def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:

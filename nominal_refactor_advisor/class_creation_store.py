@@ -23,6 +23,7 @@ a store NRA cannot read is not claimed.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Mapping
@@ -116,12 +117,7 @@ def _parameters(function: FunctionNode) -> list[str]:
     ]
 
 
-@dataclass(frozen=True)
-class CreationCallee:
-    """A function creation code calls, and whether its first parameter is a receiver."""
-
-    function: FunctionNode
-    binds_receiver: bool
+CreationCallee = declare_record('CreationCallee', [('function', 'FunctionNode'), ('binds_receiver', 'bool')])
 
 
 @dataclass(frozen=True)

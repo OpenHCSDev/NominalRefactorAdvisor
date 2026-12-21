@@ -8,6 +8,7 @@ assembly contract that belongs on one method of the owning family (Paper1 Thm 4.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -113,24 +114,10 @@ _MIN_CONSUMER_MODULES = 2
 _MIN_SCHEMA_KEYS = 2
 
 
-@dataclass(frozen=True)
-class ConsumerDictAssemblySite(RestatingSite):
-    """One consumer dict literal assembling an extracted method result under a fixed key schema.
-
-    ``group`` carries the extracted zero-argument method name and ``detail`` carries the sorted
-    dictionary key schema.
-    """
-
-    enclosing_class_symbol: str
-    owners: tuple[ProbeOwner, ...]
-    target_key: str
+ConsumerDictAssemblySite = declare_record('ConsumerDictAssemblySite', [('enclosing_class_symbol', 'str'), ('owners', 'tuple[ProbeOwner, ...]'), ('target_key', 'str')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class ConsumerDictAssemblyModule(RestatingSiteModule):
-    """All consumer dict-assembly sites collected from one parsed module."""
-
-    sites: tuple[ConsumerDictAssemblySite, ...]
+ConsumerDictAssemblyModule = declare_record('ConsumerDictAssemblyModule', [('sites', 'tuple[ConsumerDictAssemblySite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _receiver_chain_visitor_fn(_target: ast.AST) -> tuple[bool, str, list[str]]:

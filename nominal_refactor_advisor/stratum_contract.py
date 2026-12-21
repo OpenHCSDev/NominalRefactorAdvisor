@@ -22,6 +22,7 @@ that the symbol itself is inverted rather than merely reporting a bad import lin
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -45,14 +46,7 @@ def module_matches_prefix(module_name: str, prefix: str) -> bool:
     """Return True when ``module_name`` is ``prefix`` or a submodule under ``prefix``."""
     return module_name == prefix or module_name.startswith(f"{prefix}.")
 
-@dataclass(frozen=True, slots=True)
-class StratumDeclaration:
-    """One architectural layer declared in ``[tool.nominal-refactor-advisor.strata.<name>]``."""
-
-    name: str
-    modules: tuple[str, ...]
-    allows: tuple[str, ...] = ()
-    forbid_external: frozenset[str] = frozenset()
+StratumDeclaration = declare_record('StratumDeclaration', [('name', 'str'), ('modules', 'tuple[str, ...]'), ('allows', 'tuple[str, ...]', ()), ('forbid_external', 'frozenset[str]', frozenset())], slots=True)
 
 
 @dataclass(frozen=True)

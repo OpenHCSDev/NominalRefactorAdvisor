@@ -1,6 +1,7 @@
 """Step/regex/extractor structural detector cohort."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -28,34 +29,16 @@ from nominal_refactor_advisor.detectors._substrate_support import (
 )
 
 
-@dataclass(frozen=True)
-class AccumulatorFoldFamilyCandidate(ClassMethodFamilyCandidate):
-    accumulator_type_name: str
-    result_method_name: str
-    source_parameter_names: tuple[str, ...]
-    step_method_names: tuple[str, ...]
+AccumulatorFoldFamilyCandidate = declare_record('AccumulatorFoldFamilyCandidate', [('accumulator_type_name', 'str'), ('result_method_name', 'str'), ('source_parameter_names', 'tuple[str, ...]'), ('step_method_names', 'tuple[str, ...]')], _bases=(ClassMethodFamilyCandidate,))
 
 
-@dataclass(frozen=True)
-class RegexGroupExtractorFamilyCandidate(ClassMethodFamilyCandidate):
-    pattern_attribute_names: tuple[str, ...]
-    matcher_names: tuple[str, ...]
-    group_index: int
+RegexGroupExtractorFamilyCandidate = declare_record('RegexGroupExtractorFamilyCandidate', [('pattern_attribute_names', 'tuple[str, ...]'), ('matcher_names', 'tuple[str, ...]'), ('group_index', 'int')], _bases=(ClassMethodFamilyCandidate,))
 
 
-@dataclass(frozen=True)
-class _AccumulatorFoldStatements:
-    assign: ast.stmt
-    loop: ast.For
-    returned: ast.Return
+_AccumulatorFoldStatements = declare_record('_AccumulatorFoldStatements', [('assign', 'ast.stmt'), ('loop', 'ast.For'), ('returned', 'ast.Return')])
 
 
-@dataclass(frozen=True)
-class _AccumulatorFoldContext:
-    statements: _AccumulatorFoldStatements
-    accumulator_name: str
-    accumulator_type_name: str
-    step_call: ast.Call
+_AccumulatorFoldContext = declare_record('_AccumulatorFoldContext', [('statements', '_AccumulatorFoldStatements'), ('accumulator_name', 'str'), ('accumulator_type_name', 'str'), ('step_call', 'ast.Call')])
 
 
 @dataclass(frozen=True)

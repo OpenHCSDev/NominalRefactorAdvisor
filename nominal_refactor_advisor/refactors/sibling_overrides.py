@@ -12,6 +12,7 @@ new intermediate base is declared to hold the member.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -246,14 +247,7 @@ class SiblingOverrideCandidate:
         return owner.executable_evaluation(recipe)
 
 
-@dataclass(frozen=True)
-class Override:
-    """One class's own declaration of a member some scanned ancestor declares."""
-
-    symbol: str
-    declaration: ClassBodyDeclaration
-    ordered: bool
-    """Whether the class's C3 order is proved."""
+Override = declare_record('Override', [('symbol', 'str'), ('declaration', 'ClassBodyDeclaration'), ('ordered', 'bool')])
 
 
 def _restates_next_binder(

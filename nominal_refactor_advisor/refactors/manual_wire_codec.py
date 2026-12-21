@@ -14,6 +14,7 @@ key renames, or extra discriminator keys) stops cleanly with `NeededInput.SOURCE
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import re
@@ -575,16 +576,10 @@ class _CustomWireMethodRepair(_WireCodecRepairRule):
         )
 
 
-class _PureToWireRepair(_CustomWireMethodRepair):
-    """Handler for custom `to_wire` methods."""
-
-    method_name = "to_wire"
+_PureToWireRepair = declare_member('_PureToWireRepair', (_CustomWireMethodRepair,), method_name='to_wire')
 
 
-class _PureFromPayloadRepair(_CustomWireMethodRepair):
-    """Handler for custom `from_payload` methods."""
-
-    method_name = "from_payload"
+_PureFromPayloadRepair = declare_member('_PureFromPayloadRepair', (_CustomWireMethodRepair,), method_name='from_payload')
 
 
 def _prove_manual_wire_codec(

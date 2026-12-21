@@ -1,6 +1,7 @@
 """Owned factory and external producer lookup verb (`nra query producers`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import re
@@ -20,30 +21,13 @@ from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 
-@dataclass(frozen=True)
-class ProducerReportRow(QueryReportRow):
-    """Shared identity and source location for `nra query producers` report rows."""
-
-    name: str
+ProducerReportRow = declare_record('ProducerReportRow', [('name', 'str')], _bases=(QueryReportRow,))
 
 
-@dataclass(frozen=True)
-class OwnedFactoryRow(ProducerReportRow):
-    """One `@classmethod`/`@staticmethod` factory or direct constructor on a target type."""
-
-    kind: str
-    owner: str
-    signature: str
-    caller_count: int
-    consumer_modules: tuple[str, ...]
+OwnedFactoryRow = declare_record('OwnedFactoryRow', [('kind', 'str'), ('owner', 'str'), ('signature', 'str'), ('caller_count', 'int'), ('consumer_modules', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
 
-@dataclass(frozen=True)
-class ExternalProducerRow(ProducerReportRow):
-    """One external function or method returning the target type."""
-
-    signature: str
-    called_factories: tuple[str, ...]
+ExternalProducerRow = declare_record('ExternalProducerRow', [('signature', 'str'), ('called_factories', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
 
 def _is_owned_factory_member(

@@ -1,6 +1,7 @@
 """Reusable closed-loop workflows for executable codemod DSL plans."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import Counter, deque
@@ -967,13 +968,7 @@ class CodemodRefactorBudgetPrefix(CodemodRefactorGuardEvaluatedTerminal):
         )
 
 
-@dataclass(frozen=True)
-class CodemodExactSettlement:
-    """A state's exact scan and guards, and why it cannot settle ("" when it can)."""
-
-    scan: CodemodWorkflowScan
-    guard_report: ArchitectureGuardReport
-    rejection: str
+CodemodExactSettlement = declare_record('CodemodExactSettlement', [('scan', 'CodemodWorkflowScan'), ('guard_report', 'ArchitectureGuardReport'), ('rejection', 'str')])
 
 
 @dataclass(frozen=True)
@@ -1854,13 +1849,7 @@ class ProvedWorkflowScanABC(CodemodWorkflowScan):
         return index
 
 
-@dataclass(frozen=True)
-class ProvedWorkflowScan(ProvedWorkflowScanABC):
-    """The scan of a state whose snapshot a stage already proved. Its parses,
-    text files and indexes are that snapshot's, never built again; only the
-    evidence rows follow this scan's own findings."""
-
-    proved: CodemodSourceSnapshot = field(kw_only=True, repr=False)
+ProvedWorkflowScan = declare_record('ProvedWorkflowScan', [('proved', 'CodemodSourceSnapshot', field(kw_only=True, repr=False))], _bases=(ProvedWorkflowScanABC,))
 
 
 @dataclass(frozen=True)

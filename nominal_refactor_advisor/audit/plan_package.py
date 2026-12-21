@@ -1,5 +1,6 @@
 """A plan package's documents, and the checks run on it before agents receive it."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import re
 import zipfile
@@ -16,11 +17,7 @@ def anchor(heading: str) -> str:
     return re.sub(r"[^a-z0-9 -]", "", heading.lower()).strip().replace(" ", "-")
 
 
-@dataclass(frozen=True)
-class Link:
-    source: str
-    target: str
-    fragment: str
+Link = declare_record('Link', [('source', 'str'), ('target', 'str'), ('fragment', 'str')])
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ derived boolean predicate back to callers.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import copy
@@ -92,13 +93,7 @@ NON_CONCRETE_OWNER_BASES = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class ParsedAbsenceProbe:
-    """One `subject.attr is None` or `subject.attr is not None` comparison."""
-
-    subject: ast.expr
-    attr_name: str
-    node: ast.Compare
+ParsedAbsenceProbe = declare_record('ParsedAbsenceProbe', [('subject', 'ast.expr'), ('attr_name', 'str'), ('node', 'ast.Compare')])
 
 
 def _is_pure_slice(expr: ast.expr) -> bool:
@@ -399,14 +394,7 @@ class AssigningAbsenceBranchSite(AssigningCallSiteMixin, _StatementAbsenceBranch
     """Absence branch computing or updating local(s), replaced by `t1, ... = subject.method(...)`."""
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndAssigningAbsenceBranchSite(
-    _SingleGuardExprMixin,
-    PrefixGuardedAndAssigningRenderMixin,
-    AssigningAbsenceBranchSite,
-):
-    """`if PREFIX and subject.attr is [not] None: target = ...` replaced by
-    `if PREFIX:\\n    target = subject.method(...)`."""
+PrefixGuardedAndAssigningAbsenceBranchSite = declare_record('PrefixGuardedAndAssigningAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedAndAssigningRenderMixin, AssigningAbsenceBranchSite))
 
 
 @dataclass(frozen=True)
@@ -452,20 +440,10 @@ class ElifAbsenceBranchSite(ElifSiteMixin, AbsenceBranchSite):
         )
 
 
-@dataclass(frozen=True)
-class PrefixGuardedOrAbsenceBranchSite(
-    _SingleGuardExprMixin, PrefixGuardedOrSiteMixin, _StatementAbsenceBranchSite
-):
-    """`if PREFIX or subject.attr is [not] None: early_exit` replaced by
-    `if PREFIX:\\n    <early_exit>\\n[return ]subject.method(...)`."""
+PrefixGuardedOrAbsenceBranchSite = declare_record('PrefixGuardedOrAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedOrSiteMixin, _StatementAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class OrElseGuardedAbsenceBranchSite(
-    OrElseGuardedRenderMixin, PrefixGuardedOrAbsenceBranchSite
-):
-    """Void `if PREFIX or subject.attr is [not] None: body` replaced by
-    `if PREFIX:\\n    body\\nelse:\\n    subject.method(...)`."""
+OrElseGuardedAbsenceBranchSite = declare_record('OrElseGuardedAbsenceBranchSite', _bases=(OrElseGuardedRenderMixin, PrefixGuardedOrAbsenceBranchSite))
 
 
 @dataclass(frozen=True)
@@ -498,14 +476,7 @@ class PrefixGuardedAndAbsenceBranchSite(
         )
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndReturningAbsenceBranchSite(
-    _SingleGuardExprMixin,
-    PrefixGuardedAndReturningSiteMixin,
-    _StatementAbsenceBranchSite,
-):
-    """Returning `if PREFIX and subject.attr is [not] None: return ...` with a trivial pure
-    fallback return replaced by `if PREFIX:\\n    return subject.method(...)\\n<fallback>`."""
+PrefixGuardedAndReturningAbsenceBranchSite = declare_record('PrefixGuardedAndReturningAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedAndReturningSiteMixin, _StatementAbsenceBranchSite))
 
 
 @dataclass(frozen=True)
@@ -516,40 +487,19 @@ class CompositeTernaryAbsenceBranchSite(_SingleExprAbsenceBranchSite):
         return _is_pure_subject(self.subject) or _is_pure_subscript(self.subject)
 
 
-@dataclass(frozen=True)
-class TernaryAbsenceBranchSite(_SingleExprAbsenceBranchSite):
-    """Non-boolean `a if subject.attr is [not] None else b` replaced inline by `subject.method(...)`."""
-
-    node: ast.IfExp
+TernaryAbsenceBranchSite = declare_record('TernaryAbsenceBranchSite', [('node', 'ast.IfExp')], _bases=(_SingleExprAbsenceBranchSite,))
 
 
-@dataclass(frozen=True)
-class _PrefixGuardedTernaryAbsenceBranchSite(
-    _SingleGuardExprMixin, PrefixGuardedTernarySiteMixin, TernaryAbsenceBranchSite
-):
-    """Shared base for prefix-guarded ternary absence sites."""
+_PrefixGuardedTernaryAbsenceBranchSite = declare_record('_PrefixGuardedTernaryAbsenceBranchSite', _bases=(_SingleGuardExprMixin, PrefixGuardedTernarySiteMixin, TernaryAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class PrefixGuardedOrTernaryAbsenceBranchSite(
-    PrefixGuardedOrTernaryRenderMixin, _PrefixGuardedTernaryAbsenceBranchSite
-):
-    """`A if PREFIX or subject.attr is [not] None else B` replaced by `A if PREFIX else subject.method(...)`."""
+PrefixGuardedOrTernaryAbsenceBranchSite = declare_record('PrefixGuardedOrTernaryAbsenceBranchSite', _bases=(PrefixGuardedOrTernaryRenderMixin, _PrefixGuardedTernaryAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndTernaryAbsenceBranchSite(
-    PrefixGuardedAndTernaryRenderMixin, _PrefixGuardedTernaryAbsenceBranchSite
-):
-    """`A if PREFIX and subject.attr is [not] None else B` replaced by `subject.method(...) if PREFIX else B`."""
+PrefixGuardedAndTernaryAbsenceBranchSite = declare_record('PrefixGuardedAndTernaryAbsenceBranchSite', _bases=(PrefixGuardedAndTernaryRenderMixin, _PrefixGuardedTernaryAbsenceBranchSite))
 
 
-@dataclass(frozen=True)
-class ReturnAbsenceBranchSite(
-    LocalEscapeCheckedNonPropagatingSiteMixin,
-    _StatementAbsenceBranchSite,
-):
-    """Shared base for early-return absence sites checked for local store escapes."""
+ReturnAbsenceBranchSite = declare_record('ReturnAbsenceBranchSite', _bases=(LocalEscapeCheckedNonPropagatingSiteMixin, _StatementAbsenceBranchSite))
 
 
 @dataclass(frozen=True)
@@ -585,10 +535,7 @@ _UNPUSHABLE_EXPR_NODES = (
 )
 
 
-class _BoolReturningAbsenceSiteMixin:
-    """Shared `returns_bool = True` capability for boolean-returning absence sites."""
-
-    returns_bool = ConstantProperty[bool](True)
+_BoolReturningAbsenceSiteMixin = declare_member('_BoolReturningAbsenceSiteMixin', returns_bool=ConstantProperty[bool](True))
 
 
 @dataclass(frozen=True)
@@ -646,13 +593,7 @@ class _ComprehensionAbsenceBranchSite(CompOffsetsMixin, AbsenceBranchSite):
         return self.remaining_last_ifs
 
 
-@dataclass(frozen=True)
-class GeneratorComprehensionAbsenceBranchSite(
-    GeneratorComprehensionRenderMixin, _ComprehensionAbsenceBranchSite
-):
-    """Comprehension absence check pushed onto the comprehension target."""
-
-    comp: ast.GeneratorExp
+GeneratorComprehensionAbsenceBranchSite = declare_record('GeneratorComprehensionAbsenceBranchSite', [('comp', 'ast.GeneratorExp')], _bases=(GeneratorComprehensionRenderMixin, _ComprehensionAbsenceBranchSite))
 
 
 @dataclass(frozen=True)
@@ -660,11 +601,7 @@ class SumComprehensionAbsenceBranchSite(GeneratorComprehensionAbsenceBranchSite)
     """Numeric `sum(elt for x in xs if [prefix and] x.attr is [not] None)` pushed onto `x`."""
 
 
-@dataclass(frozen=True)
-class AnyAllComprehensionAbsenceBranchSite(
-    _BoolReturningAbsenceSiteMixin, GeneratorComprehensionAbsenceBranchSite
-):
-    """Boolean `any/all(x.attr is [not] None for x in xs [if ...])` pushed onto `x`."""
+AnyAllComprehensionAbsenceBranchSite = declare_record('AnyAllComprehensionAbsenceBranchSite', _bases=(_BoolReturningAbsenceSiteMixin, GeneratorComprehensionAbsenceBranchSite))
 
 
 @dataclass(frozen=True)
@@ -694,14 +631,7 @@ class PredicateComprehensionFilterAbsenceBranchSite(
         return ast.unparse(ast.fix_missing_locations(new_comp))
 
 
-@dataclass(frozen=True)
-class YieldingComprehensionFilterAbsenceBranchSite(
-    ComprehensionFlatteningRenderMixin, _ComprehensionFilterAbsenceBranchSite
-):
-    """Filtered comprehension whose `elt` reads probed attrs: flattened via yielding owner method."""
-
-    yields_items: ClassVar[bool] = True
-    item_name: str = "_item"
+YieldingComprehensionFilterAbsenceBranchSite = declare_record('YieldingComprehensionFilterAbsenceBranchSite', [('yields_items', 'ClassVar[bool]', True), ('item_name', 'str', '_item')], _bases=(ComprehensionFlatteningRenderMixin, _ComprehensionFilterAbsenceBranchSite))
 
 
 def _fresh_comp_item_name(function: FunctionNode, comp: ast.AST) -> str:
@@ -1129,14 +1059,7 @@ def _non_none_callee_names(
     return frozenset(safe)
 
 
-@dataclass(frozen=True)
-class BoolOpAbsenceBranchSite(_SingleExprAbsenceBranchSite):
-    """Compound `subject.attr is [not] None and/or <domain>` expression replaced inline by `subject.method(...)`."""
-
-    node: ast.BoolOp
-    is_bool_expr: bool = False
-
-    returns_bool = AliasProperty[bool]('is_bool_expr')
+BoolOpAbsenceBranchSite = declare_record('BoolOpAbsenceBranchSite', [('node', 'ast.BoolOp'), ('is_bool_expr', 'bool', False)], _bases=(_SingleExprAbsenceBranchSite,), namespace={'returns_bool': AliasProperty[bool]('is_bool_expr')})
 
 
 @dataclass(frozen=True)

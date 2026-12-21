@@ -1,6 +1,7 @@
 """Inter-procedural `nra query sinks` verb: disk/cuda/proc/net side-effect sinks reached from an entrypoint."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 from abc import ABC, abstractmethod
@@ -264,63 +265,10 @@ class _CudaSinkCategory(_SinkCategory):
         return ""
 
 
-class _ProcSinkCategory(_SinkCategory):
-    category_name = "proc"
-    dotted_prefixes = ("subprocess.",)
-    exact_dotted = frozenset(
-        {
-            "asyncio.create_subprocess_exec",
-            "asyncio.create_subprocess_shell",
-            "os.execv",
-            "os.execve",
-            "os.execvp",
-            "os.fork",
-            "os.kill",
-            "os.killpg",
-            "os.spawnv",
-            "os.system",
-            "subprocess.Popen",
-            "subprocess.call",
-            "subprocess.check_call",
-            "subprocess.check_output",
-            "subprocess.run",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "Popen",
-            "check_call",
-            "check_output",
-            "create_subprocess_exec",
-            "create_subprocess_shell",
-            "killpg",
-        }
-    )
+_ProcSinkCategory = declare_member('_ProcSinkCategory', (_SinkCategory,), category_name='proc', dotted_prefixes=('subprocess.',), exact_dotted=frozenset({'asyncio.create_subprocess_exec', 'asyncio.create_subprocess_shell', 'os.execv', 'os.execve', 'os.execvp', 'os.fork', 'os.kill', 'os.killpg', 'os.spawnv', 'os.system', 'subprocess.Popen', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.run'}), leaf_names=frozenset({'Popen', 'check_call', 'check_output', 'create_subprocess_exec', 'create_subprocess_shell', 'killpg'}))
 
 
-class _NetSinkCategory(_SinkCategory):
-    category_name = "net"
-    dotted_prefixes = ("httpx.", "requests.", "urllib.request.")
-    exact_dotted = frozenset(
-        {
-            "socket.create_connection",
-            "socket.socket",
-            "urllib.request.urlopen",
-            "urllib.request.urlretrieve",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "create_repo",
-            "hf_hub_download",
-            "push_to_hub",
-            "snapshot_download",
-            "upload_file",
-            "upload_folder",
-            "urlopen",
-            "urlretrieve",
-        }
-    )
+_NetSinkCategory = declare_member('_NetSinkCategory', (_SinkCategory,), category_name='net', dotted_prefixes=('httpx.', 'requests.', 'urllib.request.'), exact_dotted=frozenset({'socket.create_connection', 'socket.socket', 'urllib.request.urlopen', 'urllib.request.urlretrieve'}), leaf_names=frozenset({'create_repo', 'hf_hub_download', 'push_to_hub', 'snapshot_download', 'upload_file', 'upload_folder', 'urlopen', 'urlretrieve'}))
 
 
 class _AllSinkCategory(_SinkCategory):
@@ -342,15 +290,7 @@ class _AllSinkCategory(_SinkCategory):
         return ""
 
 
-@dataclass(frozen=True)
-class _SinkHitRow(CallSiteRow):
-    """One inter-procedural side-effect sink reached from an entrypoint."""
-
-    category: str
-    in_loop: bool
-    callee: str
-    depth: int
-    chain: tuple[str, ...]
+_SinkHitRow = declare_record('_SinkHitRow', [('category', 'str'), ('in_loop', 'bool'), ('callee', 'str'), ('depth', 'int'), ('chain', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 
 class _InterproceduralCallResolver:

@@ -1,6 +1,7 @@
 """Captured external-module sources and their authenticated compact class records."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable
@@ -81,11 +82,7 @@ def parse_external_module_classes(
     return cls_map, top_bindings
 
 
-@dataclass(frozen=True)
-class ExternalModuleInput(ReprCacheTokenMixin, ModuleCompilationStamp):
-    """Every input to external class extraction, independent of its consumers."""
-
-    identity: PythonModulePathIdentity
+ExternalModuleInput = declare_record('ExternalModuleInput', [('identity', 'PythonModulePathIdentity')], _bases=(ReprCacheTokenMixin, ModuleCompilationStamp))
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ droppable in the same operation, so a chain (``ResultRuntimeRequest[Ctx](Runtime
 leaves together."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -35,12 +36,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class DroppedTypeParameter(CodemodPayloadRecord):
-    """One class and the type parameter it stops declaring."""
-
-    target: SourceRewriteTarget
-    parameter: str
+DroppedTypeParameter = declare_record('DroppedTypeParameter', [('target', 'SourceRewriteTarget'), ('parameter', 'str')], _bases=(CodemodPayloadRecord,), kw_only=True)
 
 
 @dataclass(frozen=True)

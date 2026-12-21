@@ -11,6 +11,7 @@ existing owner the others fold into.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -109,14 +110,7 @@ def _by_leading_word(names: Iterable[str]) -> dict[str, frozenset[str]]:
     }
 
 
-@dataclass
-class _RoleBuckets:
-    """Slot groups sorted by what their form does in a cluster."""
-
-    holders: list[StateSlotGroup] = field(default_factory=list)
-    declared: list[StateSlotGroup] = field(default_factory=list)
-    owners: list[StateSlotGroup] = field(default_factory=list)
-    copies: list[StateSlotGroup] = field(default_factory=list)
+_RoleBuckets = declare_record('_RoleBuckets', [('holders', 'list[StateSlotGroup]', field(default_factory=list)), ('declared', 'list[StateSlotGroup]', field(default_factory=list)), ('owners', 'list[StateSlotGroup]', field(default_factory=list)), ('copies', 'list[StateSlotGroup]', field(default_factory=list))], frozen=False)
 
 
 class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):

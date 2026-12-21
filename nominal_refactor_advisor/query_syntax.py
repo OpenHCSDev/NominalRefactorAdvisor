@@ -1,6 +1,7 @@
 """Authenticated disk syntax stamps and the source decoding/parser policy they certify."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -103,8 +104,4 @@ class _SourceSyntaxStamp:
         return self.mtime_ns == mtime_ns and self.byte_size == byte_size
 
 
-@dataclass
-class _RootSyntaxStamps:
-    """Only checked disk syntax identities; never another copy of module facts."""
-
-    sources: dict[str, _SourceSyntaxStamp]
+_RootSyntaxStamps = declare_record('_RootSyntaxStamps', [('sources', 'dict[str, _SourceSyntaxStamp]')], frozen=False)

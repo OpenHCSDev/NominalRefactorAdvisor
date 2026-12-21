@@ -29,6 +29,7 @@ base's class name and docstring::
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 import json
@@ -54,15 +55,7 @@ from nominal_refactor_advisor.owner_candidates import (
 )
 
 
-@dataclass(frozen=True)
-class OwnerPickReport(SemanticRecord):
-    """Every extract-mixin finding's outcome, each picked roster's, and the picks
-    that matched nothing."""
-
-    picks_file: str
-    picks_sha256: str
-    outcomes: tuple[OwnerPickOutcome, ...]
-    unmatched: tuple[str, ...]
+OwnerPickReport = declare_record('OwnerPickReport', [('picks_file', 'str'), ('picks_sha256', 'str'), ('outcomes', 'tuple[OwnerPickOutcome, ...]'), ('unmatched', 'tuple[str, ...]')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)

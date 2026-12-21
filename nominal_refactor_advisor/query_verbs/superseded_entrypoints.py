@@ -4,6 +4,7 @@ recent git history consists only of mechanical codemod/rename sweeps.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import re
@@ -93,17 +94,7 @@ _DEFAULT_MAX_DEPTH = 4
 _DEFAULT_GIT_COMMITS = 15
 
 
-@dataclass(frozen=True, slots=True)
-class EntryPointCandidate:
-    """One statically discovered process entry point, CLI subcommand, or telemetry hook."""
-
-    entry_id: str
-    group_id: str
-    label: str
-    scopes: tuple[str, ...]
-    location: str
-    rel_path: str
-    kind: str
+EntryPointCandidate = declare_record('EntryPointCandidate', [('entry_id', 'str'), ('group_id', 'str'), ('label', 'str'), ('scopes', 'tuple[str, ...]'), ('location', 'str'), ('rel_path', 'str'), ('kind', 'str')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,22 +119,7 @@ class _FileGitTouchProfile:
         return self.last_feature_ts or self.first_commit_ts or self.last_commit_ts
 
 
-@dataclass(frozen=True, slots=True)
-class _SupersededPair:
-    """Two sibling entry points converging on the same downstream core call subgraph."""
-
-    group_id: str
-    older: EntryPointCandidate
-    newer: EntryPointCandidate
-    older_git: _FileGitTouchProfile
-    newer_git: _FileGitTouchProfile
-    overlap_containment: float
-    jaccard: float
-    shared_callees: tuple[str, ...]
-    older_size: int
-    newer_size: int
-    superseded_signal: bool
-    cross_repo: bool = False
+_SupersededPair = declare_record('_SupersededPair', [('group_id', 'str'), ('older', 'EntryPointCandidate'), ('newer', 'EntryPointCandidate'), ('older_git', '_FileGitTouchProfile'), ('newer_git', '_FileGitTouchProfile'), ('overlap_containment', 'float'), ('jaccard', 'float'), ('shared_callees', 'tuple[str, ...]'), ('older_size', 'int'), ('newer_size', 'int'), ('superseded_signal', 'bool'), ('cross_repo', 'bool', False)], slots=True)
 
 
 def _mro_records(

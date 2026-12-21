@@ -6,6 +6,7 @@ authority placement, or locally optimal transformation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
@@ -285,29 +286,13 @@ class AxisIndependenceModel:
         )
 
 
-@dataclass(frozen=True)
-class OwnershipProjection:
-    """One directed ownership projection edge."""
-
-    owner_name: str
-    projection_name: str
-    target_name: str
+OwnershipProjection = declare_record('OwnershipProjection', [('owner_name', 'str'), ('projection_name', 'str'), ('target_name', 'str')])
 
 
-@dataclass(frozen=True)
-class ProjectionDiagram:
-    """All projection paths connecting one source-target semantic pair."""
-
-    source_name: str
-    target_name: str
-    paths: tuple[ProjectionPath, ...]
+ProjectionDiagram = declare_record('ProjectionDiagram', [('source_name', 'str'), ('target_name', 'str'), ('paths', 'tuple[ProjectionPath, ...]')])
 
 
-@dataclass(frozen=True)
-class ResidueHookNamesCarrier:
-    classvar_names: tuple[str, ...]
-    property_hook_names: tuple[str, ...]
-    behavior_hook_names: tuple[str, ...]
+ResidueHookNamesCarrier = declare_record('ResidueHookNamesCarrier', [('classvar_names', 'tuple[str, ...]'), ('property_hook_names', 'tuple[str, ...]'), ('behavior_hook_names', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)

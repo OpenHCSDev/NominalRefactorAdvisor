@@ -19,6 +19,7 @@ the colouring, above that.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import math
@@ -381,12 +382,7 @@ class StringKeySite(LinenoSymbolObservationMixin):
         return dict(self.arms).get(literal, self.default)
 
 
-@dataclass(frozen=True)
-class StringKeySiteModule:
-    """One module's selecting sites, kept even when empty."""
-
-    module_name: str
-    sites: tuple[StringKeySite, ...]
+StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])
 
 
 def _iter_module_functions(

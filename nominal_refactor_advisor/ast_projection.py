@@ -1,6 +1,7 @@
 """Pure nominal projections over Python AST expressions."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import ABC, abstractmethod
@@ -477,10 +478,7 @@ class CallReference(ExpressionReference):
         return tuple(self.node.args)
 
 
-class OpaqueReference(ExpressionReference):
-    """Anything else, including no expression: it answers no question."""
-
-    adapts = object
+OpaqueReference = declare_member('OpaqueReference', (ExpressionReference,), adapts=object)
 
 
 def explicit_metaclass(node: ast.ClassDef) -> ast.expr | None:

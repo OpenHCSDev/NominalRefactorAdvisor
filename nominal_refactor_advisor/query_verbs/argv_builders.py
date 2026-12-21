@@ -1,6 +1,7 @@
 """CLI argv-builder audit verb (`nra query argv-builders`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import re
@@ -19,18 +20,7 @@ from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import _OptionalTargetQueryVerb
 
 
-@dataclass(frozen=True)
-class _ArgvBuilderHit(QueryReportRow):
-    """One matched hand-built CLI argv/command site for `nra query argv-builders`."""
-
-    file: str
-    lineno: int
-    enclosing_scope: str
-    builder_kind: str
-    flags: tuple[str, ...]
-    refs: tuple[str, ...]
-    preview: str
-    matched_reasons: tuple[str, ...]
+_ArgvBuilderHit = declare_record('_ArgvBuilderHit', [('file', 'str'), ('lineno', 'int'), ('enclosing_scope', 'str'), ('builder_kind', 'str'), ('flags', 'tuple[str, ...]'), ('refs', 'tuple[str, ...]'), ('preview', 'str'), ('matched_reasons', 'tuple[str, ...]')], _bases=(QueryReportRow,))
 
 
 class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):

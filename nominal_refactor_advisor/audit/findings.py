@@ -4,6 +4,7 @@ Each finding class owns its detection, its identity (for comparing against a bas
 as upstream), and its rendering. Findings shown in detail declare the ``Listed`` capability.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import collections
@@ -313,10 +314,7 @@ class Package:
 
 # ---------------------------------------------------------------- origins against a baseline
 
-@dataclass(frozen=True)
-class Baseline:
-    identities: frozenset[tuple]
-    sizes: dict[str, int]
+Baseline = declare_record('Baseline', [('identities', 'frozenset[tuple]'), ('sizes', 'dict[str, int]')])
 
 
 class Origin(ABC):
@@ -696,22 +694,13 @@ class PerLineFinding(LocatedTextFinding):
 PerLineFinding.__abstractmethods__ = frozenset({"pattern"})
 
 
-@dataclass(frozen=True)
-class LegacyMarker(PerLineFinding):
-    title = "LEGACY MARKERS"
-    pattern = re.compile(r"legacy|compat\w*|deprecat\w*|backward|fallback|shim", re.I)
+LegacyMarker = declare_record('LegacyMarker', _bases=(PerLineFinding,), namespace={'title': 'LEGACY MARKERS', 'pattern': re.compile('legacy|compat\\w*|deprecat\\w*|backward|fallback|shim', re.I)})
 
 
-@dataclass(frozen=True)
-class PositionalInsert(PerLineFinding):
-    title = "POSITIONAL INSERTS (column order implied)"
-    pattern = re.compile(r"INSERT(?:\s+OR\s+\w+)?\s+INTO\s+\w+\s+VALUES", re.I)
+PositionalInsert = declare_record('PositionalInsert', _bases=(PerLineFinding,), namespace={'title': 'POSITIONAL INSERTS (column order implied)', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s+VALUES', re.I)})
 
 
-@dataclass(frozen=True)
-class ColumnInsert(PerLineFinding):
-    title = "INSERTS WITH COLUMN LISTS"
-    pattern = re.compile(r"INSERT(?:\s+OR\s+\w+)?\s+INTO\s+\w+\s*\(", re.I)
+ColumnInsert = declare_record('ColumnInsert', _bases=(PerLineFinding,), namespace={'title': 'INSERTS WITH COLUMN LISTS', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s*\\(', re.I)})
 
 
 @dataclass(frozen=True)

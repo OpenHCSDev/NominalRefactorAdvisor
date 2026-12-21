@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -111,18 +112,10 @@ class NamedScopeAssignmentDeletionOperationABC(AssignmentDeletionOperationABC):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeleteClassAssignmentsOperation(NamedScopeAssignmentDeletionOperationABC):
-    """Explicitly delete complete class-level assignment statements."""
-
-    scope_kind = AstTargetNodeKind.CLASS
+DeleteClassAssignmentsOperation = declare_record('DeleteClassAssignmentsOperation', _bases=(NamedScopeAssignmentDeletionOperationABC,), kw_only=True, namespace={'scope_kind': AstTargetNodeKind.CLASS})
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeleteFunctionAssignmentsOperation(NamedScopeAssignmentDeletionOperationABC):
-    """Explicitly delete direct function assignments and their evaluations."""
-
-    scope_kind = AstTargetNodeKind.FUNCTION
+DeleteFunctionAssignmentsOperation = declare_record('DeleteFunctionAssignmentsOperation', _bases=(NamedScopeAssignmentDeletionOperationABC,), kw_only=True, namespace={'scope_kind': AstTargetNodeKind.FUNCTION})
 
 
 @dataclass(frozen=True, kw_only=True)

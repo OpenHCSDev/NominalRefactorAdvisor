@@ -1,6 +1,7 @@
 """Native raw-code execution evidence without executing analyzed modules."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import ctypes
@@ -139,13 +140,7 @@ class NativeExecutionUnavailable(StrEnum):
     UNSUPPORTED_PROLOGUE = "unsupported_prologue"
 
 
-@dataclass(frozen=True, slots=True)
-class NativeCompilationIdentity:
-    """Exact source and interpreter provenance of one native compilation."""
-
-    file_path: str
-    source_digest: str
-    interpreter: InterpreterBuild
+NativeCompilationIdentity = declare_record('NativeCompilationIdentity', [('file_path', 'str'), ('source_digest', 'str'), ('interpreter', 'InterpreterBuild')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,15 +230,7 @@ class AppliedNativeFunctionExecution(CreatedNativeFunctionExecution):
         return self.applications
 
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeFunctionExecution(NativeFunctionExecution):
-    """The native compiler did not provide a unique positioned code object."""
-
-    reason: NativeExecutionUnavailable
-
-    mode = ConstantProperty[None](None)
-
-    violation = AliasProperty[NativeExecutionUnavailable]('reason')
+OpenNativeFunctionExecution = declare_record('OpenNativeFunctionExecution', [('reason', 'NativeExecutionUnavailable')], _bases=(NativeFunctionExecution,), slots=True, namespace={'mode': ConstantProperty[None](None), 'violation': AliasProperty[NativeExecutionUnavailable]('reason')})
 
 
 NativeResolutionT = TypeVar("NativeResolutionT")
@@ -982,10 +969,7 @@ class NativeStackEffectABC(NativeProducedValue, ABC):
 NativeEffectT = TypeVar("NativeEffectT", bound=NativeStackEffectABC)
 
 
-class NativeDiscardValue(NativeStackEffectABC):
-    """Original operand release; source lifetime/effects remain unproved."""
-
-    operand_count: ClassVar[int] = 1
+NativeDiscardValue = declare_member('NativeDiscardValue', (NativeStackEffectABC,), operand_count=1)
 
 
 class NativeItemStoreOperand(IntEnum):
@@ -1003,21 +987,10 @@ class NativeItemStoreOperand(IntEnum):
         return effect.inputs[self.value]
 
 
-class NativeItemStoreValue(NativeStackEffectABC):
-    """STORE_SUBSCR consumes value, receiver and key in original stack order.
-
-    Custom item protocols and release effects require independent source proof.
-    This transfer does not replace the receiver by an analyser-created mapping.
-    """
-
-    operand_count: ClassVar[int] = len(NativeItemStoreOperand)
+NativeItemStoreValue = declare_member('NativeItemStoreValue', (NativeStackEffectABC,), operand_count=len(NativeItemStoreOperand))
 
 
-@dataclass(frozen=True, slots=True)
-class NativeClassBuilderValue(NativeProducedValue):
-    """Original builtins-only builder load; its runtime identity remains unproved."""
-
-    inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
+NativeClassBuilderValue = declare_record('NativeClassBuilderValue', [('inputs', 'ClassVar[tuple[NativeProducedValue, ...]]', ())], _bases=(NativeProducedValue,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2741,14 +2714,7 @@ class NativeValueStoreStream(NativeStoreStream):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class NativeScopeReceipts:
-    """One publication of an observed scope's original frame, stores and return."""
-
-    frame: NativeFrameOrigin
-    constant_stores: tuple[NativeConstantStore, ...]
-    value_stores: tuple[NativeValueStore, ...]
-    continuation: NativeReturn | None
+NativeScopeReceipts = declare_record('NativeScopeReceipts', [('frame', 'NativeFrameOrigin'), ('constant_stores', 'tuple[NativeConstantStore, ...]'), ('value_stores', 'tuple[NativeValueStore, ...]'), ('continuation', 'NativeReturn | None')], slots=True)
 
 
 @dataclass(eq=False)
@@ -3461,21 +3427,10 @@ class NativeCodeEmission:
         return None
 
 
-@dataclass(frozen=True, slots=True)
-class NativeGeneratedClassFrame:
-    """Transient proof inputs for one compiler-generated class wrapper frame."""
-
-    owner: NativeCodeEmission
-    activation: dis.Instruction
-    bindings: tuple[NativeGeneratedFrameBinding, ...]
+NativeGeneratedClassFrame = declare_record('NativeGeneratedClassFrame', [('owner', 'NativeCodeEmission'), ('activation', 'dis.Instruction'), ('bindings', 'tuple[NativeGeneratedFrameBinding, ...]')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class NativeGeneratedFrameBinding:
-    """One exact generated-frame value with its compiler-owned declaration."""
-
-    value: NativeClassClosureValue
-    declaration: NativeTypeDeclaration
+NativeGeneratedFrameBinding = declare_record('NativeGeneratedFrameBinding', [('value', 'NativeClassClosureValue'), ('declaration', 'NativeTypeDeclaration')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3796,19 +3751,9 @@ class InstallNativeFunction(CreatedNativeFunctionOperation):
         return current._advance_created(instruction, cls)
 
 
-class InstallGlobalNativeFunction(InstallNativeFunction):
-    operation = NativePrimitiveOperation.STORE_GLOBAL
-    native_name = operation.name
-
-
-class InstallFastNativeFunction(InstallNativeFunction):
-    operation = NativePrimitiveOperation.STORE_FAST
-    native_name = operation.name
-
-
-class InstallCellNativeFunction(InstallNativeFunction):
-    operation = NativePrimitiveOperation.STORE_DEREF
-    native_name = operation.name
+InstallGlobalNativeFunction = declare_member('InstallGlobalNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_GLOBAL, native_name=NativePrimitiveOperation.STORE_GLOBAL.name)
+InstallFastNativeFunction = declare_member('InstallFastNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_FAST, native_name=NativePrimitiveOperation.STORE_FAST.name)
+InstallCellNativeFunction = declare_member('InstallCellNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_DEREF, native_name=NativePrimitiveOperation.STORE_DEREF.name)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -4904,18 +4849,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     return out
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTypeDictionaryNormalization:
-    """Simultaneous native changes to an admitted copy, not tagged value states.
-
-    Unmentioned copied fields retain their original value identities. The three
-    name sets describe independent changes and may all be nonempty. They neither
-    identify a runtime dictionary nor manufacture a generated descriptor value.
-    """
-
-    removed_names: frozenset[NativeDictionaryKey]
-    none_names: frozenset[NativeDictionaryKey]
-    unproved_names: frozenset[NativeDictionaryKey]
+NativeTypeDictionaryNormalization = declare_record('NativeTypeDictionaryNormalization', [('removed_names', 'frozenset[NativeDictionaryKey]'), ('none_names', 'frozenset[NativeDictionaryKey]'), ('unproved_names', 'frozenset[NativeDictionaryKey]')], slots=True)
 
 
 class CPythonClassConstructionField(StrEnum):
@@ -5554,9 +5488,7 @@ class EagerAnnotationOrderBackend(
         return ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
-class CPython311CreationBackend(EagerAnnotationOrderBackend):
-    compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 11))
-    application_prelude = (PrepareNativeDefinitionApplication,)
+CPython311CreationBackend = declare_member('CPython311CreationBackend', (EagerAnnotationOrderBackend,), compiler_identity=CompilerIdentity('cpython', PythonVersion(3, 11)), application_prelude=(PrepareNativeDefinitionApplication,))
 
 
 class CPython312CreationBackend(EagerAnnotationOrderBackend):

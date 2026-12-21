@@ -1,6 +1,7 @@
 """Cycle-safe source-module import graph for codemod planning."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import heapq
@@ -79,13 +80,7 @@ def _shortest_directed_path(
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class _TopLevelRuntimeImportSpec:
-    """One per-module top-level runtime import specification cached per file."""
-
-    lineno: int
-    resolved_module: str
-    submodule_candidate: str
+_TopLevelRuntimeImportSpec = declare_record('_TopLevelRuntimeImportSpec', [('lineno', 'int'), ('resolved_module', 'str'), ('submodule_candidate', 'str')], slots=True)
 
 
 def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:

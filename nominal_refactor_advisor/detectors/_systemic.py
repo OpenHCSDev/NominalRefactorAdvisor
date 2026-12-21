@@ -5,6 +5,7 @@ axis authority, registration, and other repo-wide architectural smells.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -388,29 +389,13 @@ def finding_spec_construction_candidate_collector_collect(
     )
 
 
-@dataclass(frozen=True)
-class CompactConcreteTypeCaseFunctionFact(CompactModuleIdentity):
-    line: int
-    function_name: str
-    subject_expression: str
-    subject_role: str
-    type_names_by_check: tuple[tuple[str, ...], ...]
-    union_aliases: tuple[tuple[str, tuple[str, ...]], ...]
+CompactConcreteTypeCaseFunctionFact = declare_record('CompactConcreteTypeCaseFunctionFact', [('line', 'int'), ('function_name', 'str'), ('subject_expression', 'str'), ('subject_role', 'str'), ('type_names_by_check', 'tuple[tuple[str, ...], ...]'), ('union_aliases', 'tuple[tuple[str, tuple[str, ...]], ...]')], _bases=(CompactModuleIdentity,))
 
 
-@dataclass(frozen=True)
-class CompactImplicitSelfMixinFact(SourceLineReference):
-    qualname: str
-    method_names: tuple[str, ...]
-    method_lines: tuple[int, ...]
-    cast_type_names: tuple[str, ...]
-    accessed_attribute_names: tuple[str, ...]
+CompactImplicitSelfMixinFact = declare_record('CompactImplicitSelfMixinFact', [('qualname', 'str'), ('method_names', 'tuple[str, ...]'), ('method_lines', 'tuple[int, ...]'), ('cast_type_names', 'tuple[str, ...]'), ('accessed_attribute_names', 'tuple[str, ...]')], _bases=(SourceLineReference,))
 
 
-@dataclass(frozen=True)
-class CompactRemainingSystemicModuleProjection(CompactModuleIdentity):
-    concrete_type_functions: tuple[CompactConcreteTypeCaseFunctionFact, ...]
-    implicit_self_mixins: tuple[CompactImplicitSelfMixinFact, ...]
+CompactRemainingSystemicModuleProjection = declare_record('CompactRemainingSystemicModuleProjection', [('concrete_type_functions', 'tuple[CompactConcreteTypeCaseFunctionFact, ...]'), ('implicit_self_mixins', 'tuple[CompactImplicitSelfMixinFact, ...]')], _bases=(CompactModuleIdentity,))
 
 
 def _compact_concrete_type_case_function_facts(
@@ -783,11 +768,7 @@ class _FieldNamedSourceProjection(SourceLineReference):
     field_names: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class _DataclassNamespaceProjection(_FieldNamedSourceProjection):
-    class_name: str
-    namespace_field_names: tuple[str, ...]
-    from_namespace_line: int
+_DataclassNamespaceProjection = declare_record('_DataclassNamespaceProjection', [('class_name', 'str'), ('namespace_field_names', 'tuple[str, ...]'), ('from_namespace_line', 'int')], _bases=(_FieldNamedSourceProjection,))
 
 
 @dataclass(frozen=True)
@@ -795,10 +776,7 @@ class _CliArgumentSpecProjection(_FieldNamedSourceProjection):
     name: str
 
 
-@dataclass(frozen=True)
-class _DataclassNamespaceCliModuleProjection:
-    dataclasses: tuple[_DataclassNamespaceProjection, ...]
-    cli_specs: tuple[_CliArgumentSpecProjection, ...]
+_DataclassNamespaceCliModuleProjection = declare_record('_DataclassNamespaceCliModuleProjection', [('dataclasses', 'tuple[_DataclassNamespaceProjection, ...]'), ('cli_specs', 'tuple[_CliArgumentSpecProjection, ...]')])
 
 
 class _DataclassNamespaceCliModuleProjectionFamily(

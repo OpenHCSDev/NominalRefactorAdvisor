@@ -6,6 +6,7 @@ the first time the `try` block fails, silently turning an error boundary into a 
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping, Sequence
@@ -77,11 +78,7 @@ def _builtin_exception_names() -> frozenset[str]:
 _BUILTIN_EXCEPTION_NAMES = _builtin_exception_names()
 
 
-@dataclass(frozen=True)
-class ClassBaseHierarchyFacts:
-    """Class names and their direct base leaf names in one module."""
-
-    class_bases: tuple[tuple[str, tuple[str, ...]], ...]
+ClassBaseHierarchyFacts = declare_record('ClassBaseHierarchyFacts', [('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 
 class _BaseLeafProbe(ShallowAstNodeProbe):

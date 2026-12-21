@@ -9,6 +9,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`RedundantProtocolMod
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Sequence
@@ -75,32 +76,10 @@ _PROTOCOL_BASE_NAME = "Protocol"
 _PROTECTED_FILENAMES = frozenset({"__init__.py", "__main__.py"})
 
 
-@dataclass(frozen=True, slots=True)
-class ProtocolDeclRecord(FastSlottedState):
-    """Per-class facts for a top-level `Protocol` declaration."""
-
-    qualname: str
-    simple_name: str
-    line: int
-    required_methods: frozenset[str]
-    required_attrs: frozenset[str]
-    is_generic: bool
-    has_same_module_ref: bool
-    is_thin_contract_module: bool
+ProtocolDeclRecord = declare_record('ProtocolDeclRecord', [('qualname', 'str'), ('simple_name', 'str'), ('line', 'int'), ('required_methods', 'frozenset[str]'), ('required_attrs', 'frozenset[str]'), ('is_generic', 'bool'), ('has_same_module_ref', 'bool'), ('is_thin_contract_module', 'bool')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class RedundantProtocolModuleProjection(FastSlottedState):
-    """AST-free per-module projection for P165 redundant-protocol detection."""
-
-    file_path: str
-    module_name: str
-    is_test: bool
-    imported_modules: frozenset[str]
-    imported_names_by_module: tuple[tuple[str, frozenset[str]], ...]
-    bare_imported_modules: frozenset[str]
-    referenced_names: frozenset[str]
-    protocols: tuple[ProtocolDeclRecord, ...]
+RedundantProtocolModuleProjection = declare_record('RedundantProtocolModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('imported_modules', 'frozenset[str]'), ('imported_names_by_module', 'tuple[tuple[str, frozenset[str]], ...]'), ('bare_imported_modules', 'frozenset[str]'), ('referenced_names', 'frozenset[str]'), ('protocols', 'tuple[ProtocolDeclRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
 class _ModuleNameAndImportCollector(ast.NodeVisitor):

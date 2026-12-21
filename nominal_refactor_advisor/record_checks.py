@@ -1,6 +1,7 @@
 """Compact declared-attribute check evidence joined to the existing class index."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -31,13 +32,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.source_location import SourceLocation
 
 
-@dataclass(frozen=True)
-class DeclaredAttributeCheck:
-    location: SourceLocation
-    subject_type: tuple[str, ...]
-    attribute: str
-    expected_type: CompactNominalReference
-    expression: str
+DeclaredAttributeCheck = declare_record('DeclaredAttributeCheck', [('location', 'SourceLocation'), ('subject_type', 'tuple[str, ...]'), ('attribute', 'str'), ('expected_type', 'CompactNominalReference'), ('expression', 'str')])
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,7 @@
 """Make an optional parameter required: drop its `None` default and the guards on it."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import abstractmethod
@@ -50,16 +51,10 @@ class _IdentityOperator(ForeignAdapter):
     absent_when_true = ConstantProperty[bool | None](None)
 
 
-class _IsOperator(_IdentityOperator):
-    adapts = ast.Is
-
-    absent_when_true = ConstantProperty[bool | None](True)
+_IsOperator = declare_member('_IsOperator', (_IdentityOperator,), adapts=ast.Is, absent_when_true=ConstantProperty[bool | None](True))
 
 
-class _IsNotOperator(_IdentityOperator):
-    adapts = ast.IsNot
-
-    absent_when_true = ConstantProperty[bool | None](False)
+_IsNotOperator = declare_member('_IsNotOperator', (_IdentityOperator,), adapts=ast.IsNot, absent_when_true=ConstantProperty[bool | None](False))
 
 
 class _OtherOperator(_IdentityOperator):

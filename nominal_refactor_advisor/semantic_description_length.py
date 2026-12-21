@@ -7,6 +7,7 @@ or independent writable sources.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Hashable, Iterable
@@ -366,10 +367,4 @@ class ExactMethodRoleCompressionProfile(MethodCompressionProfile):
         return self.class_count
 
 
-@dataclass(frozen=True)
-class ExistingAuthorityMethodPromotionCompressionProfile(MethodCompressionProfile):
-    """MDL proof for centralizing exact methods on an already-proved authority."""
-
-    shared_objects: ClassVar[tuple[str, ...]] = (
-        "existing_authority_method_ownership",
-    )
+ExistingAuthorityMethodPromotionCompressionProfile = declare_record('ExistingAuthorityMethodPromotionCompressionProfile', [('shared_objects', 'ClassVar[tuple[str, ...]]', ('existing_authority_method_ownership',))], _bases=(MethodCompressionProfile,))

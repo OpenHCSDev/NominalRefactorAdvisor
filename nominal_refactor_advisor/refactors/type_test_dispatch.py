@@ -12,6 +12,7 @@ a method name and one-line docstring via `--codemod-owner-picks` (`OWNER_PICK`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -575,22 +576,13 @@ class InlineCallReplacementMixin:
         return call_expr
 
 
-class NonPropagatingReturnTypeMixin:
-    """Shared `propagates_function_return_type = False` capability."""
-
-    propagates_function_return_type = ConstantProperty[bool](False)
+NonPropagatingReturnTypeMixin = declare_member('NonPropagatingReturnTypeMixin', propagates_function_return_type=ConstantProperty[bool](False))
 
 
-class VoidSiteMixin(NonPropagatingReturnTypeMixin):
-    """Shared `is_void_method = True` capability for void statement sites."""
-
-    is_void_method = ConstantProperty[bool](True)
+VoidSiteMixin = declare_member('VoidSiteMixin', (NonPropagatingReturnTypeMixin,), is_void_method=ConstantProperty[bool](True))
 
 
-class PropagatingReturnTypeMixin:
-    """Shared `propagates_function_return_type = True` capability."""
-
-    propagates_function_return_type = ConstantProperty[bool](True)
+PropagatingReturnTypeMixin = declare_member('PropagatingReturnTypeMixin', propagates_function_return_type=ConstantProperty[bool](True))
 
 
 class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
@@ -601,10 +593,7 @@ class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
         return not self.is_whole_function  # type: ignore[attr-defined]
 
 
-class LocalEscapeCheckedNonPropagatingSiteMixin(NonPropagatingReturnTypeMixin):
-    """Shared local-escape-checked, non-return-propagating capability for statement sites."""
-
-    checks_local_store_escapes = ConstantProperty[bool](True)
+LocalEscapeCheckedNonPropagatingSiteMixin = declare_member('LocalEscapeCheckedNonPropagatingSiteMixin', (NonPropagatingReturnTypeMixin,), checks_local_store_escapes=ConstantProperty[bool](True))
 
 
 class ReturningCallSiteMixin(PropagatingReturnTypeMixin):
@@ -639,12 +628,7 @@ class NodeOffsetsMixin:
         return geometry.required_node_offsets(self.node)
 
 
-@dataclass(frozen=True)
-class PrefixGuardedTernarySiteMixin:
-    """Shared prefix-guard and short-circuit expression fields for guarded ternary sites."""
-
-    guard_expr: ast.expr
-    short_circuit_expr: ast.expr
+PrefixGuardedTernarySiteMixin = declare_record('PrefixGuardedTernarySiteMixin', [('guard_expr', 'ast.expr'), ('short_circuit_expr', 'ast.expr')])
 
 
 class PrefixGuardedAndTernaryRenderMixin:
@@ -900,28 +884,13 @@ class _PartialExpressionDispatchSiteMixin:
         return None
 
 
-@dataclass(frozen=True)
-class PrefixGuardedTernaryDispatchSite(
-    PrefixGuardedTernarySiteMixin,
-    _PartialExpressionDispatchSiteMixin,
-    _GuardedNoTautologicalUnwrap,
-    TernaryDispatchSite,
-):
-    """Ternary type test preceded by a short-circuiting boolean prefix guard."""
+PrefixGuardedTernaryDispatchSite = declare_record('PrefixGuardedTernaryDispatchSite', _bases=(PrefixGuardedTernarySiteMixin, _PartialExpressionDispatchSiteMixin, _GuardedNoTautologicalUnwrap, TernaryDispatchSite))
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndTernaryDispatchSite(
-    PrefixGuardedAndTernaryRenderMixin, PrefixGuardedTernaryDispatchSite
-):
-    """`A if PREFIX and [not] TEST else B` replaced by `x.method(...) if PREFIX else B`."""
+PrefixGuardedAndTernaryDispatchSite = declare_record('PrefixGuardedAndTernaryDispatchSite', _bases=(PrefixGuardedAndTernaryRenderMixin, PrefixGuardedTernaryDispatchSite))
 
 
-@dataclass(frozen=True)
-class PrefixGuardedOrTernaryDispatchSite(
-    PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernaryDispatchSite
-):
-    """`A if PREFIX or [not] TEST else B` replaced by `A if PREFIX else x.method(...)`."""
+PrefixGuardedOrTernaryDispatchSite = declare_record('PrefixGuardedOrTernaryDispatchSite', _bases=(PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernaryDispatchSite))
 
 
 @dataclass(frozen=True)
@@ -1339,19 +1308,10 @@ class PrefixGuardedAndAssigningRenderMixin(AssigningCallSiteMixin):
         )
 
 
-@dataclass(frozen=True)
-class AssigningStatementDispatchSite(
-    AssigningCallSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite
-):
-    """Type-test branch computing or updating one or more locals, replaced by `a, b = x.method(...)`."""
+AssigningStatementDispatchSite = declare_record('AssigningStatementDispatchSite', _bases=(AssigningCallSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndAssigningDispatchSite(
-    PrefixGuardedAndAssigningRenderMixin, AssigningStatementDispatchSite
-):
-    """`if PREFIX and [not] TEST: target = ...` replaced by
-    `if PREFIX:\\n    target = x.method(...)`."""
+PrefixGuardedAndAssigningDispatchSite = declare_record('PrefixGuardedAndAssigningDispatchSite', _bases=(PrefixGuardedAndAssigningRenderMixin, AssigningStatementDispatchSite))
 
 
 @dataclass(frozen=True)
@@ -1390,14 +1350,7 @@ class PrefixGuardedStatementDispatchSite(
         )
 
 
-@dataclass(frozen=True)
-class PrefixGuardedAndReturningDispatchSite(
-    PrefixGuardedAndReturningSiteMixin,
-    _GuardedNoTautologicalUnwrap,
-    _StatementSpanDispatchSite,
-):
-    """Returning `if PREFIX and [not] TEST [and SUFFIX]: return ...` with a trivial pure
-    fallback return replaced by `if PREFIX:\\n    return x.method(...)\\n<fallback>`."""
+PrefixGuardedAndReturningDispatchSite = declare_record('PrefixGuardedAndReturningDispatchSite', _bases=(PrefixGuardedAndReturningSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
 
 
 def _render_indented_statements(
@@ -1410,25 +1363,10 @@ def _render_indented_statements(
     ]
 
 
-@dataclass(frozen=True)
-class PrefixGuardedOrDispatchSite(
-    PrefixGuardedOrSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite
-):
-    """`if PREFIX or not isinstance(x, Sub): early_exit` + tail/else replaced by
-    `if PREFIX:\\n    <early_exit>\\n[return ]x.method(...)`."""
+PrefixGuardedOrDispatchSite = declare_record('PrefixGuardedOrDispatchSite', _bases=(PrefixGuardedOrSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
 
 
-@dataclass(frozen=True)
-class OrElseGuardedStatementDispatchSite(
-    OrElseGuardedRenderMixin,
-    VoidStatementSiteMixin,
-    _GuardedNoTautologicalUnwrap,
-    _StatementSpanDispatchSite,
-):
-    """Void `if PREFIX or TEST: body` replaced by `if PREFIX:\\n    body\\nelse:\\n    x.method(...)`."""
-
-    guard_expr: ast.expr
-    guard_body: tuple[ast.stmt, ...]
+OrElseGuardedStatementDispatchSite = declare_record('OrElseGuardedStatementDispatchSite', [('guard_expr', 'ast.expr'), ('guard_body', 'tuple[ast.stmt, ...]')], _bases=(OrElseGuardedRenderMixin, VoidStatementSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite))
 
 
 @dataclass(frozen=True)
@@ -4668,12 +4606,7 @@ class CapturedArgument:
         return cls(call_expr=name, param_name=name)
 
 
-@dataclass(frozen=True)
-class OuterReceiverAlias:
-    """One enclosing `self`/`cls` receiver renamed when forwarded into a pushed method."""
-
-    source_name: str
-    param_name: str
+OuterReceiverAlias = declare_record('OuterReceiverAlias', [('source_name', 'str'), ('param_name', 'str')])
 
 
 def _site_comprehension_locals(
@@ -5291,10 +5224,7 @@ class _SequenceSubscript(_HomogeneousSequenceSubscriptKind, name="Sequence"):
     pass
 
 
-class _MutableSequenceSubscript(
-    _HomogeneousSequenceSubscriptKind, name="MutableSequence"
-):
-    pass
+_MutableSequenceSubscript = declare_member('_MutableSequenceSubscript', (_HomogeneousSequenceSubscriptKind,), _kwds={'name': 'MutableSequence'})
 
 
 def _subscript_element_annotations(container_annotation: ast.expr) -> tuple[ast.expr, ...]:
@@ -6641,14 +6571,7 @@ def _class_append_edits(
     )
 
 
-@dataclass(frozen=True)
-class ResolvedTargetArm:
-    """One arm resolved to its scanned target classes and rewritten method body."""
-
-    targets: tuple[ResolvedClassTarget, ...]
-    symbols: tuple[str, ...]
-    body: tuple[ast.stmt, ...]
-    exact: bool
+ResolvedTargetArm = declare_record('ResolvedTargetArm', [('targets', 'tuple[ResolvedClassTarget, ...]'), ('symbols', 'tuple[str, ...]'), ('body', 'tuple[ast.stmt, ...]'), ('exact', 'bool')])
 
 
 class TargetBaseSelection(ABC):
@@ -6827,13 +6750,7 @@ class SharedAncestorBaseSelection(TargetBaseSelection):
         )
 
 
-@dataclass(frozen=True)
-class BaseReorderPlan:
-    """One minimal conflicting class whose direct base list reorders cleanly with zero lookup change."""
-
-    target: ResolvedClassTarget
-    symbol: str
-    new_base_order: tuple[int, ...]
+BaseReorderPlan = declare_record('BaseReorderPlan', [('target', 'ResolvedClassTarget'), ('symbol', 'str'), ('new_base_order', 'tuple[int, ...]')])
 
 
 @dataclass(frozen=True)
@@ -8173,21 +8090,10 @@ class SourceEditProofABC(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, kw_only=True)
-class PushedBranchCallCaptureMixin:
-    """Shared captured-argument, async, and outer-receiver-alias state for pushed branch proofs."""
-
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
+PushedBranchCallCaptureMixin = declare_record('PushedBranchCallCaptureMixin', [('captured_args', 'tuple[CapturedArgument, ...]'), ('is_async', 'bool'), ('outer_receiver_aliases', 'tuple[OuterReceiverAlias, ...]', ())], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixin):
-    """Shared source-location, enclosing function, and call-capture state for pushed consumer branch proofs."""
-
-    source_path: str
-    test_line: int
+ConsumerBranchProofBase = declare_record('ConsumerBranchProofBase', [('source_path', 'str'), ('test_line', 'int')], _bases=(EnclosedFunctionMixin, PushedBranchCallCaptureMixin), kw_only=True)
 
 
 

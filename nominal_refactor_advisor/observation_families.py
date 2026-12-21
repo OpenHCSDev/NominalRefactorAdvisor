@@ -1,6 +1,7 @@
 """Source-visible observation specs and their collected families."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import builtins
@@ -382,14 +383,10 @@ class TypedLiteralObservationSpec(
         )
 
 
-class LiteralDispatchObservationSpec(TypedLiteralObservationSpec):
-    _registry_root = True
-    _kind_collector = staticmethod(_literal_dispatch_observations_for_kind)
+LiteralDispatchObservationSpec = declare_member('LiteralDispatchObservationSpec', (TypedLiteralObservationSpec,), _registry_root=True, _kind_collector=staticmethod(_literal_dispatch_observations_for_kind))
 
 
-class InlineLiteralDispatchObservationSpec(TypedLiteralObservationSpec):
-    _registry_root = True
-    _kind_collector = staticmethod(_inline_literal_dispatch_observations_for_kind)
+InlineLiteralDispatchObservationSpec = declare_member('InlineLiteralDispatchObservationSpec', (TypedLiteralObservationSpec,), _registry_root=True, _kind_collector=staticmethod(_inline_literal_dispatch_observations_for_kind))
 
 
 _NATIVE_REGISTRATION_QUERY = """
@@ -900,19 +897,9 @@ class DynamicMethodInjectionObservationFamily(
     spec_root = DynamicMethodInjectionObservationSpec
 
 
-class StringLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
-    spec_root = StringLiteralDispatchObservationSpec
-    literal_kind = spec_root.literal_kind
-
-
-class NumericLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
-    spec_root = NumericLiteralDispatchObservationSpec
-    literal_kind = spec_root.literal_kind
-
-
-class InlineStringLiteralDispatchObservationFamily(TypedLiteralObservationFamily):
-    spec_root = InlineStringLiteralDispatchObservationSpec
-    literal_kind = spec_root.literal_kind
+StringLiteralDispatchObservationFamily = declare_member('StringLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=StringLiteralDispatchObservationSpec, literal_kind=StringLiteralDispatchObservationSpec.literal_kind)
+NumericLiteralDispatchObservationFamily = declare_member('NumericLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=NumericLiteralDispatchObservationSpec, literal_kind=NumericLiteralDispatchObservationSpec.literal_kind)
+InlineStringLiteralDispatchObservationFamily = declare_member('InlineStringLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=InlineStringLiteralDispatchObservationSpec, literal_kind=InlineStringLiteralDispatchObservationSpec.literal_kind)
 
 
 def _reads_only_modules(node: ast.AST, module_names: frozenset[str]) -> bool:

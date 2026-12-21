@@ -1,6 +1,7 @@
 """Core declarations for composable codemod operations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from dataclasses import dataclass
@@ -227,8 +228,4 @@ class RefactorRecipeOperation(
         return ()
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourcePayloadOperation(RefactorRecipeOperation):
-    """Recipe operation whose declaration owns required Python source text."""
-
-    source: str
+SourcePayloadOperation = declare_record('SourcePayloadOperation', [('source', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True)

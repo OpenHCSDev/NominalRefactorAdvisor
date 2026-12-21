@@ -8,6 +8,7 @@ orthogonal mixins composed via multiple inheritance at the owner.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -45,13 +46,7 @@ _MAX_METHOD_HOLDERS = 32
 _FRAMEWORK_ROOT_SUBPACKAGE_SPAN = 4
 
 
-@dataclass(frozen=True, kw_only=True)
-class CrossingGapCertificate:
-    """Certified single-parent ancestry gap for a crossing set of capability axes."""
-
-    crossing_pair_count: int
-    single_parent_gap: int
-    gap_is_exact: bool
+CrossingGapCertificate = declare_record('CrossingGapCertificate', [('crossing_pair_count', 'int'), ('single_parent_gap', 'int'), ('gap_is_exact', 'bool')], kw_only=True)
 
 
 @dataclass(frozen=True)

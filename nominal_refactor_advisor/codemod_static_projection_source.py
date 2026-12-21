@@ -1,6 +1,7 @@
 """Source edits that move static projection calls onto a declared adapter family."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import sys
@@ -149,14 +150,7 @@ def star_imported_modules(parsed_module: ParsedModule) -> tuple[str, ...]:
     )
 
 
-@dataclass(frozen=True)
-class StaticProjectionSite:
-    """`Projector.question(argument)`, one positional argument."""
-
-    call: ast.Call
-    argument: ast.expr
-    question: str
-    name: str
+StaticProjectionSite = declare_record('StaticProjectionSite', [('call', 'ast.Call'), ('argument', 'ast.expr'), ('question', 'str'), ('name', 'str')])
 
 
 @dataclass(frozen=True)

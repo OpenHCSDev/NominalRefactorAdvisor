@@ -28,6 +28,7 @@ family's default, and nothing is reported. Abstract members (`ABC`, `@abstractme
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
@@ -631,11 +632,7 @@ class ForgottenCapabilityHoistProof(RepeatedLeafMixinHoistProof):
         del index, base, mixin, covered_symbols
 
 
-class HoistForgottenCapabilityOperation(HoistRepeatedLeafMixinOperation):
-    """Hoist a capability onto the family base so the members that forgot it get it,
-    and drop it from the classes that listed it themselves."""
-
-    proof_type = ForgottenCapabilityHoistProof
+HoistForgottenCapabilityOperation = declare_member('HoistForgottenCapabilityOperation', (HoistRepeatedLeafMixinOperation,), proof_type=ForgottenCapabilityHoistProof)
 
 
 

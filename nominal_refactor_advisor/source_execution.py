@@ -1,6 +1,7 @@
 """Source-prefix native admission under an explicit fresh-source entry premise."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import typing_extensions
 
@@ -2177,14 +2178,7 @@ class SourceReadFrame(SourceNativeFrameResolver):
         return self.execution.required_prefix(self.read.context, self.read.use.position)
 
 
-class SourceReadCaptureABC(
-    NativeTypeCapture,
-    OpaqueCapturedObjectOperations,
-    SourceReadFrame,
-):
-    """A captured expression retains its original read and executing frame."""
-
-    violation = CapturedReferenceViolation.UNPROVED_ACCESS
+SourceReadCaptureABC = declare_member('SourceReadCaptureABC', (NativeTypeCapture, OpaqueCapturedObjectOperations, SourceReadFrame), violation=CapturedReferenceViolation.UNPROVED_ACCESS)
 
 
 @dataclass(frozen=True, eq=False)
@@ -2349,13 +2343,7 @@ class SourceEventReturnABC(SourceCompletedReturnABC):
         )
 
 
-@dataclass(frozen=True, eq=False)
-class SourceBindingReturnABC(SourceEventReturnABC, SourceInstalledReturnABC):
-    """A canonical source binding and its original executing frame."""
-
-    execution: SourceExecutionABC
-    binding: CompactMutation
-    event = AliasProperty[CompactMutation]("binding")
+SourceBindingReturnABC = declare_record('SourceBindingReturnABC', [('execution', 'SourceExecutionABC'), ('binding', 'CompactMutation')], _bases=(SourceEventReturnABC, SourceInstalledReturnABC), eq=False, namespace={'event': AliasProperty[CompactMutation]('binding')})
 
 
 class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC):
@@ -5327,11 +5315,7 @@ class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
 
 
 
-@dataclass(frozen=True)
-class DeclaredSourceModuleImportBehavior(
-    DeclaredSourceModuleImportResult, DeclaredNativeOperationBehavior
-):
-    """Explicit result and effect premises composed; neither derives the other."""
+DeclaredSourceModuleImportBehavior = declare_record('DeclaredSourceModuleImportBehavior', _bases=(DeclaredSourceModuleImportResult, DeclaredNativeOperationBehavior))
 
 
 @dataclass(frozen=True)

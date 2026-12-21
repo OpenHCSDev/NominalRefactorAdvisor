@@ -20,6 +20,7 @@ receiver is another class is that class's own method and stays; a call this proo
 refuses the move."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -507,12 +508,7 @@ class ClassBoundSource(SourceShape):
         return super().bound_class(receiver, file_path, enclosing, scopes)
 
 
-@dataclass(frozen=True)
-class StaticSource(ClassBoundSource):
-    """A staticmethod: nothing leads its parameters."""
-
-    decorators: ClassVar[tuple[str, ...] | None] = ("staticmethod",)
-    describes: ClassVar[str] = "a staticmethod"
+StaticSource = declare_record('StaticSource', [('decorators', 'ClassVar[tuple[str, ...] | None]', ('staticmethod',)), ('describes', 'ClassVar[str]', 'a staticmethod')], _bases=(ClassBoundSource,))
 
 
 @dataclass(frozen=True)
@@ -542,11 +538,7 @@ class ClassSource(ClassBoundSource):
         return frozenset({self.moved.source_class.name}) if self.moved.body_reads("cls") else frozenset()
 
 
-@dataclass(frozen=True)
-class ImplicitClass(ClassBinding):
-    """cls or self inside a family class: the runtime class is that class or any descendant."""
-
-    describes: ClassVar[str] = "through cls or self"
+ImplicitClass = declare_record('ImplicitClass', [('describes', 'ClassVar[str]', 'through cls or self')], _bases=(ClassBinding,))
 
 
 @dataclass(frozen=True)

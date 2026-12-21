@@ -1,6 +1,7 @@
 """Worktree-independent merge-base baseline reuse and pure compact head->base carry-forward."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import dataclasses
 import hashlib
@@ -244,13 +245,7 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
         )
 
 
-@dataclass(frozen=True)
-class DiffDetectorBaselineKey(_DiffFindingsBaselineKey):
-    """Per-detector merge-base baseline identity keyed on commit + detector + report root."""
-
-    commit: DiffCommitBaselineKey
-    detector_id: str
-    report_root: str | None = None
+DiffDetectorBaselineKey = declare_record('DiffDetectorBaselineKey', [('commit', 'DiffCommitBaselineKey'), ('detector_id', 'str'), ('report_root', 'str | None', None)], _bases=(_DiffFindingsBaselineKey,))
 
 
 def filter_normalized_findings_for_report_root(
@@ -407,10 +402,7 @@ def _pair_check_priority(
     return (both_in_mem, len(head_module.source) + len(base_module.source))
 
 
-@dataclass(frozen=True, slots=True)
-class _FamilyDiffMatchResult:
-    is_clean: bool
-    is_exact: bool
+_FamilyDiffMatchResult = declare_record('_FamilyDiffMatchResult', [('is_clean', 'bool'), ('is_exact', 'bool')], slots=True)
 
 
 _FAMILY_MATCH_EXACT = _FamilyDiffMatchResult(is_clean=True, is_exact=True)

@@ -1,6 +1,7 @@
 """Collapse dataclass converter chains while preserving their declared constructors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC
@@ -636,11 +637,7 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
         return collector
 
 
-@dataclass(frozen=True)
-class ClassBodyFieldFacts:
-    field_types: Mapping[str, tuple[str, ...]]
-    field_iterable_elems: Mapping[str, tuple[str, ...]]
-    field_rhs_values: Mapping[str, ast.expr]
+ClassBodyFieldFacts = declare_record('ClassBodyFieldFacts', [('field_types', 'Mapping[str, tuple[str, ...]]'), ('field_iterable_elems', 'Mapping[str, tuple[str, ...]]'), ('field_rhs_values', 'Mapping[str, ast.expr]')])
 
 
 @singledispatch
@@ -678,13 +675,7 @@ def collect_class_body_field_facts(class_node: ast.ClassDef) -> ClassBodyFieldFa
     return ClassBodyFieldFacts(field_types, field_elems, field_rhs)
 
 
-@dataclass(frozen=True)
-class ResolvedFieldDefault:
-    """One proved pure default expression for an omitted target dataclass field."""
-
-    field_name: str
-    expr_source: str
-    needed_imports: tuple[str, ...]
+ResolvedFieldDefault = declare_record('ResolvedFieldDefault', [('field_name', 'str'), ('expr_source', 'str'), ('needed_imports', 'tuple[str, ...]')])
 
 
 def _validate_pure_default_expr(node: ast.AST, free_names: list[str]) -> bool:
@@ -837,13 +828,7 @@ def _extract_call_rhs_default(
     return (f"{'.'.join(fac_parts)}()", (head,)), ""
 
 
-@dataclass(frozen=True)
-class _CachedModuleDefaultContext:
-    module_name: str
-    is_package_init: bool
-    top_defs: frozenset[str]
-    top_imports: Mapping[str, tuple[str, str]]
-    classes_by_qualname: Mapping[str, ast.ClassDef]
+_CachedModuleDefaultContext = declare_record('_CachedModuleDefaultContext', [('module_name', 'str'), ('is_package_init', 'bool'), ('top_defs', 'frozenset[str]'), ('top_imports', 'Mapping[str, tuple[str, str]]'), ('classes_by_qualname', 'Mapping[str, ast.ClassDef]')])
 
 
 _MODULE_DEFAULT_CTX_CACHE: dict[tuple[str, str, int, int], _CachedModuleDefaultContext] = {}
@@ -1474,18 +1459,7 @@ def _parse_projector_spec(raw: str) -> tuple[str, str]:
     return mod_name, fn_name
 
 
-@dataclass(frozen=True)
-class _ProvedConverterCall:
-    call_node: ast.Call
-    target_expr_src: str
-    source_expr_src: str
-    target_cls: CompactIndexedClass
-    source_cls: CompactIndexedClass
-    copied_fields: tuple[str, ...]
-    override_keywords: tuple[ast.keyword, ...]
-    preserved_defaults: tuple[ResolvedFieldDefault, ...]
-    projector_module: str
-    projector_name: str
+_ProvedConverterCall = declare_record('_ProvedConverterCall', [('call_node', 'ast.Call'), ('target_expr_src', 'str'), ('source_expr_src', 'str'), ('target_cls', 'CompactIndexedClass'), ('source_cls', 'CompactIndexedClass'), ('copied_fields', 'tuple[str, ...]'), ('override_keywords', 'tuple[ast.keyword, ...]'), ('preserved_defaults', 'tuple[ResolvedFieldDefault, ...]'), ('projector_module', 'str'), ('projector_name', 'str')])
 
 
 def _is_instance_method(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -1635,10 +1609,7 @@ def _compute_line_starts(lines: Sequence[str]) -> tuple[int, ...]:
     return tuple(starts)
 
 
-@dataclass(frozen=True)
-class MultilineAstSpanEdit:
-    span: SourceByteSpan
-    replacement: str
+MultilineAstSpanEdit = declare_record('MultilineAstSpanEdit', [('span', 'SourceByteSpan'), ('replacement', 'str')])
 
 
 def coalesce_multiline_span_edits(

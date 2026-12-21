@@ -7,6 +7,7 @@ the Python standard library so any CLI entrypoint or fallback branch can call
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import sqlite3
 import time
@@ -39,15 +40,7 @@ ON CONFLICT(path_id, repo) DO UPDATE SET
 """
 
 
-@dataclass(frozen=True, slots=True)
-class GhostHitRecord:
-    """Persisted hit summary for one `(path_id, repo)` entry point or fallback branch."""
-
-    path_id: str
-    repo: str
-    first_hit_ts: float
-    last_hit_ts: float
-    hit_count: int
+GhostHitRecord = declare_record('GhostHitRecord', [('path_id', 'str'), ('repo', 'str'), ('first_hit_ts', 'float'), ('last_hit_ts', 'float'), ('hit_count', 'int')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)

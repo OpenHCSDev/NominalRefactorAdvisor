@@ -25,6 +25,7 @@ never ran. Inherited pairs are scored on each state's own source text.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -146,13 +147,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 
 
-@dataclass(frozen=True)
-class StateScore(SemanticRecord):
-    """One source state on all three axes."""
-
-    findings: int
-    derived: int
-    add_member_edits: int
+StateScore = declare_record('StateScore', [('findings', 'int'), ('derived', 'int'), ('add_member_edits', 'int')], _bases=(SemanticRecord,))
 
 
 # Characters per token of Python source, for the token cost of a diff: a stated
@@ -480,22 +475,7 @@ class SearchTurn(SemanticRecord):
         return "exhausted"
 
 
-@dataclass(frozen=True)
-class SearchBudget(SemanticRecord):
-    """How far and how wide the search looks, and which concepts are too broad to play."""
-
-    depth: int = field(default=2, metadata={"cli_help": "how many moves ahead to look"})
-    width: int = field(default=2, metadata={"cli_help": "how many best moves to look past"})
-    max_targets: int = field(
-        default=100, metadata={"cli_help": "skip a concept with more targets than this"}
-    )
-    workers: int = field(
-        default=0,
-        metadata={
-            "cli_help": "how many concepts to play at the same time; 0 chooses by "
-            "processors and free memory, as --analysis-workers does"
-        },
-    )
+SearchBudget = declare_record('SearchBudget', [('depth', 'int', field(default=2, metadata={'cli_help': 'how many moves ahead to look'})), ('width', 'int', field(default=2, metadata={'cli_help': 'how many best moves to look past'})), ('max_targets', 'int', field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})), ('workers', 'int', field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'}))], _bases=(SemanticRecord,))
 
 
 class SearchWorkerBudget(ABC):

@@ -1,6 +1,7 @@
 """Authority-boundary proof gate for semantic refactor scans."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 from collections import defaultdict
@@ -103,20 +104,10 @@ class RepositoryBackedDescentAuthority(DescentCertificateFindingAuthority):
         )
 
 
-@dataclass(frozen=True)
-class FindingCoverage(DataclassJsonReport):
-    """Observed source-target and finding coverage for one evidence group."""
-
-    target_count: int
-    finding_count: int = json_report_field(field_name="covered_finding_count")
+FindingCoverage = declare_record('FindingCoverage', [('target_count', 'int'), ('finding_count', 'int', json_report_field(field_name='covered_finding_count'))], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class SemanticRefactorFindingGroupKey:
-    """Graph-derived identity for one semantic boundary evidence group."""
-
-    authority_label: str
-    descent_path: str
+SemanticRefactorFindingGroupKey = declare_record('SemanticRefactorFindingGroupKey', [('authority_label', 'str'), ('descent_path', 'str')])
 
 
 @dataclass(frozen=True)

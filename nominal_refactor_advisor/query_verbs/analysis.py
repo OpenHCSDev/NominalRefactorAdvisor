@@ -1,6 +1,7 @@
 """Inter-procedural sink tracing, generic parallel-path clustering, and first-contact leverage verbs."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import argparse
 import hashlib
@@ -233,22 +234,13 @@ class _ConvergenceRelation(ABC, metaclass=AutoRegisterMeta):
         return True
 
 
-class _ConvergentCallersRelation(_ConvergenceRelation):
-    relation_name = "convergent_callers"
-    label = "CONVERGENT CALLERS"
-    rank = 0
+_ConvergentCallersRelation = declare_member('_ConvergentCallersRelation', (_ConvergenceRelation,), relation_name='convergent_callers', label='CONVERGENT CALLERS', rank=0)
 
 
-class _SameOwnerRelation(_ConvergenceRelation):
-    relation_name = "same_owner"
-    label = "SAME CLASS/MODULE"
-    rank = 1
+_SameOwnerRelation = declare_member('_SameOwnerRelation', (_ConvergenceRelation,), relation_name='same_owner', label='SAME CLASS/MODULE', rank=1)
 
 
-class _SiblingSubpackagesRelation(_ConvergenceRelation):
-    relation_name = "sibling_subpackages"
-    label = "SIBLING SUBPACKAGES"
-    rank = 2
+_SiblingSubpackagesRelation = declare_member('_SiblingSubpackagesRelation', (_ConvergenceRelation,), relation_name='sibling_subpackages', label='SIBLING SUBPACKAGES', rank=2)
 
 
 class _DisjointRelation(_ConvergenceRelation):

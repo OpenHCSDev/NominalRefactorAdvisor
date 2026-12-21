@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
@@ -150,34 +151,22 @@ class IdentityComparison(Comparison):
         return all(value is None or isinstance(value, bool) for value in (left, right))
 
 
-class EqualComparison(ValueComparison):
-    node = ast.Eq
-    apply = staticmethod(operator.eq)
+EqualComparison = declare_member('EqualComparison', (ValueComparison,), node=ast.Eq, apply=staticmethod(operator.eq))
 
 
-class NotEqualComparison(ValueComparison):
-    node = ast.NotEq
-    apply = staticmethod(operator.ne)
+NotEqualComparison = declare_member('NotEqualComparison', (ValueComparison,), node=ast.NotEq, apply=staticmethod(operator.ne))
 
 
-class LessComparison(ValueComparison):
-    node = ast.Lt
-    apply = staticmethod(operator.lt)
+LessComparison = declare_member('LessComparison', (ValueComparison,), node=ast.Lt, apply=staticmethod(operator.lt))
 
 
-class LessEqualComparison(ValueComparison):
-    node = ast.LtE
-    apply = staticmethod(operator.le)
+LessEqualComparison = declare_member('LessEqualComparison', (ValueComparison,), node=ast.LtE, apply=staticmethod(operator.le))
 
 
-class GreaterComparison(ValueComparison):
-    node = ast.Gt
-    apply = staticmethod(operator.gt)
+GreaterComparison = declare_member('GreaterComparison', (ValueComparison,), node=ast.Gt, apply=staticmethod(operator.gt))
 
 
-class GreaterEqualComparison(ValueComparison):
-    node = ast.GtE
-    apply = staticmethod(operator.ge)
+GreaterEqualComparison = declare_member('GreaterEqualComparison', (ValueComparison,), node=ast.GtE, apply=staticmethod(operator.ge))
 
 
 class ContainsComparison(ValueComparison):
@@ -198,16 +187,10 @@ class NotContainsComparison(ValueComparison):
         return left not in right
 
 
-class IsComparison(IdentityComparison):
-    node = ast.Is
-    inverse = ast.IsNot
-    apply = staticmethod(operator.is_)
+IsComparison = declare_member('IsComparison', (IdentityComparison,), node=ast.Is, inverse=ast.IsNot, apply=staticmethod(operator.is_))
 
 
-class IsNotComparison(IdentityComparison):
-    node = ast.IsNot
-    inverse = ast.Is
-    apply = staticmethod(operator.is_not)
+IsNotComparison = declare_member('IsNotComparison', (IdentityComparison,), node=ast.IsNot, inverse=ast.Is, apply=staticmethod(operator.is_not))
 
 
 def handback(
@@ -812,13 +795,7 @@ def header_end(source: str, start: int) -> int:
     raise ValueError("def header has no closing colon")
 
 
-@dataclass(frozen=True)
-class Datum:
-    """One attribute every member class declares: its name, annotation and store."""
-
-    name: str
-    annotation: str | None
-    stored: str
+Datum = declare_record('Datum', [('name', 'str'), ('annotation', 'str | None'), ('stored', 'str')])
 
 
 @dataclass
@@ -2884,21 +2861,7 @@ def _field_attribute_renames_collector(_roots: Iterable[ast.AST], site: Site, mo
     return renames
 
 
-@dataclass(frozen=True)
-class _InstalledSitePlan:
-    """Site-specific details consumed by ``Site.install``."""
-
-    raw_return_type: str
-    build_header_params: Callable[[Callable[[str], str], str], list[str]]
-    fold_renames: dict[int, str]
-    fold_booleans: frozenset[str]
-    fold_member: Callable[[Folding], list[str]]
-    generic: list[str]
-    call_returns: bool
-    call_arguments: list[str]
-    call_col_offset: int
-    replace_span: Callable[[str], None]
-    handled_statements: list[ast.stmt]
+_InstalledSitePlan = declare_record('_InstalledSitePlan', [('raw_return_type', 'str'), ('build_header_params', 'Callable[[Callable[[str], str], str], list[str]]'), ('fold_renames', 'dict[int, str]'), ('fold_booleans', 'frozenset[str]'), ('fold_member', 'Callable[[Folding], list[str]]'), ('generic', 'list[str]'), ('call_returns', 'bool'), ('call_arguments', 'list[str]'), ('call_col_offset', 'int'), ('replace_span', 'Callable[[str], None]'), ('handled_statements', 'list[ast.stmt]')])
 
 
 @dataclass

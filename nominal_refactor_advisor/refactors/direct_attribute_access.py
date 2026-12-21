@@ -12,6 +12,7 @@ stop naming the boundary contract needed.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import itertools
@@ -783,13 +784,7 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class _AttributeProbeOperation(RepositorySourceReprovedOperation):
-    """Shared payload for literal attribute-probe codemods: the target, receiver and site lines."""
-
-    target: SourceRewriteTarget
-    receiver_source: str
-    site_lines: tuple[int, ...]
+_AttributeProbeOperation = declare_record('_AttributeProbeOperation', [('target', 'SourceRewriteTarget'), ('receiver_source', 'str'), ('site_lines', 'tuple[int, ...]')], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

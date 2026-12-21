@@ -1,6 +1,7 @@
 """Detect and tighten type-erased `object`/`Any` parameters narrowed by `assert isinstance(...)`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -28,20 +29,7 @@ FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 _ERASED_TYPE_NAMES = frozenset({"object", "Any"})
 
 
-@dataclass(frozen=True)
-class TypeErasedParameterSite:
-    """One `param: object|Any` narrowed at function entry by `assert isinstance(p, OwnClass)`."""
-
-    file_path: str
-    function_symbol: str
-    function: FunctionNode
-    param_name: str
-    annotation: ast.expr
-    assert_stmt: ast.Assert
-    asserted_type_expr: ast.expr
-    asserted_type_source: str
-    resolved_class_symbol: str
-    enclosing_class_symbol: str | None
+TypeErasedParameterSite = declare_record('TypeErasedParameterSite', [('file_path', 'str'), ('function_symbol', 'str'), ('function', 'FunctionNode'), ('param_name', 'str'), ('annotation', 'ast.expr'), ('assert_stmt', 'ast.Assert'), ('asserted_type_expr', 'ast.expr'), ('asserted_type_source', 'str'), ('resolved_class_symbol', 'str'), ('enclosing_class_symbol', 'str | None')])
 
 
 def _annotation_is_erased(annotation: ast.expr | None) -> bool:

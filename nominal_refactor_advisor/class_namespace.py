@@ -1,6 +1,7 @@
 """Source evidence for class namespace bindings and definition-time execution."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -340,18 +341,10 @@ class AugmentedTargetReadEffect(ClassNamespaceEffect, ABC):
         return operations
 
 
-class AugmentedReferenceAccessEffect(
-    AugmentedTargetReadEffect,
-    ReferenceAccessEffect,
-):
-    """Terminal attribute access in an augmented-assignment target."""
+AugmentedReferenceAccessEffect = declare_member('AugmentedReferenceAccessEffect', (AugmentedTargetReadEffect, ReferenceAccessEffect))
 
 
-class AugmentedSubscriptionEffect(
-    AugmentedTargetReadEffect,
-    SubscriptionClassNamespaceEffect,
-):
-    """Terminal item access in an augmented-assignment target."""
+AugmentedSubscriptionEffect = declare_member('AugmentedSubscriptionEffect', (AugmentedTargetReadEffect, SubscriptionClassNamespaceEffect))
 
 
 class ReturnSourceEffect(ClassNamespaceEffect):
@@ -445,23 +438,7 @@ class LiteralIterationEffect(ClassNamespaceEffect):
             raise ValueError("Literal iterator acquisition remains unproved") from error
 
 
-@dataclass(frozen=True)
-class SourceEffectSite:
-    """One classifier invocation and its distinct execution obligations.
-
-    The trigger identifies the operation whose effects need closure. Operands
-    remain on individual effects: a decorator reference is captured before the
-    definition trigger applies it. A source consumer must join this trigger to
-    actual operation/interval evidence for each declared effect. Header input
-    consumption belongs at its operand receipt; decorator application belongs
-    at the definition's application event. This relation alone makes no
-    execution-order or activation claim.
-    """
-
-    trigger: ast.AST
-    effects: tuple[ClassNamespaceEffect, ...]
-    scope_path: tuple[LexicalScopeABC, ...]
-    binding_phase: ModuleBindingResolutionPhase
+SourceEffectSite = declare_record('SourceEffectSite', [('trigger', 'ast.AST'), ('effects', 'tuple[ClassNamespaceEffect, ...]'), ('scope_path', 'tuple[LexicalScopeABC, ...]'), ('binding_phase', 'ModuleBindingResolutionPhase')])
 
 
 @dataclass(frozen=True)

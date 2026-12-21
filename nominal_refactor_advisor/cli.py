@@ -6,6 +6,7 @@ recommended way to analyse a path or inspect subsystem evidence clusters.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -534,11 +535,7 @@ class CodemodSourceContext(IndexedSourceAuthority):
         return not identity.source_files or bool(self.sources_by_file_path)
 
 
-@dataclass(frozen=True)
-class CodemodSourceContextCacheSchema:
-    """Nominal schema identity for persisted codemod source context."""
-
-    version: int = 2
+CodemodSourceContextCacheSchema = declare_record('CodemodSourceContextCacheSchema', [('version', 'int', 2)])
 
 
 codemod_source_context_cache_schema = CodemodSourceContextCacheSchema()
@@ -573,12 +570,7 @@ class CodemodSourceContextCacheEntry:
         return None
 
 
-@dataclass(frozen=True)
-class CodemodSourceContextCacheLookup:
-    """Result of consulting the codemod source-context cache."""
-
-    status: type[AnalysisCacheStatus]
-    context: CodemodSourceContext | None = None
+CodemodSourceContextCacheLookup = declare_record('CodemodSourceContextCacheLookup', [('status', 'type[AnalysisCacheStatus]'), ('context', 'CodemodSourceContext | None', None)])
 
 
 def source_module_batch_parser_parsed_modules(source_modules: tuple[SourceModule, ...]) -> tuple[ParsedModule, ...]:
@@ -609,25 +601,10 @@ class ScanTiming(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ScanBranchPrediction(TimedScan, SemanticRecord):
-    """One changed-source branch of a scan prediction."""
-
-    module_count: int
-    estimated_repository_seconds: float
-    source_file_count: int
-    ast_target_count: int
-    evidence_count: int
+ScanBranchPrediction = declare_record('ScanBranchPrediction', [('module_count', 'int'), ('estimated_repository_seconds', 'float'), ('source_file_count', 'int'), ('ast_target_count', 'int'), ('evidence_count', 'int')], _bases=(TimedScan, SemanticRecord), kw_only=True)
 
 
-@dataclass(frozen=True)
-class ScanPredictionReport(SemanticRecord):
-    """Prediction report for the currently changed Python surface."""
-
-    compare_ref: str
-    changed_python_paths: tuple[str, ...]
-    total_module_count: int
-    branches: tuple[ScanBranchPrediction, ...]
+ScanPredictionReport = declare_record('ScanPredictionReport', [('compare_ref', 'str'), ('changed_python_paths', 'tuple[str, ...]'), ('total_module_count', 'int'), ('branches', 'tuple[ScanBranchPrediction, ...]')], _bases=(SemanticRecord,))
 
 
 def modules_paths_authority_changed_absolute_paths(root: Path, paths: Iterable[str]) -> frozenset[Path]:
@@ -1436,12 +1413,7 @@ class JsonSummaryPreparseCachePolicy:
         )
 
 
-@dataclass(frozen=True)
-class FastPreparseSemanticDescentContext:
-    """Semantic-descent graph context available to a pre-parse cache lookup."""
-
-    analysis_source: SemanticDescentGraphAnalysisSource
-    latest_graph: SemanticDescentGraphHolding
+FastPreparseSemanticDescentContext = declare_record('FastPreparseSemanticDescentContext', [('analysis_source', 'SemanticDescentGraphAnalysisSource'), ('latest_graph', 'SemanticDescentGraphHolding')])
 
 
 def fast_preparse_semantic_descent_source_authority_context(preparse_cache_policy: JsonSummaryPreparseCachePolicy, base_source: SemanticDescentGraphAnalysisSource, cache_context: SemanticDescentGraphCacheContext) -> FastPreparseSemanticDescentContext:
@@ -1492,17 +1464,7 @@ class SourceSnapshotCacheEligibility:
         return self.needs_source_snapshot and not self.requires_parsed_modules
 
 
-@dataclass(frozen=True)
-class JsonPayloadBuildTiming(DataclassJsonReport):
-    """Wall-clock time spent in optional JSON payload sections."""
-
-    observation_graph_seconds: float = 0.0
-    semantic_descent_graph_seconds: float = 0.0
-    source_snapshot_seconds: float = 0.0
-    source_index_payload_seconds: float = 0.0
-    semantic_refactor_gate_seconds: float = 0.0
-    finding_recipe_plan_seconds: float = 0.0
-    total_seconds: float = 0.0
+JsonPayloadBuildTiming = declare_record('JsonPayloadBuildTiming', [('observation_graph_seconds', 'float', 0.0), ('semantic_descent_graph_seconds', 'float', 0.0), ('source_snapshot_seconds', 'float', 0.0), ('source_index_payload_seconds', 'float', 0.0), ('semantic_refactor_gate_seconds', 'float', 0.0), ('finding_recipe_plan_seconds', 'float', 0.0), ('total_seconds', 'float', 0.0)], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -2011,18 +1973,7 @@ def write_cli_json_artifact(path: Path, payload: JsonObject) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-@dataclass(frozen=True)
-class CodemodSimulationPayload(DataclassJsonReport):
-    """JSON-ready metadata for a codemod simulation/apply run."""
-
-    simulation: CodemodSimulationReport = json_report_field(flattened=True)
-    applied: bool = False
-    post_guard_report: ArchitectureGuardReport | None = json_report_field(
-        field_name="architecture_guard_report",
-        omit_none=True,
-        default=None,
-    )
-    unified_diff: str | None = json_report_field(omit_none=True, default=None)
+CodemodSimulationPayload = declare_record('CodemodSimulationPayload', [('simulation', 'CodemodSimulationReport', json_report_field(flattened=True)), ('applied', 'bool', False), ('post_guard_report', 'ArchitectureGuardReport | None', json_report_field(field_name='architecture_guard_report', omit_none=True, default=None)), ('unified_diff', 'str | None', json_report_field(omit_none=True, default=None))], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -5284,11 +5235,7 @@ class FocusedLocalScan(CacheStatusOutcome, ReportedScanStatusOutcome):
     """Per-module detectors over the report roots only: explicitly partial."""
 
 
-@dataclass(frozen=True)
-class CompactGlobalScan(
-    CacheStatusOutcome, IdentifiedOutcome, ReportedScanStatusOutcome
-):
-    """Every detector over compact projections, without retained ASTs."""
+CompactGlobalScan = declare_record('CompactGlobalScan', _bases=(CacheStatusOutcome, IdentifiedOutcome, ReportedScanStatusOutcome))
 
 
 @dataclass(frozen=True)

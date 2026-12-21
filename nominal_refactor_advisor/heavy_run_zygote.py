@@ -25,6 +25,7 @@ A supported exact workload retains its own high-water mark; unsupported reader
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import time
 
@@ -570,11 +571,7 @@ class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
         return False
 
 
-@dataclass(frozen=True)
-class WorkerAdmission:
-    """The parent has bound the host-wide capacity lease to this exact worker."""
-
-    peak_kib: int
+WorkerAdmission = declare_record('WorkerAdmission', [('peak_kib', 'int')])
 
 
 class WorkerEvent[Answer](ABC):

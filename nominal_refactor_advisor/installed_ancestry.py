@@ -5,6 +5,7 @@ a repository class; a base whose source cannot be read answers nothing, so no re
 called stale."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import abc
 import ast
@@ -81,14 +82,7 @@ class _ClassAtLine(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-@dataclass(frozen=True)
-class InstalledClassSelfAttributes:
-    """The `self.<name>` attributes assigned inside one installed class."""
-
-    simple_name: str
-    line: int
-    end_line: int
-    names: frozenset[str]
+InstalledClassSelfAttributes = declare_record('InstalledClassSelfAttributes', [('simple_name', 'str'), ('line', 'int'), ('end_line', 'int'), ('names', 'frozenset[str]')])
 
 
 def _module_class_self_attributes(root: ast.AST) -> list[InstalledClassSelfAttributes]:

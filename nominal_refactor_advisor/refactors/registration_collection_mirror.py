@@ -8,6 +8,7 @@ or capability mixin), or `Enum` authority.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -67,13 +68,7 @@ from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
-@dataclass(frozen=True)
-class FamilyCollectionProjectionSpec(CodemodPayloadRecord):
-    """One literal collection/dict assignment site mirroring a closed class family."""
-
-    file_path: str
-    line: int
-    symbol: str
+FamilyCollectionProjectionSpec = declare_record('FamilyCollectionProjectionSpec', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(CodemodPayloadRecord,))
 
 
 _INLINE_PROJECTION_SUFFIXES = frozenset((":for", ":return", ":if"))
@@ -351,11 +346,7 @@ class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
         return f"{self.authority_name}.__subclasses__()"
 
 
-@dataclass(frozen=True, kw_only=True)
-class _DeclaredFamilyBaseModel(_ClosedFamilyModel):
-    """Base for `DeclaredFamily`-backed models whose `.members_with(...)` returns a tuple."""
-
-    classes_already_tuple = ConstantProperty[bool](True)
+_DeclaredFamilyBaseModel = declare_record('_DeclaredFamilyBaseModel', _bases=(_ClosedFamilyModel,), kw_only=True, namespace={'classes_already_tuple': ConstantProperty[bool](True)})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -438,13 +429,7 @@ class _EnumFamilyModel(_ClosedFamilyModel):
         return self.authority_name
 
 
-@dataclass(frozen=True)
-class _LocatedProjectionExpr:
-    stmt: ast.stmt
-    value: ast.expr
-    enclosing_class_names: frozenset[str]
-    at_module_top_level: bool
-    order_independent: bool = False
+_LocatedProjectionExpr = declare_record('_LocatedProjectionExpr', [('stmt', 'ast.stmt'), ('value', 'ast.expr'), ('enclosing_class_names', 'frozenset[str]'), ('at_module_top_level', 'bool'), ('order_independent', 'bool', False)])
 
 
 def _snake_case_name(raw: str) -> str:

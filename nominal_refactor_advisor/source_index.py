@@ -1,6 +1,7 @@
 """Source-address index for compact, evidence-grounded agent targeting."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import gc
@@ -56,13 +57,7 @@ class SourceTargetIdentity(Generic[SourceTargetIdentityValueT]):
     file_path: SourceTargetIdentityValueT
 
 
-@dataclass(frozen=True, kw_only=True)
-class AstTargetGeometryKey:
-    """Stable key joining source-index target geometry to parsed AST nodes."""
-
-    qualname: str
-    line: int
-    end_line: int
+AstTargetGeometryKey = declare_record('AstTargetGeometryKey', [('qualname', 'str'), ('line', 'int'), ('end_line', 'int')], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -215,25 +210,10 @@ class AstTargetDigest(DataclassJsonReport):
         return tuple(dict.fromkeys((self.qualname, self.name)))
 
 
-@dataclass(frozen=True, slots=True)
-class EvidenceDigest(DataclassJsonReport):
-    """Stable source-address row for one finding evidence coordinate."""
-
-    evidence_id: str
-    file_id: str | None
-    file_path: str
-    line: int
-    symbol: str
-    finding_ids: tuple[str, ...]
-    target_ids: tuple[str, ...] = ()
+EvidenceDigest = declare_record('EvidenceDigest', [('evidence_id', 'str'), ('file_id', 'str | None'), ('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('finding_ids', 'tuple[str, ...]'), ('target_ids', 'tuple[str, ...]', ())], _bases=(DataclassJsonReport,), slots=True)
 
 
-@dataclass(frozen=True)
-class SourceTargetKey:
-    """Human-readable source-index target label for one finding."""
-
-    target_id: str
-    label: str
+SourceTargetKey = declare_record('SourceTargetKey', [('target_id', 'str'), ('label', 'str')])
 
 
 @dataclass(frozen=True)
@@ -573,12 +553,7 @@ class SourceIndex(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True)
-class IndexedSourceAuthority:
-    """One source index paired with the exact source texts it indexes."""
-
-    source_index: SourceIndex
-    sources_by_file_path: Mapping[str, str]
+IndexedSourceAuthority = declare_record('IndexedSourceAuthority', [('source_index', 'SourceIndex'), ('sources_by_file_path', 'Mapping[str, str]')])
 
 
 @dataclass(frozen=True)
@@ -690,12 +665,7 @@ class AstTargetNodeIndex:
         }
 
 
-@dataclass(frozen=True)
-class AstTargetBuildArtifacts:
-    """AST target rows plus the parsed-node cache for those rows."""
-
-    targets: tuple[AstTargetDigest, ...]
-    node_index: AstTargetNodeIndex
+AstTargetBuildArtifacts = declare_record('AstTargetBuildArtifacts', [('targets', 'tuple[AstTargetDigest, ...]'), ('node_index', 'AstTargetNodeIndex')])
 
 
 @dataclass(frozen=True)

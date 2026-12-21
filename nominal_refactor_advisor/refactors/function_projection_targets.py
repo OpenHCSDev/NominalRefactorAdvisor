@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -15,12 +16,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
 
-@dataclass(frozen=True)
-class ProductFieldValue:
-    """One named product field and the expression assigned to it."""
-
-    field_name: str
-    value_node: ast.expr
+ProductFieldValue = declare_record('ProductFieldValue', [('field_name', 'str'), ('value_node', 'ast.expr')])
 
 
 @dataclass(frozen=True)
@@ -193,35 +189,16 @@ class FunctionReturnProjectionTarget(ResolvedFunctionProjectionTarget):
 ProjectionTargetT = TypeVar("ProjectionTargetT", bound=FunctionProjectionTarget)
 
 
-@dataclass(frozen=True)
-class DictProjectionTarget(ResolvedFunctionProjectionTarget):
-    """Source-index target for a return or assigned dict with named string-key fields."""
-
-    statement_node: ast.Return | ast.Assign | ast.AnnAssign
-    dict_node: ast.Dict
-    field_values: tuple[ReturnDictFieldValue, ...]
+DictProjectionTarget = declare_record('DictProjectionTarget', [('statement_node', 'ast.Return | ast.Assign | ast.AnnAssign'), ('dict_node', 'ast.Dict'), ('field_values', 'tuple[ReturnDictFieldValue, ...]')], _bases=(ResolvedFunctionProjectionTarget,))
 
 
-@dataclass(frozen=True)
-class ReturnDictProjectionTarget(DictProjectionTarget):
-    """Source-index target for a return dict with named string-key fields."""
-
-    return_node: ast.Return
+ReturnDictProjectionTarget = declare_record('ReturnDictProjectionTarget', [('return_node', 'ast.Return')], _bases=(DictProjectionTarget,))
 
 
-@dataclass(frozen=True)
-class ReturnKeyValueSequenceFieldValue(ReturnFieldValue):
-    """One ``("field", value)`` return-sequence item and its source element."""
-
-    element_node: ast.Tuple | ast.List
+ReturnKeyValueSequenceFieldValue = declare_record('ReturnKeyValueSequenceFieldValue', [('element_node', 'ast.Tuple | ast.List')], _bases=(ReturnFieldValue,))
 
 
-@dataclass(frozen=True)
-class ReturnKeyValueSequenceProjectionTarget(FunctionReturnProjectionTarget):
-    """Source-index target for a returned sequence of string-key value pairs."""
-
-    sequence_node: ast.Tuple | ast.List
-    field_values: tuple[ReturnKeyValueSequenceFieldValue, ...]
+ReturnKeyValueSequenceProjectionTarget = declare_record('ReturnKeyValueSequenceProjectionTarget', [('sequence_node', 'ast.Tuple | ast.List'), ('field_values', 'tuple[ReturnKeyValueSequenceFieldValue, ...]')], _bases=(FunctionReturnProjectionTarget,))
 
 
 ReturnCollectionProjectionTarget: TypeAlias = (

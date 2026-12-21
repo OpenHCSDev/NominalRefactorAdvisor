@@ -1,6 +1,7 @@
 """What a class's own syntax declares: its bases, members, keyed tables and projection surfaces, read once per class."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import (
@@ -178,90 +179,34 @@ def _is_non_callable_literal_source(expression_source: str) -> bool:
     return _is_non_callable_literal_ast(node)
 
 
-@dataclass(frozen=True)
-class CompactClassSyntaxFacets:
-    """Class-family views derived together from the shared module traversal."""
-
-    closed_axis_branch_functions: tuple[CompactClosedAxisBranchFunction, ...] = ()
-    exact_type_guards: tuple[CompactExactTypeGuard, ...] = ()
-    autoregister_reference_index: CompactAutoRegisterReferenceIndex | None = None
+CompactClassSyntaxFacets = declare_record('CompactClassSyntaxFacets', [('closed_axis_branch_functions', 'tuple[CompactClosedAxisBranchFunction, ...]', ()), ('exact_type_guards', 'tuple[CompactExactTypeGuard, ...]', ()), ('autoregister_reference_index', 'CompactAutoRegisterReferenceIndex | None', None)])
 
 
-@dataclass(frozen=True)
-class CompactNamedProjectionSurface:
-    """Top-level tuple/list/dict references used by registry projections."""
-
-    file_path: str
-    surface_name: str
-    line: int
-    sequence_references: tuple[tuple[str, str | None], ...] = ()
-    dict_key_references: tuple[tuple[str, str | None], ...] = ()
-    dict_value_references: tuple[tuple[str, str | None], ...] = ()
+CompactNamedProjectionSurface = declare_record('CompactNamedProjectionSurface', [('file_path', 'str'), ('surface_name', 'str'), ('line', 'int'), ('sequence_references', 'tuple[tuple[str, str | None], ...]', ()), ('dict_key_references', 'tuple[tuple[str, str | None], ...]', ()), ('dict_value_references', 'tuple[tuple[str, str | None], ...]', ())])
 
 
-@dataclass(frozen=True)
-class CompactSourceLocation:
-    """Source position shared by compact structural observations."""
-
-    file_path: str
-    line: int
+CompactSourceLocation = declare_record('CompactSourceLocation', [('file_path', 'str'), ('line', 'int')])
 
 
-@dataclass(frozen=True)
-class CompactAutoRegisterReferenceIndex:
-    """Interned receiver-attribute edges for registry consumer resolution."""
-
-    function_qualnames: tuple[str, ...]
-    receiver_names: tuple[str, ...]
-    attribute_names: tuple[str, ...]
-    encoded_edges: str
+CompactAutoRegisterReferenceIndex = declare_record('CompactAutoRegisterReferenceIndex', [('function_qualnames', 'tuple[str, ...]'), ('receiver_names', 'tuple[str, ...]'), ('attribute_names', 'tuple[str, ...]'), ('encoded_edges', 'str')])
 
 
-@dataclass(frozen=True)
-class CompactSortedKeyCall(CompactSourceLocation):
-    """One sorted call and the semantic attributes used by its key."""
-
-    registry_owner_names: tuple[str, ...]
-    key_attribute_names: tuple[str, ...]
+CompactSortedKeyCall = declare_record('CompactSortedKeyCall', [('registry_owner_names', 'tuple[str, ...]'), ('key_attribute_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
 
 
-@dataclass(frozen=True)
-class CompactKeyedTableAxis(CompactSourceLocation):
-    """AST-free module-level dictionary keyed by one enum-like axis."""
-
-    table_name: str
-    key_type_name: str
-    case_names: tuple[str, ...]
-    value_shape_name: str | None
+CompactKeyedTableAxis = declare_record('CompactKeyedTableAxis', [('table_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]'), ('value_shape_name', 'str | None')], _bases=(CompactSourceLocation,))
 
 
-@dataclass(frozen=True)
-class CompactClosedAxisBranchFact:
-    key_type_name: str
-    branch_site_count: int
-    case_names: tuple[str, ...]
+CompactClosedAxisBranchFact = declare_record('CompactClosedAxisBranchFact', [('key_type_name', 'str'), ('branch_site_count', 'int'), ('case_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class CompactReceiverFieldBranchRead:
-    """``receiver.field_name.attribute`` reads in one method's branch tests."""
-
-    field_name: str
-    branch_site_count: int
-    attribute_names: tuple[str, ...]
+CompactReceiverFieldBranchRead = declare_record('CompactReceiverFieldBranchRead', [('field_name', 'str'), ('branch_site_count', 'int'), ('attribute_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class CompactQualifiedSourceLocation(CompactSourceLocation):
-    """Qualified source position shared by compact structural observations."""
-
-    qualname: str
+CompactQualifiedSourceLocation = declare_record('CompactQualifiedSourceLocation', [('qualname', 'str')], _bases=(CompactSourceLocation,))
 
 
-@dataclass(frozen=True)
-class CompactClosedAxisBranchFunction(CompactQualifiedSourceLocation):
-    axes: tuple[CompactClosedAxisBranchFact, ...]
-    receiver_field_reads: tuple[CompactReceiverFieldBranchRead, ...]
+CompactClosedAxisBranchFunction = declare_record('CompactClosedAxisBranchFunction', [('axes', 'tuple[CompactClosedAxisBranchFact, ...]'), ('receiver_field_reads', 'tuple[CompactReceiverFieldBranchRead, ...]')], _bases=(CompactQualifiedSourceLocation,))
 
 
 @dataclass(frozen=True)
@@ -787,10 +732,7 @@ def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | 
     return positional[0].arg if positional else None
 
 
-@dataclass
-class _CompactAutoRegisterFunctionReferenceBuilder:
-    qualname: str
-    receiver_attribute_refs: set[tuple[str, str]]
+_CompactAutoRegisterFunctionReferenceBuilder = declare_record('_CompactAutoRegisterFunctionReferenceBuilder', [('qualname', 'str'), ('receiver_attribute_refs', 'set[tuple[str, str]]')], frozen=False)
 
 
 def _compact_autoregister_reference_projection(
@@ -898,11 +840,7 @@ class ModuleClassSyntaxFacets(ParsedModuleFact):
         )
 
 
-@dataclass(frozen=True)
-class ModuleClassSyntaxFacetsWithoutAutoregister(ModuleClassSyntaxFacets):
-    """One module's class syntax facets, for a demand without autoregister."""
-
-    collects_autoregister: ClassVar[bool] = False
+ModuleClassSyntaxFacetsWithoutAutoregister = declare_record('ModuleClassSyntaxFacetsWithoutAutoregister', [('collects_autoregister', 'ClassVar[bool]', False)], _bases=(ModuleClassSyntaxFacets,))
 
 
 def _compact_class_syntax_facets(

@@ -6,6 +6,7 @@ sites into findings. A family differs from another only in what it matches.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -85,12 +86,7 @@ EXACT_KEY_SET_MIN_KEYS = 2
 COMPREHENSION_NODES = (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
 
 
-@dataclass(frozen=True)
-class RestatingSiteModule:
-    """One module's restating sites, kept even when empty so a scan knows its modules."""
-
-    module_name: str
-    sites: tuple[RestatingSite, ...]
+RestatingSiteModule = declare_record('RestatingSiteModule', [('module_name', 'str'), ('sites', 'tuple[RestatingSite, ...]')])
 
 
 RestatingSiteModuleT = TypeVar("RestatingSiteModuleT", bound=RestatingSiteModule)
@@ -1060,12 +1056,7 @@ class AttributeStores:
         return own is None or (isinstance(receiver, ast.Name) and receiver.id == own)
 
 
-@dataclass(frozen=True)
-class NamedAttributeSiteModule(RestatingSiteModule):
-    """One module's probes by literal name and the attribute names it stores."""
-
-    sites: tuple[NamedAttributeSite, ...]
-    stores: AttributeStores
+NamedAttributeSiteModule = declare_record('NamedAttributeSiteModule', [('sites', 'tuple[NamedAttributeSite, ...]'), ('stores', 'AttributeStores')], _bases=(RestatingSiteModule,))
 
 
 class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
@@ -1367,18 +1358,10 @@ class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 return
 
 
-@dataclass(frozen=True)
-class ForeignAbsenceSite(RestatingSite):
-    """A foreign absence probe with the class its receiver is declared as."""
-
-    owner: ProbeOwner
+ForeignAbsenceSite = declare_record('ForeignAbsenceSite', [('owner', 'ProbeOwner')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class ForeignAbsenceSiteModule(RestatingSiteModule):
-    """One module's foreign absence probes, each with its owner."""
-
-    sites: tuple[ForeignAbsenceSite, ...]
+ForeignAbsenceSiteModule = declare_record('ForeignAbsenceSiteModule', [('sites', 'tuple[ForeignAbsenceSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 class ForeignAbsenceSiteFamily(RestatingSiteFamily[ForeignAbsenceSiteModule]):
@@ -2412,11 +2395,7 @@ def _test_collection_for_dir(directory: Path) -> TestCollection:
     return TestCollection(None, (), TestCollection.DEFAULT_FILES)
 
 
-@dataclass(frozen=True)
-class _ReferenceIndexBaseline:
-    by_path: dict[str, ModuleReferenceFacts]
-    uses_by_name: dict[str, tuple[tuple[str, int], ...]]
-    index: ReferenceIndex
+_ReferenceIndexBaseline = declare_record('_ReferenceIndexBaseline', [('by_path', 'dict[str, ModuleReferenceFacts]'), ('uses_by_name', 'dict[str, tuple[tuple[str, int], ...]]'), ('index', 'ReferenceIndex')])
 
 
 @ScanCache.cached
@@ -2912,30 +2891,13 @@ class DeadModuleSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         )
 
 
-@dataclass(frozen=True)
-class ReceiverMethodCallSite(RestatingSite):
-    """Public method calls made on one non-`self` receiver expression inside one function."""
-
-    owner: ProbeOwner
-    enclosing_class_symbol: str
-    called_methods: tuple[tuple[str, int], ...]
-    policy_flow_pairs: tuple[tuple[str, str], ...] = ()
+ReceiverMethodCallSite = declare_record('ReceiverMethodCallSite', [('owner', 'ProbeOwner'), ('enclosing_class_symbol', 'str'), ('called_methods', 'tuple[tuple[str, int], ...]'), ('policy_flow_pairs', 'tuple[tuple[str, str], ...]', ())], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class ClassSelfCallProfile:
-    """Public `self.<method>()` calls inside each public method of one scanned class."""
-
-    class_symbol: str
-    method_self_calls: tuple[tuple[str, tuple[str, ...]], ...]
+ClassSelfCallProfile = declare_record('ClassSelfCallProfile', [('class_symbol', 'str'), ('method_self_calls', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 
-@dataclass(frozen=True)
-class ReceiverMethodCallModule(RestatingSiteModule):
-    """One module's receiver method-call sites and class `self.<method>` profiles."""
-
-    sites: tuple[ReceiverMethodCallSite, ...]
-    class_self_calls: tuple[ClassSelfCallProfile, ...]
+ReceiverMethodCallModule = declare_record('ReceiverMethodCallModule', [('sites', 'tuple[ReceiverMethodCallSite, ...]'), ('class_self_calls', 'tuple[ClassSelfCallProfile, ...]')], _bases=(RestatingSiteModule,))
 
 
 class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]):

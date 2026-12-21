@@ -6,6 +6,7 @@ not rank or emit refactors: a call edge is evidence, not an executable change.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import sys
 
@@ -344,11 +345,7 @@ class Module(CompactFlowOwnerKind):
         pass
 
 
-class ClassBody(CompactFlowOwnerKind):
-    value = "class_body"
-    is_module_scope = False
-    is_function_scope = False
-    is_class_body_scope = True
+ClassBody = declare_member('ClassBody', (CompactFlowOwnerKind,), value='class_body', is_module_scope=False, is_function_scope=False, is_class_body_scope=True)
 
 
 class Function(CompactFlowOwnerKind):
@@ -1408,15 +1405,7 @@ class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
     terminal_name = AliasProperty[str]('attribute_name')
 
 
-@dataclass(frozen=True, slots=True)
-class DynamicCallTargetReference(CompactCallTargetReference):
-    """A callee with no attribute name and no lexical path (`f()()`, `x[0]()`).
-
-    Such a call reaches only a function obtained as a value, which the callable
-    escape and dynamic fetch obligations account for.
-    """
-
-    terminal_name = ConstantProperty[None](None)
+DynamicCallTargetReference = declare_record('DynamicCallTargetReference', _bases=(CompactCallTargetReference,), slots=True, namespace={'terminal_name': ConstantProperty[None](None)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1430,16 +1419,7 @@ class CompactControlBranch:
         return self.kind.is_proved_excluded(resolver, self.predicate_use)
 
 
-@dataclass(frozen=True, slots=True)
-class CompactEvaluationBranch:
-    """One unordered member within a reserved parent event slot.
-
-    Member indices identify sibling expressions; they never order execution.
-    Each member owns a local event sequence and can contain further regions.
-    """
-
-    parent_event_index: int
-    member_index: int
+CompactEvaluationBranch = declare_record('CompactEvaluationBranch', [('parent_event_index', 'int'), ('member_index', 'int')], slots=True)
 
 
 @sheddable_lru_cache(maxsize=131072)
@@ -2478,19 +2458,7 @@ class CompactMappingLiteralValue(DataclassGraphValue, OpaqueValueExpression):
         )
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactIterableLiteralValue(
-    DataclassGraphValue, CompactSequenceKeySource, OpaqueValueExpression
-):
-    """Source inputs of a list or unpacking tuple, including opaque expansions.
-
-    Expansion and mutable container identity remain unproved. Retaining original
-    inputs supplies provenance without upgrading opaque value resolution.
-    """
-
-    known_items: tuple[CompactValueUse, ...]
-
-    key_items = AliasProperty[tuple["CompactValueUse", ...]]("known_items")
+CompactIterableLiteralValue = declare_record('CompactIterableLiteralValue', [('known_items', 'tuple[CompactValueUse, ...]')], _bases=(DataclassGraphValue, CompactSequenceKeySource, OpaqueValueExpression), slots=True, eq=False, namespace={'key_items': AliasProperty[tuple['CompactValueUse', ...]]('known_items')})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -2842,16 +2810,7 @@ class CompactFunctionCall(DataclassGraphValue):
         )
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactSubscription(DataclassGraphValue):
-    """One load subscription, after capturing its original receiver and argument."""
-
-    receiver_use: CompactValueUse
-    argument_use: CompactValueUse
-    position: CompactFlowPosition
-    source_span: SourceByteSpan
-
-    line = AliasProperty[int]("source_span.start_line")
+CompactSubscription = declare_record('CompactSubscription', [('receiver_use', 'CompactValueUse'), ('argument_use', 'CompactValueUse'), ('position', 'CompactFlowPosition'), ('source_span', 'SourceByteSpan')], _bases=(DataclassGraphValue,), slots=True, eq=False, namespace={'line': AliasProperty[int]('source_span.start_line')})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -3442,16 +3401,7 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
         return resolution
 
 
-@dataclass(frozen=True, slots=True)
-class CompactNativeCapture(DataclassGraphNode):
-    """An actual native capture positioned within source header evaluation.
-
-    The site's actual native frame origin is independent of the enclosing
-    source flow. A generated frame stays unjoined; no activation is inferred.
-    """
-
-    site: NativeCaptureSite
-    position: CompactFlowPosition
+CompactNativeCapture = declare_record('CompactNativeCapture', [('site', 'NativeCaptureSite'), ('position', 'CompactFlowPosition')], _bases=(DataclassGraphNode,), slots=True)
 
 
 @dataclass(frozen=True, eq=False)
@@ -3994,21 +3944,10 @@ class CompactProductFlowModuleProjection(StoredDataclassState, CompactModuleIden
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _FunctionContext:
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-    declaration: CompactFunctionDeclaration
-    lexical_scope_qualnames: tuple[str, ...]
-    current_class_qualname: str | None
+_FunctionContext = declare_record('_FunctionContext', [('node', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('declaration', 'CompactFunctionDeclaration'), ('lexical_scope_qualnames', 'tuple[str, ...]'), ('current_class_qualname', 'str | None')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class _ClassContext:
-    node: ast.ClassDef
-    declaration: CompactClassDeclaration
-    lexical_scope_qualnames: tuple[str, ...]
-
-    current_class_qualname = AliasProperty[str]("declaration.qualname")
+_ClassContext = declare_record('_ClassContext', [('node', 'ast.ClassDef'), ('declaration', 'CompactClassDeclaration'), ('lexical_scope_qualnames', 'tuple[str, ...]')], slots=True, namespace={'current_class_qualname': AliasProperty[str]('declaration.qualname')})
 
 
 _DECLARATION_LEAF_STATEMENTS: frozenset[type[ast.AST]] = frozenset(
@@ -4197,30 +4136,10 @@ SourceFlowEvent: TypeAlias = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class SourceFlowEvaluation:
-    """Observed visitor interval, not an exact implicit-operation timestamp.
-
-    The interval is retained even when it contains no compact event. Missing
-    modeled calls never certify that an expression or statement is effect-free.
-    These AST references belong to a task, not a cached compact flow payload.
-    """
-
-    node: ast.AST
-    owner: CompactFlowOwner
-    entry: CompactFlowPosition
-    exit: CompactFlowPosition
+SourceFlowEvaluation = declare_record('SourceFlowEvaluation', [('node', 'ast.AST'), ('owner', 'CompactFlowOwner'), ('entry', 'CompactFlowPosition'), ('exit', 'CompactFlowPosition')], slots=True)
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class SourceFlowOperation:
-    """Actual compact operation joined to its original source node and owner."""
-
-    node: SourcePositionedNode
-    owner: CompactFlowOwner
-    event: SourceFlowEvent
-
-    position = AliasProperty[CompactFlowPosition]('event.position')
+SourceFlowOperation = declare_record('SourceFlowOperation', [('node', 'SourcePositionedNode'), ('owner', 'CompactFlowOwner'), ('event', 'SourceFlowEvent')], slots=True, eq=False, namespace={'position': AliasProperty[CompactFlowPosition]('event.position')})
 
 
 @dataclass(frozen=True)
@@ -5288,12 +5207,7 @@ class _CompactFlowCollector(
             )
 
 
-class _CompactFamilyFlowCollector(_CompactFlowCollector):
-    """Collect persisted family projections using declaration-only native walks."""
-
-    declaration_collector_type: ClassVar[type[_DeclarationCollector]] = (
-        _CompactDeclarationCollector
-    )
+_CompactFamilyFlowCollector = declare_member('_CompactFamilyFlowCollector', (_CompactFlowCollector,), declaration_collector_type=_CompactDeclarationCollector)
 
 
 class _SourceFlowCollector(_CompactFlowCollector):

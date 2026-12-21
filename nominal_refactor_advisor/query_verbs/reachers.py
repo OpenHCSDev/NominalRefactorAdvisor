@@ -1,6 +1,7 @@
 """`nra query reachers`: which scopes, and which entry points, statically reach a callable."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import ast
@@ -43,13 +44,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 
 
-@dataclass(frozen=True)
-class _EntryPoint:
-    """A scope a process starts in: a script module, or a function a manifest names."""
-
-    scope: str
-    how: str
-    location: str
+_EntryPoint = declare_record('_EntryPoint', [('scope', 'str'), ('how', 'str'), ('location', 'str')])
 
 
 class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
@@ -234,13 +229,7 @@ class _OpenProbe:
         )
 
 
-@dataclass(frozen=True)
-class _TargetView:
-    """What makes an unresolved call site relevant to one target."""
-
-    reacher_leaves: frozenset[str]
-    escapes: tuple[str, ...]
-    """Where a def that reaches the target is used as a value (passed, stored, returned)."""
+_TargetView = declare_record('_TargetView', [('reacher_leaves', 'frozenset[str]'), ('escapes', 'tuple[str, ...]')])
 
 
 class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
@@ -350,12 +339,7 @@ class _UntypedReceiverOpen(_OpenEdgeKind):
         return site[0] in view.reacher_leaves
 
 
-@dataclass(frozen=True)
-class _OpenSite(CallSiteRow):
-    """A call site the static call graph cannot follow, and the chain to the scope it sits in."""
-
-    kind: str
-    via: tuple[str, ...]
+_OpenSite = declare_record('_OpenSite', [('kind', 'str'), ('via', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 
 class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
@@ -367,27 +351,16 @@ class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
     rank: ClassVar[int]
 
 
-class _Reaches(_ReachStatus):
-    label = "REACHES"
-    rank = 0
+_Reaches = declare_member('_Reaches', (_ReachStatus,), label='REACHES', rank=0)
 
 
-class _Open(_ReachStatus):
-    label = "OPEN"
-    rank = 1
+_Open = declare_member('_Open', (_ReachStatus,), label='OPEN', rank=1)
 
 
-class _DoesNotReach(_ReachStatus):
-    label = "DOES NOT REACH"
-    rank = 2
+_DoesNotReach = declare_member('_DoesNotReach', (_ReachStatus,), label='DOES NOT REACH', rank=2)
 
 
-@dataclass(frozen=True)
-class _EntryVerdict:
-    entry: _EntryPoint
-    status: type[_ReachStatus]
-    chain: tuple[CallerEdge, ...]
-    open_sites: tuple[_OpenSite, ...]
+_EntryVerdict = declare_record('_EntryVerdict', [('entry', '_EntryPoint'), ('status', 'type[_ReachStatus]'), ('chain', 'tuple[CallerEdge, ...]'), ('open_sites', 'tuple[_OpenSite, ...]')])
 
 
 @dataclass(frozen=True)

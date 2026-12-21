@@ -1,6 +1,7 @@
 """Source-derived declarations participating in module-move plans."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -1348,11 +1349,7 @@ class CompanionStatementsSourceTopLevelDeclaration(WrappedSourceTopLevelDeclarat
         return (*self.declaration.statements, *self.companions)
 
 
-@dataclass(frozen=True)
-class SingledispatchSourceTopLevelDeclaration(CompanionStatementsSourceTopLevelDeclaration):
-    """A `@singledispatch` function together with its `@name.register(...) def _(...)` overloads."""
-
-    handlers = AliasProperty[tuple[ast.stmt, ...]]('companions')
+SingledispatchSourceTopLevelDeclaration = declare_record('SingledispatchSourceTopLevelDeclaration', _bases=(CompanionStatementsSourceTopLevelDeclaration,), namespace={'handlers': AliasProperty[tuple[ast.stmt, ...]]('companions')})
 
 
 @dataclass(frozen=True)

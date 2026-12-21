@@ -2,6 +2,7 @@
 handed an imported package, finds its members there."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -21,30 +22,13 @@ WALKS_RECURSIVELY = {"iter_modules": False, "walk_packages": True}
 """The standard library's module walks, by name, and whether each descends into subpackages."""
 
 
-@dataclass(frozen=True)
-class Walker:
-    """A function whose `position`th argument is the package it walks."""
-
-    position: int
-    recursive: bool
+Walker = declare_record('Walker', [('position', 'int'), ('recursive', 'bool')])
 
 
-@dataclass(frozen=True)
-class PackageWalkCall:
-    """`receiver.method(package, ...)`: a call that may walk `package` for `receiver`'s members."""
-
-    receiver: str
-    method: str
-    package: str
+PackageWalkCall = declare_record('PackageWalkCall', [('receiver', 'str'), ('method', 'str'), ('package', 'str')])
 
 
-@dataclass(frozen=True)
-class KeywordWalk:
-    """A metaclass whose `__new__` hands its `keyword` class keyword to
-    `RegistryConfig(discovery_package=...)`: a class naming it there walks that package."""
-
-    keyword: str
-    recursive: bool
+KeywordWalk = declare_record('KeywordWalk', [('keyword', 'str'), ('recursive', 'bool')])
 
 
 @dataclass(frozen=True)

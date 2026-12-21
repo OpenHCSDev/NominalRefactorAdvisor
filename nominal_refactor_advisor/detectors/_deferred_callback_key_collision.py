@@ -1,6 +1,7 @@
 """Detect repeated constant-key writes into a dict-backed deferred-callback store."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -315,12 +316,7 @@ _DRAIN_CALL_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\.\s*(?:values|items)
 _STORE_SUBSCRIPT_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\[")
 
 
-@dataclass(frozen=True, slots=True)
-class DeferredCallbackModuleSummary:
-    """Compact per-module drain and candidate store specs for deferred callback dicts."""
-
-    drains: tuple[tuple[str, int, str], ...]
-    stores: tuple[_StoreSpec, ...]
+DeferredCallbackModuleSummary = declare_record('DeferredCallbackModuleSummary', [('drains', 'tuple[tuple[str, int, str], ...]'), ('stores', 'tuple[_StoreSpec, ...]')], slots=True)
 
 
 class DeferredCallbackKeyCollisionModuleFamily(

@@ -1,6 +1,7 @@
 """Literal strings standing for an identity the code declares, and type tests against the
 code's own classes: both bind by spelling where a typed reference would bind by declaration."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import enum
@@ -41,20 +42,10 @@ class NamedAccess(IdentityReading):
     """The literal names the attribute, module or family member a call reaches by name."""
 
 
-@dataclass(frozen=True)
-class IdentitySite:
-    line: int
-    spelling: str
-    reading: type[IdentityReading]
-    target: str
+IdentitySite = declare_record('IdentitySite', [('line', 'int'), ('spelling', 'str'), ('reading', 'type[IdentityReading]'), ('target', 'str')])
 
 
-@dataclass(frozen=True)
-class ModuleDeclarations:
-    """One module's top-level multi-word function names and its classes with their base names."""
-
-    functions: tuple[str, ...]
-    classes: tuple[tuple[str, tuple[str, ...]], ...]
+ModuleDeclarations = declare_record('ModuleDeclarations', [('functions', 'tuple[str, ...]'), ('classes', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 
 class DeclaredPositions(MroDispatch):

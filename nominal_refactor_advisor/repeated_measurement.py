@@ -24,6 +24,7 @@ memoize (keyed on whatever changes its input, such as parameter versions) is nam
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import inspect
@@ -171,11 +172,7 @@ class WriteEvent(Event):
         return (self.text,)
 
 
-@dataclass(frozen=True)
-class BindingEvent(WriteEvent):
-    """A local name changes its binding, not the object previously bound to it."""
-
-    state_write = False
+BindingEvent = declare_record('BindingEvent', _bases=(WriteEvent,), namespace={'state_write': False})
 
 
 @dataclass(frozen=True)

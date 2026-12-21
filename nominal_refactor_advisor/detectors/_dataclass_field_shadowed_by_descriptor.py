@@ -1,6 +1,7 @@
 """Detector for a dataclass field that an inherited property or abstract member hides."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
@@ -98,26 +99,10 @@ def _annotation_leaf(node: ast.expr) -> str:
     return ExpressionReference.decoded(current).called_name
 
 
-@dataclass(frozen=True)
-class ClassBindingSite(DetailNamedSite, RestatingSite):
-    """One name a class body binds, and what binding it leaves on the class at runtime.
-
-    `unbound_field` is a dataclass field with no default on a class without `slots=True`:
-    `@dataclass` deletes its class attribute, so whatever an ancestor binds under the name is
-    what the class carries. With `slots=True` the field is the class's own slot descriptor.
-    `descriptor` is a property or abstract member, which wins over the instance `__dict__`
-    or keeps the class abstract."""
-
-    class_symbol: str
-    unbound_field: bool
-    descriptor: bool
+ClassBindingSite = declare_record('ClassBindingSite', [('class_symbol', 'str'), ('unbound_field', 'bool'), ('descriptor', 'bool')], _bases=(DetailNamedSite, RestatingSite))
 
 
-@dataclass(frozen=True)
-class ClassBindingModule(RestatingSiteModule):
-    """Every class-body binding collected from one module."""
-
-    sites: tuple[ClassBindingSite, ...]
+ClassBindingModule = declare_record('ClassBindingModule', [('sites', 'tuple[ClassBindingSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
@@ -188,12 +173,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                 )
 
 
-@dataclass(frozen=True)
-class ShadowedFieldSite:
-    """A dataclass field whose class attribute is deleted, exposing an ancestor's descriptor."""
-
-    field: ClassBindingSite
-    descriptor: ClassBindingSite
+ShadowedFieldSite = declare_record('ShadowedFieldSite', [('field', 'ClassBindingSite'), ('descriptor', 'ClassBindingSite')])
 
 
 def _shadowed_fields(

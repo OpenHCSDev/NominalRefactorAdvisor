@@ -1,6 +1,7 @@
 """Detector for a repo class that re-declares a contract a package it imports already owns."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
@@ -74,14 +75,7 @@ class DispatchCopySite(RestatingSite):
         return f"{self.owner_module}.{self.owner}.{self.method}"
 
 
-@dataclass(frozen=True)
-class ClassContractModule(RestatingSiteModule):
-    """One module's class contracts, its dispatch copies, and the absolute modules it imports
-    names from."""
-
-    sites: tuple[ClassContractSite, ...]
-    imported_modules: tuple[str, ...] = ()
-    dispatch_copies: tuple[DispatchCopySite, ...] = ()
+ClassContractModule = declare_record('ClassContractModule', [('sites', 'tuple[ClassContractSite, ...]'), ('imported_modules', 'tuple[str, ...]', ()), ('dispatch_copies', 'tuple[DispatchCopySite, ...]', ())], _bases=(RestatingSiteModule,))
 
 
 _MIN_LADDER_ARMS = 3
@@ -177,12 +171,7 @@ class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
         )
 
 
-@dataclass(frozen=True)
-class ParallelContractSite:
-    """A repo class re-declaring the contract of a same-named class it never inherits."""
-
-    repo: ClassContractSite
-    foreign: ClassContractSite
+ParallelContractSite = declare_record('ParallelContractSite', [('repo', 'ClassContractSite'), ('foreign', 'ClassContractSite')])
 
 
 def _foreign_classes(module_name: str) -> tuple[ClassContractSite, ...]:

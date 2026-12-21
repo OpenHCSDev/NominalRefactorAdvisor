@@ -10,6 +10,7 @@ After ``nra codemod move`` or ``nra codemod move-package`` rewrites AST imports
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -86,14 +87,7 @@ class StringRewriteOutcome:
             path.write_text(rewrite.after.required_text(path), encoding="utf-8")
 
 
-@dataclass(frozen=True)
-class _CollectedStringLiteral:
-    lineno: int
-    col_offset: int
-    end_lineno: int
-    end_col_offset: int
-    value: str
-    in_joined_str: bool
+_CollectedStringLiteral = declare_record('_CollectedStringLiteral', [('lineno', 'int'), ('col_offset', 'int'), ('end_lineno', 'int'), ('end_col_offset', 'int'), ('value', 'str'), ('in_joined_str', 'bool')])
 
 
 def moved_module_names_for_result(

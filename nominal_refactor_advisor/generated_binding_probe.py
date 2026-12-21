@@ -5,6 +5,7 @@ selected application runtime. This is observation, not a provider sandbox.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import __future__
@@ -64,24 +65,10 @@ class ImportedModuleSource:
             target()
 
 
-@dataclass(frozen=True, kw_only=True)
-class GenerationIdentity:
-    """The published namespace and immutable generator shared by request and result."""
-
-    module_name: str
-    generator_qualname: str
-    generator_sha256: str
+GenerationIdentity = declare_record('GenerationIdentity', [('module_name', 'str'), ('generator_qualname', 'str'), ('generator_sha256', 'str')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class BindingProbeInputs(GenerationIdentity):
-    module_source: str
-    module_sha256: str
-    generator_module: str
-    generator_source: str
-    output_path: str
-    import_roots: tuple[str, ...] = field(metadata={"nargs": "+"})
-    support_sources: tuple[str, ...] = field(metadata={"nargs": "*"})
+BindingProbeInputs = declare_record('BindingProbeInputs', [('module_source', 'str'), ('module_sha256', 'str'), ('generator_module', 'str'), ('generator_source', 'str'), ('output_path', 'str'), ('import_roots', 'tuple[str, ...]', field(metadata={'nargs': '+'})), ('support_sources', 'tuple[str, ...]', field(metadata={'nargs': '*'}))], _bases=(GenerationIdentity,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -123,13 +110,7 @@ class FrameProjection:
     """String fields selecting actual runtime objects at an observation boundary."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class ClassFrameProjection(FrameProjection):
-    """Names selecting producer, export and registration objects in one frame."""
-
-    producer_local: str
-    export_local: str
-    registration_local: str
+ClassFrameProjection = declare_record('ClassFrameProjection', [('producer_local', 'str'), ('export_local', 'str'), ('registration_local', 'str')], _bases=(FrameProjection,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -152,14 +133,7 @@ class FactoryReturnProbeRequest(BindingProbeRequest):
         return FactoryReturnProbe(request=self).run()
 
 
-@dataclass(frozen=True, kw_only=True)
-class LoadedSourceFrameProjection(FrameProjection):
-    """The source, namespace, returned function and input-directory selections."""
-
-    source_local: str
-    namespace_local: str
-    return_attribute: str
-    directory_attribute: str
+LoadedSourceFrameProjection = declare_record('LoadedSourceFrameProjection', [('source_local', 'str'), ('namespace_local', 'str'), ('return_attribute', 'str'), ('directory_attribute', 'str')], _bases=(FrameProjection,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -10,6 +10,7 @@ declaration itself is deleted in the same recipe.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from nominal_refactor_advisor.class_index import CompactIndexedClass
@@ -121,22 +122,10 @@ from collections.abc import Iterable
 ConstantValue = bool | str
 
 
-@dataclass(frozen=True)
-class ParsedAnswerTest:
-    """One branch test reading `subject.<member_name>[()]` against a bool or str constant."""
-
-    subject: ast.expr
-    tested_value: ConstantValue
-    negated: bool
-    test_node: ast.expr
+ParsedAnswerTest = declare_record('ParsedAnswerTest', [('subject', 'ast.expr'), ('tested_value', 'ConstantValue'), ('negated', 'bool'), ('test_node', 'ast.expr')])
 
 
-@dataclass(frozen=True)
-class AnswerBranchSite:
-    """A consumer branch normalized into `(value -> body)` arms plus a default body."""
-
-    dispatch: DispatchSite
-    arm_values: tuple[ConstantValue, ...]
+AnswerBranchSite = declare_record('AnswerBranchSite', [('dispatch', 'DispatchSite'), ('arm_values', 'tuple[ConstantValue, ...]')])
 
 
 ComprehensionNode = ast.GeneratorExp | ast.ListComp | ast.SetComp
@@ -157,26 +146,10 @@ def _fresh_comp_item_name(function: FunctionNode, comp: ComprehensionNode) -> st
     return f"_item_{index}"
 
 
-@dataclass(frozen=True)
-class SumComprehensionDispatchSite(
-    GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite
-):
-    """`sum(elt for ... if [PREFIX and] [not] subject.flag)` replaced by `sum(subject.method(...) for ... [if PREFIX])`."""
-
-    comp: ast.GeneratorExp
-    remaining_last_ifs: tuple[ast.expr, ...]
+SumComprehensionDispatchSite = declare_record('SumComprehensionDispatchSite', [('comp', 'ast.GeneratorExp'), ('remaining_last_ifs', 'tuple[ast.expr, ...]')], _bases=(GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite))
 
 
-@dataclass(frozen=True)
-class ComprehensionFilterDispatchSite(
-    ComprehensionFlatteningRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite
-):
-    """Filtered `GeneratorExp`/`ListComp`/`SetComp` replaced by flattening `for _item in subject.method(...)`."""
-
-    comp: ComprehensionNode
-    remaining_last_ifs: tuple[ast.expr, ...]
-    trailing_ifs: tuple[ast.expr, ...]
-    item_name: str
+ComprehensionFilterDispatchSite = declare_record('ComprehensionFilterDispatchSite', [('comp', 'ComprehensionNode'), ('remaining_last_ifs', 'tuple[ast.expr, ...]'), ('trailing_ifs', 'tuple[ast.expr, ...]'), ('item_name', 'str')], _bases=(ComprehensionFlatteningRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite))
 
 
 def _is_pure_slice(expr: ast.expr) -> bool:

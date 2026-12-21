@@ -1,6 +1,7 @@
 """Declaration-only values and wire codecs used by codemod selectors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import os
 import re
@@ -204,21 +205,10 @@ class SourceRewriteReferences(CodemodPayloadRecord):
         return self.records_of_type(SourceRewriteTarget)
 
 
-@dataclass(frozen=True)
-class SourceRewriteTargetPreflightDetail(CodemodPayloadRecord):
-    """Typed source target retained by a failed operation preflight."""
-
-    target: SourceRewriteTarget
+SourceRewriteTargetPreflightDetail = declare_record('SourceRewriteTargetPreflightDetail', [('target', 'SourceRewriteTarget')], _bases=(CodemodPayloadRecord,))
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceRewriteTargetReference(SourceRewriteReferences):
-    """Shared owner for DSL records that reference source-index targets."""
-
-    target: SourceRewriteTarget = codemod_payload_field(
-        FlattenedPayloadRecordValueCodec(SourceRewriteTarget),
-        default_factory=SourceRewriteTarget,
-    )
+SourceRewriteTargetReference = declare_record('SourceRewriteTargetReference', [('target', 'SourceRewriteTarget', codemod_payload_field(FlattenedPayloadRecordValueCodec(SourceRewriteTarget), default_factory=SourceRewriteTarget))], _bases=(SourceRewriteReferences,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -357,17 +347,7 @@ class SelectionCountPayloadValueCodec(PayloadValueCodec[SelectionCountExpectatio
         return json_report_object(value)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCallSelection:
-    """The shared declaration and cardinality inputs of call-edit operations."""
-
-    callee: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    selection_count: SelectionCountExpectation = codemod_payload_field(
-        SelectionCountPayloadValueCodec(),
-        default_factory=SelectionCountExpectation,
-    )
+DeclaredCallSelection = declare_record('DeclaredCallSelection', [('callee', 'SourceRewriteTarget', codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))), ('selection_count', 'SelectionCountExpectation', codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation))], kw_only=True)
 
 
 @dataclass(frozen=True)

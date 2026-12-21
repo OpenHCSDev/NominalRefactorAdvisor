@@ -1,6 +1,7 @@
 """Diff-base AST collector detecting type-annotation widening to `object` or `Any`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -37,17 +38,7 @@ def is_erased_type_text(text: str) -> bool:
     return False
 
 
-@dataclass(frozen=True, slots=True)
-class TypeWideningRecord:
-    """One concrete type annotation widened to `object` or `Any` vs `--diff-base`."""
-
-    rel_path: str
-    line: int
-    symbol_key: str
-    slot_label: str
-    before_type: str
-    after_type: str
-    relocation_hint: str = ""
+TypeWideningRecord = declare_record('TypeWideningRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol_key', 'str'), ('slot_label', 'str'), ('before_type', 'str'), ('after_type', 'str'), ('relocation_hint', 'str', '')], slots=True)
 
 
 def _simple_name_target_extractor(root: ast.AST) -> str:

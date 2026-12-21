@@ -10,6 +10,7 @@ and never invoke `.dispatch(...)` are unaffected and may return any type (such a
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping, Sequence
@@ -324,35 +325,13 @@ def _param_type_map(args: ast.arguments) -> dict[str, str]:
     return types
 
 
-@dataclass(frozen=True)
-class MroDispatchHandlerFact:
-    """One `@handles(...)` method on a class with candidate return types."""
-
-    site_key: str
-    class_name: str
-    method_name: str
-    lineno: int
-    handled_types: tuple[str, ...]
-    return_types: tuple[str, ...]
+MroDispatchHandlerFact = declare_record('MroDispatchHandlerFact', [('site_key', 'str'), ('class_name', 'str'), ('method_name', 'str'), ('lineno', 'int'), ('handled_types', 'tuple[str, ...]'), ('return_types', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class MroDispatchClassFact:
-    """Class-level inheritance, override, and dispatch-call facts for MroDispatch analysis."""
-
-    name: str
-    bases: tuple[str, ...]
-    overrides_dispatch_contract: bool
-    calls_self_dispatch: bool
-    handlers: tuple[MroDispatchHandlerFact, ...]
+MroDispatchClassFact = declare_record('MroDispatchClassFact', [('name', 'str'), ('bases', 'tuple[str, ...]'), ('overrides_dispatch_contract', 'bool'), ('calls_self_dispatch', 'bool'), ('handlers', 'tuple[MroDispatchHandlerFact, ...]')])
 
 
-@dataclass(frozen=True)
-class MroDispatchModuleFacts:
-    """Per-module summary of classes, `@handles` handlers, and `.dispatch(...)` callers."""
-
-    classes: tuple[MroDispatchClassFact, ...] = ()
-    external_dispatch_receivers: tuple[str, ...] = ()
+MroDispatchModuleFacts = declare_record('MroDispatchModuleFacts', [('classes', 'tuple[MroDispatchClassFact, ...]', ()), ('external_dispatch_receivers', 'tuple[str, ...]', ())])
 
 
 class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -526,11 +505,7 @@ def _is_compatible_return_type(
     return True
 
 
-@dataclass(frozen=True)
-class MroDispatchContractContext:
-    """Joined cross-module MroDispatch handler return violations keyed by site key."""
-
-    incompatible_details: Mapping[str, str]
+MroDispatchContractContext = declare_record('MroDispatchContractContext', [('incompatible_details', 'Mapping[str, str]')])
 
 
 class MroDispatchHandlerReturnSiteFamily(ScanSiteFamily[RestatingSite, MroDispatchModuleFacts]):

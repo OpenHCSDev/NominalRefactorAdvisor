@@ -16,6 +16,7 @@
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -141,43 +142,13 @@ class _DataclassFieldDecl:
             ) from error
 
 
-@dataclass(frozen=True, slots=True)
-class _TrivialTagMethodDecl:
-    """One 1-line constant-returning method or `@property` lifted from a thin leaf."""
-
-    name: str
-    is_property: bool
-    return_type_src: str
-    normalized_return_type: str
-    return_expr_src: str
+_TrivialTagMethodDecl = declare_record('_TrivialTagMethodDecl', [('name', 'str'), ('is_property', 'bool'), ('return_type_src', 'str'), ('normalized_return_type', 'str'), ('return_expr_src', 'str')], slots=True)
 
 
-@dataclass(frozen=True)
-class _StatefulLeafFamilyPlan:
-    """Validated collapse plan for either a full-family or subset-only stateful-leaf collapse."""
-
-    specs: tuple[_StatefulLeafSpec, ...]
-    unified_fields: tuple[_DataclassFieldDecl, ...]
-    class_attr_order: tuple[str, ...]
-    class_attr_types: Mapping[str, str]
-    trivial_method_order: tuple[str, ...]
-    trivial_method_meta: Mapping[str, tuple[bool, str, bool]]
-    uses_df: bool
-    is_subset: bool
+_StatefulLeafFamilyPlan = declare_record('_StatefulLeafFamilyPlan', [('specs', 'tuple[_StatefulLeafSpec, ...]'), ('unified_fields', 'tuple[_DataclassFieldDecl, ...]'), ('class_attr_order', 'tuple[str, ...]'), ('class_attr_types', 'Mapping[str, str]'), ('trivial_method_order', 'tuple[str, ...]'), ('trivial_method_meta', 'Mapping[str, tuple[bool, str, bool]]'), ('uses_df', 'bool'), ('is_subset', 'bool')])
 
 
-@dataclass(frozen=True, slots=True)
-class _StatefulLeafSpec(_CollapsedClassTarget):
-    """Validated thin-leaf subclass specification for enum-tagged owner collapse."""
-
-    enum_member: str
-    tag_value: str
-    extra_fields: tuple[_DataclassFieldDecl, ...]
-    constructor_params: tuple[_ParamSpec, ...]
-    class_attrs: Mapping[str, str]
-    class_attr_types: Mapping[str, str]
-    is_frozen: bool
-    trivial_methods: Mapping[str, _TrivialTagMethodDecl] = field(default_factory=dict)
+_StatefulLeafSpec = declare_record('_StatefulLeafSpec', [('enum_member', 'str'), ('tag_value', 'str'), ('extra_fields', 'tuple[_DataclassFieldDecl, ...]'), ('constructor_params', 'tuple[_ParamSpec, ...]'), ('class_attrs', 'Mapping[str, str]'), ('class_attr_types', 'Mapping[str, str]'), ('is_frozen', 'bool'), ('trivial_methods', 'Mapping[str, _TrivialTagMethodDecl]', field(default_factory=dict))], _bases=(_CollapsedClassTarget,), slots=True)
 
 
 def _constant_kind_probe(root: ast.AST):
@@ -2110,13 +2081,7 @@ def is_stateful_thin_leaf_enum_candidate_ast(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class SchemaSupersetDtoPair:
-    """One validated `(keep_rec, drop_recs, jaccard)` merge grouping from a DTO cluster."""
-
-    keep_rec: QueryClassRecord
-    drop_recs: tuple[QueryClassRecord, ...]
-    jaccard: float
+SchemaSupersetDtoPair = declare_record('SchemaSupersetDtoPair', [('keep_rec', 'QueryClassRecord'), ('drop_recs', 'tuple[QueryClassRecord, ...]'), ('jaccard', 'float')], slots=True)
 
 
 def is_schema_superset_dto_merge_compatible(

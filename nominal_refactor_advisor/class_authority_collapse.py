@@ -1,6 +1,7 @@
 """Repository proof for collapsing one redundant class authority."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -127,12 +128,7 @@ class ClassMethodBehaviorAuthority:
                 )
 
 
-@dataclass(frozen=True)
-class ObsoleteClassAuthorityImport:
-    """One from-import binding used only by a displaced class declaration."""
-
-    module_name: str
-    imported_name: str
+ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [('module_name', 'str'), ('imported_name', 'str')])
 
 
 @dataclass(frozen=True)

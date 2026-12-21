@@ -24,6 +24,7 @@ The base's name and docstring are a new identity, so the picker supplies them
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -74,14 +75,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 
 
-@dataclass(frozen=True)
-class HoistedAttribute:
-    """A class attribute every subset member declares alike: one statement per member,
-    the same value in each."""
-
-    name: str
-    statements: tuple[ast.Assign | ast.AnnAssign, ...]
-    """Each member's declaration, in member order."""
+HoistedAttribute = declare_record('HoistedAttribute', [('name', 'str'), ('statements', 'tuple[ast.Assign | ast.AnnAssign, ...]')])
 
 
 @dataclass(frozen=True)

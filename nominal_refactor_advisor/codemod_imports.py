@@ -1,6 +1,7 @@
 """Canonical import syntax for codemod source mutations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from .ast_projection import ShallowAstNodeProbe
@@ -435,21 +436,10 @@ def node_contains_comment(source: str, node: ast.AST) -> bool:
     ).contains_comment(fragment)
 
 
-@dataclass(frozen=True)
-class ImportNameRemoval:
-    """Names removed from one nominal from-import module."""
-
-    module_name: ImportFromModuleName
-    names: tuple[str, ...]
-    scope: ModuleImportScope = ModuleImportScope.RUNTIME
+ImportNameRemoval = declare_record('ImportNameRemoval', [('module_name', 'ImportFromModuleName'), ('names', 'tuple[str, ...]'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
 
 
-@dataclass(frozen=True)
-class ImportBoundNameRemoval:
-    """One exact import binding removed from its declared execution scope."""
-
-    name: str
-    scope: ModuleImportScope = ModuleImportScope.RUNTIME
+ImportBoundNameRemoval = declare_record('ImportBoundNameRemoval', [('name', 'str'), ('scope', 'ModuleImportScope', ModuleImportScope.RUNTIME)])
 
 
 type _AstNodeSpan = tuple[int, int, int, int]
@@ -571,13 +561,7 @@ class _DirectLocalImportCollector(ShallowAstNodeProbe):
         self._visit_suites(*(case.body for case in node.cases))
 
 
-@dataclass(frozen=True)
-class DeferredExpressionImportPrune:
-    """Expression replacement spans whose obsolete imports are pruned after recipe coalescing."""
-
-    replaced_spans: tuple[_AstNodeSpan, ...]
-    kept_capture_spans: tuple[_AstNodeSpan, ...]
-    introduced_names: frozenset[str]
+DeferredExpressionImportPrune = declare_record('DeferredExpressionImportPrune', [('replaced_spans', 'tuple[_AstNodeSpan, ...]'), ('kept_capture_spans', 'tuple[_AstNodeSpan, ...]'), ('introduced_names', 'frozenset[str]')])
 
 
 def _ast_span_contains(outer: _AstNodeSpan, inner: _AstNodeSpan) -> bool:

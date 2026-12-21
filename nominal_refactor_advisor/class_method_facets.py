@@ -1,6 +1,7 @@
 """What each method of a class reads, writes and requires of its receiver."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -99,37 +100,13 @@ class CompactMethodSemanticCoordinateKind(AttributedStrEnum):
         return self._residue_name_builder(method_name, index)
 
 
-@dataclass(frozen=True)
-class CompactMethodSemanticCoordinate:
-    """One typed varying value in a normalized method body."""
-
-    path: tuple[str, ...]
-    kind: CompactMethodSemanticCoordinateKind
-    value: str
+CompactMethodSemanticCoordinate = declare_record('CompactMethodSemanticCoordinate', [('path', 'tuple[str, ...]'), ('kind', 'CompactMethodSemanticCoordinateKind'), ('value', 'str')])
 
 
-@dataclass(frozen=True)
-class CompactClassMethodSemanticProfile:
-    """Semantic body profile derived lazily from one compact class method."""
-
-    skeleton: tuple[str, ...]
-    coordinates: tuple[CompactMethodSemanticCoordinate, ...]
+CompactClassMethodSemanticProfile = declare_record('CompactClassMethodSemanticProfile', [('skeleton', 'tuple[str, ...]'), ('coordinates', 'tuple[CompactMethodSemanticCoordinate, ...]')])
 
 
-@dataclass(frozen=True)
-class MethodPromotionInspection:
-    """Current method syntax and lexical bindings relevant to promotion safety."""
-
-    method: ast.FunctionDef | ast.AsyncFunctionDef
-    binding_snapshot: DecoratorBindings
-    """The module's bindings where the method's class statement runs, which is when its
-    decorators and annotations are evaluated."""
-    class_bound_names: frozenset[str]
-    source_lines: tuple[str, ...]
-    admitted_decorators: frozenset[str]
-    """What each decorator may resolve to and still promote onto the receiving class."""
-    admit_mro_pickle_hooks: bool = False
-    """Whether MRO-inherited pickle protocol hooks are admitted for plain classes."""
+MethodPromotionInspection = declare_record('MethodPromotionInspection', [('method', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('binding_snapshot', 'DecoratorBindings'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('admitted_decorators', 'frozenset[str]'), ('admit_mro_pickle_hooks', 'bool', False)])
 
 
 @dataclass(frozen=True)

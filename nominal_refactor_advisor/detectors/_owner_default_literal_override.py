@@ -1,6 +1,7 @@
 """Detector for bare-literal call-site overrides of owner class default constants."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
@@ -56,30 +57,13 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from collections.abc import Iterable
 
 
-@dataclass(frozen=True)
-class CompactLiteralKwargCall(RestatingSite):
-    """One call expression passing at least one bare scalar literal keyword argument."""
-
-    enclosing_classes: tuple[str, ...]
-    col_offset: int
-    func_parts: tuple[str, ...]
-    literal_kwargs: tuple[tuple[str, int | float | bool, str], ...]
+CompactLiteralKwargCall = declare_record('CompactLiteralKwargCall', [('enclosing_classes', 'tuple[str, ...]'), ('col_offset', 'int'), ('func_parts', 'tuple[str, ...]'), ('literal_kwargs', 'tuple[tuple[str, int | float | bool, str], ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OwnerDefaultProjectionSite(RestatingSite):
-    """Per-module compact payload carrying declared owner defaults and scalar-kwarg calls."""
-
-    module_name: str
-    owner_defaults: tuple[OwnerDefaultConstant, ...]
-    literal_calls: tuple[CompactLiteralKwargCall, ...]
+OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('module_name', 'str'), ('owner_defaults', 'tuple[OwnerDefaultConstant, ...]'), ('literal_calls', 'tuple[CompactLiteralKwargCall, ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OwnerDefaultProjectionModule(RestatingSiteModule):
-    """Compact module projection for owner default constant override analysis."""
-
-    sites: tuple[OwnerDefaultProjectionSite, ...]
+OwnerDefaultProjectionModule = declare_record('OwnerDefaultProjectionModule', [('sites', 'tuple[OwnerDefaultProjectionSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):

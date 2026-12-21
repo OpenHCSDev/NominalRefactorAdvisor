@@ -1,6 +1,7 @@
 """Closed-component proofs for replacing flat parameter conveyors with products."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
@@ -332,12 +333,7 @@ class ClosedParameterConveyorComponent(ClosedCarrierCollapseComponent):
             )
 
 
-@dataclass(frozen=True)
-class _ParameterConveyorComponentSeed:
-    authority: CompactProductAuthority
-    participant_symbols: frozenset[str]
-    root_edges: tuple[ConstructedProductCallEdge, ...]
-    forwarding_edges: tuple[ForwardedProductCallEdge, ...]
+_ParameterConveyorComponentSeed = declare_record('_ParameterConveyorComponentSeed', [('authority', 'CompactProductAuthority'), ('participant_symbols', 'frozenset[str]'), ('root_edges', 'tuple[ConstructedProductCallEdge, ...]'), ('forwarding_edges', 'tuple[ForwardedProductCallEdge, ...]')])
 
 
 _RootEdgeIdentity: TypeAlias = tuple[

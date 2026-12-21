@@ -6,6 +6,7 @@ must not accidentally admit a hidden directory selected by another root.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 import os
@@ -47,34 +48,13 @@ from nominal_refactor_advisor.source_identity import (
 )
 
 
-@dataclass(frozen=True)
-class DiffInvocation(DataclassJsonReport):
-    """The public diff API's actual selectors and scope options, before scope expansion."""
-
-    requested_paths: tuple[str, ...]
-    working_directory: str
-    context_roots: tuple[str, ...]
-    auto_context_root: bool
-    class_complete: bool
-    target_class_tokens: tuple[str, ...]
-    use_parse_cache: bool
-    cache_dir: str | None
-    analysis_workers: int
+DiffInvocation = declare_record('DiffInvocation', [('requested_paths', 'tuple[str, ...]'), ('working_directory', 'str'), ('context_roots', 'tuple[str, ...]'), ('auto_context_root', 'bool'), ('class_complete', 'bool'), ('target_class_tokens', 'tuple[str, ...]'), ('use_parse_cache', 'bool'), ('cache_dir', 'str | None'), ('analysis_workers', 'int')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True, kw_only=True)
-class DiffInvocationFields:
-    """The submitted selector authority shared by execution, receipts and reuse."""
-
-    invocation: DiffInvocation
+DiffInvocationFields = declare_record('DiffInvocationFields', [('invocation', 'DiffInvocation')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SubmittedDiffSelectionFields(DiffInvocationFields):
-    """The source policy and untracked roster captured for one diff invocation."""
-
-    source_policy: PythonSourcePathPolicy
-    untracked_paths: tuple[str, ...]
+SubmittedDiffSelectionFields = declare_record('SubmittedDiffSelectionFields', [('source_policy', 'PythonSourcePathPolicy'), ('untracked_paths', 'tuple[str, ...]')], _bases=(DiffInvocationFields,), kw_only=True)
 
 
 @dataclass(frozen=True)

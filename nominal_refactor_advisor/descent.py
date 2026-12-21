@@ -11,6 +11,7 @@ refusal lists each one at its file:line.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
@@ -1235,17 +1236,7 @@ class Cases(Enumerated):
         )
 
 
-@dataclass
-class Holder:
-    """The one class whose field holds the enum, and where it is declared."""
-
-    module: ParsedModule
-    node: ast.ClassDef
-    field: ast.AnnAssign
-
-    name = AliasProperty[str]('node.name')
-
-    field_name = AliasProperty[str]('field.target.id')
+Holder = declare_record('Holder', [('module', 'ParsedModule'), ('node', 'ast.ClassDef'), ('field', 'ast.AnnAssign')], frozen=False, namespace={'name': AliasProperty[str]('node.name'), 'field_name': AliasProperty[str]('field.target.id')})
 
 
 class Outcome(ABC):
@@ -2341,12 +2332,7 @@ class Keyed(Enumerated):
         )
 
 
-@dataclass(frozen=True)
-class FamilyRoot:
-    """The top-level class whose family a mirrored map restates."""
-
-    file_path: str
-    qualname: str
+FamilyRoot = declare_record('FamilyRoot', [('file_path', 'str'), ('qualname', 'str')])
 
 
 class Mirror(Descent):

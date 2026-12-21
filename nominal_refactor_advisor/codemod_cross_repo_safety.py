@@ -15,6 +15,7 @@ report every uncovered consumer reference or entry-point target.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import importlib.metadata as importlib_metadata
@@ -274,11 +275,7 @@ class CrossRepoConsumerReference(ModuleNameSite, DataclassJsonReport):
         return f"[{self.consumer_repo}] {location} ({self.reason})"
 
 
-@dataclass(frozen=True)
-class CrossRepoConsumers(DataclassJsonReport):
-    """Uncovered cross-repository or entry-point references broken by a batch."""
-
-    references: tuple[CrossRepoConsumerReference, ...]
+CrossRepoConsumers = declare_record('CrossRepoConsumers', [('references', 'tuple[CrossRepoConsumerReference, ...]')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)

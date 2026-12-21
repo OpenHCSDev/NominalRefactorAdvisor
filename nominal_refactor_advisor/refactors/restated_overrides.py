@@ -13,6 +13,7 @@ whose order does not hold the class, or ask for one constant key it is not.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -513,15 +514,7 @@ class OwnAnnotationKeys:
         return any(inner is node for statement in statements for inner in ast.walk(statement))
 
 
-@dataclass(frozen=True)
-class AttributeWrite:
-    """One attribute write site (`x.a = v`, `x.a += v`, or `setattr(x, 'a', v)`)."""
-
-    module: ParsedModule
-    enclosing_class: ast.ClassDef | None
-    receiver: ast.expr | None
-    value: ast.expr | None
-    is_self_write: bool
+AttributeWrite = declare_record('AttributeWrite', [('module', 'ParsedModule'), ('enclosing_class', 'ast.ClassDef | None'), ('receiver', 'ast.expr | None'), ('value', 'ast.expr | None'), ('is_self_write', 'bool')])
 
 
 @dataclass(frozen=True)

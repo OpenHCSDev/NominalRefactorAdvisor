@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -41,14 +42,7 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 
-@dataclass(frozen=True)
-class DataclassPayloadProjectionCandidate:
-    """One exhaustive return- or assigned-dict projection proved against a dataclass."""
-
-    projection: DictProjectionTarget
-    field_run: DataclassInstanceFieldRunProjection
-    dataclasses_reference: DataclassesModuleReference
-    source_replacement: SourceTextReplacement
+DataclassPayloadProjectionCandidate = declare_record('DataclassPayloadProjectionCandidate', [('projection', 'DictProjectionTarget'), ('field_run', 'DataclassInstanceFieldRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
 
 
 @dataclass(frozen=True)

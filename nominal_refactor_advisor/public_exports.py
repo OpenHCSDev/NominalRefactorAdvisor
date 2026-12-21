@@ -1,6 +1,7 @@
 """A module's public export contract: its __all__ declaration or Python's implicit underscore convention."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -654,13 +655,7 @@ def module_public_export_contract(
     )
 
 
-@dataclass(frozen=True)
-class LazyExportTableEntry:
-    """One decoded `module: (names...)` entry inside a `lazy_exports(...)` dict."""
-
-    value_node: ast.expr
-    names: tuple[str, ...]
-    is_tuple: bool
+LazyExportTableEntry = declare_record('LazyExportTableEntry', [('value_node', 'ast.expr'), ('names', 'tuple[str, ...]'), ('is_tuple', 'bool')])
 
 
 def _lazy_export_entry_removal_offsets(

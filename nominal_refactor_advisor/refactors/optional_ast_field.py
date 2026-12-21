@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import inspect
@@ -4231,11 +4232,7 @@ class RoutedConsumer(MigrationConsumer):
         )
 
 
-@dataclass(frozen=True)
-class Unroutable(MigrationConsumer):
-    """A consumer the migration hands back, with the reason."""
-
-    reason: str
+Unroutable = declare_record('Unroutable', [('reason', 'str')], _bases=(MigrationConsumer,))
 
 
 def _routing(

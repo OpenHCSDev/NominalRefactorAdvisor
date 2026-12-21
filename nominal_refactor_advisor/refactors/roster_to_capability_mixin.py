@@ -17,6 +17,7 @@ This module owns both:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -48,16 +49,7 @@ from nominal_refactor_advisor.class_index import ClassDeclarationIndex
 
 
 
-@dataclass(frozen=True)
-class ModuleDottedRoster:
-    """One module-level or class-level string collection naming dotted class paths."""
-
-    file_path: str
-    statement: ast.Assign | ast.AnnAssign
-    name: str
-    qualname: str
-    entries: tuple[str, ...]
-    line: int
+ModuleDottedRoster = declare_record('ModuleDottedRoster', [('file_path', 'str'), ('statement', 'ast.Assign | ast.AnnAssign'), ('name', 'str'), ('qualname', 'str'), ('entries', 'tuple[str, ...]'), ('line', 'int')])
 
 
 def is_dotted_class_string(value: object) -> bool:

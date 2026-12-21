@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -1177,11 +1178,7 @@ class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationAB
 
 
 
-@dataclass(frozen=True)
-class ManualRegistryRecipeParts:
-    """Source-proved manual registry component and its exact operation anchor."""
-
-    anchor_target: AstTargetDigest
+ManualRegistryRecipeParts = declare_record('ManualRegistryRecipeParts', [('anchor_target', 'AstTargetDigest')])
 
 
 class ManualClassRegistrationFindingRecipeSynthesizer(

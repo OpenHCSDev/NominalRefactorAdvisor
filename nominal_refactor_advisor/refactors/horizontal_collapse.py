@@ -13,6 +13,7 @@
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from pathlib import Path
@@ -85,14 +86,7 @@ class _TextSpanEdit:
         return cls(node.lineno, node.col_offset, end_col, replacement)
 
 
-@dataclass(frozen=True, slots=True)
-class _ParamSpec:
-    """One constructor parameter or dataclass field."""
-
-    name: str
-    has_default: bool
-    kw_only: bool = False
-    annotation: str = ""
+_ParamSpec = declare_record('_ParamSpec', [('name', 'str'), ('has_default', 'bool'), ('kw_only', 'bool', False), ('annotation', 'str', '')], slots=True)
 
 
 _GENERIC_ALIAS_CANONICAL_NAMES: Mapping[str, str] = {
@@ -204,14 +198,7 @@ def normalize_type_annotation_text(raw: str) -> str:
         return text
 
 
-@dataclass(frozen=True, slots=True)
-class _CollapsedClassTarget:
-    """Common identity of a class being collapsed or merged away."""
-
-    cls_obj: OverlapClass
-    module_name: str
-
-    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
+_CollapsedClassTarget = declare_record('_CollapsedClassTarget', [('cls_obj', 'OverlapClass'), ('module_name', 'str')], slots=True, namespace={'simple_name': AliasProperty[str]('cls_obj.facts.simple_name')})
 
 
 class _ModuleRefRewriteVisitor(ast.NodeVisitor):
@@ -619,15 +606,7 @@ def _base_attr_annotation_and_default(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class _ConstantGetterSpec:
-    """One trivial zero-arg constant-returning method or property in a hollow subclass."""
-
-    name: str
-    is_property: bool
-    return_expr_source: str
-    return_expr_node: ast.expr
-    return_annotation: str
+_ConstantGetterSpec = declare_record('_ConstantGetterSpec', [('name', 'str'), ('is_property', 'bool'), ('return_expr_source', 'str'), ('return_expr_node', 'ast.expr'), ('return_annotation', 'str')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1685,15 +1664,7 @@ def _active_targets_in_module[SpecT](
 _MAX_ABSORBABLE_OPTIONAL_FIELDS = 2
 
 
-@dataclass(frozen=True, slots=True)
-class _AbsorbedOptionalField:
-    """One optional/defaulted dataclass field absorbed from a merged duplicate onto `keep`."""
-
-    name: str
-    normalized_type: str
-    field_line: str
-    source_file_path: str
-    expr_nodes: tuple[ast.AST, ...]
+_AbsorbedOptionalField = declare_record('_AbsorbedOptionalField', [('name', 'str'), ('normalized_type', 'str'), ('field_line', 'str'), ('source_file_path', 'str'), ('expr_nodes', 'tuple[ast.AST, ...]')], slots=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1891,14 +1862,7 @@ class _BoundaryRefRetargetVisitor(ast.NodeVisitor):
         self.rewrote_any = True
 
 
-@dataclass(frozen=True, slots=True)
-class _DuplicateClassSpec(_CollapsedClassTarget):
-    """One validated parallel/duplicate class ready to merge into `keep`."""
-
-    params: tuple[_ParamSpec, ...]
-    needs_positional_to_kw: bool
-    absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
-    requires_boundary_containment: bool = False
+_DuplicateClassSpec = declare_record('_DuplicateClassSpec', [('params', 'tuple[_ParamSpec, ...]'), ('needs_positional_to_kw', 'bool'), ('absorbed_fields', 'tuple[_AbsorbedOptionalField, ...]', ()), ('requires_boundary_containment', 'bool', False)], _bases=(_CollapsedClassTarget,), slots=True)
 
 
 def _extract_absorbable_optional_fields(

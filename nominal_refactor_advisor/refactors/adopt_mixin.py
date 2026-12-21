@@ -1,6 +1,7 @@
 """Adopt a shared mixin/capability base across target classes atomically."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -121,22 +122,10 @@ _DATACLASS_DEFAULT_KEYWORDS = frozenset(_DATACLASS_FIELD_PARAMS[:2])
 _DATACLASS_KW_ONLY_KEYWORD = _DATACLASS_FIELD_PARAMS[-1]
 
 
-@dataclass(frozen=True)
-class _DeclaredFieldSpec:
-    """Source-level contract of one direct `AnnAssign` dataclass field."""
-
-    has_default: bool
-    annotation: str
-    value_expr: str | None
+_DeclaredFieldSpec = declare_record('_DeclaredFieldSpec', [('has_default', 'bool'), ('annotation', 'str'), ('value_expr', 'str | None')])
 
 
-@dataclass(frozen=True)
-class _EffectiveDataclassField(_DeclaredFieldSpec):
-    """Resolved dataclass field contract along a linearized MRO."""
-
-    name: str
-    role: str
-    binding: str
+_EffectiveDataclassField = declare_record('_EffectiveDataclassField', [('name', 'str'), ('role', 'str'), ('binding', 'str')], _bases=(_DeclaredFieldSpec,))
 
 
 def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
@@ -643,12 +632,7 @@ def _parse_replace_members(
 
 
 
-@dataclass(frozen=True)
-class _SelfAttributeRead:
-    """One `self.<attr>` load inside an adopted mixin method."""
-
-    attr: str
-    lineno: int
+_SelfAttributeRead = declare_record('_SelfAttributeRead', [('attr', 'str'), ('lineno', 'int')])
 
 
 _NON_INSTANCE_METHOD_DECORATORS = frozenset(

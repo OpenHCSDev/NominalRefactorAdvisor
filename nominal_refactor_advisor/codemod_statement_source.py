@@ -1,6 +1,7 @@
 """Exact extraction, replacement and removal of statements within Python scopes."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import tokenize
@@ -71,12 +72,7 @@ class PythonBlockSource(SourceTextGeometry):
         )
 
 
-@dataclass(frozen=True)
-class StatementScopeSource(SourceTextGeometry):
-    """One module, class or function body and its original source geometry."""
-
-    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-    file_path: str
+StatementScopeSource = declare_record('StatementScopeSource', [('node', 'ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef'), ('file_path', 'str')], _bases=(SourceTextGeometry,))
 
 
 @dataclass(frozen=True)

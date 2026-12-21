@@ -1,6 +1,7 @@
 """How a class takes part in a registry: its registry key, manual subclass rosters and selector axes."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -47,12 +48,7 @@ class CompactManualSubclassRegistrationSite:
         return True
 
 
-@dataclass(frozen=True)
-class CompactManualSubclassRosterRoot:
-    class_symbol: str
-    init_subclass_line: int
-    registration_sites: tuple[CompactManualSubclassRegistrationSite, ...]
-    consumer_locations: tuple[tuple[str, int, str, str], ...]
+CompactManualSubclassRosterRoot = declare_record('CompactManualSubclassRosterRoot', [('class_symbol', 'str'), ('init_subclass_line', 'int'), ('registration_sites', 'tuple[CompactManualSubclassRegistrationSite, ...]'), ('consumer_locations', 'tuple[tuple[str, int, str, str], ...]')])
 
 
 class SelectionGuardKind(StrEnum):
@@ -114,12 +110,7 @@ class SelectionGuardKind(StrEnum):
         return None
 
 
-@dataclass(frozen=True)
-class CompactManualSelectorAxis(CompactSourceLocation):
-    family_name: str
-    selector_method_name: str
-    key_type_name: str
-    case_names: tuple[str, ...]
+CompactManualSelectorAxis = declare_record('CompactManualSelectorAxis', [('family_name', 'str'), ('selector_method_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
 
 
 def _compact_predicate_selected_methods(

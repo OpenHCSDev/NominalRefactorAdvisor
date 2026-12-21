@@ -1,6 +1,7 @@
 """Reconcile observed generated exports without weakening declaration history."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 import inspect
@@ -323,18 +324,7 @@ class GitObservedBindingSource(CodemodPayloadRecord):
             )
 
 
-@dataclass(frozen=True, kw_only=True)
-class GitGeneratedClassBindingSource(GitObservedBindingSource):
-    published_namespace: GitModuleSource
-    producer: GitModuleBindingSource
-    family: GitGeneratedBindingFamily
-    name: str
-
-    module = AliasProperty[GitModuleSource]('published_namespace')
-
-    producer_module = AliasProperty[GitModuleSource]('producer.module')
-
-    producer_name = AliasProperty[str]('producer.name')
+GitGeneratedClassBindingSource = declare_record('GitGeneratedClassBindingSource', [('published_namespace', 'GitModuleSource'), ('producer', 'GitModuleBindingSource'), ('family', 'GitGeneratedBindingFamily'), ('name', 'str')], _bases=(GitObservedBindingSource,), kw_only=True, namespace={'module': AliasProperty[GitModuleSource]('published_namespace'), 'producer_module': AliasProperty[GitModuleSource]('producer.module'), 'producer_name': AliasProperty[str]('producer.name')})
 
 
 class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
@@ -349,11 +339,7 @@ class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
     producer_module = AliasProperty[GitModuleSource]('family.generator.module')
 
 
-@dataclass(frozen=True)
-class GitFactoryReturnBindingSource(NamespaceGeneratorBindingMixin):
-    namespace: GitModuleSource
-    family: GitFactoryReturnBindingFamily
-    name: str
+GitFactoryReturnBindingSource = declare_record('GitFactoryReturnBindingSource', [('namespace', 'GitModuleSource'), ('family', 'GitFactoryReturnBindingFamily'), ('name', 'str')], _bases=(NamespaceGeneratorBindingMixin,))
 
 
 @dataclass(frozen=True)
@@ -381,22 +367,13 @@ class RecordedObservedBindingMove(CodemodPayloadRecord):
         return RecordedGitBindingCutover(self.before.module, self.after.module, self.before.name)
 
 
-@dataclass(frozen=True)
-class RecordedGitGeneratedClassMove(RecordedObservedBindingMove):
-    before: GitGeneratedClassBindingSource
-    after: GitGeneratedClassBindingSource
+RecordedGitGeneratedClassMove = declare_record('RecordedGitGeneratedClassMove', [('before', 'GitGeneratedClassBindingSource'), ('after', 'GitGeneratedClassBindingSource')], _bases=(RecordedObservedBindingMove,))
 
 
-@dataclass(frozen=True)
-class RecordedGitFactoryReturnMove(RecordedObservedBindingMove):
-    before: GitFactoryReturnBindingSource
-    after: GitFactoryReturnBindingSource
+RecordedGitFactoryReturnMove = declare_record('RecordedGitFactoryReturnMove', [('before', 'GitFactoryReturnBindingSource'), ('after', 'GitFactoryReturnBindingSource')], _bases=(RecordedObservedBindingMove,))
 
 
-@dataclass(frozen=True)
-class RecordedGitLoadedSourceMove(RecordedObservedBindingMove):
-    before: GitLoadedSourceBindingSource
-    after: GitLoadedSourceBindingSource
+RecordedGitLoadedSourceMove = declare_record('RecordedGitLoadedSourceMove', [('before', 'GitLoadedSourceBindingSource'), ('after', 'GitLoadedSourceBindingSource')], _bases=(RecordedObservedBindingMove,))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -415,26 +392,10 @@ class ObservedBindingImportsOperation(RecordedBindingImportsOperation):
         return tuple(move.binding_cutover(self.runtime) for move in self.moves)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReconcileGitGeneratedClassImportsOperation(ObservedBindingImportsOperation):
-    """Reconcile witnessed class exports, preserving strict source declarations.
-
-    Records declare intended cutovers. Observation proves availability in the
-    selected runtime, not arbitrary provider execution equivalence.
-    """
-
-    moves: tuple[RecordedGitGeneratedClassMove, ...] = ()
+ReconcileGitGeneratedClassImportsOperation = declare_record('ReconcileGitGeneratedClassImportsOperation', [('moves', 'tuple[RecordedGitGeneratedClassMove, ...]', ())], _bases=(ObservedBindingImportsOperation,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReconcileGitFactoryReturnImportsOperation(ObservedBindingImportsOperation):
-    """Reconcile function exports witnessed at immutable factory returns."""
-
-    moves: tuple[RecordedGitFactoryReturnMove, ...] = ()
+ReconcileGitFactoryReturnImportsOperation = declare_record('ReconcileGitFactoryReturnImportsOperation', [('moves', 'tuple[RecordedGitFactoryReturnMove, ...]', ())], _bases=(ObservedBindingImportsOperation,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReconcileGitLoadedSourceImportsOperation(ObservedBindingImportsOperation):
-    """Reconcile lazy exports witnessed from captured persisted function source."""
-
-    moves: tuple[RecordedGitLoadedSourceMove, ...] = ()
+ReconcileGitLoadedSourceImportsOperation = declare_record('ReconcileGitLoadedSourceImportsOperation', [('moves', 'tuple[RecordedGitLoadedSourceMove, ...]', ())], _bases=(ObservedBindingImportsOperation,), kw_only=True)

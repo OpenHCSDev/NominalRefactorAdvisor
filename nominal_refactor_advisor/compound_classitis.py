@@ -17,6 +17,7 @@ and seeds Cartesian capability clusters for exact `d_down` product factorization
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -49,15 +50,7 @@ def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]:
     return tuple(tok.lower() for tok in tokens)
 
 
-@dataclass(frozen=True)
-class CompoundNameDecomposition:
-    """Lexical decomposition of one class name into known-class spans and latent tokens."""
-
-    symbol: str
-    simple_name: str
-    tokens: tuple[str, ...]
-    matched_provider_symbols: tuple[str, ...]
-    latent_tokens: tuple[str, ...]
+CompoundNameDecomposition = declare_record('CompoundNameDecomposition', [('symbol', 'str'), ('simple_name', 'str'), ('tokens', 'tuple[str, ...]'), ('matched_provider_symbols', 'tuple[str, ...]'), ('latent_tokens', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)

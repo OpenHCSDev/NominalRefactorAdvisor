@@ -12,6 +12,7 @@ Enforces three complementary invariants over a single shared per-module projecti
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -109,18 +110,7 @@ _POLICY_CAPABILITY_NAME_MARKERS = (
 _MAX_NARROW_SHADOW_LEAVES = 2
 
 
-@dataclass(frozen=True, slots=True)
-class DeclaredFamilyMemberRecord(FastSlottedState):
-    """Per-class `declared_name`, `affix`, `open_extension`, and `NullMember` facts."""
-
-    class_symbol: str
-    simple_name: str
-    location: SourceLocation
-    declared_name: str
-    declared_name_is_none: bool
-    is_null_member: bool
-    affix: str
-    is_open_extension: bool
+DeclaredFamilyMemberRecord = declare_record('DeclaredFamilyMemberRecord', [('class_symbol', 'str'), ('simple_name', 'str'), ('location', 'SourceLocation'), ('declared_name', 'str'), ('declared_name_is_none', 'bool'), ('is_null_member', 'bool'), ('affix', 'str'), ('is_open_extension', 'bool')], _bases=(FastSlottedState,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,32 +139,13 @@ class FamilyLookupSiteRecord(FastSlottedState):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class NominalMemberLookupRecord(FamilyLookupSiteRecord):
-    """A `member_named` / `member_or_default` call fed by an attribute of a typed parameter."""
-
-    param_name: str
-    param_type_name: str
-    attr_names: tuple[str, ...]
+NominalMemberLookupRecord = declare_record('NominalMemberLookupRecord', [('param_name', 'str'), ('param_type_name', 'str'), ('attr_names', 'tuple[str, ...]')], _bases=(FamilyLookupSiteRecord,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ShadowDeclaredFamilyModuleProjection(FastSlottedState):
-    """Per-module summary of `DeclaredFamily` members, lookups, and nominal re-decodes."""
-
-    file_path: str
-    module_name: str
-    members: tuple[DeclaredFamilyMemberRecord, ...]
-    lookups: tuple[NominalMemberLookupRecord, ...]
-    lookup_sites: tuple[FamilyLookupSiteRecord, ...]
+ShadowDeclaredFamilyModuleProjection = declare_record('ShadowDeclaredFamilyModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('members', 'tuple[DeclaredFamilyMemberRecord, ...]'), ('lookups', 'tuple[NominalMemberLookupRecord, ...]'), ('lookup_sites', 'tuple[FamilyLookupSiteRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class NarrowShadowOverlap:
-    """Overlap between a narrow 1-2 leaf `NullMember` side-table and another `DeclaredFamily`."""
-
-    foreign_family: CompactIndexedClass
-    overlapping_keys: tuple[str, ...]
+NarrowShadowOverlap = declare_record('NarrowShadowOverlap', [('foreign_family', 'CompactIndexedClass'), ('overlapping_keys', 'tuple[str, ...]')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)

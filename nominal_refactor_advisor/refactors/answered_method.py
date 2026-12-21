@@ -1,6 +1,7 @@
 """A method of a class family and the calls it answers, each receiver typed by its binding, the declarations or the type checker."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -1845,15 +1846,7 @@ class AnsweredMethod:
         return tuple(blocking)
 
 
-@dataclass(frozen=True)
-class _DeclaredReach:
-    """What class bindings and declarations say about some receivers: the ones they
-    prove are the family, and the ones left for a type checker."""
-
-    reached: tuple[tuple[TypedReceiver, ReceiverBinding], ...]
-    undeclared: dict[ReceiverSpan, TypedReceiver]
-    multi_undeclared: tuple[tuple[TypedReceiver, tuple[ReceiverSpan, ...], tuple[bool, ...]], ...]
-    blocking_needs: tuple[str, ...]
+_DeclaredReach = declare_record('_DeclaredReach', [('reached', 'tuple[tuple[TypedReceiver, ReceiverBinding], ...]'), ('undeclared', 'dict[ReceiverSpan, TypedReceiver]'), ('multi_undeclared', 'tuple[tuple[TypedReceiver, tuple[ReceiverSpan, ...], tuple[bool, ...]], ...]'), ('blocking_needs', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -4039,13 +4032,7 @@ class AnsweredUse:
         return f"{self.file_path}:{self.node.lineno}"
 
 
-@dataclass(frozen=True)
-class MethodCall(AnsweredUse):
-    """One call the moved method answers, and the receiver it is called on."""
-
-    call: ast.Call
-
-    node = AliasProperty[ast.expr]('call')
+MethodCall = declare_record('MethodCall', [('call', 'ast.Call')], _bases=(AnsweredUse,), namespace={'node': AliasProperty[ast.expr]('call')})
 
 
 class FamilySuperReads(AnsweredMethod):
@@ -4064,13 +4051,7 @@ class FamilySuperReads(AnsweredMethod):
         return receiver
 
 
-@dataclass(frozen=True)
-class NamedFamilyMember(FamilySuperReads):
-    """A member of a class family given by its name rather than read off its declaration."""
-
-    member_name: str
-
-    name = AliasProperty[str]('member_name')
+NamedFamilyMember = declare_record('NamedFamilyMember', [('member_name', 'str')], _bases=(FamilySuperReads,), namespace={'name': AliasProperty[str]('member_name')})
 
 
 @dataclass(frozen=True)
@@ -4480,15 +4461,7 @@ def dynamic_access(node: ast.AST, name: str) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class _ModuleImportAdjacency:
-    """Snapshot-wide module import adjacency for sound family-instance reachability."""
-
-    imports_of: Mapping[str, frozenset[str]]
-    importers_of: Mapping[str, frozenset[str]]
-    parsed_by_module: Mapping[str, ParsedModule]
-    parsed_by_file: Mapping[str, ParsedModule]
-    module_by_file: Mapping[str, str]
+_ModuleImportAdjacency = declare_record('_ModuleImportAdjacency', [('imports_of', 'Mapping[str, frozenset[str]]'), ('importers_of', 'Mapping[str, frozenset[str]]'), ('parsed_by_module', 'Mapping[str, ParsedModule]'), ('parsed_by_file', 'Mapping[str, ParsedModule]'), ('module_by_file', 'Mapping[str, str]')])
 
 
 _INDENTED_IMPORT_RE = re.compile(r"^[ \t]+(?:from|import)\s", re.MULTILINE)

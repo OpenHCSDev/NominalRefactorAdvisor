@@ -24,6 +24,7 @@ scan's, declaration-only; a name the scan binds is always the scan's.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -118,10 +119,7 @@ class NamedContainer(ContainerClass):
         return (self.qualified_name,)
 
 
-@dataclass(frozen=True)
-class UnnamedContainer(ContainerClass):
-    """No declaration names the container's class (a view, `sorted(...)`, a join
-    of two container classes)."""
+UnnamedContainer = declare_record('UnnamedContainer', _bases=(ContainerClass,))
 
 
 UNNAMED_CONTAINER = UnnamedContainer()
@@ -1649,15 +1647,7 @@ class DeclaredReceiverTyping:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class ModuleReceiverTypingSummary:
-    """Disk-cached top-level declarations read by `DeclaredReceiverTyping.from_modules`."""
-
-    module_name: str
-    top_level_names: tuple[str, ...]
-    annotated_function_returns: tuple[CompactAnnotatedFunctionReturn, ...]
-    type_variable_names: tuple[str, ...]
-    type_aliases: tuple[tuple[str, str], ...]
+ModuleReceiverTypingSummary = declare_record('ModuleReceiverTypingSummary', [('module_name', 'str'), ('top_level_names', 'tuple[str, ...]'), ('annotated_function_returns', 'tuple[CompactAnnotatedFunctionReturn, ...]'), ('type_variable_names', 'tuple[str, ...]'), ('type_aliases', 'tuple[tuple[str, str], ...]')], slots=True)
 
 
 class ModuleReceiverTypingSummaryFamily(
@@ -2044,18 +2034,7 @@ GENERIC_DECLARERS = frozenset(
     for module in ("typing", "typing_extensions")
     for name in ("Generic", "Protocol")
 )
-@dataclass(frozen=True)
-class AnnotationScope:
-    """What an annotation's free type names mean where it is read.
-
-    `self_type` is what `Self` names; `parameters` maps a generic class's type
-    variables, by qualified name, to the types a subclass's base arguments
-    bind them to.
-    """
-
-    self_type: DeclaredType
-    parameters: Mapping[str, DeclaredType] = field(default_factory=dict)
-    seen_aliases: frozenset[str] = frozenset()
+AnnotationScope = declare_record('AnnotationScope', [('self_type', 'DeclaredType'), ('parameters', 'Mapping[str, DeclaredType]', field(default_factory=dict)), ('seen_aliases', 'frozenset[str]', frozenset())])
 
 
 OUTSIDE_METHOD = AnnotationScope(UndeclaredType("`Self` outside a method names no class"))

@@ -1,6 +1,7 @@
 """Detector for C3 MRO shadowing where a base no-op hook hides a sibling mixin's override."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -126,11 +127,7 @@ class ClassMethodStubSite(RestatingSite):
         return not self.is_shadowing_base_default()
 
 
-@dataclass(frozen=True)
-class ClassMethodStubModule(RestatingSiteModule):
-    """All class method stub summaries collected from one module."""
-
-    sites: tuple[ClassMethodStubSite, ...]
+ClassMethodStubModule = declare_record('ClassMethodStubModule', [('sites', 'tuple[ClassMethodStubSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 _PROPERTY_DECORATOR_NAMES = frozenset({"property", "cached_property"})

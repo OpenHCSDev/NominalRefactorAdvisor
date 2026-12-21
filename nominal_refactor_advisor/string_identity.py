@@ -20,6 +20,7 @@ Each site counts as this diff's when its line's text is absent from the base cop
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -164,22 +165,10 @@ class IteratedMappingKeyProjection(IteratedKeyProjection):
         return value.iterated_mapping_keys
 
 
-@dataclass(frozen=True)
-class ReturnedKeyBinding:
-    """Source shape of an unpack, joined later to its selected flow write."""
-
-    name: str
-    line: int
-    call_span: SourceByteSpan
-    projection: type[ReturnedKeyProjection]
+ReturnedKeyBinding = declare_record('ReturnedKeyBinding', [('name', 'str'), ('line', 'int'), ('call_span', 'SourceByteSpan'), ('projection', 'type[ReturnedKeyProjection]')])
 
 
-@dataclass(frozen=True)
-class ComparedKeySite:
-    literal: str
-    site: TextSite
-    name: str
-    operand_span: SourceByteSpan
+ComparedKeySite = declare_record('ComparedKeySite', [('literal', 'str'), ('site', 'TextSite'), ('name', 'str'), ('operand_span', 'SourceByteSpan')])
 
 
 class _FlattenedName(ast.NodeVisitor):
@@ -203,22 +192,10 @@ class _FlattenedName(ast.NodeVisitor):
         return bool(self.names) and self.literal_text
 
 
-@dataclass(frozen=True)
-class KeyedValueSite:
-    """A literal-key write, retaining its RHS location without guessing its type."""
-
-    key: str
-    site: TextSite
-    span: SourceByteSpan
-    call_root: str | None = None
+KeyedValueSite = declare_record('KeyedValueSite', [('key', 'str'), ('site', 'TextSite'), ('span', 'SourceByteSpan'), ('call_root', 'str | None', None)])
 
 
-@dataclass(frozen=True)
-class NominalKeyedValue:
-    """A keyed write whose selected call declares a nominal instance result."""
-
-    value: KeyedValueSite
-    value_class: str
+NominalKeyedValue = declare_record('NominalKeyedValue', [('value', 'KeyedValueSite'), ('value_class', 'str')])
 
 
 @dataclass
@@ -526,11 +503,7 @@ class ComparesReturnedKey(TextSiteFinding):
         )
 
 
-@dataclass(frozen=True)
-class StringIdentityModuleFacts:
-    """Disk-cached per-module keyed call writes."""
-
-    keyed: tuple[KeyedValueSite, ...]
+StringIdentityModuleFacts = declare_record('StringIdentityModuleFacts', [('keyed', 'tuple[KeyedValueSite, ...]')])
 
 
 class StringIdentityModuleFamily(CollectedFamily[StringIdentityModuleFacts]):

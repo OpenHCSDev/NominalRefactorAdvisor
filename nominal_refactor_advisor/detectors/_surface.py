@@ -5,6 +5,7 @@ surface.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -277,12 +278,7 @@ class GuardedDelegatorSpecDetector(PerModuleIssueDetector):
         ]
 
 
-@dataclass(frozen=True)
-class StructuralObservationProjectionGroup:
-    property_name: str
-    constructor_name: str
-    keyword_names: tuple[str, ...]
-    candidates: tuple[StructuralObservationPropertyCandidate, ...]
+StructuralObservationProjectionGroup = declare_record('StructuralObservationProjectionGroup', [('property_name', 'str'), ('constructor_name', 'str'), ('keyword_names', 'tuple[str, ...]'), ('candidates', 'tuple[StructuralObservationPropertyCandidate, ...]')])
 
 
 class StructuralObservationProjectionDetector(

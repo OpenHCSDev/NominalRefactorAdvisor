@@ -7,6 +7,7 @@ detector/test growth with backend savings.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import subprocess
 from time import perf_counter
@@ -220,13 +221,7 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class TimedScan:
-    """One labeled scan's elapsed time and finding count."""
-
-    label: str
-    elapsed_seconds: float
-    finding_count: int
+TimedScan = declare_record('TimedScan', [('label', 'str'), ('elapsed_seconds', 'float'), ('finding_count', 'int')], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)

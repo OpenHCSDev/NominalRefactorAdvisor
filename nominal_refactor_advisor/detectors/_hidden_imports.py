@@ -1,6 +1,7 @@
 """Imports of scanned modules the load-time graph does not see."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -65,17 +66,7 @@ class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](
         return CompactHiddenImportPlan.require(context)
 
 
-@dataclass(frozen=True)
-class HiddenImportCandidate:
-    """One module's hidden imports, as the plan judged them."""
-
-    file_path: str
-    module_name: str
-    line: int
-    accepted: int
-    reaching: tuple[str, ...]
-    """The module each import refused for a cycle would load the importer through."""
-    unpromotable: int
+HiddenImportCandidate = declare_record('HiddenImportCandidate', [('file_path', 'str'), ('module_name', 'str'), ('line', 'int'), ('accepted', 'int'), ('reaching', 'tuple[str, ...]'), ('unpromotable', 'int')])
 
 
 @ScanCache.cached

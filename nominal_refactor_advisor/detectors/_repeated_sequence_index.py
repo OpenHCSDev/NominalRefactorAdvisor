@@ -1,6 +1,7 @@
 """Detect repeated `<outer_seq>.index(<loop_var>)` scans inside loops and comprehensions."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -21,12 +22,7 @@ from nominal_refactor_advisor.semantic_match import is_ast
 _MAX_TRIVIAL_LITERAL_LEN = 4
 
 
-@dataclass(frozen=True)
-class _IndexHit:
-    line: int
-    receiver_expr: str
-    arg_expr: str
-    loop_vars: tuple[str, ...]
+_IndexHit = declare_record('_IndexHit', [('line', 'int'), ('receiver_expr', 'str'), ('arg_expr', 'str'), ('loop_vars', 'tuple[str, ...]')])
 
 
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:

@@ -1,6 +1,7 @@
 """Positive maintenance requirements evaluated by the existing codemod preflight."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -29,13 +30,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonRepor
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
-@dataclass(frozen=True)
-class CallRequirementResolution(DataclassJsonReport):
-    """Shared consumer/provider call-count resolution."""
-
-    consumer: str
-    provider: str
-    call_count: int
+CallRequirementResolution = declare_record('CallRequirementResolution', [('consumer', 'str'), ('provider', 'str'), ('call_count', 'int')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -43,21 +38,10 @@ class DeclaredCallRequirementResolution(CallRequirementResolution):
     """One proved consumer/provider call relation."""
 
 
-@dataclass(frozen=True)
-class AbsentDeclarationRequirementResolution(DataclassJsonReport):
-    """One declaration proved absent from a selected final source scope."""
-
-    scope: str
-    absent_qualname: str
+AbsentDeclarationRequirementResolution = declare_record('AbsentDeclarationRequirementResolution', [('scope', 'str'), ('absent_qualname', 'str')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class InheritanceRequirementResolution(DataclassJsonReport):
-    """One consumer/provider ancestry answer."""
-
-    consumer: str
-    provider: str
-    inherited: bool
+InheritanceRequirementResolution = declare_record('InheritanceRequirementResolution', [('consumer', 'str'), ('provider', 'str'), ('inherited', 'bool')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)

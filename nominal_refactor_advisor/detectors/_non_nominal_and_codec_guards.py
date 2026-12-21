@@ -13,6 +13,7 @@ All three detectors share one cached single-pass AST projection (`NonNominalAndC
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict, deque
@@ -107,72 +108,25 @@ _MIN_NAMEDTUPLE_FIELDS = 3
 _MIN_FREE_FUNCTION_RECEIVER_CLUSTER = 4
 
 
-@dataclass(frozen=True)
-class CodecTargetReference:
-    """One direct codec boundary reference to a class name."""
-
-    target_name: str
-    line: int
-    label: str
+CodecTargetReference = declare_record('CodecTargetReference', [('target_name', 'str'), ('line', 'int'), ('label', 'str')])
 
 
-@dataclass(frozen=True, slots=True)
-class DataclassFieldTypeRef:
-    """Referenced type names in one direct dataclass field annotation."""
-
-    class_name: str
-    field_name: str
-    line: int
-    referenced_names: tuple[str, ...]
+DataclassFieldTypeRef = declare_record('DataclassFieldTypeRef', [('class_name', 'str'), ('field_name', 'str'), ('line', 'int'), ('referenced_names', 'tuple[str, ...]')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class StructuralRecordItem:
-    """Shared coordinates of a top-level structural record declaration."""
-
-    class_name: str
-    line: int
-    field_count: int
+StructuralRecordItem = declare_record('StructuralRecordItem', [('class_name', 'str'), ('line', 'int'), ('field_count', 'int')], slots=True)
 
 
-@dataclass(frozen=True)
-class StructuralDictRecord(StructuralRecordItem):
-    """One top-level `TypedDict` declaration."""
-
-    is_total_false: bool
+StructuralDictRecord = declare_record('StructuralDictRecord', [('is_total_false', 'bool')], _bases=(StructuralRecordItem,))
 
 
-@dataclass(frozen=True)
-class StructuralTupleRecord(StructuralRecordItem):
-    """One top-level `NamedTuple` declaration."""
-
-    has_mutable_field: bool
+StructuralTupleRecord = declare_record('StructuralTupleRecord', [('has_mutable_field', 'bool')], _bases=(StructuralRecordItem,))
 
 
-@dataclass(frozen=True)
-class ReceiverFreeFuncItem:
-    """One top-level function taking a same-module nominal class as parameter 1."""
-
-    receiver_class: str
-    func_name: str
-    line: int
+ReceiverFreeFuncItem = declare_record('ReceiverFreeFuncItem', [('receiver_class', 'str'), ('func_name', 'str'), ('line', 'int')])
 
 
-@dataclass(frozen=True)
-class NonNominalAndCodecModuleProjection:
-    """Compact cached per-module facts for P168, P169, and P170."""
-
-    file_path: str
-    module_name: str
-    is_test_module: bool
-    uses_field_codec: bool
-    uses_numba: bool
-    codec_targets: tuple[CodecTargetReference, ...]
-    field_type_refs: tuple[DataclassFieldTypeRef, ...]
-    dict_records: tuple[StructuralDictRecord, ...]
-    tuple_records: tuple[StructuralTupleRecord, ...]
-    kwargs_unpacked_types: frozenset[str]
-    receiver_free_funcs: tuple[ReceiverFreeFuncItem, ...]
+NonNominalAndCodecModuleProjection = declare_record('NonNominalAndCodecModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test_module', 'bool'), ('uses_field_codec', 'bool'), ('uses_numba', 'bool'), ('codec_targets', 'tuple[CodecTargetReference, ...]'), ('field_type_refs', 'tuple[DataclassFieldTypeRef, ...]'), ('dict_records', 'tuple[StructuralDictRecord, ...]'), ('tuple_records', 'tuple[StructuralTupleRecord, ...]'), ('kwargs_unpacked_types', 'frozenset[str]'), ('receiver_free_funcs', 'tuple[ReceiverFreeFuncItem, ...]')])
 
 
 def _string_constant_name_probe(node: ast.AST):

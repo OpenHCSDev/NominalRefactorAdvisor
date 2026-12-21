@@ -6,6 +6,7 @@ structural observation projections.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -282,35 +283,10 @@ class LiteralDispatchObservation(
         return f"{self.literal_kind}:{self.axis_fingerprint}"
 
 
-@dataclass(frozen=True)
-class SentinelTypeObservation(
-    StaticExecutionLevelMixin,
-    LineSymbolObservationMixin,
-    StructuralObservationTemplate,
-):
-    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
-    OBSERVATION_KIND = ObservationKind.SENTINEL_TYPE
-    line: int
-    symbol: str
-    sentinel_name: str
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty("sentinel_name")
-    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("sentinel_name")
+SentinelTypeObservation = declare_record('SentinelTypeObservation', [('line', 'int'), ('symbol', 'str'), ('sentinel_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name'))], _bases=(StaticExecutionLevelMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_EXECUTION_LEVEL': StructuralExecutionLevel.MODULE_BODY, 'OBSERVATION_KIND': ObservationKind.SENTINEL_TYPE})
 
 
-@dataclass(frozen=True)
-class DynamicMethodInjectionObservation(
-    FunctionBodyExecutionMixin,
-    LineSymbolObservationMixin,
-    StructuralObservationTemplate,
-):
-    OBSERVATION_KIND = ObservationKind.DYNAMIC_METHOD_INJECTION
-    line: int
-    symbol: str
-    mutator_name: str
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty("mutator_name")
-    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("mutator_name")
+DynamicMethodInjectionObservation = declare_record('DynamicMethodInjectionObservation', [('line', 'int'), ('symbol', 'str'), ('mutator_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name'))], _bases=(FunctionBodyExecutionMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.DYNAMIC_METHOD_INJECTION})
 
 
 @dataclass(frozen=True)
@@ -336,15 +312,7 @@ class BuilderCallShape(FunctionBodyCallLikeShape):
         return f"{self.callee_name}:{self.field_names}:{self.value_fingerprint}"
 
 
-@dataclass(frozen=True)
-class ModuleExpressionShape(LinenoSymbolObservationMixin):
-    """One maximal expression computed only from imported-module attributes."""
-
-    file_path: str
-    lineno: int
-    symbol: str
-    expression_key: str
-    expression_text: str
+ModuleExpressionShape = declare_record('ModuleExpressionShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('expression_key', 'str'), ('expression_text', 'str')], _bases=(LinenoSymbolObservationMixin,))
 
 
 @dataclass(frozen=True)
@@ -552,14 +520,7 @@ class ForeignUnionSubject(ForeignSubject):
         return names
 
 
-@dataclass(frozen=True)
-class ForeignObjectProducerSubject(ForeignUnionSubject):
-    """An object-typed method result whose receiver resolves to `members`.
-
-    A producer inside the scan leaves the ordinary family finding intact. A
-    resolved foreign receiver supplies raw input for this first admission test;
-    unresolved receivers and unverified free calls never construct this reading.
-    """
+ForeignObjectProducerSubject = declare_record('ForeignObjectProducerSubject', _bases=(ForeignUnionSubject,))
 
 
 @dataclass(frozen=True)
@@ -592,21 +553,10 @@ class DecodedOwnedClassSubject(ForeignSubject):
         return tuple(name for name in names if name not in self.decoded)
 
 
-@dataclass(frozen=True)
-class BinaryOperandSubject(DecodedOwnedClassSubject):
-    """A method's other operand, annotated as its own class or one of its listed bases
-    (`Update.can_replace(self, message: Message)`). Like `__eq__`, the answer depends on
-    both objects, so no override of the receiver alone can answer which class the
-    operand is: the test of the receiver's own class or that base decodes the operand.
-    A test of any other class still restates the family."""
+BinaryOperandSubject = declare_record('BinaryOperandSubject', _bases=(DecodedOwnedClassSubject,))
 
 
-@dataclass(frozen=True)
-class OwnClassBoundaryCoercerSubject(DecodedOwnedClassSubject):
-    """A boundary parameter (`Any` or unannotated) of a class's own `@classmethod` or
-    `@staticmethod` tested with `isinstance(value, OwnClass)`. That idempotent guard
-    is semantically identical to `isinstance(value, cls)` and decodes only `OwnClass`;
-    testing a subclass or another owned class still restates the family."""
+OwnClassBoundaryCoercerSubject = declare_record('OwnClassBoundaryCoercerSubject', _bases=(DecodedOwnedClassSubject,))
 
 
 @dataclass(frozen=True)
@@ -797,23 +747,10 @@ class DeclaredClassScope:
         return False
 
 
-@dataclass(frozen=True)
-class TypeTestModule:
-    """One module's type tests, kept even when empty so a scan knows its modules.
-    Whether each tested class is declared in the scan is decided against the whole scan."""
-
-    module_name: str
-    sites: tuple[TypeTestShape, ...]
+TypeTestModule = declare_record('TypeTestModule', [('module_name', 'str'), ('sites', 'tuple[TypeTestShape, ...]')])
 
 
-@dataclass(frozen=True)
-class ForeignFamilySiteShape(LinenoSymbolObservationMixin):
-    """One site whose tested classes are exactly one declared family's members."""
-
-    file_path: str
-    lineno: int
-    symbol: str
-    family: str
+ForeignFamilySiteShape = declare_record('ForeignFamilySiteShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('family', 'str')], _bases=(LinenoSymbolObservationMixin,))
 
 
 @dataclass(frozen=True)
@@ -823,12 +760,7 @@ class StaticProjectionSiteShape(ForeignFamilySiteShape):
     projector: str
 
 
-@dataclass(frozen=True)
-class ForeignFamilySiteModule:
-    """One module's sites of one family-routing shape, kept even when empty."""
-
-    module_name: str
-    sites: tuple[ForeignFamilySiteShape, ...]
+ForeignFamilySiteModule = declare_record('ForeignFamilySiteModule', [('module_name', 'str'), ('sites', 'tuple[ForeignFamilySiteShape, ...]')])
 
 
 @dataclass(frozen=True)

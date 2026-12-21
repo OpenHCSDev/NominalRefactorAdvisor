@@ -1,6 +1,7 @@
 """MCP request decoding and stdio framing, shared by the runtime gateway and worker."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import json
 from collections.abc import Mapping, Sequence
@@ -174,12 +175,7 @@ class _DictJsonAdapter(_JsonValueAdapter):
         return self.value
 
 
-@dataclass(frozen=True)
-class _RpcRequest:
-    id: JsonRpcId
-    has_id: bool
-    method: str
-    params: Mapping[str, object]
+_RpcRequest = declare_record('_RpcRequest', [('id', 'JsonRpcId'), ('has_id', 'bool'), ('method', 'str'), ('params', 'Mapping[str, object]')])
 
 
 def _optional_str(params: Mapping[str, object], key: str, default: str = "") -> str:

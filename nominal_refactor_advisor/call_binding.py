@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import (
@@ -203,11 +204,7 @@ class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParam
     pass
 
 
-@dataclass(frozen=True, slots=True)
-class UndefaultedUnannotatedParameter(
-    UndefaultedFunctionParameter, UnannotatedParameter
-):
-    pass
+UndefaultedUnannotatedParameter = declare_record('UndefaultedUnannotatedParameter', _bases=(UndefaultedFunctionParameter, UnannotatedParameter), slots=True)
 
 
 class ParameterRecord(ParameterDefaultQuestion[CompactFunctionParameter]):

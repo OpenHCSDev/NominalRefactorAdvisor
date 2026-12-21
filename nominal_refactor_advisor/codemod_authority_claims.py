@@ -1,6 +1,7 @@
 """Authority-claim payload, proof-resolution, and preflight declarations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from dataclasses import dataclass
 from typing import ClassVar
@@ -30,10 +31,7 @@ from nominal_refactor_advisor.taxonomy import (
 )
 
 
-class AuthorityClaimPayload:
-    """Payload field ownership for recipe authority claims."""
-
-    field_name: ClassVar[str] = "authority_claims"
+AuthorityClaimPayload = declare_member('AuthorityClaimPayload', field_name='authority_claims')
 
 
 file_path: str = "<codemod-plan>"
@@ -106,36 +104,16 @@ def _finding(
     )
 
 
-@dataclass(frozen=True)
-class SourceCreationConflictPreflightDetail(CodemodPayloadRecord):
-    """Conflicting source paths retained as typed failed-preflight evidence."""
-
-    duplicate_source_paths: tuple[str, ...]
-    existing_source_paths: tuple[str, ...]
+SourceCreationConflictPreflightDetail = declare_record('SourceCreationConflictPreflightDetail', [('duplicate_source_paths', 'tuple[str, ...]'), ('existing_source_paths', 'tuple[str, ...]')], _bases=(CodemodPayloadRecord,))
 
 
-@dataclass(frozen=True)
-class AuthorityClaimContextPreflightDetail(CodemodPayloadRecord):
-    """Recipe identity for an authority check lacking source context."""
-
-    recipe_id: str
+AuthorityClaimContextPreflightDetail = declare_record('AuthorityClaimContextPreflightDetail', [('recipe_id', 'str')], _bases=(CodemodPayloadRecord,))
 
 
-@dataclass(frozen=True)
-class AuthorityClaimDeclarationPreflightDetail(DataclassJsonReport):
-    """Typed nesting of a failed declaration-derived authority check."""
-
-    recipe_id: str
-    declaration_preflight: CodemodOperationPreflightReport
+AuthorityClaimDeclarationPreflightDetail = declare_record('AuthorityClaimDeclarationPreflightDetail', [('recipe_id', 'str'), ('declaration_preflight', 'CodemodOperationPreflightReport')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class AuthorityClaimResolutionPreflightDetail(DataclassJsonReport):
-    """Typed authority resolutions and findings retained until JSON emission."""
-
-    recipe_id: str
-    resolutions: tuple[AuthorityClaimResolution, ...]
-    findings: tuple[RefactorFinding, ...]
+AuthorityClaimResolutionPreflightDetail = declare_record('AuthorityClaimResolutionPreflightDetail', [('recipe_id', 'str'), ('resolutions', 'tuple[AuthorityClaimResolution, ...]'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(DataclassJsonReport,))
 
 
 def ast_target_authority_claim_from_target(

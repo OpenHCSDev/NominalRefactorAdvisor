@@ -10,6 +10,7 @@ stays.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 import ast
@@ -98,13 +99,7 @@ def statements_of(scope: ast.AST) -> list[ast.stmt]:
     return []
 
 
-@dataclass(frozen=True)
-class ScopedDefinition:
-    """A def statement with its dotted name and immediate lexical scope."""
-
-    qualname: str
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-    owner: ast.AST
+ScopedDefinition = declare_record('ScopedDefinition', [('qualname', 'str'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('owner', 'ast.AST')])
 
 
 def scoped_definitions(parsed_module: ParsedModule) -> Iterator[ScopedDefinition]:
@@ -326,22 +321,10 @@ def scope_nodes(node: ast.AST) -> Iterator[ast.AST]:
 # ---- the class shapes every family join reads
 
 
-@dataclass(frozen=True)
-class ConstantAnswer:
-    """A member whose declaration answers with one constant."""
-
-    member: str
-    value: str
-    lineno: int
+ConstantAnswer = declare_record('ConstantAnswer', [('member', 'str'), ('value', 'str'), ('lineno', 'int')])
 
 
-@dataclass(frozen=True)
-class FoldDeclaration:
-    """A method that returns a call of exactly one of its callable parameters."""
-
-    member: str
-    called_parameter: str
-    lineno: int
+FoldDeclaration = declare_record('FoldDeclaration', [('member', 'str'), ('called_parameter', 'str'), ('lineno', 'int')])
 
 
 @dataclass
@@ -428,14 +411,7 @@ class TypedReturnChurchRole(ReturnParamChurchRole):
         summary.behaviors.add((cls.tag, parameter))
 
 
-@dataclass(frozen=True)
-class ChurchDispatchDeclaration:
-    """A concrete family override that only picks/calls a caller parameter or no-ops."""
-
-    member: str
-    role: type[ChurchDispatchRole]
-    parameter: str
-    lineno: int
+ChurchDispatchDeclaration = declare_record('ChurchDispatchDeclaration', [('member', 'str'), ('role', 'type[ChurchDispatchRole]'), ('parameter', 'str'), ('lineno', 'int')])
 
 
 _PARAMETRIC_QUALIFIED_ANNOTATIONS = frozenset(
@@ -678,13 +654,7 @@ def absence_tuple_arities(node: ast.FunctionDef | ast.AsyncFunctionDef) -> froze
     return frozenset(arities)
 
 
-@dataclass(frozen=True)
-class TupleArity:
-    """A member whose every return is `()` or a one-element tuple, and which."""
-
-    member: str
-    arities: frozenset[int]
-    lineno: int
+TupleArity = declare_record('TupleArity', [('member', 'str'), ('arities', 'frozenset[int]'), ('lineno', 'int')])
 
 
 @dataclass
@@ -830,10 +800,7 @@ class ClassShape:
         )
 
 
-@dataclass(frozen=True)
-class ClassShapesModule:
-    module_name: str
-    classes: tuple[ClassShape, ...]
+ClassShapesModule = declare_record('ClassShapesModule', [('module_name', 'str'), ('classes', 'tuple[ClassShape, ...]')])
 
 
 class ClassShapeFamily(ShapeFamily[ClassShapesModule]):
@@ -858,50 +825,16 @@ class ClassShapeFamily(ShapeFamily[ClassShapesModule]):
 # ---- consumers: where an answer selects a branch, or a call passes lambdas
 
 
-@dataclass(frozen=True)
-class MemberUse(LinenoSymbolObservationMixin):
-    """`x.member` used by a consumer: where, and what `x` is declared to be.
-
-    `receiver` is `x` as its module declares it (`DeclaredPathProbeOwner`):
-    a parameter's annotation, the method's own class, a member's annotation or
-    a declared return, a declared collection's element, or a local bound from
-    one. The scan's declarations resolve it to the class it is declared as
-    (`ProbeOwner.resolved`); anything else says why it stays unresolved.
-    """
-
-    file_path: str
-    lineno: int
-    symbol: str
-    member: str
-    receiver: ProbeOwner
+MemberUse = declare_record('MemberUse', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('member', 'str'), ('receiver', 'ProbeOwner')], _bases=(LinenoSymbolObservationMixin,))
 
 
-@dataclass(frozen=True)
-class BranchRead(MemberUse):
-    """`x.member` (or `x.member()`) read in a test that selects a branch."""
-
-    called: bool
-    body_sources: tuple[str, ...]
-    """The modules the selected branches draw their imported names from: moving a
-    branch onto another module makes that module import these."""
+BranchRead = declare_record('BranchRead', [('called', 'bool'), ('body_sources', 'tuple[str, ...]')], _bases=(MemberUse,))
 
 
-@dataclass(frozen=True)
-class LambdaCall(MemberUse):
-    """`x.member(...)` called with two or more lambdas."""
-
-    lambdas: int
+LambdaCall = declare_record('LambdaCall', [('lambdas', 'int')], _bases=(MemberUse,))
 
 
-@dataclass(frozen=True)
-class ConsumerShapesModule:
-    """A module's member uses."""
-
-    module_name: str
-    branch_reads: tuple[BranchRead, ...]
-    lambda_calls: tuple[LambdaCall, ...]
-    imported_modules: tuple[str, ...]
-    """The modules this module imports at top level."""
+ConsumerShapesModule = declare_record('ConsumerShapesModule', [('module_name', 'str'), ('branch_reads', 'tuple[BranchRead, ...]'), ('lambda_calls', 'tuple[LambdaCall, ...]'), ('imported_modules', 'tuple[str, ...]')])
 
 
 def branch_bodies(node: ast.AST) -> Iterator[ast.AST]:
@@ -2541,23 +2474,10 @@ def _module_top_level_name_collector(_roots: Iterable[ast.AST]):
     return (all_symbols, class_names)
 
 
-@dataclass(frozen=True)
-class ZeroOneIterableClassInfo:
-    """Compact per-class summary for detecting 0/1-iteration absence wrappers."""
-
-    symbol: str
-    iter_arities: tuple[int, ...]
-    has_domain_methods: bool
-    none_factories: tuple[str, ...]
+ZeroOneIterableClassInfo = declare_record('ZeroOneIterableClassInfo', [('symbol', 'str'), ('iter_arities', 'tuple[int, ...]'), ('has_domain_methods', 'bool'), ('none_factories', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class ZeroOneIterableModule:
-    """Per-module 0/1-iterable classes and functions returning scanned class types."""
-
-    module_name: str
-    classes: tuple[ZeroOneIterableClassInfo, ...]
-    return_types: tuple[tuple[str, str], ...]
+ZeroOneIterableModule = declare_record('ZeroOneIterableModule', [('module_name', 'str'), ('classes', 'tuple[ZeroOneIterableClassInfo, ...]'), ('return_types', 'tuple[tuple[str, str], ...]')])
 
 
 class ZeroOneIterableClassFamily(ShapeFamily[ZeroOneIterableModule]):

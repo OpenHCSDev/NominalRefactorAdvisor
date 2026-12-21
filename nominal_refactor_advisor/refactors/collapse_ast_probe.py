@@ -22,6 +22,7 @@ already expresses directly with zero per-call object allocation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -157,33 +158,10 @@ def _has_return_stmt(stmts: Sequence[ast.stmt]) -> bool:
     return False
 
 
-@dataclass(frozen=True)
-class _ClassMethodWrapper:
-    name: str
-    node_arg_index: int
-    wrap_kind: str  # "raw" | "tuple" | "bool" | "list"
-    result_attr: str
-    init_arg_names: tuple[str, ...]
-    kwonly_arg_names: tuple[str, ...]
+_ClassMethodWrapper = declare_record('_ClassMethodWrapper', [('name', 'str'), ('node_arg_index', 'int'), ('wrap_kind', 'str'), ('result_attr', 'str'), ('init_arg_names', 'tuple[str, ...]'), ('kwonly_arg_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class _ProbePlan:
-    class_name: str
-    mode: str  # "inline_is_ast" | "inline_as_ast" | "inline_name_id" | "inline_attr_name" | "inline_collect" | "single_fn" | "singledispatch_fn" | "multi_attr_fn" | "dfs_fn"
-    ast_type_name: str
-    result_attr: str
-    result_attrs: tuple[str, ...]
-    getter_methods: frozenset[str]
-    default_expr_src: str
-    init_params: tuple[tuple[str, str | None, str | None], ...]  # (name, ann_src, attr_name)
-    mutates_param_attr: str | None
-    needed_semantic_imports: frozenset[str]
-    needs_singledispatch: bool
-    helper_name: str
-    helper_source: str
-    classmethods: tuple[_ClassMethodWrapper, ...]
-    list_mode: bool
+_ProbePlan = declare_record('_ProbePlan', [('class_name', 'str'), ('mode', 'str'), ('ast_type_name', 'str'), ('result_attr', 'str'), ('result_attrs', 'tuple[str, ...]'), ('getter_methods', 'frozenset[str]'), ('default_expr_src', 'str'), ('init_params', 'tuple[tuple[str, str | None, str | None], ...]'), ('mutates_param_attr', 'str | None'), ('needed_semantic_imports', 'frozenset[str]'), ('needs_singledispatch', 'bool'), ('helper_name', 'str'), ('helper_source', 'str'), ('classmethods', 'tuple[_ClassMethodWrapper, ...]'), ('list_mode', 'bool')])
 
 
 def _is_empty_list_expr(expr: ast.expr) -> bool:
@@ -1243,11 +1221,7 @@ def _stmt_suites_dispatch(node: ast.AST) -> tuple[list[ast.stmt], ...]:
             return ()
 
 
-@dataclass(frozen=True)
-class _SpanReplacement:
-    start_offset: int
-    end_offset: int
-    replacement: str
+_SpanReplacement = declare_record('_SpanReplacement', [('start_offset', 'int'), ('end_offset', 'int'), ('replacement', 'str')])
 
 
 def _line_col_to_offset(line_starts: Sequence[int], lineno: int, col: int) -> int:

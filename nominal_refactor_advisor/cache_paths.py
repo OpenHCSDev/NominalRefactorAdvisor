@@ -1,6 +1,7 @@
 """Shared filesystem locations for advisor caches."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -45,11 +46,7 @@ def open_wal_sqlite(
     return connection
 
 
-@dataclass(frozen=True, kw_only=True)
-class ParseCachePolicy:
-    """Boolean policy controlling parse-cache use."""
-
-    use_parse_cache: bool = True
+ParseCachePolicy = declare_record('ParseCachePolicy', [('use_parse_cache', 'bool', True)], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -358,28 +355,10 @@ advisor_cache_layout = AdvisorCacheLayout()
 
 
 
-@dataclass(frozen=True, kw_only=True)
-class AdvisorCacheRetentionPolicy:
-    """Bound persistent derived state without affecting analysis correctness."""
-
-    max_root_count: int = 128
-    max_total_bytes: int = 4 * 1024**3
-    max_root_bytes: int = 2 * 1024**3
-    max_root_file_count: int = 120_000
-    maintenance_interval_seconds: float = 3600.0
-    # An over-full root is pruned to this share of its cap, so it is not over again an hour later.
-    prune_target_share: float = 0.6
-    active_lock_seconds: float = 600.0
+AdvisorCacheRetentionPolicy = declare_record('AdvisorCacheRetentionPolicy', [('max_root_count', 'int', 128), ('max_total_bytes', 'int', 4 * 1024 ** 3), ('max_root_bytes', 'int', 2 * 1024 ** 3), ('max_root_file_count', 'int', 120000), ('maintenance_interval_seconds', 'float', 3600.0), ('prune_target_share', 'float', 0.6), ('active_lock_seconds', 'float', 600.0)], kw_only=True)
 
 
-@dataclass(frozen=True)
-class AdvisorCacheMaintenanceReport:
-    """Observable effects from one cache-retention pass."""
-
-    removed_root_count: int = 0
-    removed_file_count: int = 0
-    removed_bytes: int = 0
-    skipped: bool = False
+AdvisorCacheMaintenanceReport = declare_record('AdvisorCacheMaintenanceReport', [('removed_root_count', 'int', 0), ('removed_file_count', 'int', 0), ('removed_bytes', 'int', 0), ('skipped', 'bool', False)])
 
 
 @dataclass(frozen=True)

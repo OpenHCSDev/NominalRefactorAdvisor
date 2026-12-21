@@ -1,6 +1,7 @@
 """Repository joins for product-flow facts and their nominal authorities."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -707,26 +708,10 @@ class CompactResolvedFunctionCall(CompactFunctionCallResolution):
         return self
 
 
-@dataclass(frozen=True)
-class CompactOpenFunctionCall(CompactFunctionCallResolution):
-    """One projected call without a resolved function declaration."""
-
-    context: CompactFlowContext
-    call: CompactFunctionCall
-    open_target_resolution: CompactCallTargetResolution
-
-    target_resolution = AliasProperty[CompactCallTargetResolution]('open_target_resolution')
-
-    resolved_call = ConstantProperty[None](None)
+CompactOpenFunctionCall = declare_record('CompactOpenFunctionCall', [('context', 'CompactFlowContext'), ('call', 'CompactFunctionCall'), ('open_target_resolution', 'CompactCallTargetResolution')], _bases=(CompactFunctionCallResolution,), namespace={'target_resolution': AliasProperty[CompactCallTargetResolution]('open_target_resolution'), 'resolved_call': ConstantProperty[None](None)})
 
 
-@dataclass(frozen=True)
-class CompactCallableEscape:
-    """One non-call use retaining its complete target-resolution evidence."""
-
-    context: CompactFlowContext
-    use: CompactCallableReferenceUse
-    target_resolution: CompactCallTargetResolution
+CompactCallableEscape = declare_record('CompactCallableEscape', [('context', 'CompactFlowContext'), ('use', 'CompactCallableReferenceUse'), ('target_resolution', 'CompactCallTargetResolution')])
 
 
 @dataclass(frozen=True)
@@ -973,14 +958,7 @@ class CompactCallableComponentAuthorityProof:
         )
 
 
-@dataclass(frozen=True)
-class CompactResolvedProductConstruction:
-    """One explicit construction joined to its complete product authority."""
-
-    context: CompactFlowContext
-    call: CompactFunctionCall
-    construction: CompactProductConstruction
-    authority: CompactProductAuthority
+CompactResolvedProductConstruction = declare_record('CompactResolvedProductConstruction', [('context', 'CompactFlowContext'), ('call', 'CompactFunctionCall'), ('construction', 'CompactProductConstruction'), ('authority', 'CompactProductAuthority')])
 
 
 class CompactProductRuntimeViolation(StrEnum):
@@ -991,17 +969,7 @@ class CompactProductRuntimeViolation(StrEnum):
     UNRESOLVED_MUTATION_RECEIVER = "unresolved_mutation_receiver"
 
 
-@dataclass(frozen=True)
-class CompactProductRuntimeFailure:
-    """One retained source observation, shared by all affected product queries."""
-
-    context: CompactFlowContext
-    source_event: CompactMutation | CompactFunctionCall
-    target_resolution: CompactCallTargetResolution
-    violation: CompactProductRuntimeViolation
-
-    owner_symbol = AliasProperty[str]("context.owner_symbol")
-    line = AliasProperty[int]("source_event.line")
+CompactProductRuntimeFailure = declare_record('CompactProductRuntimeFailure', [('context', 'CompactFlowContext'), ('source_event', 'CompactMutation | CompactFunctionCall'), ('target_resolution', 'CompactCallTargetResolution'), ('violation', 'CompactProductRuntimeViolation')], namespace={'owner_symbol': AliasProperty[str]('context.owner_symbol'), 'line': AliasProperty[int]('source_event.line')})
 
 
 @dataclass(frozen=True, eq=False)
@@ -2848,11 +2816,7 @@ def _top_level_return_tokens_from_source(source: str) -> dict[str, frozenset[str
     return result
 
 
-@dataclass(frozen=True, slots=True)
-class ModuleTopLevelReturnAnnotations:
-    """Top-level function names paired with identifiers appearing in their return annotation."""
-
-    entries: tuple[tuple[str, tuple[str, ...]], ...]
+ModuleTopLevelReturnAnnotations = declare_record('ModuleTopLevelReturnAnnotations', [('entries', 'tuple[tuple[str, tuple[str, ...]], ...]')], slots=True)
 
 
 class TopLevelReturnAnnotationsFamily(

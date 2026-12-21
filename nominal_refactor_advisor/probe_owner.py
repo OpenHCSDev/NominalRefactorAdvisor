@@ -11,6 +11,7 @@ says which step failed.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -145,13 +146,7 @@ class ScannedEnclosingClassScope(EnclosingClassScope):
 _NO_ENCLOSING_CLASS_SCOPE = NoEnclosingClassScope()
 
 
-@dataclass(frozen=True)
-class ProbeOwnerContext:
-    """The scan's classes and the type checker's owners for unannotated receivers."""
-
-    classes: ScannedClasses
-    typed: Mapping[ReceiverSpan, ProbeOwner]
-    typing: DeclaredReceiverTyping
+ProbeOwnerContext = declare_record('ProbeOwnerContext', [('classes', 'ScannedClasses'), ('typed', 'Mapping[ReceiverSpan, ProbeOwner]'), ('typing', 'DeclaredReceiverTyping')])
 
 
 class ProbeOwner(ABC):

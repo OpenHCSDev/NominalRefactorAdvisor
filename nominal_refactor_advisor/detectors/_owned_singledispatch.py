@@ -1,6 +1,7 @@
 """Detect `@functools.singledispatch` / `@singledispatchmethod` switching on owned classes (IMPL-3 / IMPL-4)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -40,33 +41,13 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _DISPATCH_DECORATOR_NAMES = frozenset({"singledispatch", "singledispatchmethod"})
 
 
-@dataclass(frozen=True)
-class OwnedSingleDispatchSite(RestatingSite):
-    """Per-module compact projection of one `@singledispatch` dispatcher and its registrations."""
-
-    module_name: str
-    dispatcher_name: str
-    decorator_name: str
-    registered_targets: tuple[tuple[tuple[str, ...], int], ...]
+OwnedSingleDispatchSite = declare_record('OwnedSingleDispatchSite', [('module_name', 'str'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('registered_targets', 'tuple[tuple[tuple[str, ...], int], ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OwnedSingleDispatchModule(RestatingSiteModule):
-    """All `@singledispatch` dispatchers collected from one module."""
-
-    sites: tuple[OwnedSingleDispatchSite, ...]
+OwnedSingleDispatchModule = declare_record('OwnedSingleDispatchModule', [('sites', 'tuple[OwnedSingleDispatchSite, ...]')], _bases=(RestatingSiteModule,))
 
 
-@dataclass(frozen=True)
-class OwnedSingleDispatchCandidate:
-    """One `@singledispatch` / `@singledispatchmethod` dispatcher registering owned classes."""
-
-    file_path: str
-    line: int
-    dispatcher_name: str
-    decorator_name: str
-    owned_target_symbols: tuple[str, ...]
-    registration_lines: tuple[int, ...]
+OwnedSingleDispatchCandidate = declare_record('OwnedSingleDispatchCandidate', [('file_path', 'str'), ('line', 'int'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('owned_target_symbols', 'tuple[str, ...]'), ('registration_lines', 'tuple[int, ...]')])
 
 
 def _decorator_simple_name(decorator: ast.expr) -> str | None:

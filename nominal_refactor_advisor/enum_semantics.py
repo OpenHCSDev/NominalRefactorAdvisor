@@ -1,6 +1,7 @@
 """Nominal authority for standard-library enum declaration families."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -130,12 +131,7 @@ class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
             ) from error
 
 
-@dataclass(frozen=True, slots=True)
-class PythonEnumMemberDeclaration:
-    """One ordered enum-member declaration and its closed value proof."""
-
-    name: str
-    value: PythonEnumMemberValueABC
+PythonEnumMemberDeclaration = declare_record('PythonEnumMemberDeclaration', [('name', 'str'), ('value', 'PythonEnumMemberValueABC')], slots=True)
 
 
 class PythonEnumDeclarationFacet(ABC):

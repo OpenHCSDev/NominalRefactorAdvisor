@@ -1,6 +1,7 @@
 """A member its class declares exactly as the class it would inherit it from."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator
@@ -79,11 +80,7 @@ class OwnDictKeyReadSite(RestatingSite):
     """One constant attribute key read directly from a class/object own `__dict__` or `vars(...)`."""
 
 
-@dataclass(frozen=True)
-class OwnDictKeyReadModule(RestatingSiteModule):
-    """All own-`__dict__` constant key reads collected from one module."""
-
-    sites: tuple[OwnDictKeyReadSite, ...]
+OwnDictKeyReadModule = declare_record('OwnDictKeyReadModule', [('sites', 'tuple[OwnDictKeyReadSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _constant_string_key(expr: ast.expr) -> str:

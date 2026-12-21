@@ -10,6 +10,7 @@ hollow leaf classes with zero compatibility shims.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -513,16 +514,7 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.used_bare_class_ref = True
 
 
-@dataclass(frozen=True, slots=True)
-class _HollowEnumLeafSpec:
-    """One validated stateless hollow leaf class to fold into an `Enum` member."""
-
-    cls_obj: OverlapClass
-    module_name: str
-    simple_name: str
-    member_name: str
-    attr_values: Mapping[str, str]
-    attr_is_tuple: Mapping[str, bool]
+_HollowEnumLeafSpec = declare_record('_HollowEnumLeafSpec', [('cls_obj', 'OverlapClass'), ('module_name', 'str'), ('simple_name', 'str'), ('member_name', 'str'), ('attr_values', 'Mapping[str, str]'), ('attr_is_tuple', 'Mapping[str, bool]')], slots=True)
 
 
 def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:

@@ -7,6 +7,7 @@ reliably from the local AST.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -376,20 +377,10 @@ class CompactProductDeclarationFailure(NamedTuple):
     violation: CompactProductAuthorityViolation
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProductDeclarationSite:
-    """The source site that declares one product class: its symbol, file and line."""
-
-    class_symbol: str
-    file_path: str
-    line: int
+ProductDeclarationSite = declare_record('ProductDeclarationSite', [('class_symbol', 'str'), ('file_path', 'str'), ('line', 'int')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class CompactProductAuthorityFailure(ProductDeclarationSite):
-    """One failed product obligation attached to its declaration source."""
-
-    violation: CompactProductAuthorityViolation
+CompactProductAuthorityFailure = declare_record('CompactProductAuthorityFailure', [('violation', 'CompactProductAuthorityViolation')], _bases=(ProductDeclarationSite,), kw_only=True)
 
 
 def _dataclass_decorator_failures(
@@ -872,14 +863,7 @@ class ClassDeclaration(QualifiedDeclaration):
         return replace(self, declares_autoregister_meta=registers)
 
 
-@dataclass(frozen=True)
-class CompactClassValueConstruction:
-    """One class-owned construction of a nominal value declaration."""
-
-    assigned_name: str
-    constructor_name: str
-    keyword_names: tuple[str, ...]
-    line: int
+CompactClassValueConstruction = declare_record('CompactClassValueConstruction', [('assigned_name', 'str'), ('constructor_name', 'str'), ('keyword_names', 'tuple[str, ...]'), ('line', 'int')])
 
 
 class CompactNominalReference(ABC):
@@ -1129,11 +1113,7 @@ class CompactAnnotatedReturnDeclaration(CompactCallableDeclaration):
     return_annotation_expression: str
 
 
-@dataclass(frozen=True, slots=True)
-class CompactAnnotatedFunctionReturn(CompactAnnotatedReturnDeclaration):
-    """A callable `def` and the return type it declares."""
-
-    is_async: bool = False
+CompactAnnotatedFunctionReturn = declare_record('CompactAnnotatedFunctionReturn', [('is_async', 'bool', False)], _bases=(CompactAnnotatedReturnDeclaration,), slots=True)
 
 
 _NON_PROPERTY_BINDING_LABELS: dict[str, str] = {
@@ -1623,16 +1603,7 @@ class CompactDataclassFieldDeclaration(NamedTuple):
         )
 
 
-@dataclass(frozen=True)
-class CompactProductField:
-    """One effective dataclass field retaining its nominal declaration source."""
-
-    name: str
-    role: CompactDataclassFieldRole
-    binding: DataclassInitBinding
-    declaring_class_symbol: str
-    file_path: str
-    line: int
+CompactProductField = declare_record('CompactProductField', [('name', 'str'), ('role', 'CompactDataclassFieldRole'), ('binding', 'DataclassInitBinding'), ('declaring_class_symbol', 'str'), ('file_path', 'str'), ('line', 'int')])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1654,13 +1625,7 @@ class CompactProductAuthority(ProductDeclarationSite):
         return tuple(field.name for field in self.fields)
 
 
-@dataclass(frozen=True)
-class CompactProductAuthorityResolution(ABC):
-    """Nominal result of composing one class into a product authority."""
-
-    class_symbol: str
-
-    authority = ConstantProperty[CompactProductAuthority | None](None)
+CompactProductAuthorityResolution = declare_record('CompactProductAuthorityResolution', [('class_symbol', 'str')], _bases=(ABC,), namespace={'authority': ConstantProperty[CompactProductAuthority | None](None)})
 
 
 @dataclass(frozen=True)
@@ -1668,28 +1633,13 @@ class AbsentCompactProductAuthority(CompactProductAuthorityResolution):
     """A class declaration which does not claim dataclass product semantics."""
 
 
-@dataclass(frozen=True)
-class OpenCompactProductAuthority(CompactProductAuthorityResolution):
-    """A dataclass-like declaration with unresolved product obligations."""
-
-    failures: tuple[CompactProductAuthorityFailure, ...]
+OpenCompactProductAuthority = declare_record('OpenCompactProductAuthority', [('failures', 'tuple[CompactProductAuthorityFailure, ...]')], _bases=(CompactProductAuthorityResolution,))
 
 
-@dataclass(frozen=True)
-class ResolvedCompactProductAuthority(CompactProductAuthorityResolution):
-    """A dataclass schema proven by a complete linear declaration chain."""
-
-    resolved_authority: CompactProductAuthority
-
-    authority = AliasProperty[CompactProductAuthority]('resolved_authority')
+ResolvedCompactProductAuthority = declare_record('ResolvedCompactProductAuthority', [('resolved_authority', 'CompactProductAuthority')], _bases=(CompactProductAuthorityResolution,), namespace={'authority': AliasProperty[CompactProductAuthority]('resolved_authority')})
 
 
-@dataclass(frozen=True)
-class _CompactProductLineage:
-    """Internal source-carrying schema before target-specific admissibility."""
-
-    effective_fields: tuple[CompactProductField, ...]
-    failures: tuple[CompactProductAuthorityFailure, ...]
+_CompactProductLineage = declare_record('_CompactProductLineage', [('effective_fields', 'tuple[CompactProductField, ...]'), ('failures', 'tuple[CompactProductAuthorityFailure, ...]')])
 
 
 @dataclass(frozen=True)
@@ -1733,20 +1683,7 @@ class CompactClassBindingFacets:
         ).unbound
 
 
-@dataclass(frozen=True)
-class CompactStarResolvedFacets:
-    """A class's binding-sensitive facts as they are when the module's star
-    imports bind none of the names the class reads.
-
-    A module with `from x import *` cannot tell, alone, whether a later name is
-    the star import's or its own: its projection keeps the conservative facts.
-    These are the facts with every name in `root_names` taken as the module's
-    own. The class index uses them when the repository's export contracts
-    prove that every star origin excludes every one of those names.
-    """
-
-    root_names: frozenset[str]
-    facets: CompactClassBindingFacets
+CompactStarResolvedFacets = declare_record('CompactStarResolvedFacets', [('root_names', 'frozenset[str]'), ('facets', 'CompactClassBindingFacets')])
 
 
 @dataclass(frozen=True, slots=True)
@@ -3268,15 +3205,7 @@ class DeclaredFamilyBase(NamedTuple):
         return root in sys.stdlib_module_names and root not in scanned_roots
 
 
-@dataclass(frozen=True)
-class CompactRepeatedKeyedFamilyRoot(CompactSourceLocation):
-    class_name: str
-    family_bases: tuple[DeclaredFamilyBase, ...]
-    registry_key_attr_name: str
-    lookup_method_name: str
-    lookup_style: RegistryLookupStyle
-    error_type_name: str | None
-    abstract_hook_names: tuple[str, ...]
+CompactRepeatedKeyedFamilyRoot = declare_record('CompactRepeatedKeyedFamilyRoot', [('class_name', 'str'), ('family_bases', 'tuple[DeclaredFamilyBase, ...]'), ('registry_key_attr_name', 'str'), ('lookup_method_name', 'str'), ('lookup_style', 'RegistryLookupStyle'), ('error_type_name', 'str | None'), ('abstract_hook_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
 
 
 ClassDeclarationT = TypeVar("ClassDeclarationT", bound=ClassDeclaration)
@@ -4546,12 +4475,7 @@ class ModuleNominalBindingSnapshotPolicy(AttributedStrEnum):
     invalidates_on_star_import: bool
 
 
-@dataclass(frozen=True, slots=True)
-class CompactNominalBinding:
-    """One exact nominal origin selected by sequential module binding."""
-
-    qualified_name: str
-    kind: CompactNominalBindingKind
+CompactNominalBinding = declare_record('CompactNominalBinding', [('qualified_name', 'str'), ('kind', 'CompactNominalBindingKind')], slots=True)
 
 
 DecoratedDefinition: TypeAlias = (
@@ -5019,12 +4943,7 @@ class ModuleNominalBindingView(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class ModuleNominalBindingWitness:
-    """One resolved declaration and the lexical root requiring star exclusion."""
-
-    qualified_name: str
-    root_name: str
+ModuleNominalBindingWitness = declare_record('ModuleNominalBindingWitness', [('qualified_name', 'str'), ('root_name', 'str')])
 
 
 class ClassBodyDeclarationKind(StrEnum):

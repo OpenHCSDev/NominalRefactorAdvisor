@@ -1,6 +1,7 @@
 """Detector for subclass overrides that silently sever an inherited cooperative mixin `super()` chain."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -53,24 +54,10 @@ from nominal_refactor_advisor.codemod_authority_claims import ast_target_authori
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
-@dataclass(frozen=True)
-class CompactMethodSuperSite(RestatingSite):
-    """Per-method compact summary of `super()` calls, direct class calls, and own helper calls."""
-
-    class_qualname: str
-    method_name: str
-    is_abstract: bool
-    is_multi_parent: bool
-    super_called_methods: frozenset[str]
-    direct_class_calls: tuple[tuple[str, str], ...]
-    called_own_helpers: frozenset[str]
+CompactMethodSuperSite = declare_record('CompactMethodSuperSite', [('class_qualname', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_multi_parent', 'bool'), ('super_called_methods', 'frozenset[str]'), ('direct_class_calls', 'tuple[tuple[str, str], ...]'), ('called_own_helpers', 'frozenset[str]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class CompactMethodSuperModule(RestatingSiteModule):
-    """All class method super-chain summaries collected from one module."""
-
-    sites: tuple[CompactMethodSuperSite, ...]
+CompactMethodSuperModule = declare_record('CompactMethodSuperModule', [('sites', 'tuple[CompactMethodSuperSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 _SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset(

@@ -22,6 +22,7 @@ call site restates a module prefix outside the module namespace.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -230,16 +231,7 @@ class NamespaceMemberSpec:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class NamespaceClassInspection:
-    """Result of stateless namespace-bag AST inspection on one `ast.ClassDef`."""
-
-    ok: bool
-    reason: str
-    is_dataclass: bool
-    members: tuple[NamespaceMemberSpec, ...]
-    method_count: int
-    constant_count: int
+NamespaceClassInspection = declare_record('NamespaceClassInspection', [('ok', 'bool'), ('reason', 'str'), ('is_dataclass', 'bool'), ('members', 'tuple[NamespaceMemberSpec, ...]'), ('method_count', 'int'), ('constant_count', 'int')], slots=True)
 
 
 class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -1151,14 +1143,7 @@ def _module_uses_name_outside_lines(
     return probe.found
 
 
-@dataclass(frozen=True, slots=True)
-class ModuleNamespaceBindings:
-    """How one non-defining module imports and binds a candidate namespace class."""
-
-    local_names: frozenset[str]
-    module_aliases: frozenset[str]
-    matching_imports: tuple[ast.ImportFrom, ...]
-    refusal: str = ""
+ModuleNamespaceBindings = declare_record('ModuleNamespaceBindings', [('local_names', 'frozenset[str]'), ('module_aliases', 'frozenset[str]'), ('matching_imports', 'tuple[ast.ImportFrom, ...]'), ('refusal', 'str', '')], slots=True)
 
 
 def collect_module_namespace_class_bindings(

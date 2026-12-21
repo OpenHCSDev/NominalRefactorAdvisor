@@ -1,6 +1,7 @@
 """Detect capability markers nothing asks about (PatternId 96)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC
@@ -49,21 +50,10 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.class_base import _INERT_EXTERNAL_BASES
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
-@dataclass(frozen=True)
-class ClassHeader:
-    """One class as its header writes it: its name and the simple names of its bases."""
-
-    name: str
-    bases: tuple[str, ...]
+ClassHeader = declare_record('ClassHeader', [('name', 'str'), ('bases', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class ModuleNameUses:
-    """What one module says about class names: every header it declares, at any
-    depth, and every name it reads anywhere but a base list."""
-
-    headers: tuple[ClassHeader, ...]
-    read: tuple[str, ...]
+ModuleNameUses = declare_record('ModuleNameUses', [('headers', 'tuple[ClassHeader, ...]'), ('read', 'tuple[str, ...]')])
 
 
 class NamesReadOutsideBases(ast.NodeVisitor):

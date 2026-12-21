@@ -1,6 +1,7 @@
 """Repository proof for renaming one top-level declaration authority."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import io
@@ -1288,11 +1289,4 @@ class DeclarationRedirectProof(DeclarationAuthorityRenameProof):
         return proof_type._from_target(parsed_modules, redirected, new_name=bound_name)
 
 
-@dataclass(frozen=True)
-class DeclarationBuiltinRedirectProof(DeclarationRedirectProof):
-    """Closed repository proof that one declaration can be deleted and every
-    consumer read, unshadowed, the builtin it differs from only by name."""
-
-    module_proof_type: ClassVar[type[DeclarationAuthorityModuleRenameProof]] = (
-        DeclarationAuthorityModuleBuiltinRedirectProof
-    )
+DeclarationBuiltinRedirectProof = declare_record('DeclarationBuiltinRedirectProof', [('module_proof_type', 'ClassVar[type[DeclarationAuthorityModuleRenameProof]]', DeclarationAuthorityModuleBuiltinRedirectProof)], _bases=(DeclarationRedirectProof,))

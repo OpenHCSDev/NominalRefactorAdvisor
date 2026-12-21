@@ -33,6 +33,7 @@ close. Closing a cycle is a guard.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import keyword
 import math
@@ -83,44 +84,7 @@ must reach this weight (one method, a valued declaration and an annotation, or
 three annotations). A lone shared field is not reported at all."""
 
 
-class OwnerReceiptKind(ReceiptKind):
-    """One kind of fact about a candidate owner, with its log-odds weight per unit."""
-
-    HOLDS_DECLARATION = "holds_declaration", 0.5, False
-    ANCESTOR_OF_BOTH = "ancestor_of_both", 1.0, False
-    SERVES_CONSUMER = "serves_consumer", 0.25, False
-    ALREADY_IMPORTED = "already_imported", 0.5, False
-    IMPORT_ADDED = "import_added", -0.25, False
-    OTHER_DESCENDANT = "other_descendant", -0.25, False
-    ALSO_RESTATED_BY = "also_restated_by", 0.5, False
-    NEW_CLASS = "new_class", -0.5, False
-    BRINGS_DECLARATIONS = "brings_declarations", -0.25, False
-    CYCLE_CREATED = "cycle_created", 0.0, True, NeededInput.SOURCE_CHANGE
-    EXTERNAL_DEPENDENCY_ADDED = "external_dependency_added", 0.0, True, NeededInput.SOURCE_CHANGE
-    CROSS_PACKAGE_EDGE_ADDED = "cross_package_edge_added", 0.0, True, NeededInput.OWNER_PICK
-    PLACED_BELOW = "placed_below", -0.25, False
-    CONSTRUCTION_CHANGED = "construction_changed", 0.0, True, NeededInput.SOURCE_CHANGE
-    FIELD_ORDER_CHANGED = "field_order_changed", 0.0, True, NeededInput.SOURCE_CHANGE
-    FIELD_ORDER_READ = "field_order_read", 0.0, True, NeededInput.SOURCE_CHANGE
-    KEYWORD_ONLY_COMPOSITION = "keyword_only_composition", -0.25, False
-    POSITIONAL_CONSTRUCTION = "positional_construction", 0.0, True, NeededInput.SOURCE_CHANGE
-    BASE_SERVES_OTHERS = "base_serves_others", 0.0, True, NeededInput.OWNER_PICK
-    OWNER_NOT_CONTAINED = "owner_not_contained", 0.0, True, NeededInput.OWNER_PICK
-    DIFFERENT_CONSTRUCTION = "different_construction", 0.0, True, NeededInput.SOURCE_CHANGE
-    CONFLICTING_DECLARATION = "conflicting_declaration", 0.0, True, NeededInput.SOURCE_CHANGE
-    COPIED_FROM = "copied_from", 0.0, True, NeededInput.OPERATION
-    COPIED_HERE_ONLY = "copied_here_only", -0.25, False
-    BUILT_WITHOUT_SOURCE = "built_without_source", 0.0, True, NeededInput.SOURCE_CHANGE
-    COPIES_ONE_VALUE = "copies_one_value", 1.0, False
-    SERVES_CALL_SITES = "serves_call_sites", 0.5, False
-    NO_EXACT_SUBSTITUTION = "no_exact_substitution", 0.0, True, NeededInput.PROOF
-    OWNED_BY_EXISTING_CLASSES = "owned_by_existing_classes", 0.0, True, NeededInput.OWNER_PICK
-    PLAYS_SAME_ROLE = "plays_same_role", 1.0, False
-    INHERITED_SHARE = "inherited_share", 0.0, True, NeededInput.OPERATION
-    HOISTS_INHERITED = "hoists_inherited", -0.25, False
-    ALSO_DECLARED_BY = "also_declared_by", -0.5, False
-    FROZEN_DIFFERS = "frozen_differs", 0.0, True, NeededInput.SOURCE_CHANGE
-    KEEPS_OWN_DECLARATION = "keeps_own_declaration", 0.0, False
+OwnerReceiptKind = declare_member('OwnerReceiptKind', (ReceiptKind,), HOLDS_DECLARATION=('holds_declaration', 0.5, False), ANCESTOR_OF_BOTH=('ancestor_of_both', 1.0, False), SERVES_CONSUMER=('serves_consumer', 0.25, False), ALREADY_IMPORTED=('already_imported', 0.5, False), IMPORT_ADDED=('import_added', -0.25, False), OTHER_DESCENDANT=('other_descendant', -0.25, False), ALSO_RESTATED_BY=('also_restated_by', 0.5, False), NEW_CLASS=('new_class', -0.5, False), BRINGS_DECLARATIONS=('brings_declarations', -0.25, False), CYCLE_CREATED=('cycle_created', 0.0, True, NeededInput.SOURCE_CHANGE), EXTERNAL_DEPENDENCY_ADDED=('external_dependency_added', 0.0, True, NeededInput.SOURCE_CHANGE), CROSS_PACKAGE_EDGE_ADDED=('cross_package_edge_added', 0.0, True, NeededInput.OWNER_PICK), PLACED_BELOW=('placed_below', -0.25, False), CONSTRUCTION_CHANGED=('construction_changed', 0.0, True, NeededInput.SOURCE_CHANGE), FIELD_ORDER_CHANGED=('field_order_changed', 0.0, True, NeededInput.SOURCE_CHANGE), FIELD_ORDER_READ=('field_order_read', 0.0, True, NeededInput.SOURCE_CHANGE), KEYWORD_ONLY_COMPOSITION=('keyword_only_composition', -0.25, False), POSITIONAL_CONSTRUCTION=('positional_construction', 0.0, True, NeededInput.SOURCE_CHANGE), BASE_SERVES_OTHERS=('base_serves_others', 0.0, True, NeededInput.OWNER_PICK), OWNER_NOT_CONTAINED=('owner_not_contained', 0.0, True, NeededInput.OWNER_PICK), DIFFERENT_CONSTRUCTION=('different_construction', 0.0, True, NeededInput.SOURCE_CHANGE), CONFLICTING_DECLARATION=('conflicting_declaration', 0.0, True, NeededInput.SOURCE_CHANGE), COPIED_FROM=('copied_from', 0.0, True, NeededInput.OPERATION), COPIED_HERE_ONLY=('copied_here_only', -0.25, False), BUILT_WITHOUT_SOURCE=('built_without_source', 0.0, True, NeededInput.SOURCE_CHANGE), COPIES_ONE_VALUE=('copies_one_value', 1.0, False), SERVES_CALL_SITES=('serves_call_sites', 0.5, False), NO_EXACT_SUBSTITUTION=('no_exact_substitution', 0.0, True, NeededInput.PROOF), OWNED_BY_EXISTING_CLASSES=('owned_by_existing_classes', 0.0, True, NeededInput.OWNER_PICK), PLAYS_SAME_ROLE=('plays_same_role', 1.0, False), INHERITED_SHARE=('inherited_share', 0.0, True, NeededInput.OPERATION), HOISTS_INHERITED=('hoists_inherited', -0.25, False), ALSO_DECLARED_BY=('also_declared_by', -0.5, False), FROZEN_DIFFERS=('frozen_differs', 0.0, True, NeededInput.SOURCE_CHANGE), KEEPS_OWN_DECLARATION=('keeps_own_declaration', 0.0, False))
 
 
 SERVED_CONSUMER_CAP = 4
@@ -128,13 +92,7 @@ SERVED_CONSUMER_CAP = 4
 candidate's score."""
 
 
-@dataclass(frozen=True)
-class OwnerCost(SemanticRecord):
-    """What choosing the candidate does to the source."""
-
-    statements_rewritten: int
-    imports_added: int
-    cycles_created: int
+OwnerCost = declare_record('OwnerCost', [('statements_rewritten', 'int'), ('imports_added', 'int'), ('cycles_created', 'int')], _bases=(SemanticRecord,))
 
 
 def _pascal_name(raw: str, fallback: str = "Shared") -> str:
@@ -284,11 +242,7 @@ class SymbolOwnerCandidateABC(OwnerCandidate):
         return (self.symbol,)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ScannedClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
-    """An owner that is one scanned class, named by its symbol."""
-
-    symbol: str = ""
+ScannedClassOwner = declare_record('ScannedClassOwner', [('symbol', 'str', '')], _bases=(SymbolOwnerCandidateABC, BlockOwnerCandidate), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -519,13 +473,7 @@ class HoistingMixinOwner(NewMixinOwner):
         )
 
 
-@dataclass(frozen=True)
-class OwnerPickOutcome(SemanticRecord):
-    """What became of one extract-mixin or roster finding under the picks."""
-
-    finding: str
-    outcome: str
-    detail: str
+OwnerPickOutcome = declare_record('OwnerPickOutcome', [('finding', 'str'), ('outcome', 'str'), ('detail', 'str')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -986,13 +934,7 @@ class ModuleImportGraph:
         )
 
 
-@dataclass(frozen=True)
-class LowerHome:
-    """Where a moved declaration goes to avoid a cycle, and whether that module
-    evaluates annotations as its source module does."""
-
-    module: str
-    keeps_annotation_mode: bool
+LowerHome = declare_record('LowerHome', [('module', 'str'), ('keeps_annotation_mode', 'bool')])
 
 def common_package(modules: Iterable[str]) -> str:
     """The deepest package that holds every one of `modules`; empty when they

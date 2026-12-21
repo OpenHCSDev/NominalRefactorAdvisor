@@ -9,6 +9,7 @@ and deletes (or, when non-branching data reads remain, constantizes) the derived
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from functools import singledispatch
@@ -228,14 +229,7 @@ class _FactoryFieldDefault(_FieldDefault):
         return True
 
 
-@dataclass(frozen=True)
-class _DataclassFieldSpec:
-    """One `__init__` parameter derived from a frozen dataclass field declaration."""
-
-    name: str
-    annotation: ast.expr
-    default: _FieldDefault
-    kw_only: bool
+_DataclassFieldSpec = declare_record('_DataclassFieldSpec', [('name', 'str'), ('annotation', 'ast.expr'), ('default', '_FieldDefault'), ('kw_only', 'bool')])
 
 
 def _is_none_const(node: ast.AST) -> bool:
@@ -285,13 +279,7 @@ def _find_frozen_dataclass_decorator(
     return None
 
 
-@dataclass
-class _DataclassFieldArgState:
-    """Mutable builder accumulating parsed `dataclasses.field(...)` keyword options."""
-
-    init_enabled: bool = True
-    kw_only: bool = False
-    default: _FieldDefault = field(default_factory=_RequiredFieldDefault)
+_DataclassFieldArgState = declare_record('_DataclassFieldArgState', [('init_enabled', 'bool', True), ('kw_only', 'bool', False), ('default', '_FieldDefault', field(default_factory=_RequiredFieldDefault))], frozen=False)
 
 
 class _DataclassFieldKeywordRule(Family, ABC, root=True, affix="FieldKeyword"):
@@ -582,11 +570,7 @@ def _bind_ctor_args(
     return bound
 
 
-@dataclass(frozen=True, slots=True)
-class _StaticValue:
-    """Marker wrapper separating a known Python constant from unknown expressions."""
-
-    value: object
+_StaticValue = declare_record('_StaticValue', [('value', 'object')], slots=True)
 
 
 def _static_literal(expr: ast.expr) -> _StaticValue | None:
@@ -1359,16 +1343,7 @@ class _SwapNamesTransformer(ast.NodeTransformer):
         return node
 
 
-@dataclass(frozen=True)
-class _DoubleDispatchSecondStage:
-    """Second-stage dispatch method for a same-predicate two-receiver expression."""
-
-    method_name: str
-    first_param_name: str
-    remaining_args: tuple[CapturedArgument, ...]
-    false_body: tuple[ast.stmt, ...]
-    true_body: tuple[ast.stmt, ...]
-    consumed_test_node: ast.expr
+_DoubleDispatchSecondStage = declare_record('_DoubleDispatchSecondStage', [('method_name', 'str'), ('first_param_name', 'str'), ('remaining_args', 'tuple[CapturedArgument, ...]'), ('false_body', 'tuple[ast.stmt, ...]'), ('true_body', 'tuple[ast.stmt, ...]'), ('consumed_test_node', 'ast.expr')])
 
 
 def _fold_second_stage(

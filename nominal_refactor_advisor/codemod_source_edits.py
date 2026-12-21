@@ -1,6 +1,7 @@
 """Physical source-edit algebra for codemod execution."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import io
@@ -81,13 +82,7 @@ from nominal_refactor_advisor.source_index import (
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
-@dataclass
-class TokenDelimiterScanState:
-    """Mutable nesting cursor updated polymorphically by `SourceTokenDelimiter`."""
-
-    depth: int = 0
-    seen_open: bool = False
-    stopped: bool = False
+TokenDelimiterScanState = declare_record('TokenDelimiterScanState', [('depth', 'int', 0), ('seen_open', 'bool', False), ('stopped', 'bool', False)], frozen=False)
 
 
 class SourceTokenDelimiter(Family, ABC, root=True, affix="Delimiter"):
@@ -1317,10 +1312,7 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceFileDeletion(OperationFileChangeMixin):
-    """Delete one indexed source path. The deleting operation proves nothing
-    still needs the file; no span edit may land in it in the same document."""
+SourceFileDeletion = declare_record('SourceFileDeletion', _bases=(OperationFileChangeMixin,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2802,20 +2794,10 @@ def _joined_rationales(rationales: Iterable[str]) -> str:
     return " ".join(unique_rationales)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceRewriteDelta(ReplacementSource):
-    """Replacement source shared by planned and simulated target rewrites."""
-
-    operation: ClassVar[RewriteOperation] = RewriteOperation.REPLACE_TARGET
-    rationale: str = ""
-    contributors: tuple[SourceRewriteContributor, ...] = ()
+SourceRewriteDelta = declare_record('SourceRewriteDelta', [('operation', 'ClassVar[RewriteOperation]', RewriteOperation.REPLACE_TARGET), ('rationale', 'str', ''), ('contributors', 'tuple[SourceRewriteContributor, ...]', ())], _bases=(ReplacementSource,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class PlannedSourceRewrite(SourceRewriteDelta):
-    """One planned source rewrite against an AST target digest."""
-
-    target_id: str
+PlannedSourceRewrite = declare_record('PlannedSourceRewrite', [('target_id', 'str')], _bases=(SourceRewriteDelta,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2834,12 +2816,7 @@ class SimulatedSourceRewrite(
         return self.operation
 
 
-@dataclass(frozen=True)
-class ResolvedSourceRewrite:
-    """Planned rewrite paired with its source-index target geometry."""
-
-    rewrite: PlannedSourceRewrite
-    target: AstTargetDigest
+ResolvedSourceRewrite = declare_record('ResolvedSourceRewrite', [('rewrite', 'PlannedSourceRewrite'), ('target', 'AstTargetDigest')])
 
 
 class PlannedRewriteConflictError(ValueError):

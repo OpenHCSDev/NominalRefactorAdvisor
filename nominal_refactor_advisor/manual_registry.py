@@ -1,6 +1,7 @@
 """Source-derived proof models for registry refactors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC
@@ -337,12 +338,7 @@ class RegistryEntries(ABC):
             raise ValueError("Registry keys must be unique")
 
 
-@dataclass(frozen=True)
-class DirectManualRegistryEntry(SourceClassKeyEntry):
-    """One manual class-registration edge recovered directly from source."""
-
-    registry_name: str
-    removal_node: ast.stmt
+DirectManualRegistryEntry = declare_record('DirectManualRegistryEntry', [('registry_name', 'str'), ('removal_node', 'ast.stmt')], _bases=(SourceClassKeyEntry,))
 
 
 @dataclass(frozen=True)

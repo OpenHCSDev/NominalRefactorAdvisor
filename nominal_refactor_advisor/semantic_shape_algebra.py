@@ -1,6 +1,7 @@
 """Proof-carrying finite shape derivation helpers."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import (
     Counter,
@@ -19,21 +20,10 @@ ValueT = TypeVar("ValueT")
 EnumT = TypeVar("EnumT", bound=Enum)
 
 
-@dataclass(frozen=True)
-class ExhaustivePolicyProof:
-    """Runtime proof that a finite policy catalog covers exactly one closed key set."""
-
-    expected_keys: frozenset[Hashable]
-    actual_keys: frozenset[Hashable]
+ExhaustivePolicyProof = declare_record('ExhaustivePolicyProof', [('expected_keys', 'frozenset[Hashable]'), ('actual_keys', 'frozenset[Hashable]')])
 
 
-@dataclass(frozen=True)
-class ProjectionSurfaceCoverageProof:
-    """Proof that several derived surfaces cover the same finite semantic axis."""
-
-    surface_names: tuple[str, ...]
-    expected_keys: frozenset[Hashable]
-    decompression_keys: Mapping[str, str]
+ProjectionSurfaceCoverageProof = declare_record('ProjectionSurfaceCoverageProof', [('surface_names', 'tuple[str, ...]'), ('expected_keys', 'frozenset[Hashable]'), ('decompression_keys', 'Mapping[str, str]')])
 
 
 @dataclass(frozen=True)

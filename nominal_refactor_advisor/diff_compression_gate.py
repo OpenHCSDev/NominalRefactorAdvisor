@@ -1,6 +1,7 @@
 """Anti-gaming MDL / code-size compression gates and leverage ranking for NRA."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.report_text import LineReport
 
@@ -62,13 +63,7 @@ class _ModuleSizeVisitor(ast.NodeVisitor):
         super().generic_visit(node)
 
 
-@dataclass(frozen=True)
-class CodeSizeDelta(DataclassJsonReport):
-    """Shared net class-count, logical-LOC, and AST-node delta across changed modules."""
-
-    class_delta: int = 0
-    loc_delta: int = 0
-    ast_node_delta: int = 0
+CodeSizeDelta = declare_record('CodeSizeDelta', [('class_delta', 'int', 0), ('loc_delta', 'int', 0), ('ast_node_delta', 'int', 0)], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -334,13 +329,7 @@ def touched_file_collapse_commands(
     return tuple(commands)
 
 
-@dataclass(frozen=True, slots=True)
-class _LocatedGateRecord(DataclassJsonReport):
-    """Shared source location fields for compression-gate finding records."""
-
-    rel_path: str
-    line: int
-    symbol: str
+_LocatedGateRecord = declare_record('_LocatedGateRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(DataclassJsonReport,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1042,14 +1031,7 @@ _ABSTRACTION_BASE_NAMES = frozenset({"Protocol", "ABC", "Generic"})
 _ADAPTER_NAME_SUFFIXES = ("Adapter", "Wrapper", "Bridge", "Shim")
 
 
-@dataclass(frozen=True)
-class GeneralizationTaxRecord(_LocatedGateRecord):
-    """Newly added Protocol/generic base or adapter with <=1 consumer that inflated net LOC."""
-
-    abstraction_kind: str
-    class_loc: int
-    consumer_count: int
-    effective_loc_delta: int
+GeneralizationTaxRecord = declare_record('GeneralizationTaxRecord', [('abstraction_kind', 'str'), ('class_loc', 'int'), ('consumer_count', 'int'), ('effective_loc_delta', 'int')], _bases=(_LocatedGateRecord,))
 
 
 def _expr_tail_name(node: ast.expr) -> str:
@@ -1238,16 +1220,7 @@ _THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class ThinLeafCreationRecord(_LocatedGateRecord):
-    """Evidence that a diff minted a new thin subclass/DTO into an already-dense family."""
-
-    family_owner: str
-    family_kind: str
-    existing_sibling_count: int
-    thin_sibling_count: int
-    data_field_count: int
-    class_delta: int
+ThinLeafCreationRecord = declare_record('ThinLeafCreationRecord', [('family_owner', 'str'), ('family_kind', 'str'), ('existing_sibling_count', 'int'), ('thin_sibling_count', 'int'), ('data_field_count', 'int'), ('class_delta', 'int')], _bases=(_LocatedGateRecord,))
 
 
 @dataclass(frozen=True)

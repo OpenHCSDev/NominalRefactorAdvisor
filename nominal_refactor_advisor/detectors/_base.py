@@ -6,6 +6,7 @@ detector implementations.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -1439,19 +1440,10 @@ class CompactClassRepositoryContext:
         self._derived.clear()
 
 
-@dataclass(frozen=True)
-class CompactProjectionContextCacheKey:
-    """Identity of one shared single-family detector context."""
-
-    family: type[CollectedFamily]
-    context_builder: CompactProjectionContextBuilder
+CompactProjectionContextCacheKey = declare_record('CompactProjectionContextCacheKey', [('family', 'type[CollectedFamily]'), ('context_builder', 'CompactProjectionContextBuilder')])
 
 
-@dataclass(frozen=True)
-class CompactProjectionGroupContextCacheKey:
-    """Identity of one shared multi-family detector context."""
-
-    context_builder: CompactProjectionGroupContextBuilder
+CompactProjectionGroupContextCacheKey = declare_record('CompactProjectionGroupContextCacheKey', [('context_builder', 'CompactProjectionGroupContextBuilder')])
 
 
 class CompactModuleProjectionDetectorMixin(
@@ -2524,10 +2516,7 @@ class CandidateCollectorScope(StrEnum):
         )
 
 
-@dataclass(frozen=True)
-class CandidateCollectorBaseShape:
-    scope: CandidateCollectorScope
-    uses_config: bool
+CandidateCollectorBaseShape = declare_record('CandidateCollectorBaseShape', [('scope', 'CandidateCollectorScope'), ('uses_config', 'bool')])
 
 
 @dataclass(frozen=True)
@@ -4244,10 +4233,7 @@ class DispatchAlgebraAuthority:
 DISPATCH_ALGEBRA_AUTHORITY = DispatchAlgebraAuthority()
 
 
-@dataclass(frozen=True)
-class _LineCaseSpec(ABC):
-    line: int
-    case_names: tuple[str, ...]
+_LineCaseSpec = declare_record('_LineCaseSpec', [('line', 'int'), ('case_names', 'tuple[str, ...]')], _bases=(ABC,))
 
 
 @dataclass(frozen=True)
@@ -4260,23 +4246,13 @@ class _ModuleConstantBinding:
         return () if self.constructor_name is None else (self.constructor_name,)
 
 
-@dataclass(frozen=True)
-class _SelectionDictCompContext:
-    returned: ast.DictComp
-    generator: ast.comprehension
+_SelectionDictCompContext = declare_record('_SelectionDictCompContext', [('returned', 'ast.DictComp'), ('generator', 'ast.comprehension')])
 
 
-@dataclass(frozen=True)
-class _SelectionHelperShape:
-    function_name: str
-    selected_field_name: str
-    line: int
+_SelectionHelperShape = declare_record('_SelectionHelperShape', [('function_name', 'str'), ('selected_field_name', 'str'), ('line', 'int')])
 
 
-@dataclass(frozen=True)
-class _SelectionLookupShape:
-    function_name: str
-    line: int
+_SelectionLookupShape = declare_record('_SelectionLookupShape', [('function_name', 'str'), ('line', 'int')])
 
 
 _TYPE_NAME_LITERAL = "type"
@@ -4656,10 +4632,7 @@ def _module_keyed_selection_helper_candidates(
     )
 
 
-@dataclass(frozen=True)
-class _FileAxisCaseSpec(_LineCaseSpec):
-    file_path: str
-    key_type_name: str
+_FileAxisCaseSpec = declare_record('_FileAxisCaseSpec', [('file_path', 'str'), ('key_type_name', 'str')], _bases=(_LineCaseSpec,))
 
 
 @dataclass(frozen=True)
@@ -4977,11 +4950,7 @@ def _cross_module_axis_shadow_family_candidates_from_specs(
     )
 
 
-@dataclass(frozen=True)
-class ResidualClosedAxisBranchingIdentity:
-    file_path: str
-    qualname: str
-    key_type_name: str
+ResidualClosedAxisBranchingIdentity = declare_record('ResidualClosedAxisBranchingIdentity', [('file_path', 'str'), ('qualname', 'str'), ('key_type_name', 'str')])
 
 
 def _residual_closed_axis_branching_candidates_from_compact_specs(
@@ -6823,36 +6792,16 @@ class QualnameWitnessNameMixin(WitnessNameAliasMixin):
 
 
 
-@dataclass(frozen=True)
-class EvidenceLocationsWitnessCandidate(LineWitnessCandidate):
-    evidence_locations: tuple[SourceLocation, ...]
-    evidence = AliasProperty[tuple[SourceLocation, ...]]("evidence_locations")
+EvidenceLocationsWitnessCandidate = declare_record('EvidenceLocationsWitnessCandidate', [('evidence_locations', 'tuple[SourceLocation, ...]')], _bases=(LineWitnessCandidate,), namespace={'evidence': AliasProperty[tuple[SourceLocation, ...]]('evidence_locations')})
 
 
-@dataclass(frozen=True)
-class FunctionFamilyEvidenceSurface:
-    function_names: tuple[str, ...]
-    line_numbers: tuple[int, ...]
-    evidence_locations: ClassVar[ZippedSourceLocationEvidenceProperty] = (
-        ZippedSourceLocationEvidenceProperty("line_numbers", "function_names")
-    )
+FunctionFamilyEvidenceSurface = declare_record('FunctionFamilyEvidenceSurface', [('function_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('evidence_locations', 'ClassVar[ZippedSourceLocationEvidenceProperty]', ZippedSourceLocationEvidenceProperty('line_numbers', 'function_names'))])
 
 
-@dataclass(frozen=True)
-class FunctionEvidenceLocationsCandidate(
-    FunctionFamilyEvidenceSurface,
-    LineWitnessCandidate,
-):
-    pass
+FunctionEvidenceLocationsCandidate = declare_record('FunctionEvidenceLocationsCandidate', _bases=(FunctionFamilyEvidenceSurface, LineWitnessCandidate))
 
 
-@dataclass(frozen=True)
-class MethodEvidenceLocationsCandidate(LineWitnessCandidate):
-    method_names: tuple[str, ...]
-    line_numbers: tuple[int, ...]
-    evidence_locations: ClassVar[ZippedSourceLocationEvidenceProperty] = (
-        ZippedSourceLocationEvidenceProperty("line_numbers", "method_names")
-    )
+MethodEvidenceLocationsCandidate = declare_record('MethodEvidenceLocationsCandidate', [('method_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('evidence_locations', 'ClassVar[ZippedSourceLocationEvidenceProperty]', ZippedSourceLocationEvidenceProperty('line_numbers', 'method_names'))], _bases=(LineWitnessCandidate,))
 
 
 @dataclass(frozen=True)
@@ -6860,10 +6809,7 @@ class ClassLineWitnessCandidate(ClassNameWitnessNameMixin, LineWitnessCandidate)
     class_name: str
 
 
-@dataclass(frozen=True)
-class FunctionLineWitnessCandidate(LineWitnessCandidate):
-    function_name: str
-    witness_name = AliasProperty[str]("function_name")
+FunctionLineWitnessCandidate = declare_record('FunctionLineWitnessCandidate', [('function_name', 'str')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('function_name')})
 
 
 @dataclass(frozen=True)
@@ -6878,16 +6824,7 @@ class ClassMethodLineWitnessCandidate(LineWitnessCandidate):
     witness_name: ClassVar[AliasProperty[str]] = AliasProperty("symbol")
 
 
-@dataclass(frozen=True)
-class NominalAuthorityShape(SourceLineReference):
-    class_name: str
-    declared_base_names: tuple[str, ...]
-    ancestor_names: tuple[str, ...]
-    field_names: tuple[str, ...]
-    field_type_map: tuple[tuple[str, str], ...]
-    method_names: tuple[str, ...]
-    is_abstract: bool
-    is_dataclass_family: bool
+NominalAuthorityShape = declare_record('NominalAuthorityShape', [('class_name', 'str'), ('declared_base_names', 'tuple[str, ...]'), ('ancestor_names', 'tuple[str, ...]'), ('field_names', 'tuple[str, ...]'), ('field_type_map', 'tuple[tuple[str, str], ...]'), ('method_names', 'tuple[str, ...]'), ('is_abstract', 'bool'), ('is_dataclass_family', 'bool')], _bases=(SourceLineReference,))
 
 
 @dataclass(frozen=True)
@@ -6919,30 +6856,13 @@ class ManualConcreteSubclassRosterCandidate(ClassLineWitnessCandidate):
         return tuple((location.symbol for location in self.consumer_locations))
 
 
-@dataclass(frozen=True)
-class PredicateSelectedConcreteFamilyCandidate(ClassLineWitnessCandidate):
-    selector_method_name: str
-    predicate_method_name: str
-    context_param_name: str
-    concrete_class_names: tuple[str, ...]
+PredicateSelectedConcreteFamilyCandidate = declare_record('PredicateSelectedConcreteFamilyCandidate', [('selector_method_name', 'str'), ('predicate_method_name', 'str'), ('context_param_name', 'str'), ('concrete_class_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class FragmentedFamilyAuthorityCandidate:
-    file_path: str
-    mapping_names: tuple[str, ...]
-    line_numbers: tuple[int, ...]
-    key_family_name: str
-    shared_keys: tuple[str, ...]
-    total_keys: tuple[str, ...]
+FragmentedFamilyAuthorityCandidate = declare_record('FragmentedFamilyAuthorityCandidate', [('file_path', 'str'), ('mapping_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('key_family_name', 'str'), ('shared_keys', 'tuple[str, ...]'), ('total_keys', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class WitnessCarrierCandidate(LineWitnessCandidate):
-    subject_name: str
-    name_family: tuple[str, ...]
-    witness_name = AliasProperty[str]("subject_name")
-    class_name = AliasProperty[str]("subject_name")
+WitnessCarrierCandidate = declare_record('WitnessCarrierCandidate', [('subject_name', 'str'), ('name_family', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('subject_name'), 'class_name': AliasProperty[str]('subject_name')})
 
 
 class NameFamilyClassNamesMixin(ABC):
@@ -6955,28 +6875,13 @@ class SubjectNameFunctionNameMixin(ABC):
     function_name = AliasProperty[str]("subject_name")
 
 
-@dataclass(frozen=True)
-class FindingAssemblyPipelineCandidate(WitnessCarrierCandidate):
-    method_name: str
-    candidate_source_name: str
-    metrics_type_name: str | None
+FindingAssemblyPipelineCandidate = declare_record('FindingAssemblyPipelineCandidate', [('method_name', 'str'), ('candidate_source_name', 'str'), ('metrics_type_name', 'str | None')], _bases=(WitnessCarrierCandidate,))
 
 
-@dataclass(frozen=True)
-class GuardedDelegatorCandidate(WitnessCarrierCandidate):
-    method_name: str
-    guard_role: str
-    delegate_name: str
-    scope_role: str
+GuardedDelegatorCandidate = declare_record('GuardedDelegatorCandidate', [('method_name', 'str'), ('guard_role', 'str'), ('delegate_name', 'str'), ('scope_role', 'str')], _bases=(WitnessCarrierCandidate,))
 
 
-@dataclass(frozen=True)
-class StructuralObservationPropertyCandidate(WitnessCarrierCandidate):
-    property_name: str
-    constructor_name: str
-    keyword_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "name_family"
-    )
+StructuralObservationPropertyCandidate = declare_record('StructuralObservationPropertyCandidate', [('property_name', 'str'), ('constructor_name', 'str'), ('keyword_names', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('name_family'))], _bases=(WitnessCarrierCandidate,))
 
 
 @dataclass(frozen=True)
@@ -7082,60 +6987,27 @@ class PropertyAliasHookGroup(PropertyHookGroup):
     returned_attribute: str
 
 
-@dataclass(frozen=True)
-class GuardedWrapperSpecPair:
-    file_path: str
-    spec_name: str
-    spec_line: int
-    function_name: str
-    function_line: int
-    constructor_name: str
-    node_types: tuple[str, ...]
+GuardedWrapperSpecPair = declare_record('GuardedWrapperSpecPair', [('file_path', 'str'), ('spec_name', 'str'), ('spec_line', 'int'), ('function_name', 'str'), ('function_line', 'int'), ('constructor_name', 'str'), ('node_types', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class BuilderKeywordSurface:
-    builder_name: str
-    keyword_names: tuple[str, ...]
+BuilderKeywordSurface = declare_record('BuilderKeywordSurface', [('builder_name', 'str'), ('keyword_names', 'tuple[str, ...]')])
 
 
 
 
-@dataclass(frozen=True)
-class RepeatedBaseBundleCandidate(ClassLineNumbersGroup):
-    base_names: tuple[str, ...]
-    bundle_width: int
-    class_count: int
-    line_count: int
+RepeatedBaseBundleCandidate = declare_record('RepeatedBaseBundleCandidate', [('base_names', 'tuple[str, ...]'), ('bundle_width', 'int'), ('class_count', 'int'), ('line_count', 'int')], _bases=(ClassLineNumbersGroup,))
 
 
-@dataclass(frozen=True)
-class ExportSurfaceCandidate(LineWitnessCandidate):
-    export_symbol: str
-    exported_names: tuple[str, ...]
+ExportSurfaceCandidate = declare_record('ExportSurfaceCandidate', [('export_symbol', 'str'), ('exported_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class RegisteredUnionSurfaceCandidate(LineWitnessCandidate):
-    owner_name: str
-    accessor_name: str
-    root_names: tuple[str, ...]
+RegisteredUnionSurfaceCandidate = declare_record('RegisteredUnionSurfaceCandidate', [('owner_name', 'str'), ('accessor_name', 'str'), ('root_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class ConcreteTypeUnionContractCandidate(LineWitnessCandidate):
-    function_name: str
-    parameter_name: str
-    member_type_names: tuple[str, ...]
-    observed_attribute_names: tuple[str, ...]
-    suggested_contract_name: str
-    common_base_names: tuple[str, ...]
+ConcreteTypeUnionContractCandidate = declare_record('ConcreteTypeUnionContractCandidate', [('function_name', 'str'), ('parameter_name', 'str'), ('member_type_names', 'tuple[str, ...]'), ('observed_attribute_names', 'tuple[str, ...]'), ('suggested_contract_name', 'str'), ('common_base_names', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class SelfReflectiveBuiltinCandidate(WitnessCarrierCandidate):
-    method_name: str
-    reflective_builtin: str
+SelfReflectiveBuiltinCandidate = declare_record('SelfReflectiveBuiltinCandidate', [('method_name', 'str'), ('reflective_builtin', 'str')], _bases=(WitnessCarrierCandidate,))
 
 
 @dataclass(frozen=True)
@@ -7148,23 +7020,10 @@ class DynamicSelfFieldSelectionCandidate(SelfReflectiveBuiltinCandidate):
     selector_expression: str
 
 
-@dataclass(frozen=True)
-class StringBackedReflectiveNominalLookupCandidate(ClassLineWitnessCandidate):
-    method_name: str
-    selector_attr_name: str
-    lookup_kind: str
-    receiver_expression: str
-    concrete_class_names: tuple[str, ...]
-    selector_values: tuple[str, ...]
+StringBackedReflectiveNominalLookupCandidate = declare_record('StringBackedReflectiveNominalLookupCandidate', [('method_name', 'str'), ('selector_attr_name', 'str'), ('lookup_kind', 'str'), ('receiver_expression', 'str'), ('concrete_class_names', 'tuple[str, ...]'), ('selector_values', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class ConcreteConfigFieldProbeCandidate(ClassLineWitnessCandidate):
-    method_name: str
-    config_attr_name: str
-    config_type_name: str
-    missing_field_names: tuple[str, ...]
-    probe_builtin_names: tuple[str, ...]
+ConcreteConfigFieldProbeCandidate = declare_record('ConcreteConfigFieldProbeCandidate', [('method_name', 'str'), ('config_attr_name', 'str'), ('config_type_name', 'str'), ('missing_field_names', 'tuple[str, ...]'), ('probe_builtin_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,))
 
 
 @dataclass(frozen=True)
@@ -7172,13 +7031,7 @@ class QualnameLineWitnessCandidate(QualnameWitnessNameMixin, LineWitnessCandidat
     qualname: str
 
 
-@dataclass(frozen=True)
-class EnumProjectionTableCandidate(LineWitnessCandidate):
-    enum_name: str
-    case_names: tuple[str, ...]
-    table_name: str
-    value_summaries: tuple[str, ...]
-    witness_name = AliasProperty[str]("table_name")
+EnumProjectionTableCandidate = declare_record('EnumProjectionTableCandidate', [('enum_name', 'str'), ('case_names', 'tuple[str, ...]'), ('table_name', 'str'), ('value_summaries', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('table_name')})
 
 
 @dataclass(frozen=True)
@@ -7201,17 +7054,7 @@ class ResidualClosedAxisIndirectionCandidate(
         )
 
 
-@dataclass(frozen=True)
-class DerivedWrapperSpecShadowCandidate(EvidenceLocationsWitnessCandidate):
-    derived_family_name: str
-    derived_constructor_name: str
-    primary_family_name: str | None
-    primary_constructor_name: str
-    link_field_name: str
-    primary_constant_names: tuple[str, ...]
-    extra_field_names: tuple[str, ...]
-    builder_names: tuple[str, ...]
-    witness_name = AliasProperty[str]("derived_family_name")
+DerivedWrapperSpecShadowCandidate = declare_record('DerivedWrapperSpecShadowCandidate', [('derived_family_name', 'str'), ('derived_constructor_name', 'str'), ('primary_family_name', 'str | None'), ('primary_constructor_name', 'str'), ('link_field_name', 'str'), ('primary_constant_names', 'tuple[str, ...]'), ('extra_field_names', 'tuple[str, ...]'), ('builder_names', 'tuple[str, ...]')], _bases=(EvidenceLocationsWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('derived_family_name')})
 
 
 class KeyedRecordInfrastructureCandidate(ABC):
@@ -7269,10 +7112,7 @@ class ModuleKeyedSelectionHelperCandidate(
         )
 
 
-@dataclass(frozen=True)
-class AxisFamilySite(LineWitnessCandidate):
-    family_name: str
-    witness_name = AliasProperty[str]("family_name")
+AxisFamilySite = declare_record('AxisFamilySite', [('family_name', 'str')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('family_name')})
 
 
 @dataclass(frozen=True)
@@ -7357,13 +7197,7 @@ class ParallelKeyedTableAndFamilyCandidate:
         )
 
 
-@dataclass(frozen=True)
-class DerivedQueryIndexCandidate(FunctionFamilyEvidenceSurface):
-    file_path: str
-    source_expression: str
-    query_key_names: tuple[str, ...]
-    return_expressions: tuple[str, ...]
-    exception_names: tuple[str, ...]
+DerivedQueryIndexCandidate = declare_record('DerivedQueryIndexCandidate', [('file_path', 'str'), ('source_expression', 'str'), ('query_key_names', 'tuple[str, ...]'), ('return_expressions', 'tuple[str, ...]'), ('exception_names', 'tuple[str, ...]')], _bases=(FunctionFamilyEvidenceSurface,))
 
 
 @dataclass(frozen=True)
@@ -7412,13 +7246,7 @@ class RepeatedKeyedFamilyCandidate:
         )
 
 
-@dataclass(frozen=True)
-class KeyedRegistryAxisSurface:
-    key_type_name: str
-    registry_key_attr_name: str
-    lookup_method_names: tuple[str, ...]
-    registered_case_names: tuple[str, ...]
-    consumer_symbols: tuple[str, ...]
+KeyedRegistryAxisSurface = declare_record('KeyedRegistryAxisSurface', [('key_type_name', 'str'), ('registry_key_attr_name', 'str'), ('lookup_method_names', 'tuple[str, ...]'), ('registered_case_names', 'tuple[str, ...]'), ('consumer_symbols', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -7577,56 +7405,19 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
         )
 
 
-@dataclass(frozen=True)
-class RegistryProjectionPolicyAuthorityCandidate(LineWitnessCandidate):
-    registry_class_name: str
-    key_type_name: str
-    policy_hint: str
-    surface_names: tuple[str, ...]
-    surface_roles: tuple[RegistryProjectionRole, ...]
-    projection_target_names: tuple[str, ...]
-    materialization_rules: tuple[RegistryProjectionMaterialization, ...]
-    decompression_keys: tuple[str, ...]
-    file_paths: tuple[str, ...]
-    line_numbers: tuple[int, ...]
-    missing_key_names: tuple[str, ...]
-    missing_type_names: tuple[str, ...]
-    evidence_locations: ClassVar[MultiFileZippedSourceLocationEvidenceProperty] = (
-        MultiFileZippedSourceLocationEvidenceProperty(
-            file_paths_attribute_name=_FILE_PATHS_ATTRIBUTE,
-            line_numbers_attribute_name=_LINE_NUMBERS_ATTRIBUTE,
-            symbol_names_attribute_name="surface_names",
-        )
-    )
+RegistryProjectionPolicyAuthorityCandidate = declare_record('RegistryProjectionPolicyAuthorityCandidate', [('registry_class_name', 'str'), ('key_type_name', 'str'), ('policy_hint', 'str'), ('surface_names', 'tuple[str, ...]'), ('surface_roles', 'tuple[RegistryProjectionRole, ...]'), ('projection_target_names', 'tuple[str, ...]'), ('materialization_rules', 'tuple[RegistryProjectionMaterialization, ...]'), ('decompression_keys', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('missing_key_names', 'tuple[str, ...]'), ('missing_type_names', 'tuple[str, ...]'), ('evidence_locations', 'ClassVar[MultiFileZippedSourceLocationEvidenceProperty]', MultiFileZippedSourceLocationEvidenceProperty(file_paths_attribute_name=_FILE_PATHS_ATTRIBUTE, line_numbers_attribute_name=_LINE_NUMBERS_ATTRIBUTE, symbol_names_attribute_name='surface_names'))], _bases=(LineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class _ManualRecordRegistrationKeyContext:
-    body: list[ast.stmt]
-    key_expr: str
+_ManualRecordRegistrationKeyContext = declare_record('_ManualRecordRegistrationKeyContext', [('body', 'list[ast.stmt]'), ('key_expr', 'str')])
 
 
-@dataclass(frozen=True)
-class _ManualRecordRegistrationConstructorContext:
-    constructor_field_names: tuple[str, ...]
-    key_field_names: tuple[str, ...]
+_ManualRecordRegistrationConstructorContext = declare_record('_ManualRecordRegistrationConstructorContext', [('constructor_field_names', 'tuple[str, ...]'), ('key_field_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class ManualRecordRegistrationShape:
-    key_expr: str
-    key_field_name: str
-    constructor_field_names: tuple[str, ...]
+ManualRecordRegistrationShape = declare_record('ManualRecordRegistrationShape', [('key_expr', 'str'), ('key_field_name', 'str'), ('constructor_field_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class ManualKeyedRecordTableClassCandidate(
-    ClassLineWitnessCandidate,
-    ManualRecordRegistrationShape,
-):
-    register_method_name: str
-    lookup_method_name: str
-    lookup_style: RegistryLookupStyle
+ManualKeyedRecordTableClassCandidate = declare_record('ManualKeyedRecordTableClassCandidate', [('register_method_name', 'str'), ('lookup_method_name', 'str'), ('lookup_style', 'RegistryLookupStyle')], _bases=(ClassLineWitnessCandidate, ManualRecordRegistrationShape))
 
 
 @dataclass(frozen=True)
@@ -7664,10 +7455,7 @@ class ManualKeyedRecordTableGroupCandidate(KeyedRecordInfrastructureCandidate):
         )
 
 
-@dataclass(frozen=True)
-class CalleeLineSurface:
-    callee_name: str
-    line_count: int
+CalleeLineSurface = declare_record('CalleeLineSurface', [('callee_name', 'str'), ('line_count', 'int')])
 
 
 @dataclass(frozen=True)
@@ -7709,14 +7497,7 @@ class ManualStructuralRecordMechanicsGroupCandidate:
         )
 
 
-@dataclass(frozen=True)
-class ConcreteTypeCaseFunctionCandidate(FunctionLineWitnessCandidate):
-    subject_expression: str
-    subject_role: str
-    concrete_class_names: tuple[str, ...]
-    abstract_class_names: tuple[str, ...]
-    union_alias_names: tuple[str, ...]
-    case_site_count: int
+ConcreteTypeCaseFunctionCandidate = declare_record('ConcreteTypeCaseFunctionCandidate', [('subject_expression', 'str'), ('subject_role', 'str'), ('concrete_class_names', 'tuple[str, ...]'), ('abstract_class_names', 'tuple[str, ...]'), ('union_alias_names', 'tuple[str, ...]'), ('case_site_count', 'int')], _bases=(FunctionLineWitnessCandidate,))
 
 
 @dataclass(frozen=True)
@@ -7801,14 +7582,7 @@ class PipelineAssemblyStage:
         )
 
 
-@dataclass(frozen=True)
-class ResultAssemblyPipelineFunction:
-    file_path: str
-    qualname: str
-    lineno: int
-    stages: tuple[PipelineAssemblyStage, ...]
-
-    evidence = _LINENO_QUALNAME_EVIDENCE
+ResultAssemblyPipelineFunction = declare_record('ResultAssemblyPipelineFunction', [('file_path', 'str'), ('qualname', 'str'), ('lineno', 'int'), ('stages', 'tuple[PipelineAssemblyStage, ...]')], namespace={'evidence': _LINENO_QUALNAME_EVIDENCE})
 
 
 @dataclass(frozen=True)
@@ -7963,21 +7737,10 @@ class CandidateCollectorBoilerplateCandidate(
     recommended_base_name = AliasProperty[str]('recommended_base_type.__name__')
 
 
-@dataclass(frozen=True)
-class TypedCandidateCastBoilerplateCandidate(ClassMethodLineWitnessCandidate):
-    parameter_name: str
-    local_name: str
-    candidate_type_name: str
-    detector_base_name: str
+TypedCandidateCastBoilerplateCandidate = declare_record('TypedCandidateCastBoilerplateCandidate', [('parameter_name', 'str'), ('local_name', 'str'), ('candidate_type_name', 'str'), ('detector_base_name', 'str')], _bases=(ClassMethodLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class FindingSpecConstructionCandidate(LineWitnessCandidate):
-    constructor_name: str
-    recommended_builder_name: str
-    redundant_keyword_names: tuple[str, ...]
-    redundant_keyword_values: tuple[str, ...]
-    witness_name = AliasProperty[str]("constructor_name")
+FindingSpecConstructionCandidate = declare_record('FindingSpecConstructionCandidate', [('constructor_name', 'str'), ('recommended_builder_name', 'str'), ('redundant_keyword_names', 'tuple[str, ...]'), ('redundant_keyword_values', 'tuple[str, ...]')], _bases=(LineWitnessCandidate,), namespace={'witness_name': AliasProperty[str]('constructor_name')})
 
 
 @dataclass(frozen=True)
@@ -8150,25 +7913,10 @@ class DeclarativeDetectorClassCandidate(
         return ()
 
 
-@dataclass(frozen=True)
-class StaticTypedObservationDetectorCandidate(ClassLineWitnessCandidate):
-    observation_family_name: str
-    observation_type_name: str
-    minimum_evidence_count: int
-    summary_expression: str
-    line_count: int
+StaticTypedObservationDetectorCandidate = declare_record('StaticTypedObservationDetectorCandidate', [('observation_family_name', 'str'), ('observation_type_name', 'str'), ('minimum_evidence_count', 'int'), ('summary_expression', 'str'), ('line_count', 'int')], _bases=(ClassLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class CollectionProjectionPropertyFamilyCandidate(ClassLineWitnessCandidate):
-    property_names: tuple[str, ...]
-    line_numbers: tuple[int, ...]
-    collection_name: str
-    projected_attribute_names: tuple[str, ...]
-    line_count: int
-    evidence_locations: ClassVar[ZippedSourceLocationEvidenceProperty] = (
-        ZippedSourceLocationEvidenceProperty("line_numbers", "property_names")
-    )
+CollectionProjectionPropertyFamilyCandidate = declare_record('CollectionProjectionPropertyFamilyCandidate', [('property_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('collection_name', 'str'), ('projected_attribute_names', 'tuple[str, ...]'), ('line_count', 'int'), ('evidence_locations', 'ClassVar[ZippedSourceLocationEvidenceProperty]', ZippedSourceLocationEvidenceProperty('line_numbers', 'property_names'))], _bases=(ClassLineWitnessCandidate,))
 
 
 @dataclass(frozen=True)
@@ -8249,36 +7997,16 @@ class FieldOnlyFrozenDataclassCandidate(ClassLineWitnessCandidate):
         )
 
 
-@dataclass(frozen=True)
-class EnumMetadataTableCandidate(ClassLineWitnessCandidate):
-    table_name: str
-    property_names: tuple[str, ...]
-    case_count: int
+EnumMetadataTableCandidate = declare_record('EnumMetadataTableCandidate', [('table_name', 'str'), ('property_names', 'tuple[str, ...]'), ('case_count', 'int')], _bases=(ClassLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class TupleIndexSemanticOpacityCandidate(FunctionLineWitnessCandidate):
-    function_name: str
-    index_expressions: tuple[str, ...]
-    nested_index_count: int
-    carrier_call_names: tuple[str, ...]
+TupleIndexSemanticOpacityCandidate = declare_record('TupleIndexSemanticOpacityCandidate', [('function_name', 'str'), ('index_expressions', 'tuple[str, ...]'), ('nested_index_count', 'int'), ('carrier_call_names', 'tuple[str, ...]')], _bases=(FunctionLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class DataclassNamespaceCliMirrorCandidate(ClassLineWitnessCandidate):
-    argument_spec_name: str
-    field_names: tuple[str, ...]
-    cli_field_names: tuple[str, ...]
-    from_namespace_line: int
-    argument_spec_file_path: str
-    argument_spec_line: int
+DataclassNamespaceCliMirrorCandidate = declare_record('DataclassNamespaceCliMirrorCandidate', [('argument_spec_name', 'str'), ('field_names', 'tuple[str, ...]'), ('cli_field_names', 'tuple[str, ...]'), ('from_namespace_line', 'int'), ('argument_spec_file_path', 'str'), ('argument_spec_line', 'int')], _bases=(ClassLineWitnessCandidate,))
 
 
-@dataclass(frozen=True)
-class MethodFamilyLineCompressionSurface(LineWitnessCandidate):
-    line_numbers: tuple[int, ...]
-    line_count: int
-    compression_certificate: CompressionCertificate
+MethodFamilyLineCompressionSurface = declare_record('MethodFamilyLineCompressionSurface', [('line_numbers', 'tuple[int, ...]'), ('line_count', 'int'), ('compression_certificate', 'CompressionCertificate')], _bases=(LineWitnessCandidate,))
 
 
 @dataclass(frozen=True)
@@ -8286,116 +8014,40 @@ class FieldFamilyCompressionSurface(MethodFamilyLineCompressionSurface):
     field_names: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class SchemaAccessorFamilyCandidate(
-    FieldFamilyCompressionSurface, ClassLineWitnessCandidate
-):
-    enum_name: str
-    method_names: tuple[str, ...]
-    requirement_modes: tuple[str, ...]
-    coercion_kinds: tuple[str, ...]
-    evidence_locations: ClassVar[ZippedSourceLocationEvidenceProperty] = (
-        ZippedSourceLocationEvidenceProperty("line_numbers", "method_names")
-    )
+SchemaAccessorFamilyCandidate = declare_record('SchemaAccessorFamilyCandidate', [('enum_name', 'str'), ('method_names', 'tuple[str, ...]'), ('requirement_modes', 'tuple[str, ...]'), ('coercion_kinds', 'tuple[str, ...]'), ('evidence_locations', 'ClassVar[ZippedSourceLocationEvidenceProperty]', ZippedSourceLocationEvidenceProperty('line_numbers', 'method_names'))], _bases=(FieldFamilyCompressionSurface, ClassLineWitnessCandidate))
 
 
-@dataclass(frozen=True)
-class ClassFamilyWitnessCarrier:
-    base_name: str
-    class_names: tuple[str, ...]
-    file_paths: tuple[str, ...]
+ClassFamilyWitnessCarrier = declare_record('ClassFamilyWitnessCarrier', [('base_name', 'str'), ('class_names', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class MethodFamilyLatticeMetricsCarrier:
-    lattice_node_count: int
-    lattice_edge_count: int
+MethodFamilyLatticeMetricsCarrier = declare_record('MethodFamilyLatticeMetricsCarrier', [('lattice_node_count', 'int'), ('lattice_edge_count', 'int')])
 
 
-@dataclass(frozen=True)
-class MethodFamilyRelationSpecCarrier:
-    strict_subset_family_specs: tuple[str, ...]
-    partial_overlap_family_specs: tuple[str, ...]
+MethodFamilyRelationSpecCarrier = declare_record('MethodFamilyRelationSpecCarrier', [('strict_subset_family_specs', 'tuple[str, ...]'), ('partial_overlap_family_specs', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class MethodFamilySharedResidueCarrier:
-    shared_statement_count: int
-    residue_declaration_count: int
-    leaf_residue_names: tuple[str, ...]
+MethodFamilySharedResidueCarrier = declare_record('MethodFamilySharedResidueCarrier', [('shared_statement_count', 'int'), ('residue_declaration_count', 'int'), ('leaf_residue_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class MethodFamilyResidueEvidenceCarrier(
-    MethodFamilySharedResidueCarrier,
-    ResidueHookNamesCarrier,
-):
-    shared_to_residue_ratio: float
+MethodFamilyResidueEvidenceCarrier = declare_record('MethodFamilyResidueEvidenceCarrier', [('shared_to_residue_ratio', 'float')], _bases=(MethodFamilySharedResidueCarrier, ResidueHookNamesCarrier))
 
 
-@dataclass(frozen=True)
-class ClassFamilyCompressionSurface(
-    MethodFamilyLineCompressionSurface,
-    ClassFamilyWitnessCarrier,
-):
-    pass
+ClassFamilyCompressionSurface = declare_record('ClassFamilyCompressionSurface', _bases=(MethodFamilyLineCompressionSurface, ClassFamilyWitnessCarrier))
 
 
-@dataclass(frozen=True)
-class MethodFamilyEvidenceSurface(ClassFamilyCompressionSurface):
-    method_names: tuple[str, ...]
-    method_symbols: tuple[str, ...]
-    evidence_locations: ClassVar[MultiFileZippedSourceLocationEvidenceProperty] = (
-        MultiFileZippedSourceLocationEvidenceProperty(
-            file_paths_attribute_name=_FILE_PATHS_ATTRIBUTE,
-            line_numbers_attribute_name=_LINE_NUMBERS_ATTRIBUTE,
-            symbol_names_attribute_name=_METHOD_SYMBOLS_ATTRIBUTE,
-        )
-    )
+MethodFamilyEvidenceSurface = declare_record('MethodFamilyEvidenceSurface', [('method_names', 'tuple[str, ...]'), ('method_symbols', 'tuple[str, ...]'), ('evidence_locations', 'ClassVar[MultiFileZippedSourceLocationEvidenceProperty]', MultiFileZippedSourceLocationEvidenceProperty(file_paths_attribute_name=_FILE_PATHS_ATTRIBUTE, line_numbers_attribute_name=_LINE_NUMBERS_ATTRIBUTE, symbol_names_attribute_name=_METHOD_SYMBOLS_ATTRIBUTE))], _bases=(ClassFamilyCompressionSurface,))
 
 
-@dataclass(frozen=True)
-class MethodFamilyAggregateEvidenceSurface(
-    MethodFamilyEvidenceSurface,
-    MethodFamilyLatticeMetricsCarrier,
-    MethodFamilyRelationSpecCarrier,
-    MethodFamilySharedResidueCarrier,
-):
-    pass
+MethodFamilyAggregateEvidenceSurface = declare_record('MethodFamilyAggregateEvidenceSurface', _bases=(MethodFamilyEvidenceSurface, MethodFamilyLatticeMetricsCarrier, MethodFamilyRelationSpecCarrier, MethodFamilySharedResidueCarrier))
 
 
-@dataclass(frozen=True)
-class SemanticOverlapMethodCandidate(
-    ClassFamilyCompressionSurface,
-    MethodFamilyRelationSpecCarrier,
-    MethodFamilyLatticeMetricsCarrier,
-    MethodFamilyResidueEvidenceCarrier,
-):
-    method_name: str
-    varying_coordinate_count: int
-    family_method_names: tuple[str, ...]
-    evidence_locations: ClassVar[MultiFileZippedSourceLocationEvidenceProperty] = (
-        MultiFileZippedSourceLocationEvidenceProperty(
-            file_paths_attribute_name=_FILE_PATHS_ATTRIBUTE,
-            line_numbers_attribute_name=_LINE_NUMBERS_ATTRIBUTE,
-            symbol_names_attribute_name=_CLASS_NAMES_ATTRIBUTE,
-        )
-    )
+SemanticOverlapMethodCandidate = declare_record('SemanticOverlapMethodCandidate', [('method_name', 'str'), ('varying_coordinate_count', 'int'), ('family_method_names', 'tuple[str, ...]'), ('evidence_locations', 'ClassVar[MultiFileZippedSourceLocationEvidenceProperty]', MultiFileZippedSourceLocationEvidenceProperty(file_paths_attribute_name=_FILE_PATHS_ATTRIBUTE, line_numbers_attribute_name=_LINE_NUMBERS_ATTRIBUTE, symbol_names_attribute_name=_CLASS_NAMES_ATTRIBUTE))], _bases=(ClassFamilyCompressionSurface, MethodFamilyRelationSpecCarrier, MethodFamilyLatticeMetricsCarrier, MethodFamilyResidueEvidenceCarrier))
 
 
-@dataclass(frozen=True)
-class SemanticOverlapMethodFamilyCandidate(
-    MethodFamilyAggregateEvidenceSurface,
-    MethodFamilyResidueEvidenceCarrier,
-):
-    pass
+SemanticOverlapMethodFamilyCandidate = declare_record('SemanticOverlapMethodFamilyCandidate', _bases=(MethodFamilyAggregateEvidenceSurface, MethodFamilyResidueEvidenceCarrier))
 
 
-@dataclass(frozen=True)
-class OverlappingInheritanceFamiliesCandidate(
-    MethodFamilyAggregateEvidenceSurface,
-):
-    family_specs: tuple[str, ...]
+OverlappingInheritanceFamiliesCandidate = declare_record('OverlappingInheritanceFamiliesCandidate', [('family_specs', 'tuple[str, ...]')], _bases=(MethodFamilyAggregateEvidenceSurface,))
 
 
 @dataclass(frozen=True)
@@ -8410,31 +8062,13 @@ class SemanticOverlapResidueAxisCandidate(
         return tuple(residue_kind.value for residue_kind in self.residue_kinds)
 
 
-@dataclass(frozen=True)
-class ManualFiberTagCandidate(WitnessCarrierCandidate):
-    init_line: int
-    method_name: str
-    tag_name: str
-    assigned_field_names: tuple[str, ...]
-    method_line = AliasProperty[int]("line")
-    case_names = AliasProperty[tuple[str, ...]]("name_family")
+ManualFiberTagCandidate = declare_record('ManualFiberTagCandidate', [('init_line', 'int'), ('method_name', 'str'), ('tag_name', 'str'), ('assigned_field_names', 'tuple[str, ...]')], _bases=(WitnessCarrierCandidate,), namespace={'method_line': AliasProperty[int]('line'), 'case_names': AliasProperty[tuple[str, ...]]('name_family')})
 
 
-@dataclass(frozen=True)
-class StructuralConfusabilityCandidate(
-    WitnessCarrierCandidate, NameFamilyClassNamesMixin, SubjectNameFunctionNameMixin
-):
-    parameter_name: str
-    observed_method_names: tuple[str, ...]
+StructuralConfusabilityCandidate = declare_record('StructuralConfusabilityCandidate', [('parameter_name', 'str'), ('observed_method_names', 'tuple[str, ...]')], _bases=(WitnessCarrierCandidate, NameFamilyClassNamesMixin, SubjectNameFunctionNameMixin))
 
 
-@dataclass(frozen=True)
-class WitnessCarrierClassCandidate(WitnessCarrierCandidate):
-    base_names: tuple[str, ...]
-    family_tokens: tuple[str, ...]
-    normalized_roles: tuple[SemanticFieldRole, ...]
-    normalized_role_fields: NormalizedRoleFieldMap
-    field_names = AliasProperty[tuple[str, ...]]("name_family")
+WitnessCarrierClassCandidate = declare_record('WitnessCarrierClassCandidate', [('base_names', 'tuple[str, ...]'), ('family_tokens', 'tuple[str, ...]'), ('normalized_roles', 'tuple[SemanticFieldRole, ...]'), ('normalized_role_fields', 'NormalizedRoleFieldMap')], _bases=(WitnessCarrierCandidate,), namespace={'field_names': AliasProperty[tuple[str, ...]]('name_family')})
 
 
 @dataclass(frozen=True)

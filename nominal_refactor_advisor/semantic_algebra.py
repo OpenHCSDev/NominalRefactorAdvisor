@@ -7,6 +7,7 @@ so detectors can use them as evidence instead of local line-count thresholds.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import deque
@@ -205,11 +206,7 @@ class FiberGeometry(
         return sum((max(fiber.size - 1, 0) for fiber in self.fibers))
 
 
-@dataclass(frozen=True)
-class DispatchAxisExpression:
-    """Source expression that selects one semantic axis at a boundary."""
-
-    dispatch_axis_expression: str
+DispatchAxisExpression = declare_record('DispatchAxisExpression', [('dispatch_axis_expression', 'str')])
 
 
 @dataclass(frozen=True)

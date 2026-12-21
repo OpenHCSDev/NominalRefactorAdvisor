@@ -1,6 +1,7 @@
 """Declaration-derived refactoring capabilities of registered detectors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC
 
@@ -174,24 +175,10 @@ def _declaration_member_source(
     )
 
 
-@dataclass(frozen=True)
-class DetectorContributionEvidence(DataclassJsonReport):
-    """One MRO-derived detector contribution and its contract fulfillment."""
-
-    role: DetectorContributionRole
-    contract: NominalDeclarationIdentity
-    mro_resolution_path: tuple[NominalDeclarationIdentity, ...]
-    member_evidence: tuple[NominalContractMemberEvidence, ...]
+DetectorContributionEvidence = declare_record('DetectorContributionEvidence', [('role', 'DetectorContributionRole'), ('contract', 'NominalDeclarationIdentity'), ('mro_resolution_path', 'tuple[NominalDeclarationIdentity, ...]'), ('member_evidence', 'tuple[NominalContractMemberEvidence, ...]')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class DetectorContributionSummary(DataclassJsonReport):
-    """One role declaration and its derived detector population."""
-
-    role: DetectorContributionRole
-    description: str
-    contract: NominalDeclarationIdentity
-    detector_count: int
+DetectorContributionSummary = declare_record('DetectorContributionSummary', [('role', 'DetectorContributionRole'), ('description', 'str'), ('contract', 'NominalDeclarationIdentity'), ('detector_count', 'int')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)

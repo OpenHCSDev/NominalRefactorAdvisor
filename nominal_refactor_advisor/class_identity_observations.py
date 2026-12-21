@@ -13,6 +13,7 @@ the spelling sit in different modules.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -67,51 +68,7 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_ast
 
 
-@dataclass(frozen=True, slots=True)
-class DeclaredClass:
-    """One class statement: its name, bases, and the strings it declares about itself.
-
-    `keywords` are the class keywords whose value is a string
-    (`class A(Base, declared_name="a")`), and `consumed_keywords` the keywords its
-    own `__init_subclass__` accepts: declaration options the class machinery
-    consumes. `slots` are class-level names annotated `ClassVar[...]` with no
-    value: a spelling every subclass declares. `constants` are class-level string
-    constants (`kind = "a"`);
-    `instance_attributes` are the names it declares as per-object state (an
-    annotated field that is not a ClassVar, or `self.name = ...` in a method);
-    `lookups` are its classmethods that return a member class of the family for
-    an argument, and `enumerators` those that return a collection of them;
-    `unnamed_keywords` are the class keywords it passes `None`
-    (`declared_name=None`). `defines` are the names its body binds with a `def` or an
-    assignment to a bare name: the methods it overrides.
-
-    What decides whether the class object's `__name__` is the statement's name:
-    `top_level` (a module-level statement, so `module.Name` is its qualified
-    name), `decorators` and `origins` (its bases and metaclass), each as the
-    qualified name it resolves to in its module, or empty when it resolves to
-    nothing the module binds, and `writes_name`, whether anything inside the
-    class stores a `__name__` (a body binding, a metaclass or subclass hook
-    renaming the classes it makes).
-    """
-
-    name: str
-    line: int
-    base_names: tuple[str, ...]
-    keywords: tuple[tuple[str, str], ...]
-    consumed_keywords: tuple[str, ...]
-    slots: tuple[str, ...]
-    constants: tuple[tuple[str, str], ...]
-    instance_attributes: tuple[str, ...]
-    lookups: tuple[str, ...]
-    defines: tuple[str, ...] = ()
-    unnamed_keywords: tuple[str, ...] = ()
-    enumerators: tuple[str, ...] = ()
-    top_level: bool = False
-    decorators: tuple[str, ...] = ()
-    origins: tuple[str, ...] = ()
-    writes_name: bool = False
-    class_constants: tuple[tuple[str, str], ...] = ()
-    stored_keywords: tuple[str, ...] = ()
+DeclaredClass = declare_record('DeclaredClass', [('name', 'str'), ('line', 'int'), ('base_names', 'tuple[str, ...]'), ('keywords', 'tuple[tuple[str, str], ...]'), ('consumed_keywords', 'tuple[str, ...]'), ('slots', 'tuple[str, ...]'), ('constants', 'tuple[tuple[str, str], ...]'), ('instance_attributes', 'tuple[str, ...]'), ('lookups', 'tuple[str, ...]'), ('defines', 'tuple[str, ...]', ()), ('unnamed_keywords', 'tuple[str, ...]', ()), ('enumerators', 'tuple[str, ...]', ()), ('top_level', 'bool', False), ('decorators', 'tuple[str, ...]', ()), ('origins', 'tuple[str, ...]', ()), ('writes_name', 'bool', False), ('class_constants', 'tuple[tuple[str, str], ...]', ()), ('stored_keywords', 'tuple[str, ...]', ())], slots=True)
 
 
 class _NameBindingsNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
@@ -415,44 +372,10 @@ class NameBindings(ParsedModuleFact):
         return "", str(holding)
 
 
-@dataclass(frozen=True, slots=True)
-class FromImport:
-    """A top-level `from module import a, b` statement: its index in the module body, the module, the names."""
-
-    index: int
-    module: str
-    names: tuple[str, ...]
+FromImport = declare_record('FromImport', [('index', 'int'), ('module', 'str'), ('names', 'tuple[str, ...]')], slots=True)
 
 
-@dataclass(frozen=True)
-class ModuleDeclarations:
-    """What one module declares: its import name, its classes, what it imports and binds, and which names it renames.
-
-    `imports` are the module's final import bindings with the qualified name
-    each resolves to, and `from_imports` its top-level `from` statements;
-    `bound_after` the line after which each top-level name is bound
-    (`ModuleReferenceScope.bound_after`), and `rebound` the names its module
-    scope binds more than once; `renamed` the qualified names whose
-    `__name__` the module stores (`X.__name__ = ...`,
-    `setattr(X, "__name__", ...)`); `imported` each module any of its import
-    statements names, wherever the statement stands, with the names a `from`
-    statement takes from it (none for `import module`), and `last_import` the
-    index of its last top-level import statement (-1 without one); `names`
-    what each name means where a top-level statement runs (`NameBindings`).
-    """
-
-    module_name: str
-    file_path: str
-    classes: tuple[DeclaredClass, ...]
-    imports: tuple[tuple[str, str], ...] = ()
-    from_imports: tuple[FromImport, ...] = ()
-    star_imports: tuple[str, ...] = ()
-    bound_after: tuple[tuple[str, int], ...] = ()
-    rebound: tuple[str, ...] = ()
-    renamed: tuple[str, ...] = ()
-    imported: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    last_import: int = -1
-    names: NameBindings = NameBindings()
+ModuleDeclarations = declare_record('ModuleDeclarations', [('module_name', 'str'), ('file_path', 'str'), ('classes', 'tuple[DeclaredClass, ...]'), ('imports', 'tuple[tuple[str, str], ...]', ()), ('from_imports', 'tuple[FromImport, ...]', ()), ('star_imports', 'tuple[str, ...]', ()), ('bound_after', 'tuple[tuple[str, int], ...]', ()), ('rebound', 'tuple[str, ...]', ()), ('renamed', 'tuple[str, ...]', ()), ('imported', 'tuple[tuple[str, tuple[str, ...]], ...]', ()), ('last_import', 'int', -1), ('names', 'NameBindings', NameBindings())])
 
 
 
@@ -1164,13 +1087,7 @@ class QualifiedNames(ParsedModuleFact):
         return ""
 
 
-@dataclass(frozen=True)
-class NameImport:
-    """How a file comes to bind a class name: already bound, added to its `from` statement `statement`, or by a new `from created import name`."""
-
-    name: str
-    statement: int | None = None
-    created: str = ""
+NameImport = declare_record('NameImport', [('name', 'str'), ('statement', 'int | None', None), ('created', 'str', '')])
 
 
 @dataclass(frozen=True)
@@ -1969,17 +1886,7 @@ class ClassNameOwners:
 _MISSING_CACHE_ENTRY: object = object()
 
 
-@dataclass(frozen=True)
-class IdentityBaselineAccumulator:
-    """Mutable per-spelling index populated polymorphically by `IdentitySpelling.index_baseline_site`."""
-
-    by_class_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    by_module_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    by_member_attr: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    with_compared_word: set[str] = field(default_factory=set)
-    by_lookup_method: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    by_enum_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    with_enum_value: set[str] = field(default_factory=set)
+IdentityBaselineAccumulator = declare_record('IdentityBaselineAccumulator', [('by_class_lit', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('by_module_lit', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('by_member_attr', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('with_compared_word', 'set[str]', field(default_factory=set)), ('by_lookup_method', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('by_enum_lit', 'dict[str, set[str]]', field(default_factory=lambda: defaultdict(set))), ('with_enum_value', 'set[str]', field(default_factory=set))])
 
 
 class IdentitySpelling(ABC):
@@ -2117,10 +2024,7 @@ class ClassLiteralSpelling(IdentitySpelling):
         accumulator.by_class_lit[site.detail[-1]].add(module_name)
 
 
-class TypeSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
-    """A class name inside a quoted annotation, base, TypeVar bound or cast type."""
-
-    tag = "type"
+TypeSpelling = declare_member('TypeSpelling', (DirectRewriteIdentitySpelling, ClassLiteralSpelling), tag='type')
 
 
 class LazyAnnotationSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
@@ -2586,12 +2490,7 @@ class MemberSpellings:
         )
 
 
-@dataclass(frozen=True)
-class _DeclaredIdentitiesBaseline:
-    by_path: dict[str, ModuleDeclarations]
-    identities: DeclaredIdentities
-    path_order: dict[str, int]
-    paths_by_class_name: dict[str, tuple[str, ...]]
+_DeclaredIdentitiesBaseline = declare_record('_DeclaredIdentitiesBaseline', [('by_path', 'dict[str, ModuleDeclarations]'), ('identities', 'DeclaredIdentities'), ('path_order', 'dict[str, int]'), ('paths_by_class_name', 'dict[str, tuple[str, ...]]')])
 
 
 @ScanCache.cached

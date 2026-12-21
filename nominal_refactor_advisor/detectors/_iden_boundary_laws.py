@@ -18,6 +18,7 @@ All four detectors are 100% structural and generic over any Python codebase:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -131,26 +132,10 @@ _OPPOSING_SCOPE_GROUPS: tuple[tuple[str, frozenset[str], frozenset[str]], ...] =
 _NUMERIC_WRAPPER_CALLS = frozenset({"float", "int", "abs"})
 
 
-@dataclass(frozen=True, slots=True)
-class NominalSchemaRecord(FastSlottedState):
-    """A repository-declared nominal record class and its declared / optional-None fields."""
-
-    schema_symbol: str
-    location: SourceLocation
-    field_names: frozenset[str]
-    optional_none_fields: frozenset[str]
+NominalSchemaRecord = declare_record('NominalSchemaRecord', [('schema_symbol', 'str'), ('location', 'SourceLocation'), ('field_names', 'frozenset[str]'), ('optional_none_fields', 'frozenset[str]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class DictKeyReadGroupRecord(FastSlottedState):
-    """String-key dict subscript / `.get()` reads on one receiver within a function."""
-
-    function_name: str
-    receiver_name: str
-    is_wire_decoded: bool
-    read_keys: tuple[str, ...]
-    location: SourceLocation
-    decoded_into_classes: tuple[str, ...] = ()
+DictKeyReadGroupRecord = declare_record('DictKeyReadGroupRecord', [('function_name', 'str'), ('receiver_name', 'str'), ('is_wire_decoded', 'bool'), ('read_keys', 'tuple[str, ...]'), ('location', 'SourceLocation'), ('decoded_into_classes', 'tuple[str, ...]', ())], _bases=(FastSlottedState,), slots=True)
 
 
 _BUILTIN_CARRIER_BASES = frozenset(
@@ -158,85 +143,22 @@ _BUILTIN_CARRIER_BASES = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class CarrierClassRecord(FastSlottedState):
-    """A repository class declaring instance fields that may act as a mutable carrier."""
-
-    carrier_symbol: str
-    location: SourceLocation
-    declared_fields: tuple[str, ...]
-    is_excluded_carrier: bool
-    uses_reflection: bool
-    annotated_fields: tuple[str, ...] = ()
+CarrierClassRecord = declare_record('CarrierClassRecord', [('carrier_symbol', 'str'), ('location', 'SourceLocation'), ('declared_fields', 'tuple[str, ...]'), ('is_excluded_carrier', 'bool'), ('uses_reflection', 'bool'), ('annotated_fields', 'tuple[str, ...]', ())], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class DeadDerivedCarrierReadRecord(FastSlottedState):
-    """A carrier attribute read whose value is assigned only to a never-read local variable."""
-
-    function_name: str
-    local_name: str
-    source_attrs: tuple[str, ...]
-    location: SourceLocation
+DeadDerivedCarrierReadRecord = declare_record('DeadDerivedCarrierReadRecord', [('function_name', 'str'), ('local_name', 'str'), ('source_attrs', 'tuple[str, ...]'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class RecordEmissionCallRecord(FastSlottedState):
-    """A keyword-rich constructor call emitting a nominal record inside a function."""
-
-    record_name: str
-    function_name: str
-    passed_kwargs: frozenset[str]
-    function_symbols: frozenset[str]
-    location: SourceLocation
+RecordEmissionCallRecord = declare_record('RecordEmissionCallRecord', [('record_name', 'str'), ('function_name', 'str'), ('passed_kwargs', 'frozenset[str]'), ('function_symbols', 'frozenset[str]'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ClassBoolFlagRecord(FastSlottedState):
-    """A class-level boolean flag declaration or override on a repository class."""
-
-    owner_symbol: str
-    flag_name: str
-    bool_value: bool
-    is_classvar_bool: bool
-    location: SourceLocation
+ClassBoolFlagRecord = declare_record('ClassBoolFlagRecord', [('owner_symbol', 'str'), ('flag_name', 'str'), ('bool_value', 'bool'), ('is_classvar_bool', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class UnitScopeConflationSiteRecord(FastSlottedState):
-    """A binary comparison, ratio, or delta mixing distinct unit or scope qualifiers."""
-
-    left_name: str
-    right_name: str
-    operator_label: str
-    mismatch_kind: str
-    mismatch_detail: str
-    location: SourceLocation
+UnitScopeConflationSiteRecord = declare_record('UnitScopeConflationSiteRecord', [('left_name', 'str'), ('right_name', 'str'), ('operator_label', 'str'), ('mismatch_kind', 'str'), ('mismatch_detail', 'str'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class IdenBoundaryModuleProjection(FastSlottedState):
-    """Per-module projection supporting P144-P147 IDEN boundary law detectors."""
-
-    file_path: str
-    module_name: str
-    nominal_schemas: tuple[NominalSchemaRecord, ...]
-    dict_read_groups: tuple[DictKeyReadGroupRecord, ...]
-    carrier_classes: tuple[CarrierClassRecord, ...]
-    dead_derived_reads: tuple[DeadDerivedCarrierReadRecord, ...]
-    emission_calls: tuple[RecordEmissionCallRecord, ...]
-    non_init_attr_writes: frozenset[str]
-    attr_load_reads: frozenset[str]
-    string_literals: frozenset[str]
-    reflected_class_names: frozenset[str]
-    class_bool_flags: tuple[ClassBoolFlagRecord, ...]
-    branched_attr_names: tuple[tuple[str, SourceLocation], ...]
-    unit_scope_sites: tuple[UnitScopeConflationSiteRecord, ...]
-    reflected_owner_symbols: frozenset[str] = frozenset()
-    projected_target_names: frozenset[str] = frozenset()
-    replace_kwarg_writes: tuple[tuple[str, frozenset[str]], ...] = ()
-    class_field_type_names: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    branched_attr_sites: tuple[tuple[str, str, SourceLocation], ...] = ()
+IdenBoundaryModuleProjection = declare_record('IdenBoundaryModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('nominal_schemas', 'tuple[NominalSchemaRecord, ...]'), ('dict_read_groups', 'tuple[DictKeyReadGroupRecord, ...]'), ('carrier_classes', 'tuple[CarrierClassRecord, ...]'), ('dead_derived_reads', 'tuple[DeadDerivedCarrierReadRecord, ...]'), ('emission_calls', 'tuple[RecordEmissionCallRecord, ...]'), ('non_init_attr_writes', 'frozenset[str]'), ('attr_load_reads', 'frozenset[str]'), ('string_literals', 'frozenset[str]'), ('reflected_class_names', 'frozenset[str]'), ('class_bool_flags', 'tuple[ClassBoolFlagRecord, ...]'), ('branched_attr_names', 'tuple[tuple[str, SourceLocation], ...]'), ('unit_scope_sites', 'tuple[UnitScopeConflationSiteRecord, ...]'), ('reflected_owner_symbols', 'frozenset[str]', frozenset()), ('projected_target_names', 'frozenset[str]', frozenset()), ('replace_kwarg_writes', 'tuple[tuple[str, frozenset[str]], ...]', ()), ('class_field_type_names', 'tuple[tuple[str, tuple[str, ...]], ...]', ()), ('branched_attr_sites', 'tuple[tuple[str, str, SourceLocation], ...]', ())], _bases=(FastSlottedState,), slots=True)
 
 
 def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:

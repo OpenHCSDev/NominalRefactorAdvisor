@@ -9,6 +9,7 @@ turns the inherited capability into dead code.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -41,24 +42,10 @@ from nominal_refactor_advisor.semantic_match import as_ast
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-@dataclass(frozen=True)
-class SeveredCooperativeSuperSpec(CodemodPayloadRecord):
-    """Exact location of a subclass method severing an inherited cooperative mixin."""
-
-    file_path: str
-    line: int
-    subclass_qualname: str
-    method_name: str
-    mixin_qualname: str
+SeveredCooperativeSuperSpec = declare_record('SeveredCooperativeSuperSpec', [('file_path', 'str'), ('line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('mixin_qualname', 'str')], _bases=(CodemodPayloadRecord,))
 
 
-@dataclass(frozen=True)
-class SeveredCooperativeSuperSite:
-    """One MRO-proved subclass override severing an inherited cooperative mixin method."""
-
-    spec: SeveredCooperativeSuperSpec
-    mixin_file_path: str
-    mixin_method_line: int
+SeveredCooperativeSuperSite = declare_record('SeveredCooperativeSuperSite', [('spec', 'SeveredCooperativeSuperSpec'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int')])
 
 
 def _build_void_restore_edits(

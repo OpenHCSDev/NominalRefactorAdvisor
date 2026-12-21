@@ -9,6 +9,7 @@ empty).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import keyword as keyword_module
@@ -90,12 +91,7 @@ _ABSTRACT_DECORATORS = frozenset(("abstractmethod",))
 _KIND_DECORATORS = frozenset(("classmethod", "property", "cached_property"))
 
 
-@dataclass(frozen=True)
-class OmittedStep:
-    """A call every overriding class makes but one, which reads the member it is made on."""
-
-    call: str
-    omitting: CompactIndexedClass
+OmittedStep = declare_record('OmittedStep', [('call', 'str'), ('omitting', 'CompactIndexedClass')])
 
 
 @dataclass(frozen=True)
@@ -154,16 +150,7 @@ def _members_read(
     return read[symbol]
 
 
-@dataclass(frozen=True)
-class _SiblingOverrideStepsBaseline:
-    by_path: dict[str, CompactModuleClassProjection]
-    class_index: CompactClassFamilyIndex
-    methods_by_symbol: dict[str, dict[str, CompactClassMethod]]
-    overriding_by_symbol: dict[str, tuple[tuple[str, str], ...]]
-    candidates_by_declaring: dict[
-        str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideStepCandidate], ...]
-    ]
-    declared_names: frozenset[str]
+_SiblingOverrideStepsBaseline = declare_record('_SiblingOverrideStepsBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('class_index', 'CompactClassFamilyIndex'), ('methods_by_symbol', 'dict[str, dict[str, CompactClassMethod]]'), ('overriding_by_symbol', 'dict[str, tuple[tuple[str, str], ...]]'), ('candidates_by_declaring', 'dict[str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideStepCandidate], ...]]'), ('declared_names', 'frozenset[str]')])
 
 
 @ScanCache.cached
@@ -1412,39 +1399,19 @@ class AbstractHookDeclaration(HookDeclaration):
         return ()
 
 
-@dataclass(frozen=True)
-class NoOpHookDeclaration(HookDeclaration):
-    """At least one sibling has an empty middle body after hoisting; default hook is `pass`."""
-
-    body_line: ClassVar[str] = "pass"
+NoOpHookDeclaration = declare_record('NoOpHookDeclaration', [('body_line', 'ClassVar[str]', 'pass')], _bases=(HookDeclaration,))
 
 
-@dataclass(frozen=True)
-class EmptyGeneratorHookDeclaration(HookDeclaration):
-    """At least one generator sibling has an empty middle body after hoisting; default hook yields nothing."""
-
-    body_line: ClassVar[str] = "yield from ()"
+EmptyGeneratorHookDeclaration = declare_record('EmptyGeneratorHookDeclaration', [('body_line', 'ClassVar[str]', 'yield from ()')], _bases=(HookDeclaration,))
 
 
-@dataclass(frozen=True)
-class NotImplementedHookDeclaration(HookDeclaration):
-    """Every sibling has a non-empty middle body on an ancestor without `@abstractmethod`."""
-
-    body_line: ClassVar[str] = "raise NotImplementedError"
+NotImplementedHookDeclaration = declare_record('NotImplementedHookDeclaration', [('body_line', 'ClassVar[str]', 'raise NotImplementedError')], _bases=(HookDeclaration,))
 
 
-@dataclass(frozen=True)
-class ReturnTrueHookDeclaration(HookDeclaration):
-    """Concrete declaring method preserves its default behavior when the hook returns `True`."""
-
-    body_line: ClassVar[str] = "return True"
+ReturnTrueHookDeclaration = declare_record('ReturnTrueHookDeclaration', [('body_line', 'ClassVar[str]', 'return True')], _bases=(HookDeclaration,))
 
 
-@dataclass(frozen=True)
-class ReturnFalseHookDeclaration(HookDeclaration):
-    """Concrete declaring method preserves its default behavior when the hook returns `False`."""
-
-    body_line: ClassVar[str] = "return False"
+ReturnFalseHookDeclaration = declare_record('ReturnFalseHookDeclaration', [('body_line', 'ClassVar[str]', 'return False')], _bases=(HookDeclaration,))
 
 
 @dataclass(frozen=True)
@@ -1499,12 +1466,7 @@ class ConcreteMiddleHookDeclaration(HookDeclaration):
         return "".join(pieces)
 
 
-@dataclass(frozen=True)
-class HoistedStepExpression:
-    """An identical unconditional leading step call hoisted into a local variable on the template."""
-
-    var_name: str
-    expr: ast.expr
+HoistedStepExpression = declare_record('HoistedStepExpression', [('var_name', 'str'), ('expr', 'ast.expr')])
 
 
 class SiblingHookBody(ABC):
@@ -2305,13 +2267,7 @@ class RewriteSiblingToHook(SiblingRewrite):
         return tuple(result)
 
 
-@dataclass(frozen=True)
-class _SiblingMethod:
-    owner: OverlapClass
-    method: FunctionNode
-    statements: tuple[ast.stmt, ...]
-    scope: ClassBodyModuleScope
-    class_bound_names: frozenset[str]
+_SiblingMethod = declare_record('_SiblingMethod', [('owner', 'OverlapClass'), ('method', 'FunctionNode'), ('statements', 'tuple[ast.stmt, ...]'), ('scope', 'ClassBodyModuleScope'), ('class_bound_names', 'frozenset[str]')])
 
 
 def _snapshot_sibling_override_step_candidates(

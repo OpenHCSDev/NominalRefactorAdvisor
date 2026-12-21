@@ -1,6 +1,7 @@
 """Environment-boolean authority drift detection."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from functools import cached_property
@@ -995,13 +996,7 @@ class _EnvironmentAbsentSemantics:
         )
 
 
-@dataclass(frozen=True)
-class _EnvironmentBooleanParserSite(SourceLocation):
-    read_kind: EnvironmentReadKind
-    environment_key: str
-    token_values: tuple[str, ...]
-    matched_decision: bool
-    absence: _EnvironmentAbsentSemantics
+_EnvironmentBooleanParserSite = declare_record('_EnvironmentBooleanParserSite', [('read_kind', 'EnvironmentReadKind'), ('environment_key', 'str'), ('token_values', 'tuple[str, ...]'), ('matched_decision', 'bool'), ('absence', '_EnvironmentAbsentSemantics')], _bases=(SourceLocation,))
 
 
 def _environment_boolean_parser_sites(
@@ -1181,16 +1176,10 @@ def _expression_uses_parameters(
     )
 
 
-@dataclass(frozen=True)
-class _FixedKeyAuthorityWrapperSite(SourceLocation):
-    environment_key: str
-    authority: _DeclaredEnvironmentFlagAuthority
+_FixedKeyAuthorityWrapperSite = declare_record('_FixedKeyAuthorityWrapperSite', [('environment_key', 'str'), ('authority', '_DeclaredEnvironmentFlagAuthority')], _bases=(SourceLocation,))
 
 
-@dataclass(frozen=True)
-class _FixedKeyAuthorityWrapperFact(SourceLocation):
-    environment_key: str
-    selector_chain: tuple[str, ...]
+_FixedKeyAuthorityWrapperFact = declare_record('_FixedKeyAuthorityWrapperFact', [('environment_key', 'str'), ('selector_chain', 'tuple[str, ...]')], _bases=(SourceLocation,))
 
 
 def _fixed_key_authority_wrapper_fact_for_scope(

@@ -9,6 +9,7 @@ many calls have no such receiver, the coverage this leaves out.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -42,14 +43,7 @@ from nominal_refactor_advisor.type_checker_session import (
 )
 
 
-@dataclass(frozen=True)
-class InheritedMethodOwner(SemanticRecord):
-    """One class whose methods are inherited by classes typed calls reach."""
-
-    owner: str
-    derived_pairs: int
-    members: int
-    consumers: int
+InheritedMethodOwner = declare_record('InheritedMethodOwner', [('owner', 'str'), ('derived_pairs', 'int'), ('members', 'int'), ('consumers', 'int')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -299,46 +293,10 @@ def _amortization_file_cache() -> dict[
     return {}
 
 
-@dataclass(frozen=True)
-class _AmortizationFileAggregate:
-    module_id: int
-    version: int
-    line_count: int
-    call_count: int
-    typed: int
-    reaching: int
-    pairs_by_owner: Mapping[str, frozenset[tuple[str, str]]]
-    consumers_by_owner: Mapping[str, frozenset[str]]
-    candidate_symbols: frozenset[str]
-    summary: tuple[tuple[ReceiverType, str, int, frozenset[str]], ...] = ()
+_AmortizationFileAggregate = declare_record('_AmortizationFileAggregate', [('module_id', 'int'), ('version', 'int'), ('line_count', 'int'), ('call_count', 'int'), ('typed', 'int'), ('reaching', 'int'), ('pairs_by_owner', 'Mapping[str, frozenset[tuple[str, str]]]'), ('consumers_by_owner', 'Mapping[str, frozenset[str]]'), ('candidate_symbols', 'frozenset[str]'), ('summary', 'tuple[tuple[ReceiverType, str, int, frozenset[str]], ...]', ())])
 
 
-@dataclass(frozen=True)
-class _AmortizationBaseline:
-    session_id: int
-    index: CompactClassFamilyIndex
-    own_by_symbol: dict[str, frozenset[str]]
-    symbols: frozenset[str]
-    per_file: dict[str, _AmortizationFileAggregate]
-    owner_cache: Mapping[tuple[str, str], str | None] = field(default_factory=dict)
-    total_lines: int = 0
-    total_calls: int = 0
-    typed: int = 0
-    reaching: int = 0
-    owners_by_name: Mapping[str, InheritedMethodOwner] = field(default_factory=dict)
-    call_key_cache: Mapping[
-        tuple[tuple[str, ...], str],
-        tuple[tuple[str, ...], tuple[tuple[str, frozenset[tuple[str, str]]], ...]],
-    ] = field(default_factory=dict)
-    pair_counts_by_owner: Mapping[str, Mapping[tuple[str, str], int]] = field(
-        default_factory=dict
-    )
-    consumer_counts_by_owner: Mapping[str, Mapping[str, int]] = field(
-        default_factory=dict
-    )
-    member_pair_counts_by_owner: Mapping[str, Mapping[str, int]] = field(
-        default_factory=dict
-    )
+_AmortizationBaseline = declare_record('_AmortizationBaseline', [('session_id', 'int'), ('index', 'CompactClassFamilyIndex'), ('own_by_symbol', 'dict[str, frozenset[str]]'), ('symbols', 'frozenset[str]'), ('per_file', 'dict[str, _AmortizationFileAggregate]'), ('owner_cache', 'Mapping[tuple[str, str], str | None]', field(default_factory=dict)), ('total_lines', 'int', 0), ('total_calls', 'int', 0), ('typed', 'int', 0), ('reaching', 'int', 0), ('owners_by_name', 'Mapping[str, InheritedMethodOwner]', field(default_factory=dict)), ('call_key_cache', 'Mapping[tuple[tuple[str, ...], str], tuple[tuple[str, ...], tuple[tuple[str, frozenset[tuple[str, str]]], ...]]]', field(default_factory=dict)), ('pair_counts_by_owner', 'Mapping[str, Mapping[tuple[str, str], int]]', field(default_factory=dict)), ('consumer_counts_by_owner', 'Mapping[str, Mapping[str, int]]', field(default_factory=dict)), ('member_pair_counts_by_owner', 'Mapping[str, Mapping[str, int]]', field(default_factory=dict))])
 
 
 @ScanCache.cached
@@ -868,13 +826,7 @@ def inheritance_amortization_for_calls(
     )
 
 
-@dataclass(frozen=True)
-class GenericIntrospector(SemanticRecord):
-    """A function a recorded run saw introspecting two or more classes."""
-
-    consumer: str
-    classes: int
-    fields: int
+GenericIntrospector = declare_record('GenericIntrospector', [('consumer', 'str'), ('classes', 'int'), ('fields', 'int')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)

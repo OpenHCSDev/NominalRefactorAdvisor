@@ -1,6 +1,7 @@
 """Persistent detector-output cache keyed by source and detector identity."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from functools import lru_cache
 
@@ -65,21 +66,13 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-@dataclass(frozen=True)
-class AnalysisCacheSchema:
-    """Nominal schema identity for persisted detector-output cache entries."""
-
-    version: int = 19
+AnalysisCacheSchema = declare_record('AnalysisCacheSchema', [('version', 'int', 19)])
 
 
 analysis_cache_schema = AnalysisCacheSchema()
 
 
-@dataclass(frozen=True)
-class SourceFileSignatureCacheSchema:
-    """Nominal schema identity for persisted source-content signature entries."""
-
-    version: int = 4
+SourceFileSignatureCacheSchema = declare_record('SourceFileSignatureCacheSchema', [('version', 'int', 4)])
 
 
 source_file_signature_cache_schema = SourceFileSignatureCacheSchema()
@@ -222,14 +215,7 @@ class AnalysisCacheStatus(Case):
         return None
 
 
-class Disabled(AnalysisCacheStatus):
-    value = "disabled"
-    is_hit = False
-    is_partial = False
-    is_disabled = True
-    _resolution_policy = AnalyzeWithoutCachePersistence()
-    has_reused_findings = False
-    can_reuse_findings = False
+Disabled = declare_member('Disabled', (AnalysisCacheStatus,), value='disabled', is_hit=False, is_partial=False, is_disabled=True, _resolution_policy=AnalyzeWithoutCachePersistence(), has_reused_findings=False, can_reuse_findings=False)
 
 
 class Hit(AnalysisCacheStatus):
@@ -264,14 +250,7 @@ class Hit(AnalysisCacheStatus):
         return list(findings)
 
 
-class Partial(AnalysisCacheStatus):
-    value = "partial"
-    is_hit = False
-    is_partial = True
-    is_disabled = False
-    _resolution_policy = AnalyzeAndStoreMissingCacheResult()
-    has_reused_findings = True
-    can_reuse_findings = True
+Partial = declare_member('Partial', (AnalysisCacheStatus,), value='partial', is_hit=False, is_partial=True, is_disabled=False, _resolution_policy=AnalyzeAndStoreMissingCacheResult(), has_reused_findings=True, can_reuse_findings=True)
 
 
 class Miss(AnalysisCacheStatus):
@@ -295,20 +274,10 @@ class AnalysisLatestPointerPolicy(StrEnum):
     PRESERVE = "preserve"
 
 
-@dataclass(frozen=True)
-class AnalysisCacheLookup:
-    """Result of consulting the persistent finding cache."""
-
-    status: type[AnalysisCacheStatus]
-    findings: tuple[RefactorFinding, ...]
+AnalysisCacheLookup = declare_record('AnalysisCacheLookup', [('status', 'type[AnalysisCacheStatus]'), ('findings', 'tuple[RefactorFinding, ...]')])
 
 
-@dataclass(frozen=True)
-class PerModuleDetectorBundleLookup:
-    """Aligned detector-bundle results loaded from one module cache container."""
-
-    status: type[AnalysisCacheStatus]
-    findings_by_bundle: tuple[tuple[RefactorFinding, ...] | None, ...]
+PerModuleDetectorBundleLookup = declare_record('PerModuleDetectorBundleLookup', [('status', 'type[AnalysisCacheStatus]'), ('findings_by_bundle', 'tuple[tuple[RefactorFinding, ...] | None, ...]')])
 
 
 def analysis_cache_lookup(
@@ -966,15 +935,7 @@ class GlobalModuleContextSignature(ReprCacheTokenMixin):
         )
 
 
-@dataclass(frozen=True)
-class DetectorTypeSignature:
-    """Stable identity for one registered detector implementation."""
-
-    registered_key: str
-    implementation_import_path: str
-    qualname: str
-    first_lineno: int
-    implementation_source_hash: str
+DetectorTypeSignature = declare_record('DetectorTypeSignature', [('registered_key', 'str'), ('implementation_import_path', 'str'), ('qualname', 'str'), ('first_lineno', 'int'), ('implementation_source_hash', 'str')])
 
 
 _REGISTERED_KEY_BY_TYPE_CACHE: tuple[int, dict[type[IssueDetector], str]] = (-1, {})
@@ -1100,13 +1061,7 @@ class AnalysisCacheEntryContext:
         pass
 
 
-@dataclass(frozen=True, kw_only=True)
-class AnalysisOrchestrationContext(AnalysisCacheEntryContext):
-    """An entry over a whole run, which orchestration and persistence assemble too."""
-
-    engine: AnalysisEngineSignature = field(
-        default_factory=AnalysisEngineSignature.current
-    )
+AnalysisOrchestrationContext = declare_record('AnalysisOrchestrationContext', [('engine', 'AnalysisEngineSignature', field(default_factory=AnalysisEngineSignature.current))], _bases=(AnalysisCacheEntryContext,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1577,21 +1532,10 @@ class AnalysisFindingCacheEntryPayload(FindingCachePayloadValidationMixin):
         )
 
 
-@dataclass(frozen=True)
-class AnalysisFindingCacheChunkStreamHeader:
-    """Framing metadata for bounded-memo exact finding-cache serialization."""
-
-    identity: AnalysisCacheEntryIdentity
-    finding_count: int
-    chunk_size: int
+AnalysisFindingCacheChunkStreamHeader = declare_record('AnalysisFindingCacheChunkStreamHeader', [('identity', 'AnalysisCacheEntryIdentity'), ('finding_count', 'int'), ('chunk_size', 'int')])
 
 
-@dataclass(frozen=True)
-class PerModuleDetectorFindingBundle(FindingCachePayloadValidationMixin):
-    """Findings owned by one independently invalidated detector-module bundle."""
-
-    detector_registry: DetectorRegistrySignature
-    findings: tuple[RefactorFinding, ...]
+PerModuleDetectorFindingBundle = declare_record('PerModuleDetectorFindingBundle', [('detector_registry', 'DetectorRegistrySignature'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(FindingCachePayloadValidationMixin,))
 
 
 @dataclass(frozen=True)

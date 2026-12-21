@@ -1,6 +1,7 @@
 """Source-state, planning, and execution runtime for codemods."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import difflib
@@ -1681,10 +1682,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
 
 
-@dataclass(frozen=True)
-class _RecipeReplacementGroup:
-    target: AstTargetDigest
-    replacements: tuple[PhysicalSourceEdit, ...]
+_RecipeReplacementGroup = declare_record('_RecipeReplacementGroup', [('target', 'AstTargetDigest'), ('replacements', 'tuple[PhysicalSourceEdit, ...]')])
 
 
 @dataclass(frozen=True)
@@ -2529,11 +2527,7 @@ class _ProjectedCodemodPayloadRecord(CodemodPayloadRecord):
         return cls.from_payload_fields(cls.payload_fields(value))
 
 
-@dataclass(frozen=True)
-class _SynthesizedPlanDocumentWrapper(_ProjectedCodemodPayloadRecord):
-    """Typed envelope wrapping one ready-to-apply CodemodPlanDocument."""
-
-    document: CodemodPlanDocument
+_SynthesizedPlanDocumentWrapper = declare_record('_SynthesizedPlanDocumentWrapper', [('document', 'CodemodPlanDocument')], _bases=(_ProjectedCodemodPayloadRecord,))
 
 
 @dataclass(frozen=True)
@@ -2942,13 +2936,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
         )
 
 
-@dataclass(frozen=True)
-class CodemodParseValidationReport(DataclassJsonReport):
-    """Parse validation metadata for a simulated rewrite batch."""
-
-    backend: CodemodBackend
-    validated_file_paths: tuple[str, ...]
-    parse_valid: bool
+CodemodParseValidationReport = declare_record('CodemodParseValidationReport', [('backend', 'CodemodBackend'), ('validated_file_paths', 'tuple[str, ...]'), ('parse_valid', 'bool')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -3415,11 +3403,7 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
         )
 
 
-@dataclass(frozen=True)
-class CodemodDocumentSimulationCarrier:
-    """Record surface for results backed by one codemod document simulation."""
-
-    document_simulation: CodemodPlanDocumentSimulation
+CodemodDocumentSimulationCarrier = declare_record('CodemodDocumentSimulationCarrier', [('document_simulation', 'CodemodPlanDocumentSimulation')])
 
 
 @dataclass(frozen=True)
@@ -3449,13 +3433,7 @@ class CodemodPlanSequenceStageReport(
         )
 
 
-@dataclass(frozen=True)
-class DroppedCodemodRecipe(DataclassJsonReport):
-    """One recipe dropped during transactional --drop-failing bulk apply."""
-
-    recipe_id: str
-    operation_count: int
-    reason: str
+DroppedCodemodRecipe = declare_record('DroppedCodemodRecipe', [('recipe_id', 'str'), ('operation_count', 'int'), ('reason', 'str')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -3833,15 +3811,7 @@ def _normalize_refusal_reason(reason: str) -> str:
     return collapsed[:160]
 
 
-@dataclass(frozen=True)
-class RefusalReasonBucket(DataclassJsonReport):
-    """One aggregated refusal pattern ranked by lost removable LOC."""
-
-    reason_pattern: str
-    count: int
-    lost_loc: int
-    detectors: tuple[str, ...]
-    sample_reason: str
+RefusalReasonBucket = declare_record('RefusalReasonBucket', [('reason_pattern', 'str'), ('count', 'int'), ('lost_loc', 'int'), ('detectors', 'tuple[str, ...]'), ('sample_reason', 'str')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -3870,13 +3840,7 @@ class FindingRecipeTrajectoryObstacleKind(StrEnum):
     ENUMERATION_BUDGET = "enumeration_budget"
 
 
-@dataclass(frozen=True)
-class FindingRecipeTrajectoryObstacle(DataclassJsonReport):
-    """One proof obligation preventing an exact trajectory frontier."""
-
-    kind: FindingRecipeTrajectoryObstacleKind
-    finding_ids: tuple[str, ...]
-    reason: str
+FindingRecipeTrajectoryObstacle = declare_record('FindingRecipeTrajectoryObstacle', [('kind', 'FindingRecipeTrajectoryObstacleKind'), ('finding_ids', 'tuple[str, ...]'), ('reason', 'str')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -4086,14 +4050,7 @@ class FindingRecipeCandidateBatchEnumeration:
         return cls(candidate_index_batches=tuple(batches), truncated=truncated)
 
 
-@dataclass(frozen=True)
-class CurrentSnapshotRecipeConflictEvidence(DataclassJsonReport):
-    """Non-selecting evidence for one connected recipe conflict."""
-
-    component_candidate_indices: tuple[int, ...]
-    component_finding_ids: tuple[str, ...]
-    candidate_assessments: tuple[FindingRecipeSetAssessment, ...]
-    pair_assessments: tuple[FindingRecipeCandidatePairAssessment, ...]
+CurrentSnapshotRecipeConflictEvidence = declare_record('CurrentSnapshotRecipeConflictEvidence', [('component_candidate_indices', 'tuple[int, ...]'), ('component_finding_ids', 'tuple[str, ...]'), ('candidate_assessments', 'tuple[FindingRecipeSetAssessment, ...]'), ('pair_assessments', 'tuple[FindingRecipeCandidatePairAssessment, ...]')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -4117,18 +4074,7 @@ class ActionFrontierBucket(DataclassJsonReport):
         return self.kind.action
 
 
-@dataclass(frozen=True)
-class ActionFrontierCluster(DataclassJsonReport):
-    """One impact-ranked cluster of findings (direct plus covered blast radius)."""
-
-    bucket: str
-    detector_id: str
-    direct_count: int
-    covered_count: int
-    total_count: int
-    share_of_total_pct: float
-    sample_finding_ids: tuple[str, ...] = ()
-    sample_reason: str = ""
+ActionFrontierCluster = declare_record('ActionFrontierCluster', [('bucket', 'str'), ('detector_id', 'str'), ('direct_count', 'int'), ('covered_count', 'int'), ('total_count', 'int'), ('share_of_total_pct', 'float'), ('sample_finding_ids', 'tuple[str, ...]', ()), ('sample_reason', 'str', '')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -4452,14 +4398,7 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
         }
 
 
-@dataclass(frozen=True, kw_only=True)
-class FindingRecipeSynthesisBoundary(DataclassJsonReport):
-    """Single payload boundary for finding-backed synthesis projections."""
-
-    report: FindingRecipeSynthesisReport = json_report_field(
-        field_name=FindingRecipeSynthesisReport.payload_key,
-        default_factory=FindingRecipeSynthesisReport,
-    )
+FindingRecipeSynthesisBoundary = declare_record('FindingRecipeSynthesisBoundary', [('report', 'FindingRecipeSynthesisReport', json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport))], _bases=(DataclassJsonReport,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4544,13 +4483,7 @@ class FindingRecipeEvaluation(ABC):
         raise TypeError("Finding recipe evaluation has no executable declaration")
 
 
-@dataclass(frozen=True, kw_only=True)
-class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
-    """Finding with no declaration capable of evaluating recipe evidence."""
-
-    status = FindingRecipeSynthesisStatus.NO_EVALUATOR
-
-    rejection_reason = AliasProperty[str]('status.default_reason')
+MissingRecipeEvaluatorEvaluation = declare_record('MissingRecipeEvaluatorEvaluation', _bases=(FindingRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_EVALUATOR, 'rejection_reason': AliasProperty[str]('status.default_reason')})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4572,23 +4505,10 @@ class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReasonedRecipeRejectionMixin:
-    """Shared rejection reason carried by non-executable or unproved recipe evaluations."""
-
-    reason: str
-    rejection_reason = AliasProperty[str]("reason")
+ReasonedRecipeRejectionMixin = declare_record('ReasonedRecipeRejectionMixin', [('reason', 'str')], kw_only=True, namespace={'rejection_reason': AliasProperty[str]('reason')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class RejectedRecipeEvaluation(ReasonedRecipeRejectionMixin, DeclaredRecipeEvaluation):
-    """Declaration-owned safety outcome without an executable recipe."""
-
-    status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
-    needs: tuple[NeededInput, ...] = field()
-    obstacles: tuple[FindingRecipeProofObstacle, ...] = ()
-
-    proof_obstacles = AliasProperty[tuple[FindingRecipeProofObstacle, ...]]('obstacles')
+RejectedRecipeEvaluation = declare_record('RejectedRecipeEvaluation', [('needs', 'tuple[NeededInput, ...]', field()), ('obstacles', 'tuple[FindingRecipeProofObstacle, ...]', ())], _bases=(ReasonedRecipeRejectionMixin, DeclaredRecipeEvaluation), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK, 'proof_obstacles': AliasProperty[tuple[FindingRecipeProofObstacle, ...]]('obstacles')})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4657,12 +4577,7 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
         )
 
 
-@dataclass(frozen=True)
-class RecipeEditConflictPreflightDetail(DataclassJsonReport):
-    """Failed preflight detail when one recipe's own source edits overlap."""
-
-    recipe_id: str
-    conflict_reason: str
+RecipeEditConflictPreflightDetail = declare_record('RecipeEditConflictPreflightDetail', [('recipe_id', 'str'), ('conflict_reason', 'str')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4839,13 +4754,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class CurrentSnapshotBatchCandidateEvaluation(ExecutableRecipeEvaluation):
-    """Compatible recipe candidate simulated only for this source snapshot."""
-
-    planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](
-        FindingRecipePlanningHorizon.CURRENT_SNAPSHOT
-    )
+CurrentSnapshotBatchCandidateEvaluation = declare_record('CurrentSnapshotBatchCandidateEvaluation', _bases=(ExecutableRecipeEvaluation,), kw_only=True, namespace={'planning_horizon': ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4884,43 +4793,16 @@ class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
         return self
 
 
-@dataclass(frozen=True, kw_only=True)
-class MissingActionKeysRecipeEvaluation(NonPlanningExecutableRecipeEvaluation):
-    """Executable recipe lacking stable source identity."""
-
-    status = FindingRecipeSynthesisStatus.NO_ACTION_KEYS
+MissingActionKeysRecipeEvaluation = declare_record('MissingActionKeysRecipeEvaluation', _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_ACTION_KEYS})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ConflictingTrajectoryBranchEvaluation(NonPlanningExecutableRecipeEvaluation):
-    """Recipe belongs to a conflict that requires trajectory exploration."""
-
-    evidence: CurrentSnapshotRecipeConflictEvidence
-    status = FindingRecipeSynthesisStatus.CONFLICTING_TRAJECTORY_BRANCHES
-    planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](
-        FindingRecipePlanningHorizon.UNPROVED
-    )
-
-    conflict_evidence = AliasProperty[CurrentSnapshotRecipeConflictEvidence]('evidence')
+ConflictingTrajectoryBranchEvaluation = declare_record('ConflictingTrajectoryBranchEvaluation', [('evidence', 'CurrentSnapshotRecipeConflictEvidence')], _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.CONFLICTING_TRAJECTORY_BRANCHES, 'planning_horizon': ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.UNPROVED), 'conflict_evidence': AliasProperty[CurrentSnapshotRecipeConflictEvidence]('evidence')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class UnprovedRecipePlanEvaluation(
-    ReasonedRecipeRejectionMixin, NonPlanningExecutableRecipeEvaluation
-):
-    """Executable recipe whose plan-level comparison is not proved."""
-
-    status = FindingRecipeSynthesisStatus.UNPROVED_RECIPE_PLAN
-    planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](
-        FindingRecipePlanningHorizon.UNPROVED
-    )
+UnprovedRecipePlanEvaluation = declare_record('UnprovedRecipePlanEvaluation', _bases=(ReasonedRecipeRejectionMixin, NonPlanningExecutableRecipeEvaluation), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.UNPROVED_RECIPE_PLAN, 'planning_horizon': ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.UNPROVED)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class IneffectiveRecipeEvaluation(NonPlanningExecutableRecipeEvaluation):
-    """Executable declaration whose recipe changes no source semantics."""
-
-    status = FindingRecipeSynthesisStatus.NO_EFFECTIVE_REWRITES
+IneffectiveRecipeEvaluation = declare_record('IneffectiveRecipeEvaluation', _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_EFFECTIVE_REWRITES})
 
 
 def authority_report_for_recipe(

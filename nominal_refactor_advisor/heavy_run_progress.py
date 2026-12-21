@@ -1,6 +1,7 @@
 """Admission phases carried from the zygote to the existing operation receipt and stream."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import os
 import sys
@@ -141,27 +142,13 @@ class HeavyRunProgress:
 
 
 
-@dataclass(frozen=True)
-class StructuralProgress(HeavyRunProgress):
-    step: str
-    started_at: float = field(default_factory=time.time)
-    label = 'STRUCTURE'
-
-    description = AliasProperty[str]('step')
+StructuralProgress = declare_record('StructuralProgress', [('step', 'str'), ('started_at', 'float', field(default_factory=time.time))], _bases=(HeavyRunProgress,), namespace={'label': 'STRUCTURE', 'description': AliasProperty[str]('step')})
 
 
-@dataclass(frozen=True)
-class CodemodStageProgress(StructuralProgress):
-    """Live codemod phase streamed to the waiting client through the host server."""
-
-    label = 'CODEMOD'
+CodemodStageProgress = declare_record('CodemodStageProgress', _bases=(StructuralProgress,), namespace={'label': 'CODEMOD'})
 
 
-@dataclass(frozen=True)
-class QueuedProgress(HeavyRunProgress):
-    label = 'QUEUED'
-
-    description = ConstantProperty[str]('Waiting for repository and host memory capacity')
+QueuedProgress = declare_record('QueuedProgress', _bases=(HeavyRunProgress,), namespace={'label': 'QUEUED', 'description': ConstantProperty[str]('Waiting for repository and host memory capacity')})
 
 
 class ResidentQueueBlocker(ABC):
@@ -375,11 +362,7 @@ class QueuedMemoryProgress(QueuedProgress):
         return {**super().summary(), 'lane': self.lane.lane_name}
 
 
-@dataclass(frozen=True)
-class RunningProgress(HeavyRunProgress):
-    label = 'RUNNING'
-
-    description = ConstantProperty[str]('The admitted worker is running')
+RunningProgress = declare_record('RunningProgress', _bases=(HeavyRunProgress,), namespace={'label': 'RUNNING', 'description': ConstantProperty[str]('The admitted worker is running')})
 
 
 @dataclass(frozen=True)

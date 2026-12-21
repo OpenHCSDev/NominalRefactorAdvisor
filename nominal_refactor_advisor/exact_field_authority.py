@@ -1,6 +1,7 @@
 """Source proof for factoring repeated dataclass fields into one authority."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass, field
@@ -171,13 +172,7 @@ class ExactDataclassFieldSemantics:
         return cls(statement.target.id, normal_form.digest, normal_form)
 
 
-@dataclass(frozen=True)
-class ExactDataclassFieldParticipant:
-    """One dataclass whose leading fields can descend from a shared authority."""
-
-    indexed_class: IndexedClass
-    decorator: ExactDataclassDecorator
-    fields: tuple[ExactDataclassFieldSemantics, ...]
+ExactDataclassFieldParticipant = declare_record('ExactDataclassFieldParticipant', [('indexed_class', 'IndexedClass'), ('decorator', 'ExactDataclassDecorator'), ('fields', 'tuple[ExactDataclassFieldSemantics, ...]')])
 
 
 @dataclass(frozen=True)

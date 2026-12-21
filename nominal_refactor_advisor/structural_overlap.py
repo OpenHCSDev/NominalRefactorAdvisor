@@ -1,6 +1,7 @@
 """Stable grouping of non-actionable structural overlap evidence."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -88,21 +89,10 @@ def _optional_coordinate(value: str | None) -> tuple[str, ...]:
     return (value,) if value else ()
 
 
-@dataclass(frozen=True)
-class StructuralOverlapReportLimits(SemanticRecord):
-    """Output bounds for structural-overlap evidence groups."""
-
-    maximum_group_count: int = 25
-    minimum_finding_count: int = 2
+StructuralOverlapReportLimits = declare_record('StructuralOverlapReportLimits', [('maximum_group_count', 'int', 25), ('minimum_finding_count', 'int', 2)], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class StructuralOverlapKey(SemanticRecord):
-    """One structural coordinate observed across one or more findings."""
-
-    axis: StructuralOverlapAxis
-    value: str
-    label: str
+StructuralOverlapKey = declare_record('StructuralOverlapKey', [('axis', 'StructuralOverlapAxis'), ('value', 'str'), ('label', 'str')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)

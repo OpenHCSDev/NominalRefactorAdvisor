@@ -1,6 +1,7 @@
 """Declaration-owned architecture guard constraints."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -48,14 +49,7 @@ from nominal_refactor_advisor.source_index import (
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardMatch:
-    """One declaration-owned guard match before repository context is attached."""
-
-    node: ast.expr | ast.stmt
-    constraint_type: type[ArchitectureGuardConstraint]
-    symbol: str
-    message: str
+ArchitectureGuardMatch = declare_record('ArchitectureGuardMatch', [('node', 'ast.expr | ast.stmt'), ('constraint_type', 'type[ArchitectureGuardConstraint]'), ('symbol', 'str'), ('message', 'str')])
 
 
 @dataclass(frozen=True)

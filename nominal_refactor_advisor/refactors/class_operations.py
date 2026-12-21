@@ -1,3 +1,4 @@
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -101,8 +102,4 @@ class RemoveFieldMetadataKeywordsOperation(
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class PruneFieldMetadataKeywordsOperation(RemoveFieldMetadataKeywordsOperation):
-    """Remove inert keywords and elide metadata whose empty constructor is redundant."""
-
-    source_authority = PrunedFieldMetadataKeywordRemoval
+PruneFieldMetadataKeywordsOperation = declare_record('PruneFieldMetadataKeywordsOperation', _bases=(RemoveFieldMetadataKeywordsOperation,), kw_only=True, namespace={'source_authority': PrunedFieldMetadataKeywordRemoval})

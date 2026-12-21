@@ -8,6 +8,7 @@ external dispatch table and replaces every direct call `fn(x, ...)` with
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -56,30 +57,13 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
-@dataclass(frozen=True)
-class RegisteredSingleDispatchArm:
-    """One `@fn.register(Sub)` override bound to a scanned subclass."""
-
-    function: ast.FunctionDef | ast.AsyncFunctionDef
-    target_class: CompactIndexedClass
+RegisteredSingleDispatchArm = declare_record('RegisteredSingleDispatchArm', [('function', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('target_class', 'CompactIndexedClass')])
 
 
-@dataclass(frozen=True)
-class DirectSingleDispatchCall:
-    """One direct call `fn(receiver, ...)` rewritten to `receiver.<method>(...)`."""
-
-    file_path: str
-    call_node: ast.Call
+DirectSingleDispatchCall = declare_record('DirectSingleDispatchCall', [('file_path', 'str'), ('call_node', 'ast.Call')])
 
 
-@dataclass(frozen=True)
-class RequiredSingleDispatchImport:
-    """One cross-module import needed when moving an arm onto a class in another module."""
-
-    file_path: str
-    module_name: str
-    imported_name: str
-    local_name: str
+RequiredSingleDispatchImport = declare_record('RequiredSingleDispatchImport', [('file_path', 'str'), ('module_name', 'str'), ('imported_name', 'str'), ('local_name', 'str')])
 
 
 def _decorator_leaf_name(decorator: ast.expr) -> str | None:

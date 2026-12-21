@@ -8,6 +8,7 @@ surface form at a time.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import hashlib
@@ -815,32 +816,16 @@ class _DiscoveryRequiredClaimStatus(AuthorityClaimStatus):
         )
 
 
-class Resolved(AuthorityClaimStatus):
-    value = "resolved"
-    is_actionable = True
-    _minimum_authorities = 1
-    _maximum_authorities = 1
-    requires_discovery = False
+Resolved = declare_member('Resolved', (AuthorityClaimStatus,), value='resolved', is_actionable=True, _minimum_authorities=1, _maximum_authorities=1, requires_discovery=False)
 
 
-class Ambiguous(_DiscoveryRequiredClaimStatus):
-    value = "ambiguous"
-    _minimum_authorities = 2
-    _maximum_authorities = None
+Ambiguous = declare_member('Ambiguous', (_DiscoveryRequiredClaimStatus,), value='ambiguous', _minimum_authorities=2, _maximum_authorities=None)
 
 
-class Unresolved(_DiscoveryRequiredClaimStatus):
-    value = "unresolved"
-    _minimum_authorities = 0
-    _maximum_authorities = 0
+Unresolved = declare_member('Unresolved', (_DiscoveryRequiredClaimStatus,), value='unresolved', _minimum_authorities=0, _maximum_authorities=0)
 
 
-class Declared(AuthorityClaimStatus):
-    value = "declared"
-    is_actionable = True
-    _minimum_authorities = 1
-    _maximum_authorities = 1
-    requires_discovery = False
+Declared = declare_member('Declared', (AuthorityClaimStatus,), value='declared', is_actionable=True, _minimum_authorities=1, _maximum_authorities=1, requires_discovery=False)
 
 
 class AuthorityClaimProvenance(AttributedStrEnum):
@@ -870,18 +855,7 @@ class AuthorityProofEdgeKind(StrEnum):
     PROVIDES_QUERY_METHOD = "provides_query_method"
 
 
-class PresentationProjectionPolicy(Flag):
-    """Orthogonal semantic policies carried by projection-kind members."""
-
-    NONE = 0
-    CLASS_FAMILY_CALL = auto()
-    FUNCTION_LOCAL_STRING_EVIDENCE = auto()
-    STRUCTURED_KEY_SOURCE = auto()
-    LOW_COVERAGE_AUTHORITY_AFFINITY = auto()
-    CROSS_FILE_PAIR_AFFINITY = auto()
-    LOW_PRECISION_CROSS_FILE_FILTER = auto()
-    BRANCH_LIKE = auto()
-    UNIFORM_CLASS_ATTRIBUTE_ROSTER = auto()
+PresentationProjectionPolicy = declare_member('PresentationProjectionPolicy', (Flag,), NONE=0, CLASS_FAMILY_CALL=auto(), FUNCTION_LOCAL_STRING_EVIDENCE=auto(), STRUCTURED_KEY_SOURCE=auto(), LOW_COVERAGE_AUTHORITY_AFFINITY=auto(), CROSS_FILE_PAIR_AFFINITY=auto(), LOW_PRECISION_CROSS_FILE_FILTER=auto(), BRANCH_LIKE=auto(), UNIFORM_CLASS_ATTRIBUTE_ROSTER=auto())
 
 
 class PresentationProjectionKind(AttributedStrEnum):
@@ -1094,12 +1068,7 @@ class DescentStatus(StrEnum):
     DESCENDS_TO_AUTHORITY = "descends_to_authority"
 
 
-@dataclass(frozen=True)
-class SemanticDescentGraphCacheSchema:
-    """Nominal schema identity for persisted semantic-descent graph entries."""
-
-    version: int = 14
-    digest_size: int = 16
+SemanticDescentGraphCacheSchema = declare_record('SemanticDescentGraphCacheSchema', [('version', 'int', 14), ('digest_size', 'int', 16)])
 
 
 semantic_descent_graph_cache_schema = SemanticDescentGraphCacheSchema()
@@ -1142,12 +1111,7 @@ class SemanticDescentImplementationSignature:
         )
 
 
-@dataclass(frozen=True)
-class SemanticDescentModuleFamilySignature:
-    """Source-set member identity for latest semantic-descent graph reuse."""
-
-    path: str
-    parsed_import_name: str
+SemanticDescentModuleFamilySignature = declare_record('SemanticDescentModuleFamilySignature', [('path', 'str'), ('parsed_import_name', 'str')])
 
 
 @dataclass(frozen=True)
@@ -1372,25 +1336,13 @@ class SemanticDescentGraphCacheFamilyIdentity:
         ).hexdigest()
 
 
-@dataclass(frozen=True, slots=True)
-class SemanticAuthorityReference(DataclassJsonReport):
-    """Reference to one nominal semantic authority."""
-
-    authority_id: str
+SemanticAuthorityReference = declare_record('SemanticAuthorityReference', [('authority_id', 'str')], _bases=(DataclassJsonReport,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class SemanticFactReference(SemanticAuthorityReference):
-    """Reference to one semantic fact under a nominal authority."""
-
-    fact_id: str
+SemanticFactReference = declare_record('SemanticFactReference', [('fact_id', 'str')], _bases=(SemanticAuthorityReference,), slots=True)
 
 
-@dataclass(frozen=True)
-class SemanticProjectionReference(DataclassJsonReport):
-    """Reference to one presentation projection."""
-
-    projection_id: str
+SemanticProjectionReference = declare_record('SemanticProjectionReference', [('projection_id', 'str')], _bases=(DataclassJsonReport,))
 
 
 
@@ -1478,17 +1430,7 @@ class SemanticFact(SemanticFactReference):
         )
 
 
-@dataclass(frozen=True)
-class SemanticAuthority(SemanticAuthorityReference):
-    """Nominal source of truth for a semantic fact family."""
-
-    kind: SemanticAuthorityKind
-    name: str
-    location: SourceLocation
-    fact_ids: tuple[str, ...]
-    claim_provenance: AuthorityClaimProvenance = (
-        AuthorityClaimProvenance.SOURCE_DECLARATION
-    )
+SemanticAuthority = declare_record('SemanticAuthority', [('kind', 'SemanticAuthorityKind'), ('name', 'str'), ('location', 'SourceLocation'), ('fact_ids', 'tuple[str, ...]'), ('claim_provenance', 'AuthorityClaimProvenance', AuthorityClaimProvenance.SOURCE_DECLARATION)], _bases=(SemanticAuthorityReference,))
 
 
 @dataclass(frozen=True)
@@ -1583,11 +1525,7 @@ class AuthorityClaim(CodemodPayloadRecord):
             not self.qualname or qualname == self.qualname
         )
 
-@dataclass(frozen=True, kw_only=True)
-class AuthorityClaimCarrier(SemanticRecord):
-    """Shared carrier for records that own one authority claim."""
-
-    authority_claim: AuthorityClaim
+AuthorityClaimCarrier = declare_record('AuthorityClaimCarrier', [('authority_claim', 'AuthorityClaim')], _bases=(SemanticRecord,), kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -1637,14 +1575,7 @@ class AuthorityProofEdge(SemanticRecord):
         )
 
 
-@dataclass(frozen=True)
-class AuthorityDiscoveryRequired(SemanticRecord):
-    """First-class unknown result when an authority claim cannot be proved."""
-
-    claimed_symbol: str
-    searched_symbols: tuple[str, ...]
-    candidate_count: int
-    reason: str
+AuthorityDiscoveryRequired = declare_record('AuthorityDiscoveryRequired', [('claimed_symbol', 'str'), ('searched_symbols', 'tuple[str, ...]'), ('candidate_count', 'int'), ('reason', 'str')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -1809,19 +1740,7 @@ class AuthorityClaimResolver:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class PresentationToken:
-    """One token observed inside a presentation-level syntax surface.
-
-    `value` is one normalized variant of `written`, the literal, identifier or
-    attribute name exactly as the source spells it.
-    """
-
-    value: str
-    kind: PresentationTokenKind
-    role: PresentationTokenRole
-    written: str
-    qualifier: str | None = None
+PresentationToken = declare_record('PresentationToken', [('value', 'str'), ('kind', 'PresentationTokenKind'), ('role', 'PresentationTokenRole'), ('written', 'str'), ('qualifier', 'str | None', None)], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2184,20 +2103,10 @@ class ReceiverConstructorAuthority(DefinedOrAbsent[bool]):
         )
 
 
-@dataclass(frozen=True)
-class CompactSemanticModuleProjection(CompactModuleIdentity):
-    """One module's deferred semantic projections and class supplements."""
-
-    projections: tuple[PresentationProjection, ...]
-    class_supplements: tuple[SemanticClassSupplement, ...]
-    type_checks: DeclaredTypeCheckModule
+CompactSemanticModuleProjection = declare_record('CompactSemanticModuleProjection', [('projections', 'tuple[PresentationProjection, ...]'), ('class_supplements', 'tuple[SemanticClassSupplement, ...]'), ('type_checks', 'DeclaredTypeCheckModule')], _bases=(CompactModuleIdentity,))
 
 
-@dataclass(frozen=True)
-class CompactSemanticProjectionDemand(CollectedFamilyDemand):
-    """Focused-scan view that retains authorities but no context reports."""
-
-    include_presentations: bool
+CompactSemanticProjectionDemand = declare_record('CompactSemanticProjectionDemand', [('include_presentations', 'bool')], _bases=(CollectedFamilyDemand,))
 
 
 def _class_reference_parts(node: ast.AST) -> tuple[str, ...] | None:
@@ -2329,13 +2238,7 @@ class ProjectionSuppressionPolicy:
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class AuthorityProjectionNames:
-    """The affinity policy compares exactly the names a certificate summary reports."""
-
-    authority_name: str
-    projection_label: str
-    projection_owner_symbol: str
+AuthorityProjectionNames = declare_record('AuthorityProjectionNames', [('authority_name', 'str'), ('projection_label', 'str'), ('projection_owner_symbol', 'str')], kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2868,11 +2771,7 @@ class SemanticFactTokenIndex:
         return self.by_token[token]
 
 
-@dataclass(frozen=True)
-class SemanticFactTokenMatch(SemanticFactReference):
-    """One presentation-token match against one authority-owned fact."""
-
-    token_value: str
+SemanticFactTokenMatch = declare_record('SemanticFactTokenMatch', [('token_value', 'str')], _bases=(SemanticFactReference,))
 
 
 @dataclass(frozen=True)
@@ -2985,22 +2884,10 @@ class DescentCertificate(SemanticDescentCertificate):
         return cls.mirrored_without_descent(edge, candidate.missing_derivation_path)
 
 
-@dataclass(frozen=True)
-class SemanticDerivationCertificate(SemanticDescentCertificate):
-    """Positive certificate preserving the source edges that prove descent."""
-
-    status = DescentStatus.DESCENDS_TO_AUTHORITY
-    edge: SemanticDerivationEdge
-
-    proof_edges = AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')
+SemanticDerivationCertificate = declare_record('SemanticDerivationCertificate', [('edge', 'SemanticDerivationEdge')], _bases=(SemanticDescentCertificate,), namespace={'status': DescentStatus.DESCENDS_TO_AUTHORITY, 'proof_edges': AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')})
 
 
-@dataclass(frozen=True)
-class SemanticAuthorityInventory:
-    """Authorities and their facts as one construction result."""
-
-    authorities: tuple[SemanticAuthority, ...]
-    facts: tuple[SemanticFact, ...]
+SemanticAuthorityInventory = declare_record('SemanticAuthorityInventory', [('authorities', 'tuple[SemanticAuthority, ...]'), ('facts', 'tuple[SemanticFact, ...]')])
 
 
 @dataclass(frozen=True)
@@ -3371,20 +3258,10 @@ class SemanticDescentGraphModuleOverlay:
         return frozenset(module.resolved_file_path for module in self.changed_modules)
 
 
-@dataclass(frozen=True)
-class SemanticDescentAuthorityKindCount(SemanticRecord):
-    """Count of graph authorities for one nominal authority kind."""
-
-    authority_kind: SemanticAuthorityKind
-    count: int
+SemanticDescentAuthorityKindCount = declare_record('SemanticDescentAuthorityKindCount', [('authority_kind', 'SemanticAuthorityKind'), ('count', 'int')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class SemanticDescentProjectionKindCount(SemanticRecord):
-    """Count of graph projections for one presentation projection kind."""
-
-    projection_kind: PresentationProjectionKind
-    count: int
+SemanticDescentProjectionKindCount = declare_record('SemanticDescentProjectionKindCount', [('projection_kind', 'PresentationProjectionKind'), ('count', 'int')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4450,12 +4327,7 @@ class SemanticAuthorityBuilder:
             )
 
 
-@dataclass(frozen=True)
-class SemanticAuthorityProviderResult:
-    """Authority kind and facts selected by one authority provider."""
-
-    kind: SemanticAuthorityKind
-    facts: tuple[SemanticFact, ...]
+SemanticAuthorityProviderResult = declare_record('SemanticAuthorityProviderResult', [('kind', 'SemanticAuthorityKind'), ('facts', 'tuple[SemanticFact, ...]')])
 
 
 @dataclass(frozen=True)
@@ -4969,36 +4841,7 @@ class CompactSemanticDescentResolution:
         )
 
 
-@dataclass(frozen=True)
-class _CompactSemanticDescentBaseline:
-    """Settled baseline for incremental semantic-descent updates within one scan scope."""
-
-    class_by_path: Mapping[str, CompactModuleClassProjection]
-    sem_by_path: Mapping[str, CompactSemanticModuleProjection]
-    class_index: CompactClassFamilyIndex
-    supplements_by_symbol: Mapping[str, SemanticClassSupplement]
-    inventory: SemanticAuthorityInventory
-    authority_by_id: Mapping[str, SemanticAuthority]
-    facts_by_authority_id: Mapping[str, tuple[SemanticFact, ...]]
-    authority_catalog: SemanticAuthorityCatalog
-    fact_authority_index: SemanticFactAuthorityIndex
-    fact_token_index: SemanticFactTokenIndex
-    fact_specificity_index: SemanticFactSpecificityIndex
-    fact_name_authority_ids: Mapping[tuple[SemanticFactKind, str], frozenset[str]]
-    resolved_projections_by_path: Mapping[str, tuple[PresentationProjection, ...]]
-    resolved_projections: tuple[PresentationProjection, ...]
-    modules_with_refs: frozenset[str]
-    resolved_syms_by_path: Mapping[str, frozenset[str]]
-    importers_by_target_module: Mapping[str, frozenset[str]]
-    star_import_paths: frozenset[str]
-    reused_fact_names: frozenset[tuple[SemanticFactKind, str]]
-    all_relations: tuple[SemanticAuthorityProjectionRelation, ...]
-    resolution: CompactSemanticDescentResolution
-    proj_by_id: Mapping[str, PresentationProjection]
-    projs_by_token: Mapping[str, tuple[PresentationProjection, ...]]
-    projs_by_class_symbol: Mapping[str, tuple[PresentationProjection, ...]]
-    projs_by_owner_construction_name: Mapping[str, tuple[PresentationProjection, ...]]
-    projs_by_lineage_class_symbol: Mapping[str, tuple[PresentationProjection, ...]]
+_CompactSemanticDescentBaseline = declare_record('_CompactSemanticDescentBaseline', [('class_by_path', 'Mapping[str, CompactModuleClassProjection]'), ('sem_by_path', 'Mapping[str, CompactSemanticModuleProjection]'), ('class_index', 'CompactClassFamilyIndex'), ('supplements_by_symbol', 'Mapping[str, SemanticClassSupplement]'), ('inventory', 'SemanticAuthorityInventory'), ('authority_by_id', 'Mapping[str, SemanticAuthority]'), ('facts_by_authority_id', 'Mapping[str, tuple[SemanticFact, ...]]'), ('authority_catalog', 'SemanticAuthorityCatalog'), ('fact_authority_index', 'SemanticFactAuthorityIndex'), ('fact_token_index', 'SemanticFactTokenIndex'), ('fact_specificity_index', 'SemanticFactSpecificityIndex'), ('fact_name_authority_ids', 'Mapping[tuple[SemanticFactKind, str], frozenset[str]]'), ('resolved_projections_by_path', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('resolved_projections', 'tuple[PresentationProjection, ...]'), ('modules_with_refs', 'frozenset[str]'), ('resolved_syms_by_path', 'Mapping[str, frozenset[str]]'), ('importers_by_target_module', 'Mapping[str, frozenset[str]]'), ('star_import_paths', 'frozenset[str]'), ('reused_fact_names', 'frozenset[tuple[SemanticFactKind, str]]'), ('all_relations', 'tuple[SemanticAuthorityProjectionRelation, ...]'), ('resolution', 'CompactSemanticDescentResolution'), ('proj_by_id', 'Mapping[str, PresentationProjection]'), ('projs_by_token', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('projs_by_class_symbol', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('projs_by_owner_construction_name', 'Mapping[str, tuple[PresentationProjection, ...]]'), ('projs_by_lineage_class_symbol', 'Mapping[str, tuple[PresentationProjection, ...]]')])
 
 
 @ScanCache.cached
@@ -6354,12 +6197,7 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
         )
 
 
-@dataclass
-class ProjectionOwnerConstructionFrame:
-    """Single-pass function construction state for direct owner projections."""
-
-    constructions: set[PresentationAuthorityConstruction]
-    projection_indices: list[int]
+ProjectionOwnerConstructionFrame = declare_record('ProjectionOwnerConstructionFrame', [('constructions', 'set[PresentationAuthorityConstruction]'), ('projection_indices', 'list[int]')], frozen=False)
 
 
 @dataclass(frozen=True)
@@ -6445,15 +6283,7 @@ class ProjectionTypeScope:
         )
 
 
-@dataclass
-class CompactSemanticClassSupplementFrame:
-    """Accumulate class construction facts during the projection traversal."""
-
-    node: ast.ClassDef
-    qualname: str
-    direct_method_ids: frozenset[int]
-    supplement_index: int
-    constructed_type_names: set[str] = field(default_factory=set)
+CompactSemanticClassSupplementFrame = declare_record('CompactSemanticClassSupplementFrame', [('node', 'ast.ClassDef'), ('qualname', 'str'), ('direct_method_ids', 'frozenset[int]'), ('supplement_index', 'int'), ('constructed_type_names', 'set[str]', field(default_factory=set))], frozen=False)
 
 
 @dataclass(frozen=True)
@@ -8133,14 +7963,7 @@ class DataclassProjectionDescentAuthority:
         return matched_tokens <= frozenset(descended_field_tokens)
 
 
-@dataclass(frozen=True)
-class SemanticAuthorityProjectionResolutionContext:
-    """Composed policy context for deciding mirror admissibility and descent."""
-
-    projection_semantics: ProjectionSemanticAuthority
-    construction_resolver: ConstructionAuthorityResolver
-    dataclass_descent: DataclassProjectionDescentAuthority
-    fact_specificity: SemanticFactSpecificityIndex
+SemanticAuthorityProjectionResolutionContext = declare_record('SemanticAuthorityProjectionResolutionContext', [('projection_semantics', 'ProjectionSemanticAuthority'), ('construction_resolver', 'ConstructionAuthorityResolver'), ('dataclass_descent', 'DataclassProjectionDescentAuthority'), ('fact_specificity', 'SemanticFactSpecificityIndex')])
 
 
 @dataclass(frozen=True)
@@ -8820,22 +8643,10 @@ class CallPresentationTokenProjector(PresentationTokenNodeProjector):
         return tuple(tokens)
 
 
-class ComparePresentationTokenProjector(
-    IterChildPresentationTokenProjectorMixin,
-    PresentationTokenNodeProjector,
-):
-    """Project comparison operands."""
-
-    node_type = ast.Compare
+ComparePresentationTokenProjector = declare_member('ComparePresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.Compare)
 
 
-class BoolOpPresentationTokenProjector(
-    IterChildPresentationTokenProjectorMixin,
-    PresentationTokenNodeProjector,
-):
-    """Project boolean operands."""
-
-    node_type = ast.BoolOp
+BoolOpPresentationTokenProjector = declare_member('BoolOpPresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.BoolOp)
 
 
 class MatchValuePresentationTokenProjector(PresentationTokenNodeProjector):
@@ -8855,22 +8666,10 @@ class MatchValuePresentationTokenProjector(PresentationTokenNodeProjector):
         return PresentationTokenProjection.tokens_for_node(node.value, role)
 
 
-class MatchSequencePresentationTokenProjector(
-    IterChildPresentationTokenProjectorMixin,
-    PresentationTokenNodeProjector,
-):
-    """Project sequence-pattern payloads."""
-
-    node_type = ast.MatchSequence
+MatchSequencePresentationTokenProjector = declare_member('MatchSequencePresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.MatchSequence)
 
 
-class MatchOrPresentationTokenProjector(
-    IterChildPresentationTokenProjectorMixin,
-    PresentationTokenNodeProjector,
-):
-    """Project alternative-pattern payloads."""
-
-    node_type = ast.MatchOr
+MatchOrPresentationTokenProjector = declare_member('MatchOrPresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.MatchOr)
 
 
 def constructions_for_function(

@@ -7,6 +7,7 @@ and diff-base cycle diagnostics (`top_level_import_cycle`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import sys
@@ -26,25 +27,10 @@ _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class SymbolNode:
-    """One top-level declared symbol (class, function, or binding) in the symbol graph."""
-
-    fqn: str
-    module_name: str
-    symbol_name: str
-    file_path: str
-    line: int
-    decl_kind: str
+SymbolNode = declare_record('SymbolNode', [('fqn', 'str'), ('module_name', 'str'), ('symbol_name', 'str'), ('file_path', 'str'), ('line', 'int'), ('decl_kind', 'str')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class SymbolEdge:
-    """One directed dependency edge between two symbols (or from a symbol to a module/external)."""
-
-    source: str
-    target: str
-    kind: str  # "same_module" | "runtime" | "type_checking" | "local"
+SymbolEdge = declare_record('SymbolEdge', [('source', 'str'), ('target', 'str'), ('kind', 'str')], slots=True)
 
 
 @dataclass(frozen=True)
@@ -86,31 +72,10 @@ class ModuleBridgeSummary:
         return len(self.clean_symbols) + len(self.bridge_symbols)
 
 
-@dataclass(frozen=True)
-class SymbolStratumBounds:
-    """Computed stratum lattice bounds for one symbol."""
-
-    symbol: SymbolNode
-    declared_stratum: str | None
-    min_legal_strata: tuple[str, ...]
-    max_caller_strata: tuple[str, ...]
-    feasible_strata: tuple[str, ...]
-    transitive_dep_strata: frozenset[str]
-    transitive_caller_strata: frozenset[str]
-    transitive_external_roots: frozenset[str]
-
-    is_inverted: bool
-    is_misplaced: bool
+SymbolStratumBounds = declare_record('SymbolStratumBounds', [('symbol', 'SymbolNode'), ('declared_stratum', 'str | None'), ('min_legal_strata', 'tuple[str, ...]'), ('max_caller_strata', 'tuple[str, ...]'), ('feasible_strata', 'tuple[str, ...]'), ('transitive_dep_strata', 'frozenset[str]'), ('transitive_caller_strata', 'frozenset[str]'), ('transitive_external_roots', 'frozenset[str]'), ('is_inverted', 'bool'), ('is_misplaced', 'bool')])
 
 
-@dataclass(frozen=True)
-class InversionSeam:
-    """One symbol in the globally minimum vertex cut separating lower from upper."""
-
-    symbol: SymbolNode
-    crossing_targets: tuple[str, ...]
-    forbidden_externals: tuple[str, ...]
-    lower_callers: tuple[str, ...]
+InversionSeam = declare_record('InversionSeam', [('symbol', 'SymbolNode'), ('crossing_targets', 'tuple[str, ...]'), ('forbidden_externals', 'tuple[str, ...]'), ('lower_callers', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -186,15 +151,7 @@ class BoundaryPlan:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _ModuleGraphInput:
-    import_name: str
-    file_path: str
-    import_edges: tuple[ImportEdgeTuple, ...]
-    top_import_bindings: tuple[tuple[str, str], ...]
-    type_checking_imports: tuple[str, ...]
-    symbol_local_imports: tuple[tuple[str, str], ...]
-    symbols: tuple[tuple[str, int, str, tuple[str, ...]], ...]  # (local_name, line, kind, free_names)
+_ModuleGraphInput = declare_record('_ModuleGraphInput', [('import_name', 'str'), ('file_path', 'str'), ('import_edges', 'tuple[ImportEdgeTuple, ...]'), ('top_import_bindings', 'tuple[tuple[str, str], ...]'), ('type_checking_imports', 'tuple[str, ...]'), ('symbol_local_imports', 'tuple[tuple[str, str], ...]'), ('symbols', 'tuple[tuple[str, int, str, tuple[str, ...]], ...]')], slots=True)
 
 
 class SymbolDependencyGraph:

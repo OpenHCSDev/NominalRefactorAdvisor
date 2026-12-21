@@ -18,6 +18,7 @@ every module that reads it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -149,12 +150,7 @@ class CompactCallSpec:
         )
 
 
-@dataclass(frozen=True)
-class CompactInitAssignment:
-    """One `self.<attr> = <Call>` assignment inside `__init__`."""
-
-    attr: str
-    call: CompactCallSpec
+CompactInitAssignment = declare_record('CompactInitAssignment', [('attr', 'str'), ('call', 'CompactCallSpec')])
 
 
 def _walk_function_statements(
@@ -270,30 +266,10 @@ class CompactServiceClass:
         )
 
 
-@dataclass(frozen=True)
-class CompactImportReadSite:
-    """One top-level `from` import or function-local import that can read a
-    declaration from another layer."""
-
-    lineno: int
-    is_local: bool
-    symbol: str
-    bindings: tuple[ImportedBinding, ...]
-    candidate_targets: tuple[str, ...]
-    attribute_reads: tuple[tuple[str, tuple[str, ...]], ...]
+CompactImportReadSite = declare_record('CompactImportReadSite', [('lineno', 'int'), ('is_local', 'bool'), ('symbol', 'str'), ('bindings', 'tuple[ImportedBinding, ...]'), ('candidate_targets', 'tuple[str, ...]'), ('attribute_reads', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 
-@dataclass(frozen=True)
-class CompositionLayeringModuleFacts:
-    """AST-free per-module facts for composition-root layering analysis."""
-
-    file_path: str
-    module_name: str
-    top_level_import_targets: tuple[str, ...]
-    declared: tuple[tuple[str, int], ...]
-    imported: tuple[tuple[str, str, str | None], ...]
-    classes: tuple[CompactServiceClass, ...]
-    read_sites: tuple[CompactImportReadSite, ...]
+CompositionLayeringModuleFacts = declare_record('CompositionLayeringModuleFacts', [('file_path', 'str'), ('module_name', 'str'), ('top_level_import_targets', 'tuple[str, ...]'), ('declared', 'tuple[tuple[str, int], ...]'), ('imported', 'tuple[tuple[str, str, str | None], ...]'), ('classes', 'tuple[CompactServiceClass, ...]'), ('read_sites', 'tuple[CompactImportReadSite, ...]')])
 
 
 def _pure_attribute_reads(
@@ -501,16 +477,7 @@ class CompositionLayeringModuleFamily(ShapeFamily[CompositionLayeringModuleFacts
         ]
 
 
-@dataclass(frozen=True)
-class ComposedService:
-    """One service a composition root builds: the attribute holding it, the
-    class it is, and the services its construction takes."""
-
-    name: str
-    module: str
-    qualname: str
-    takes: tuple[str, ...]
-    position: int
+ComposedService = declare_record('ComposedService', [('name', 'str'), ('module', 'str'), ('qualname', 'str'), ('takes', 'tuple[str, ...]'), ('position', 'int')])
 
 
 @dataclass(frozen=True)

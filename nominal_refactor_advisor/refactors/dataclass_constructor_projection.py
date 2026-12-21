@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -56,15 +57,7 @@ class DataclassConstructorFieldArgument(ProductFieldValue):
     """One authority field and its value at an external constructor call."""
 
 
-@dataclass(frozen=True)
-class DataclassConstructorProjectionTarget(ResolvedFunctionProjectionTarget):
-    """External nominal constructor call carrying all dataclass authority fields."""
-
-    constructor: NominalConstructorCall
-    field_arguments: tuple[DataclassConstructorFieldArgument, ...]
-    remaining_keywords: tuple[ast.keyword, ...]
-
-    call_node = AliasProperty[ast.Call]('constructor.call_node')
+DataclassConstructorProjectionTarget = declare_record('DataclassConstructorProjectionTarget', [('constructor', 'NominalConstructorCall'), ('field_arguments', 'tuple[DataclassConstructorFieldArgument, ...]'), ('remaining_keywords', 'tuple[ast.keyword, ...]')], _bases=(ResolvedFunctionProjectionTarget,), namespace={'call_node': AliasProperty[ast.Call]('constructor.call_node')})
 
 
 @dataclass(frozen=True)
@@ -204,13 +197,7 @@ class DataclassConstructorProjectionMethod:
         )
 
 
-@dataclass(frozen=True)
-class DataclassConstructorProjectionCandidate:
-    """One constructor projection and its exact authority-method relation."""
-
-    projection: DataclassConstructorProjectionTarget
-    authority_method: DataclassConstructorProjectionMethod
-    source_replacement: SourceTextReplacement
+DataclassConstructorProjectionCandidate = declare_record('DataclassConstructorProjectionCandidate', [('projection', 'DataclassConstructorProjectionTarget'), ('authority_method', 'DataclassConstructorProjectionMethod'), ('source_replacement', 'SourceTextReplacement')])
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,7 @@
 """Bind a parameter every family method takes first into a copy of the receiver."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import sys
@@ -125,11 +126,7 @@ class _AboveFirstStatement(_BinderSlot):
         return block + "\n"
 
 
-@dataclass(frozen=True)
-class _Span:
-    start: int
-    end: int
-    text: str
+_Span = declare_record('_Span', [('start', 'int'), ('end', 'int'), ('text', 'str')])
 
 
 @dataclass

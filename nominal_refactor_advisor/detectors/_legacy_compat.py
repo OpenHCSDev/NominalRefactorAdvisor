@@ -19,6 +19,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`LegacyCompatModuleFa
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -100,80 +101,25 @@ def _bare_identifier(node: ast.AST) -> str:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class DictKeyReadGroupRecord(FastSlottedState):
-    """A dict variable in one function reading `>= 2` string literal keys."""
-
-    location: SourceLocation
-    var_name: str
-    keys: tuple[tuple[str, int], ...]
+DictKeyReadGroupRecord = declare_record('DictKeyReadGroupRecord', [('location', 'SourceLocation'), ('var_name', 'str'), ('keys', 'tuple[tuple[str, int], ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class VariantBranchGroupRecord(FastSlottedState):
-    """One subject expression (or `Literal[...]`) testing `>= 2` string literals."""
-
-    location: SourceLocation
-    subject_text: str
-    literals: tuple[tuple[str, int], ...]
+VariantBranchGroupRecord = declare_record('VariantBranchGroupRecord', [('location', 'SourceLocation'), ('subject_text', 'str'), ('literals', 'tuple[tuple[str, int], ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ImportFallbackRecord(FastSlottedState):
-    """A `try: from a import ... except ImportError: from b import ...` site."""
-
-    location: SourceLocation
-    primary_module: str
-    fallback_module: str
-    imported_names: tuple[str, ...]
+ImportFallbackRecord = declare_record('ImportFallbackRecord', [('location', 'SourceLocation'), ('primary_module', 'str'), ('fallback_module', 'str'), ('imported_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ChainedFallbackLookupRecord(FastSlottedState):
-    """A chained `getattr` or `dict.get` fallback between two distinct keys on one receiver."""
-
-    location: SourceLocation
-    shim_kind: str
-    receiver_text: str
-    primary_key: str
-    fallback_key: str
+ChainedFallbackLookupRecord = declare_record('ChainedFallbackLookupRecord', [('location', 'SourceLocation'), ('shim_kind', 'str'), ('receiver_text', 'str'), ('primary_key', 'str'), ('fallback_key', 'str')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class UnionIsInstanceRecord(FastSlottedState):
-    """An `isinstance(x, A | B)` or `isinstance(x, (A, B))` test with `>= 2` class names."""
-
-    location: SourceLocation
-    class_names: tuple[str, ...]
+UnionIsInstanceRecord = declare_record('UnionIsInstanceRecord', [('location', 'SourceLocation'), ('class_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ReexportStubRecord(FastSlottedState):
-    """A non-`__init__` module whose body consists solely of imports, `__all__`, and aliases."""
-
-    location: SourceLocation
-    module_name: str
-    target_modules: tuple[str, ...]
-    exported_count: int
+ReexportStubRecord = declare_record('ReexportStubRecord', [('location', 'SourceLocation'), ('module_name', 'str'), ('target_modules', 'tuple[str, ...]'), ('exported_count', 'int')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class LegacyCompatModuleProjection(FastSlottedState):
-    """Single-pass AST-free per-module summary for P162 and P163."""
-
-    file_path: str
-    module_name: str
-    is_test: bool
-    written_dict_keys: frozenset[str]
-    written_variant_values: frozenset[str]
-    dict_read_groups: tuple[DictKeyReadGroupRecord, ...]
-    variant_branch_groups: tuple[VariantBranchGroupRecord, ...]
-    import_fallbacks: tuple[ImportFallbackRecord, ...]
-    chained_lookups: tuple[ChainedFallbackLookupRecord, ...]
-    union_isinstance_checks: tuple[UnionIsInstanceRecord, ...]
-    produced_type_names: frozenset[str]
-    imported_modules: frozenset[str]
-    reexport_stub: ReexportStubRecord | None
+LegacyCompatModuleProjection = declare_record('LegacyCompatModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('written_dict_keys', 'frozenset[str]'), ('written_variant_values', 'frozenset[str]'), ('dict_read_groups', 'tuple[DictKeyReadGroupRecord, ...]'), ('variant_branch_groups', 'tuple[VariantBranchGroupRecord, ...]'), ('import_fallbacks', 'tuple[ImportFallbackRecord, ...]'), ('chained_lookups', 'tuple[ChainedFallbackLookupRecord, ...]'), ('union_isinstance_checks', 'tuple[UnionIsInstanceRecord, ...]'), ('produced_type_names', 'frozenset[str]'), ('imported_modules', 'frozenset[str]'), ('reexport_stub', 'ReexportStubRecord | None')], _bases=(FastSlottedState,), slots=True)
 
 
 # ---------------------------------------------------------------------------

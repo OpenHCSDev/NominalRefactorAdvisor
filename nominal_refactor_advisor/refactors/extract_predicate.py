@@ -1,6 +1,7 @@
 """Extract a repeated predicate expression across sibling methods into a class helper."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -796,12 +797,7 @@ def _attribute_base_name_collector(_root: ast.AST, allowed_free_names: frozenset
     return names
 
 
-@dataclass
-class _ModuleBindings:
-    import_bindings: dict[str, tuple[str, str]]
-    module_aliases: dict[str, str]
-    local_classes: set[str]
-    resolve_import_from: Callable[..., str | None] | None
+_ModuleBindings = declare_record('_ModuleBindings', [('import_bindings', 'dict[str, tuple[str, str]]'), ('module_aliases', 'dict[str, str]'), ('local_classes', 'set[str]'), ('resolve_import_from', 'Callable[..., str | None] | None')], frozen=False)
 
 
 def _record_module_stmt(stmt: ast.stmt, bindings: _ModuleBindings) -> None:

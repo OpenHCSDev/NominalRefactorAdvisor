@@ -2,6 +2,7 @@
 across the scanned repository and installed ancestor packages."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import builtins
@@ -60,16 +61,10 @@ class _StdlibBasesReaderRule(Family, ABC, root=True, affix="BasesReaderRule"):
         return rule.is_unaffected(orders)
 
 
-class _AbcUpdateAbstractmethodsBasesReaderRule(
-    _StdlibBasesReaderRule, name="abc.update_abstractmethods"
-):
-    pass
+_AbcUpdateAbstractmethodsBasesReaderRule = declare_member('_AbcUpdateAbstractmethodsBasesReaderRule', (_StdlibBasesReaderRule,), _kwds={'name': 'abc.update_abstractmethods'})
 
 
-class _DataclassesAddSlotsBasesReaderRule(
-    _StdlibBasesReaderRule, name="dataclasses._add_slots"
-):
-    pass
+_DataclassesAddSlotsBasesReaderRule = declare_member('_DataclassesAddSlotsBasesReaderRule', (_StdlibBasesReaderRule,), _kwds={'name': 'dataclasses._add_slots'})
 
 
 class _TypingGenericInitSubclassBasesReaderRule(

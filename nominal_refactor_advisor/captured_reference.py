@@ -6,6 +6,7 @@ accepted. Source-origin names alone never authenticate a runtime object.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import inspect
@@ -2373,10 +2374,7 @@ class InitialNamespaceContents(NamespaceContentsABC):
         return self.namespace.member(key)
 
 
-@dataclass(frozen=True)
-class CapturedEntryContents(InitialNamespaceContents):
-    kernel: CapturedReferenceKernel
-    namespace: NamespaceEvidenceABC
+CapturedEntryContents = declare_record('CapturedEntryContents', [('kernel', 'CapturedReferenceKernel'), ('namespace', 'NamespaceEvidenceABC')], _bases=(InitialNamespaceContents,))
 
 
 @dataclass(frozen=True)

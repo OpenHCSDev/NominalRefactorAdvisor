@@ -22,6 +22,7 @@ restates the Enum's nominal cases across `N + 1` extra classes and a lookup regi
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import textwrap
@@ -182,11 +183,7 @@ class _ClassDefCollector(ast.NodeVisitor):
         return tuple(collector.classes)
 
 
-@dataclass(frozen=True)
-class _CharSpanEdit:
-    start: int
-    end: int
-    replacement: str
+_CharSpanEdit = declare_record('_CharSpanEdit', [('start', 'int'), ('end', 'int'), ('replacement', 'str')])
 
 
 @dataclass(frozen=True)
@@ -218,19 +215,7 @@ class _LookupMethodSpec:
         return keyword_name == self.param_name
 
 
-@dataclass(frozen=True)
-class _FoldedShadowEnumPlan:
-    source_path: str
-    source_module: str
-    base_record: _ClassRecord
-    enum_record: _ClassRecord
-    key_attribute: str
-    intermediate_records: tuple[_ClassRecord, ...]
-    leaf_records: tuple[tuple[_ClassRecord, str], ...]
-    deleted_line_spans: tuple[tuple[int, int], ...]
-    folded_methods_source: str
-    source_char_edits: tuple[_CharSpanEdit, ...]
-    other_file_replacements: Mapping[str, str]
+_FoldedShadowEnumPlan = declare_record('_FoldedShadowEnumPlan', [('source_path', 'str'), ('source_module', 'str'), ('base_record', '_ClassRecord'), ('enum_record', '_ClassRecord'), ('key_attribute', 'str'), ('intermediate_records', 'tuple[_ClassRecord, ...]'), ('leaf_records', 'tuple[tuple[_ClassRecord, str], ...]'), ('deleted_line_spans', 'tuple[tuple[int, int], ...]'), ('folded_methods_source', 'str'), ('source_char_edits', 'tuple[_CharSpanEdit, ...]'), ('other_file_replacements', 'Mapping[str, str]')])
 
 
 def _line_offsets(source: str) -> list[int]:

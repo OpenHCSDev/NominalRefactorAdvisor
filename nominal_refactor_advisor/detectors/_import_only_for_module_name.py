@@ -7,6 +7,7 @@ into startup just to spell a dotted module path string (Paper 1 §2; BOUND-8).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import sys
@@ -44,12 +45,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 
-@dataclass(frozen=True)
-class ModuleNameCandidateSite(RestatingSite):
-    """One non-stdlib module import whose every runtime read ends in `.__name__`."""
-
-    target_module: str
-    is_direct_import: bool
+ModuleNameCandidateSite = declare_record('ModuleNameCandidateSite', [('target_module', 'str'), ('is_direct_import', 'bool')], _bases=(RestatingSite,))
 
 
 class _ExplicitAllCollector(ast.NodeVisitor):

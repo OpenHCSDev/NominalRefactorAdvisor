@@ -1,6 +1,7 @@
 """Stat-validated incremental repository index, C3 MRO, and cross-module receiver resolution."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation
 
@@ -566,12 +567,7 @@ def _tarjan_sccs(
     return sccs
 
 
-@dataclass(frozen=True)
-class _QueryIndexScope:
-    """Shared scope fields of a captured query index and its frozen reader identity."""
-
-    root: Path
-    include_tests: bool
+_QueryIndexScope = declare_record('_QueryIndexScope', [('root', 'Path'), ('include_tests', 'bool')])
 
 
 _STDLIB_NO_INIT_BASES: frozenset[str] = frozenset(
@@ -629,12 +625,7 @@ class DataclassInitSignature:
         )
 
 
-@dataclass(frozen=True)
-class QueryIndexIdentity(_QueryIndexScope):
-    """Compact digest of every recorded module and reader shard of one query index."""
-
-    modules_digest: str
-    readers_digest: str
+QueryIndexIdentity = declare_record('QueryIndexIdentity', [('modules_digest', 'str'), ('readers_digest', 'str')], _bases=(_QueryIndexScope,))
 
 
 @dataclass(frozen=True)

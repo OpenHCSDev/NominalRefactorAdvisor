@@ -6,6 +6,7 @@ record vocabulary.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 import keyword
@@ -748,15 +749,7 @@ class RepeatedModuleExpressionMetrics(AggregateSiteCountMetrics):
         return f"expression={self.expression_key}"
 
 
-@dataclass(frozen=True)
-class SemanticMirrorMetricRelation:
-    """One authority-to-projection relation rendered as finding metrics."""
-
-    fact_names: tuple[str, ...]
-    projection_name: str
-    authority_name: str
-    identity_field_names: tuple[str, ...]
-    class_key_pairs: tuple[str, ...]
+SemanticMirrorMetricRelation = declare_record('SemanticMirrorMetricRelation', [('fact_names', 'tuple[str, ...]'), ('projection_name', 'str'), ('authority_name', 'str'), ('identity_field_names', 'tuple[str, ...]'), ('class_key_pairs', 'tuple[str, ...]')])
 
 
 class BehaviorFindingMetrics(FindingMetrics):
@@ -834,13 +827,7 @@ class StoppedReferenceRewrites(DeclarationReferenceMetrics):
         )
 
 
-@dataclass(frozen=True)
-class CarriedReferenceRewrites(DeclarationReferenceMetrics):
-    """The finding a scan-wide reference rewrite is offered on."""
-
-    rewrites: tuple[tuple[str, tuple[str, ...]], ...]
-
-    carried_rewrites = AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')
+CarriedReferenceRewrites = declare_record('CarriedReferenceRewrites', [('rewrites', 'tuple[tuple[str, tuple[str, ...]], ...]')], _bases=(DeclarationReferenceMetrics,), namespace={'carried_rewrites': AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')})
 
 
 @dataclass(frozen=True)
@@ -865,21 +852,7 @@ class CoveredReferenceRewrites(DeclarationReferenceMetrics):
         )
 
 
-@dataclass(frozen=True)
-class PackageDestinationMetrics(FindingMetrics):
-    """Where a destination table sends one flat module, and the flat modules
-    the same table sends anywhere in its root package: the cluster whose
-    import graph orders the moves."""
-
-    destination_path: str = field(metadata={CheckoutPathField: OneCheckoutPath()})
-    cluster_paths: tuple[str, ...] = field(metadata={CheckoutPathField: CheckoutPaths()})
-    cluster_destination_paths: tuple[str, ...] = field(
-        metadata={CheckoutPathField: CheckoutPaths()}
-    )
-    cluster_merge_source_paths: tuple[str, ...] = field(
-        default=(), metadata={CheckoutPathField: CheckoutPaths()}
-    )
-    """The cluster's modules a row declares merging into another."""
+PackageDestinationMetrics = declare_record('PackageDestinationMetrics', [('destination_path', 'str', field(metadata={CheckoutPathField: OneCheckoutPath()})), ('cluster_paths', 'tuple[str, ...]', field(metadata={CheckoutPathField: CheckoutPaths()})), ('cluster_destination_paths', 'tuple[str, ...]', field(metadata={CheckoutPathField: CheckoutPaths()})), ('cluster_merge_source_paths', 'tuple[str, ...]', field(default=(), metadata={CheckoutPathField: CheckoutPaths()}))], _bases=(FindingMetrics,))
 
 
 @dataclass(frozen=True)
@@ -1013,11 +986,7 @@ class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics)
         )
 
 
-@dataclass(frozen=True)
-class HierarchyCandidateMetrics(BehaviorFindingMetrics):
-    duplicate_group_count: int
-    class_count: int
-    shared_algorithm_sites = AliasProperty[int]("duplicate_group_count")
+HierarchyCandidateMetrics = declare_record('HierarchyCandidateMetrics', [('duplicate_group_count', 'int'), ('class_count', 'int')], _bases=(BehaviorFindingMetrics,), namespace={'shared_algorithm_sites': AliasProperty[int]('duplicate_group_count')})
 
 
 @dataclass(frozen=True)
@@ -1168,14 +1137,7 @@ class ProductAxisPick(SemanticRecord):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class BasePickExtensions:
-    """Optional hoist, consumer-method, and orthogonal product-axis pick attachments."""
-
-    hoisted_name: str | None = None
-    hoisted_judgement: str | None = None
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
-    product_axes: tuple[ProductAxisPick, ...] = ()
+BasePickExtensions = declare_record('BasePickExtensions', [('hoisted_name', 'str | None', None), ('hoisted_judgement', 'str | None', None), ('consumer_methods', 'tuple[ConsumerMethodPick, ...]', ()), ('product_axes', 'tuple[ProductAxisPick, ...]', ())], kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -1246,13 +1208,7 @@ def _clean_pick_docstring(text: str) -> str:
     return cleaned or "Nominal shared declaration."
 
 
-@dataclass(frozen=True)
-class DefaultBasePickSpec(BasePickExtensions):
-    """Deterministic default pick parameters synthesized by a `DeclaredBasePickMetrics`."""
-
-    owner: str
-    name: str
-    judgement: str
+DefaultBasePickSpec = declare_record('DefaultBasePickSpec', [('owner', 'str'), ('name', 'str'), ('judgement', 'str')], _bases=(BasePickExtensions,))
 
 
 @dataclass(frozen=True)
@@ -1834,10 +1790,7 @@ class RegistrationMetrics(DeclaredBasePickMetrics):
         )
 
 
-@dataclass(frozen=True)
-class SentinelSimulationMetrics(FindingMetrics):
-    class_count: int
-    branch_site_count: int
+SentinelSimulationMetrics = declare_record('SentinelSimulationMetrics', [('class_count', 'int'), ('branch_site_count', 'int')], _bases=(FindingMetrics,))
 
 
 class CountedDispatchMetrics(FindingMetrics, metaclass=AutoRegisterMeta):
@@ -1871,19 +1824,7 @@ class CountedDispatchMetrics(FindingMetrics, metaclass=AutoRegisterMeta):
         return self.plan_literal_cases
 
 
-@dataclass(frozen=True)
-class BranchCountMetrics(CountedDispatchMetrics):
-    count_field_name: ClassVar[str] = "branch_site_count"
-    branch_site_count: int
-    dispatch_axis: str | None = None
-    literal_cases: tuple[str, ...] = ()
-    count_value = AliasProperty[int]("branch_site_count")
-    plan_dispatch_axis: ClassVar[AliasProperty[str | None]] = AliasProperty(
-        "dispatch_axis"
-    )
-    plan_literal_cases: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "literal_cases"
-    )
+BranchCountMetrics = declare_record('BranchCountMetrics', [('count_field_name', 'ClassVar[str]', 'branch_site_count'), ('branch_site_count', 'int'), ('dispatch_axis', 'str | None', None), ('literal_cases', 'tuple[str, ...]', ()), ('plan_dispatch_axis', 'ClassVar[AliasProperty[str | None]]', AliasProperty('dispatch_axis')), ('plan_literal_cases', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('literal_cases'))], _bases=(CountedDispatchMetrics,), namespace={'count_value': AliasProperty[int]('branch_site_count')})
 
 
 @dataclass(frozen=True)
@@ -1891,11 +1832,7 @@ class ResolutionAxisMetrics(FindingMetrics):
     resolution_axis_count: int
 
 
-@dataclass(frozen=True)
-class ProbeCountMetrics(CountedDispatchMetrics):
-    count_field_name: ClassVar[str] = "probe_site_count"
-    probe_site_count: int
-    count_value = AliasProperty[int]("probe_site_count")
+ProbeCountMetrics = declare_record('ProbeCountMetrics', [('count_field_name', 'ClassVar[str]', 'probe_site_count'), ('probe_site_count', 'int')], _bases=(CountedDispatchMetrics,), namespace={'count_value': AliasProperty[int]('probe_site_count')})
 
 
 @dataclass(frozen=True)
@@ -1976,19 +1913,7 @@ class ParameterThreadMetrics(FindingMetrics):
         return self.shared_parameter_names
 
 
-@dataclass(frozen=True, kw_only=True)
-class FindingSemantics(SemanticRecord):
-    """Stable descriptive fields shared by specs and emitted findings."""
-
-    pattern_id: PatternId
-    title: str
-    why: str
-    capability_gap: str
-    relation_context: str
-    confidence: ConfidenceLevel = MEDIUM_CONFIDENCE
-    certification: CertificationLevel = STRONG_HEURISTIC
-    capability_tags: tuple[CapabilityTag, ...] = field(default_factory=tuple)
-    observation_tags: tuple[ObservationTag, ...] = field(default_factory=tuple)
+FindingSemantics = declare_record('FindingSemantics', [('pattern_id', 'PatternId'), ('title', 'str'), ('why', 'str'), ('capability_gap', 'str'), ('relation_context', 'str'), ('confidence', 'ConfidenceLevel', MEDIUM_CONFIDENCE), ('certification', 'CertificationLevel', STRONG_HEURISTIC), ('capability_tags', 'tuple[CapabilityTag, ...]', field(default_factory=tuple)), ('observation_tags', 'tuple[ObservationTag, ...]', field(default_factory=tuple))], _bases=(SemanticRecord,), kw_only=True)
 
 
 class FindingBuildContextKwargs(TypedDict, total=False):
@@ -2323,25 +2248,13 @@ class FindingSpec(FindingSemantics):
         )
 
 
-@dataclass(frozen=True)
-class HighConfidenceFindingSpec(FindingSpec):
-    """Finding spec whose confidence is intentionally high by construction."""
-
-    confidence: ConfidenceLevel = HIGH_CONFIDENCE
+HighConfidenceFindingSpec = declare_record('HighConfidenceFindingSpec', [('confidence', 'ConfidenceLevel', HIGH_CONFIDENCE)], _bases=(FindingSpec,))
 
 
-@dataclass(frozen=True)
-class CertifiedFindingSpec(FindingSpec):
-    """Finding spec whose certification is intentionally certified by construction."""
-
-    certification: CertificationLevel = CERTIFIED
+CertifiedFindingSpec = declare_record('CertifiedFindingSpec', [('certification', 'CertificationLevel', CERTIFIED)], _bases=(FindingSpec,))
 
 
-@dataclass(frozen=True)
-class HighConfidenceCertifiedFindingSpec(HighConfidenceFindingSpec):
-    """Finding spec whose high-confidence certified status is constructor-level."""
-
-    certification: CertificationLevel = CERTIFIED
+HighConfidenceCertifiedFindingSpec = declare_record('HighConfidenceCertifiedFindingSpec', [('certification', 'CertificationLevel', CERTIFIED)], _bases=(HighConfidenceFindingSpec,))
 
 
 @dataclass(frozen=True)
@@ -2359,11 +2272,7 @@ class RefactorPatternEvidence(SemanticRecord):
             )
 
 
-@dataclass(frozen=True)
-class RefactorPatternEvidenceCarrier(SemanticRecord):
-    """Record surface for values derived from observed pattern evidence."""
-
-    pattern_evidence: RefactorPatternEvidence
+RefactorPatternEvidenceCarrier = declare_record('RefactorPatternEvidenceCarrier', [('pattern_evidence', 'RefactorPatternEvidence')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -2437,9 +2346,4 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         return frozenset(item.file_path for item in self.evidence if item.file_path)
 
 
-@dataclass(frozen=True)
-class AnalysisReport(SemanticRecord):
-    """Top-level report containing findings and synthesized plans."""
-
-    findings: tuple[RefactorFinding, ...] = ()
-    plans: tuple[RefactorPlan, ...] = ()
+AnalysisReport = declare_record('AnalysisReport', [('findings', 'tuple[RefactorFinding, ...]', ()), ('plans', 'tuple[RefactorPlan, ...]', ())], _bases=(SemanticRecord,))

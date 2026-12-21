@@ -1,6 +1,7 @@
 """Small typed carriers for fail-soft semantic matching pipelines."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import inspect
@@ -116,19 +117,12 @@ class AstPredicateRule(ABC, Generic[ContextT, AstT, U]):
         return single_item(cls.matches_anywhere(root, context))
 
 
-@dataclass(frozen=True)
-class SingleCompareMatch:
-    left: ast.AST
-    operator: ast.cmpop
-    right: ast.AST
+SingleCompareMatch = declare_record('SingleCompareMatch', [('left', 'ast.AST'), ('operator', 'ast.cmpop'), ('right', 'ast.AST')])
 
 
 
 
-@dataclass(frozen=True)
-class _AttributeCallParts:
-    call: ast.Call
-    attribute: ast.Attribute
+_AttributeCallParts = declare_record('_AttributeCallParts', [('call', 'ast.Call'), ('attribute', 'ast.Attribute')])
 
 
 @dataclass(frozen=True)
@@ -141,16 +135,10 @@ class AttributeCallMatch(_AttributeCallOwnedParts[OwnerT]):
     single_argument: ast.AST | None
 
 
-@dataclass(frozen=True)
-class CallArgumentMatch:
-    argument: ast.AST | None
-    arguments: tuple[ast.AST, ...] = ()
+CallArgumentMatch = declare_record('CallArgumentMatch', [('argument', 'ast.AST | None'), ('arguments', 'tuple[ast.AST, ...]', ())])
 
 
-@dataclass(frozen=True)
-class NamedCallAssignment:
-    target_name: str
-    call: ast.Call
+NamedCallAssignment = declare_record('NamedCallAssignment', [('target_name', 'str'), ('call', 'ast.Call')])
 
 
 @dataclass(frozen=True)
@@ -196,12 +184,7 @@ class AssignedNamedValueBinding(NamedValueBinding):
         return self
 
 
-@dataclass(frozen=True)
-class AstTemplateNameBinding:
-    """One expression bound to a declared name in an AST template."""
-
-    name: str
-    value: ast.expr
+AstTemplateNameBinding = declare_record('AstTemplateNameBinding', [('name', 'str'), ('value', 'ast.expr')])
 
 
 @dataclass(frozen=True)
@@ -322,10 +305,7 @@ class AstNameTemplateMatch:
         return template == candidate
 
 
-@dataclass(frozen=True)
-class CollectionLiteral:
-    node: ast.Tuple | ast.List | ast.Set
-    elements: tuple[ast.AST, ...]
+CollectionLiteral = declare_record('CollectionLiteral', [('node', 'ast.Tuple | ast.List | ast.Set'), ('elements', 'tuple[ast.AST, ...]')])
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -5636,13 +5637,7 @@ def home_subject(snapshot: CodemodSourceSnapshot, home_module: str) -> tuple[str
     return (home_module.rpartition(".")[0],)
 
 
-@dataclass(frozen=True)
-class ClosureRead:
-    """One name a moved declaration reads, and the scanned module declaring it."""
-
-    declaration: str
-    name: str
-    module: str
+ClosureRead = declare_record('ClosureRead', [('declaration', 'str'), ('name', 'str'), ('module', 'str')])
 
 
 @dataclass(frozen=True)

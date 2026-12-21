@@ -7,6 +7,7 @@ counts at both revisions, their difference, the lines that introduced a strict o
 the sites of every grown measure.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -668,15 +669,7 @@ class DeclaredClass:
                      if name not in base.fields and binding.marks(statement.annotation))
 
 
-@dataclass(frozen=True)
-class Move:
-    """One declaration proved moved unchanged: its parts in the scope it left, paired in walk
-    order with its parts in the scope it reached."""
-
-    left: DeclaredClass | DeclaredDefinition
-    gave: tuple[ast.AST, ...]
-    reached: DeclaredClass | DeclaredDefinition
-    took: tuple[ast.AST, ...]
+Move = declare_record('Move', [('left', 'DeclaredClass | DeclaredDefinition'), ('gave', 'tuple[ast.AST, ...]'), ('reached', 'DeclaredClass | DeclaredDefinition'), ('took', 'tuple[ast.AST, ...]')])
 
 
 @dataclass(frozen=True)

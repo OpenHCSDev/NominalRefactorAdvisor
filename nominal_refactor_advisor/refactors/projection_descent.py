@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -475,10 +476,7 @@ class _ProjectionLookupSequence:
         )
 
 
-@dataclass(frozen=True)
-class _TypeKeyedBehaviorFacade:
-    facade_method_name: str
-    behavior_method_name: str
+_TypeKeyedBehaviorFacade = declare_record('_TypeKeyedBehaviorFacade', [('facade_method_name', 'str'), ('behavior_method_name', 'str')])
 
 
 @dataclass(frozen=True)

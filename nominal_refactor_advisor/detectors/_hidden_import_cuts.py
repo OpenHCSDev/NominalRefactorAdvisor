@@ -1,6 +1,7 @@
 """Hubs whose declarations sit above the hidden imports that read them."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -52,15 +53,7 @@ from nominal_refactor_advisor.type_checker_session import TypeErrors
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
-@dataclass(frozen=True)
-class HiddenImportCycleCandidate:
-    """One hub and the modules whose hidden imports of it close a cycle."""
-
-    hub: str
-    file_path: str
-    readers: tuple[str, ...]
-    reader_locations: tuple[SourceLocation, ...] = ()
-    cut_edges: tuple[CycleCutEdge, ...] = ()
+HiddenImportCycleCandidate = declare_record('HiddenImportCycleCandidate', [('hub', 'str'), ('file_path', 'str'), ('readers', 'tuple[str, ...]'), ('reader_locations', 'tuple[SourceLocation, ...]', ()), ('cut_edges', 'tuple[CycleCutEdge, ...]', ())])
 
 
 @ScanCache.cached

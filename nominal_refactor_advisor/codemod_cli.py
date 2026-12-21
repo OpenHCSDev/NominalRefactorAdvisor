@@ -7,6 +7,7 @@ serializing intermediate JSON plan files.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -776,19 +777,7 @@ class _InterruptibleChainBudget(_ChainTimeBudget):
                     pass
 
 
-@dataclass(frozen=True)
-class _WaveBatchOutcome:
-    """Cumulative result of running one round of simultaneous disjoint waves."""
-
-    active_snapshot: CodemodSourceSnapshot
-    proved_documents: tuple[CodemodPlanDocument, ...]
-    proved_operations: tuple[RefactorRecipeOperation, ...]
-    stage_reports: tuple[CodemodPlanSequenceStageReport, ...]
-    waves_executed: int
-    changed_file_paths: frozenset[str]
-    deleted_file_paths: frozenset[str]
-    budget_exhausted: bool = False
-    remaining_step_count: int = 0
+_WaveBatchOutcome = declare_record('_WaveBatchOutcome', [('active_snapshot', 'CodemodSourceSnapshot'), ('proved_documents', 'tuple[CodemodPlanDocument, ...]'), ('proved_operations', 'tuple[RefactorRecipeOperation, ...]'), ('stage_reports', 'tuple[CodemodPlanSequenceStageReport, ...]'), ('waves_executed', 'int'), ('changed_file_paths', 'frozenset[str]'), ('deleted_file_paths', 'frozenset[str]'), ('budget_exhausted', 'bool', False), ('remaining_step_count', 'int', 0)])
 
 
 _WaveStepValueT = TypeVar("_WaveStepValueT")
@@ -4372,14 +4361,14 @@ def _run_chain_cleanup_passes(
             continue
         candidates: tuple[tuple[str, RefactorRecipeOperation], ...] = (
             (
-                DissolveCodemodVerb.verb_name,
+                "dissolve",
                 dissolve_module_operation(
                     file_path,
                     rationale="Dissolve module emptied by codemod chain.",
                 ),
             ),
             (
-                DeleteDeadModuleCodemodVerb.verb_name,
+                "delete-dead-module",
                 delete_dead_module_operation(
                     file_path,
                     rationale="Delete dead module emptied by codemod chain.",

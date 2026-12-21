@@ -5,6 +5,7 @@ selection, wrapper surfaces, and dynamic dispatch residue.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -282,12 +283,7 @@ class FunctionRegexBundle:
         return self.function_name.rpartition(".")[0] or "<module>"
 
 
-@dataclass(frozen=True)
-class RepeatedLocalRegexBundleCandidate(FunctionEvidenceLocationsCandidate):
-    owner_name: str
-    regex_literals: tuple[str, ...]
-
-    witness_name = ConstantProperty[str]('repeated local regex bundle')
+RepeatedLocalRegexBundleCandidate = declare_record('RepeatedLocalRegexBundleCandidate', [('owner_name', 'str'), ('regex_literals', 'tuple[str, ...]')], _bases=(FunctionEvidenceLocationsCandidate,), namespace={'witness_name': ConstantProperty[str]('repeated local regex bundle')})
 
 
 @dataclass(frozen=True)
@@ -535,11 +531,7 @@ _FORMAL_BOUNDARY_STRING_ID_TOKENS = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class FormalBoundaryStringRegistryConstant:
-    target_name: str
-    value: str
-    line: int
+FormalBoundaryStringRegistryConstant = declare_record('FormalBoundaryStringRegistryConstant', [('target_name', 'str'), ('value', 'str'), ('line', 'int')])
 
 
 def module_constants(
@@ -1428,11 +1420,7 @@ class GeneratedBoundarySemanticConstantMirrorDetector(
         return self._normalize_findings(findings, config)
 
 
-@dataclass(frozen=True)
-class RuntimeNamespaceBridgeSite:
-    line: int
-    symbol: str
-    bridge_kind: RuntimeNamespaceBridgeKind
+RuntimeNamespaceBridgeSite = declare_record('RuntimeNamespaceBridgeSite', [('line', 'int'), ('symbol', 'str'), ('bridge_kind', 'RuntimeNamespaceBridgeKind')])
 
 
 class RuntimeNamespaceBridgeKind(StrEnum):
@@ -2113,13 +2101,7 @@ class RepeatedBuilderCallDetector(
         )
 
 
-@dataclass(frozen=True)
-class ManualRegistrationGroup:
-    """One registry's manual registration sites, with the installed owners the
-    registering package may compose instead."""
-
-    registrations: tuple[RegistrationShape, ...]
-    scope: RegistrationOwners
+ManualRegistrationGroup = declare_record('ManualRegistrationGroup', [('registrations', 'tuple[RegistrationShape, ...]'), ('scope', 'RegistrationOwners')])
 
 
 class ManualClassRegistrationDetector(
@@ -2359,15 +2341,7 @@ def _target_has_predicate_selected_root(
     )
 
 
-@dataclass(frozen=True)
-class _CompactConcreteFamilyContext:
-    class_index: CompactClassFamilyIndex
-    class_reference_resolver: CompactClassReferenceResolver
-    module_name_by_file_path: tuple[tuple[str, str], ...]
-    manual_subclass_roster_roots: tuple[CompactManualSubclassRosterRoot, ...]
-    latent_rosters: tuple[LatentRosterObservation, ...]
-    parallel_mirrored_leaf_family_builder: ParallelMirroredLeafFamilyComponentBuilder
-    projections: tuple[CompactModuleClassProjection, ...] = ()
+_CompactConcreteFamilyContext = declare_record('_CompactConcreteFamilyContext', [('class_index', 'CompactClassFamilyIndex'), ('class_reference_resolver', 'CompactClassReferenceResolver'), ('module_name_by_file_path', 'tuple[tuple[str, str], ...]'), ('manual_subclass_roster_roots', 'tuple[CompactManualSubclassRosterRoot, ...]'), ('latent_rosters', 'tuple[LatentRosterObservation, ...]'), ('parallel_mirrored_leaf_family_builder', 'ParallelMirroredLeafFamilyComponentBuilder'), ('projections', 'tuple[CompactModuleClassProjection, ...]', ())])
 
 
 def _compact_concrete_family_context(
@@ -2865,13 +2839,7 @@ def _compact_matched_latent_roster_key_attr(
     return None
 
 
-@dataclass(frozen=True)
-class _LatentRosterBaseline:
-    by_path: dict[str, CompactModuleClassProjection]
-    class_index: CompactClassFamilyIndex
-    candidates_by_root: dict[str, tuple[LatentImplementationRosterCandidate, ...]]
-    root_authority_names: dict[str, frozenset[str]]
-    all_candidates: tuple[LatentImplementationRosterCandidate, ...]
+_LatentRosterBaseline = declare_record('_LatentRosterBaseline', [('by_path', 'dict[str, CompactModuleClassProjection]'), ('class_index', 'CompactClassFamilyIndex'), ('candidates_by_root', 'dict[str, tuple[LatentImplementationRosterCandidate, ...]]'), ('root_authority_names', 'dict[str, frozenset[str]]'), ('all_candidates', 'tuple[LatentImplementationRosterCandidate, ...]')])
 
 
 @ScanCache.cached
@@ -4168,12 +4136,7 @@ class NumericLiteralDispatchDetector(
         )
 
 
-@dataclass(frozen=True)
-class MirroredImportFallbackCandidate(LineWitnessCandidate):
-    imported_modules: tuple[str, ...]
-    imported_name_count: int
-
-    witness_name = ConstantProperty[str]('mirrored import fallback')
+MirroredImportFallbackCandidate = declare_record('MirroredImportFallbackCandidate', [('imported_modules', 'tuple[str, ...]'), ('imported_name_count', 'int')], _bases=(LineWitnessCandidate,), namespace={'witness_name': ConstantProperty[str]('mirrored import fallback')})
 
 
 def _import_from_signature(

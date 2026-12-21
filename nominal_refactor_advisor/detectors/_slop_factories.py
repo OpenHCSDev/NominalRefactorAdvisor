@@ -12,6 +12,7 @@ Implements three structural detectors over a single shared per-module projection
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -79,39 +80,13 @@ _OPEN_EXTENSION_KEYWORDS = frozenset({"open_extension", "extensible"})
 _OPEN_EXTENSION_NAME_MARKERS = ("Extension", "Plugin", "Hook")
 
 
-@dataclass(frozen=True, slots=True)
-class DelegatingWrapperCandidateRecord(FastSlottedState):
-    """Structural facts for a frozen/slotted 2-field delegating wrapper class."""
-
-    class_symbol: str
-    location: SourceLocation
-    field_names: tuple[str, ...]
-    field_type_names: tuple[str, ...]
-    delegated_owner_fields: tuple[str, ...]
-    non_dunder_method_count: int
-    is_family_member: bool
-    class_line_span: int
+DelegatingWrapperCandidateRecord = declare_record('DelegatingWrapperCandidateRecord', [('class_symbol', 'str'), ('location', 'SourceLocation'), ('field_names', 'tuple[str, ...]'), ('field_type_names', 'tuple[str, ...]'), ('delegated_owner_fields', 'tuple[str, ...]'), ('non_dunder_method_count', 'int'), ('is_family_member', 'bool'), ('class_line_span', 'int')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ClassInstantiationRecord(FastSlottedState):
-    """A call expression that may instantiate a class by simple name."""
-
-    called_name: str
-    location: SourceLocation
+ClassInstantiationRecord = declare_record('ClassInstantiationRecord', [('called_name', 'str'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class SlopFactoryModuleProjection(FastSlottedState):
-    """Per-module projection of frozen/slotted delegating wrappers and instantiation sites."""
-
-    file_path: str
-    module_name: str
-    wrapper_candidates: tuple[DelegatingWrapperCandidateRecord, ...]
-    instantiations: tuple[ClassInstantiationRecord, ...]
-    open_extension_symbols: tuple[str, ...]
-    direct_value_references: tuple[tuple[str, str], ...] = ()
-    substantive_class_symbols: tuple[str, ...] = ()
+SlopFactoryModuleProjection = declare_record('SlopFactoryModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('wrapper_candidates', 'tuple[DelegatingWrapperCandidateRecord, ...]'), ('instantiations', 'tuple[ClassInstantiationRecord, ...]'), ('open_extension_symbols', 'tuple[str, ...]'), ('direct_value_references', 'tuple[tuple[str, str], ...]', ()), ('substantive_class_symbols', 'tuple[str, ...]', ())], _bases=(FastSlottedState,), slots=True)
 
 
 def _annotation_simple_name(annotation: ast.expr) -> str:

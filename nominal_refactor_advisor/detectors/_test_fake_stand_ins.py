@@ -20,6 +20,7 @@ nor a fake bound to a parameter the production callee declares `Callable`.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import collections.abc
@@ -376,35 +377,13 @@ class UnionForm(Enum):
         )
 
 
-@dataclass(frozen=True)
-class ContractInheritanceMatch:
-    """A test-declared class that already implements every member of one stateless production ABC."""
-
-    test_class_file_path: str
-    test_class_line: int
-    test_class_name: str
-    contract_symbol: str
-    contract_file_path: str
-    contract_name: str
+ContractInheritanceMatch = declare_record('ContractInheritanceMatch', [('test_class_file_path', 'str'), ('test_class_line', 'int'), ('test_class_name', 'str'), ('contract_symbol', 'str'), ('contract_file_path', 'str'), ('contract_name', 'str')])
 
 
-@dataclass(frozen=True)
-class FakeUse:
-    """One production site a fake reaches."""
-
-    line: int
-    role: str
+FakeUse = declare_record('FakeUse', [('line', 'int'), ('role', 'str')])
 
 
-@dataclass(frozen=True)
-class FakeStandInCandidate(LineSymbolObservationMixin):
-    """A fake built in a test, with the production sites it reaches."""
-
-    file_path: str
-    line: int
-    symbol: str
-    fake: str
-    uses: tuple[FakeUse, ...]
+FakeStandInCandidate = declare_record('FakeStandInCandidate', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('fake', 'str'), ('uses', 'tuple[FakeUse, ...]')], _bases=(LineSymbolObservationMixin,))
 
 
 @dataclass(frozen=True)
@@ -1738,19 +1717,10 @@ class CallableAnnotation:
 
 
 
-@dataclass(frozen=True)
-class FakeStandInModuleSite(RestatingSite):
-    """Per-module compact manifest entry for test fake stand-in detection."""
-
-    module_name: str
-    is_test: bool
+FakeStandInModuleSite = declare_record('FakeStandInModuleSite', [('module_name', 'str'), ('is_test', 'bool')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class FakeStandInModuleProjection(RestatingSiteModule):
-    """Compact module projection recording whether a scanned module is a test module."""
-
-    sites: tuple[FakeStandInModuleSite, ...]
+FakeStandInModuleProjection = declare_record('FakeStandInModuleProjection', [('sites', 'tuple[FakeStandInModuleSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 class FakeStandInProjectionFamily(RestatingSiteFamily[FakeStandInModuleProjection]):

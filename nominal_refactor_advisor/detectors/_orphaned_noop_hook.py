@@ -7,6 +7,7 @@ ROI provenance was lost for weeks while every test passed. A hook nothing overri
 call with a better name."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -80,28 +81,13 @@ def _no_op(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return all(_inert(statement) for statement in head) and (_inert(last) or _empty_result(last))
 
 
-@dataclass(frozen=True)
-class MethodDefinitionSite(DetailNamedSite, RestatingSite):
-    """A method `name` that class `class_symbol` defines, and whether it is a no-op hook: a
-    private, undecorated method that does nothing. A public method is an extension point whose
-    overrides may live outside any scan; a decorated one (`singledispatchmethod`, `property`,
-    `abstractmethod`) is answered by registration or its decorator, not by redefinition."""
-
-    class_symbol: str
-    no_op_hook: bool
+MethodDefinitionSite = declare_record('MethodDefinitionSite', [('class_symbol', 'str'), ('no_op_hook', 'bool')], _bases=(DetailNamedSite, RestatingSite))
 
 
-@dataclass(frozen=True)
-class HookCallSite(DetailNamedSite, RestatingSite):
-    """`cls.name(...)`, `self.name(...)` or `super().name(...)` inside a method of `class_symbol`."""
-
-    class_symbol: str
+HookCallSite = declare_record('HookCallSite', [('class_symbol', 'str')], _bases=(DetailNamedSite, RestatingSite))
 
 
-@dataclass(frozen=True)
-class MethodDefinitionModule(RestatingSiteModule):
-    sites: tuple[MethodDefinitionSite, ...]
-    calls: tuple[HookCallSite, ...]
+MethodDefinitionModule = declare_record('MethodDefinitionModule', [('sites', 'tuple[MethodDefinitionSite, ...]'), ('calls', 'tuple[HookCallSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _own_call(node: ast.Call) -> str:
@@ -180,12 +166,7 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
                 yield from cls._classes(parsed_module, statement.body, qualname)
 
 
-@dataclass(frozen=True)
-class OrphanedHookCall:
-    """A call into `hook`, a no-op that only its own class defines."""
-
-    call: HookCallSite
-    hook: MethodDefinitionSite
+OrphanedHookCall = declare_record('OrphanedHookCall', [('call', 'HookCallSite'), ('hook', 'MethodDefinitionSite')])
 
 
 def _readable_family(class_index: CompactClassFamilyIndex, class_symbol: str) -> bool:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -38,14 +39,7 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 
-@dataclass(frozen=True)
-class DataclassKeyValueSequenceProjectionCandidate:
-    """One exhaustive return-pair projection proved against a dataclass."""
-
-    projection: ReturnKeyValueSequenceProjectionTarget
-    element_run: DataclassKeyValueElementRunProjection
-    dataclasses_reference: DataclassesModuleReference
-    source_replacement: SourceTextReplacement
+DataclassKeyValueSequenceProjectionCandidate = declare_record('DataclassKeyValueSequenceProjectionCandidate', [('projection', 'ReturnKeyValueSequenceProjectionTarget'), ('element_run', 'DataclassKeyValueElementRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
 
 
 @dataclass(frozen=True)

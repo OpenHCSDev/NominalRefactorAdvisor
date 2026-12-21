@@ -1,6 +1,7 @@
 """Detector for repeated chained 2-statement computation blocks across sibling method overrides."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -53,28 +54,13 @@ from nominal_refactor_advisor.codemod_authority_claims import ast_target_authori
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
-@dataclass(frozen=True)
-class CompactChainedBlockSummary(RestatingSite):
-    """Compact summary of one chained 2-statement block inside a method."""
-
-    ordered_params: tuple[str, ...]
-    key_dump: tuple[str, str]
+CompactChainedBlockSummary = declare_record('CompactChainedBlockSummary', [('ordered_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class CompactMethodBlocksSite(RestatingSite):
-    """Per-method compact projection of method line and extracted chained blocks."""
-
-    class_qualname: str
-    method_name: str
-    blocks: tuple[CompactChainedBlockSummary, ...]
+CompactMethodBlocksSite = declare_record('CompactMethodBlocksSite', [('class_qualname', 'str'), ('method_name', 'str'), ('blocks', 'tuple[CompactChainedBlockSummary, ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class CompactMethodBlocksModule(RestatingSiteModule):
-    """All class method block summaries collected from one module."""
-
-    sites: tuple[CompactMethodBlocksSite, ...]
+CompactMethodBlocksModule = declare_record('CompactMethodBlocksModule', [('sites', 'tuple[CompactMethodBlocksSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 class _SiblingBlockCollector(ShallowMethodVisitor):

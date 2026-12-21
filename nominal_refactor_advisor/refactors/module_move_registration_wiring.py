@@ -1,6 +1,7 @@
 """Runtime registration wiring and side-effect checks for module moves."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from ..module_node_index import ModuleNodeIndex
 
@@ -2180,10 +2181,7 @@ class _WiresSourceImport(_WiresDestinationImport):
         )
 
 
-class NoDestinationRegistrationWiring(DestinationRegistrationWiring):
-    """Default: do not add registration wiring imports."""
-
-    value = "none"
+NoDestinationRegistrationWiring = declare_member('NoDestinationRegistrationWiring', (DestinationRegistrationWiring,), value='none')
 
 
 class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
@@ -2282,26 +2280,13 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
         return ()
 
 
-class PackageInitRegistrationWiring(_WiresPackageInit, DestinationRegistrationWiring):
-    """Register the destination submodule in its package `__init__.py`."""
-
-    value = "package_init"
+PackageInitRegistrationWiring = declare_member('PackageInitRegistrationWiring', (_WiresPackageInit, DestinationRegistrationWiring), value='package_init')
 
 
-class SourceImportRegistrationWiring(_WiresSourceImport, DestinationRegistrationWiring):
-    """Runtime-import the destination module from the source module."""
-
-    value = "source_import"
+SourceImportRegistrationWiring = declare_member('SourceImportRegistrationWiring', (_WiresSourceImport, DestinationRegistrationWiring), value='source_import')
 
 
-class PackageInitAndSourceImportWiring(
-    _WiresPackageInit,
-    _WiresSourceImport,
-    DestinationRegistrationWiring,
-):
-    """Wire both package `__init__.py` and a direct source runtime import."""
-
-    value = "package_init_and_source_import"
+PackageInitAndSourceImportWiring = declare_member('PackageInitAndSourceImportWiring', (_WiresPackageInit, _WiresSourceImport, DestinationRegistrationWiring), value='package_init_and_source_import')
 
 
 class ExtractedBaseRegistrationWiring(

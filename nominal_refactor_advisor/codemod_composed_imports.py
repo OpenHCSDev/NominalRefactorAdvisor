@@ -8,6 +8,7 @@ tree. An import that already failed before the batch is the program's, not the b
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping
@@ -51,11 +52,7 @@ class DeletedModuleImport(UnresolvedImport):
         return f"{self.file_path}:{self.lineno} importing deleted module {self.module}"
 
 
-@dataclass(frozen=True)
-class ComposedImports(DataclassJsonReport):
-    """The imports a batch leaves unresolved."""
-
-    unresolved: tuple[UnresolvedImport, ...]
+ComposedImports = declare_record('ComposedImports', [('unresolved', 'tuple[UnresolvedImport, ...]')], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)

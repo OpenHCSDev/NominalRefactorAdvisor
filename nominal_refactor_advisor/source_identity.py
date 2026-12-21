@@ -1,6 +1,7 @@
 """Canonical source-file identities shared by analysis and codemod projections."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 import os
@@ -67,14 +68,7 @@ class SourceRoot:
         return cls(root, resolved, root.stat().st_mode)
 
 
-@dataclass(frozen=True)
-class ModuleNameSite:
-    """A name in a module, at the source line that names it."""
-
-    module: str
-    name: str
-    file_path: str
-    lineno: int
+ModuleNameSite = declare_record('ModuleNameSite', [('module', 'str'), ('name', 'str'), ('file_path', 'str'), ('lineno', 'int')])
 
 
 

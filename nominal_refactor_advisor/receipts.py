@@ -9,6 +9,7 @@ receipts, each over its own family of kinds.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -56,21 +57,10 @@ class Receipt(SemanticRecord):
         return self.kind.weight * self.count
 
 
-@dataclass(frozen=True)
-class KeywordCuredReceipt(Receipt):
-    """A guard that building these classes by keyword clears: they are constructed
-    by position, so a move that reorders or adds their fields would rebind those
-    calls. Keywording every construction first leaves nothing to rebind."""
-
-    constructed: tuple[str, ...] = ()
+KeywordCuredReceipt = declare_record('KeywordCuredReceipt', [('constructed', 'tuple[str, ...]', ())], _bases=(Receipt,))
 
 
-@dataclass(frozen=True)
-class ReorderingReceipt(Receipt):
-    """A move that reorders these classes' dataclass fields; what reads their
-    order is proved on the source when the move is picked."""
-
-    reordered: tuple[str, ...] = ()
+ReorderingReceipt = declare_record('ReorderingReceipt', [('reordered', 'tuple[str, ...]', ())], _bases=(Receipt,))
 
 
 class ScoredByReceipts:

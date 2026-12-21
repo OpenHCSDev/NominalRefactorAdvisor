@@ -1,6 +1,7 @@
 """Source edits that fold bind chains into one declared adapter family."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import inspect
@@ -43,12 +44,7 @@ def qualified_name(foreign: type) -> str:
     return f"{foreign.__module__}.{foreign.__qualname__}"
 
 
-@dataclass(frozen=True)
-class PropertyBody:
-    """The single returned expression of a property, and the name it calls `self`."""
-
-    expression: ast.expr
-    receiver: str
+PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('receiver', 'str')])
 
 
 @cache

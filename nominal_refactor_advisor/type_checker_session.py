@@ -8,6 +8,7 @@ its type map, keyed by the receiver's exact source span.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import logging
 from functools import singledispatchmethod, cached_property
@@ -113,13 +114,7 @@ StateT = TypeVar("StateT")
 ValueT = TypeVar("ValueT")
 
 
-@dataclass(frozen=True)
-class CompilerNamespacePath:
-    """One nominal module, its original file, and its compiler-only address."""
-
-    module: str
-    original: str
-    address: str
+CompilerNamespacePath = declare_record('CompilerNamespacePath', [('module', 'str'), ('original', 'str'), ('address', 'str')])
 
 
 class CompilerNamespaceDirectory(CompilerNamespacePath):
@@ -255,13 +250,7 @@ class CompilerSourcePaths:
 TYPES_EXTRA = "pip install 'nominal-refactor-advisor[types]'"
 
 
-@dataclass(frozen=True)
-class TypeCheckerTiming(DataclassJsonReport):
-    """Where a scan's type-checker time went."""
-
-    build_seconds: float = 0.0
-    lookup_seconds: float = 0.0
-    lookups: int = 0
+TypeCheckerTiming = declare_record('TypeCheckerTiming', [('build_seconds', 'float', 0.0), ('lookup_seconds', 'float', 0.0), ('lookups', 'int', 0)], _bases=(DataclassJsonReport,))
 
 
 class TypeCheckerTimingLedger:

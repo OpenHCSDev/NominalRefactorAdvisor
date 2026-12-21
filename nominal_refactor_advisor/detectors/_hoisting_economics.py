@@ -15,6 +15,7 @@ the wrong hoisting level turns capability compliance into a multi-location memor
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -650,19 +651,10 @@ class ForgottenCapabilityMixinDetector(
         )
 
 
-@dataclass(frozen=True)
-class SubclassImportSuitcaseSite(RestatingSite):
-    """One `_ = (ClsA, ClsB, ...)` statement referencing bare class names/attributes."""
-
-    module_name: str
-    reference_chains: tuple[tuple[str, ...], ...]
+SubclassImportSuitcaseSite = declare_record('SubclassImportSuitcaseSite', [('module_name', 'str'), ('reference_chains', 'tuple[tuple[str, ...], ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class SubclassImportSuitcaseModule(RestatingSiteModule):
-    """All discarded reference-collection assignments collected from one module."""
-
-    sites: tuple[SubclassImportSuitcaseSite, ...]
+SubclassImportSuitcaseModule = declare_record('SubclassImportSuitcaseModule', [('sites', 'tuple[SubclassImportSuitcaseSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _collection_elements_probe_fn(_target: ast.AST) -> tuple[list[ast.expr], bool]:

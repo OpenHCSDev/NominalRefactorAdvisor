@@ -24,6 +24,7 @@ the string-identity rules count theirs.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -111,13 +112,7 @@ def _stored_context_probe(node: ast.AST) -> bool:
     return is_ast(node, (ast.Store, ast.Del))
 
 
-@dataclass(frozen=True)
-class EnvironmentUse:
-    """One spelling of an environment key, and whether it sets the key."""
-
-    site: TextSite
-    key: str
-    writes: bool
+EnvironmentUse = declare_record('EnvironmentUse', [('site', 'TextSite'), ('key', 'str'), ('writes', 'bool')])
 
 
 class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):

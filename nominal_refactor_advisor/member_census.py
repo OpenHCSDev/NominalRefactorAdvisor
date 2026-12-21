@@ -9,6 +9,7 @@ that hand-roll the question.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -76,13 +77,7 @@ class CensusFamilyKind(StrEnum):
     CLASS = "class"
 
 
-@dataclass(frozen=True)
-class CensusConsumer(SemanticRecord):
-    """One function that names members of a family."""
-
-    file_path: str
-    qualname: str
-    owners_called: tuple[str, ...]
+CensusConsumer = declare_record('CensusConsumer', [('file_path', 'str'), ('qualname', 'str'), ('owners_called', 'tuple[str, ...]')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -170,13 +165,7 @@ class MemberAwarenessCensus(SemanticRecord):
         return len({(group.kind, group.members) for group in self.groups})
 
 
-@dataclass(frozen=True)
-class CalledMethod:
-    """One ``receiver.method(...)`` call inside a consumer."""
-
-    receiver_chain: tuple[str, ...]
-    receiver_qualified_name: str | None
-    method_name: str
+CalledMethod = declare_record('CalledMethod', [('receiver_chain', 'tuple[str, ...]'), ('receiver_qualified_name', 'str | None'), ('method_name', 'str')])
 
 
 @dataclass(frozen=True)
@@ -235,16 +224,7 @@ class EnumOwner(MemberOwner):
         )
 
 
-@dataclass(frozen=True)
-class MemberObservation:
-    """One function's naming of members of one family."""
-
-    kind: CensusFamilyKind
-    family: str
-    file_path: str
-    symbol: str
-    subject: str
-    members: frozenset[str]
+MemberObservation = declare_record('MemberObservation', [('kind', 'CensusFamilyKind'), ('family', 'str'), ('file_path', 'str'), ('symbol', 'str'), ('subject', 'str'), ('members', 'frozenset[str]')])
 
 
 @dataclass(frozen=True)
@@ -263,23 +243,7 @@ def _cached_module_calls() -> dict[tuple[int, frozenset[str]], ModuleCalls]:
     return {}
 
 
-@dataclass(frozen=True)
-class _CensusBaseline:
-    config: DetectorConfig
-    modules_by_path: dict[str, ParsedModule]
-    module_names: frozenset[str]
-    class_index: CompactClassFamilyIndex
-    reexports_by_file: dict[str, tuple[tuple[str, str], ...]]
-    reexports_by_target: dict[str, tuple[str, ...]]
-    foreign_owners: tuple[MemberOwner, ...]
-    enum_classes: dict[str, CompactIndexedClass]
-    enum_owners: tuple[MemberOwner, ...]
-    own_owners_by_symbol: dict[str, MemberOwner]
-    foreign_obs_by_file: dict[str, tuple[MemberObservation, ...]]
-    enum_obs_by_file: dict[str, tuple[MemberObservation, ...]]
-    enum_receiver_owners_by_file: dict[str, frozenset[str]]
-    own_obs_by_file: dict[str, tuple[MemberObservation, ...]]
-    own_tested_symbols_by_file: dict[str, frozenset[str]]
+_CensusBaseline = declare_record('_CensusBaseline', [('config', 'DetectorConfig'), ('modules_by_path', 'dict[str, ParsedModule]'), ('module_names', 'frozenset[str]'), ('class_index', 'CompactClassFamilyIndex'), ('reexports_by_file', 'dict[str, tuple[tuple[str, str], ...]]'), ('reexports_by_target', 'dict[str, tuple[str, ...]]'), ('foreign_owners', 'tuple[MemberOwner, ...]'), ('enum_classes', 'dict[str, CompactIndexedClass]'), ('enum_owners', 'tuple[MemberOwner, ...]'), ('own_owners_by_symbol', 'dict[str, MemberOwner]'), ('foreign_obs_by_file', 'dict[str, tuple[MemberObservation, ...]]'), ('enum_obs_by_file', 'dict[str, tuple[MemberObservation, ...]]'), ('enum_receiver_owners_by_file', 'dict[str, frozenset[str]]'), ('own_obs_by_file', 'dict[str, tuple[MemberObservation, ...]]'), ('own_tested_symbols_by_file', 'dict[str, frozenset[str]]')])
 
 
 @ScanCache.cached

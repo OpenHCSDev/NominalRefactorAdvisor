@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import keyword as keyword_module
@@ -585,12 +586,7 @@ class ParallelMirroredLeafFamilyTargets:
         return None
 
 
-@dataclass(frozen=True)
-class ClassMemberSetSpec:
-    """One typed set of class-body members."""
-
-    member_names: tuple[str, ...]
-    statement_type: type[ClassMemberPromotionStatement]
+ClassMemberSetSpec = declare_record('ClassMemberSetSpec', [('member_names', 'tuple[str, ...]'), ('statement_type', 'type[ClassMemberPromotionStatement]')])
 
 
 

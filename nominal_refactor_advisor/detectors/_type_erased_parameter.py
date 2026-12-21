@@ -1,6 +1,7 @@
 """Detector for type-erased `object`/`Any` parameters immediately narrowed by `assert isinstance`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
@@ -50,22 +51,10 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
 
 
-@dataclass(frozen=True)
-class CompactTypeErasedParamSite(RestatingSite):
-    """Per-module compact projection of one erased param narrowed at entry by `assert isinstance`."""
-
-    module_name: str
-    param_name: str
-    annotation_name: str
-    assert_line: int
-    asserted_type_source: str
+CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class CompactTypeErasedParamModule(RestatingSiteModule):
-    """All erased-parameter narrowing sites collected from one module."""
-
-    sites: tuple[CompactTypeErasedParamSite, ...]
+CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _annotation_name_probe(node: ast.AST):

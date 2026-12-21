@@ -14,6 +14,7 @@ ranked by the copies its hoist deletes, `(classes - 1) × declarations`.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import json
@@ -126,15 +127,7 @@ def _is_named_tuple_class(index: RepositoryQueryIndex, record: QueryClassRecord)
     return bool(_ancestor_base_short_names(index, record) & _NAMED_TUPLE_BASE_NAMES)
 
 
-@dataclass(frozen=True, order=True)
-class Declaration:
-    """One declaration as classes write it: its name, display text, and full-AST digest."""
-
-    name: str
-    text: str
-    digest: str = ""
-    is_method: bool = False
-    loc: int = field(default=1, compare=False)
+Declaration = declare_record('Declaration', [('name', 'str'), ('text', 'str'), ('digest', 'str', ''), ('is_method', 'bool', False), ('loc', 'int', field(default=1, compare=False))], order=True)
 
 
 def _pascal_token(raw_name: str) -> str:

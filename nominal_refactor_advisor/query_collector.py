@@ -1,6 +1,7 @@
 """Reference, field, call, roster, and CLI argv collector for `nra query`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
@@ -772,26 +773,16 @@ class _AttrAccessBuiltinCallHandler(_SpecialBuiltinCallHandler):
         return True
 
 
-class _GetAttrCallHandler(_AttrAccessBuiltinCallHandler):
-    call_name = "getattr"
-    access_mode = ReadAccess.label
+_GetAttrCallHandler = declare_member('_GetAttrCallHandler', (_AttrAccessBuiltinCallHandler,), call_name='getattr', access_mode=ReadAccess.label)
 
 
-class _HasAttrCallHandler(_AttrAccessBuiltinCallHandler):
-    call_name = "hasattr"
-    access_mode = ReadAccess.label
+_HasAttrCallHandler = declare_member('_HasAttrCallHandler', (_AttrAccessBuiltinCallHandler,), call_name='hasattr', access_mode=ReadAccess.label)
 
 
-class _SetAttrCallHandler(_AttrAccessBuiltinCallHandler):
-    call_name = "setattr"
-    access_mode = WriteAccess.label
+_SetAttrCallHandler = declare_member('_SetAttrCallHandler', (_AttrAccessBuiltinCallHandler,), call_name='setattr', access_mode=WriteAccess.label)
 
 
-class _ObjectSetAttrCallHandler(_AttrAccessBuiltinCallHandler):
-    """`object.__setattr__(self, "name", value)`, how frozen classes assign their fields."""
-
-    call_name = "object.__setattr__"
-    access_mode = WriteAccess.label
+_ObjectSetAttrCallHandler = declare_member('_ObjectSetAttrCallHandler', (_AttrAccessBuiltinCallHandler,), call_name='object.__setattr__', access_mode=WriteAccess.label)
 
 
 class _SetRosterBuiltinCallHandler(_SpecialBuiltinCallHandler):
@@ -1009,12 +1000,7 @@ def _formatted_part_probe(_roots: Iterable[ast.AST], collector: _ReferenceAndFie
     return (literal_parts, preview_parts, refs)
 
 
-@dataclass(frozen=True)
-class _NestedFunctionDeclaration:
-    """An original function node and its enclosing lexical scope."""
-
-    scope: tuple[str, ...]
-    node: ast.FunctionDef | ast.AsyncFunctionDef
+_NestedFunctionDeclaration = declare_record('_NestedFunctionDeclaration', [('scope', 'tuple[str, ...]'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef')])
 
 
 class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, ComprehensionVisitor, AstNodeVisitor):

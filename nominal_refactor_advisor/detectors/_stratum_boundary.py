@@ -10,6 +10,7 @@ bounds, and `nra boundary` prescription.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable
@@ -36,12 +37,7 @@ from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph, SymbolS
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
-@dataclass(frozen=True)
-class _StratumImportSite:
-    target_module: str
-    lineno: int
-    import_kind: str  # "top-level" | "TYPE_CHECKING" | "local"
-    enclosing_symbol: str
+_StratumImportSite = declare_record('_StratumImportSite', [('target_module', 'str'), ('lineno', 'int'), ('import_kind', 'str'), ('enclosing_symbol', 'str')])
 
 
 def _type_checking_test_probe(node: ast.AST):

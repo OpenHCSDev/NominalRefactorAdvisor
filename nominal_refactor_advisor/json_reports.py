@@ -1,6 +1,7 @@
 """Declaration-owned JSON report projection."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import (
     ABC,
@@ -208,14 +209,7 @@ class JsonReportValueProjection:
 JSON_REPORT_VALUE_PROJECTION = JsonReportValueProjection()
 
 
-@dataclass(frozen=True)
-class JsonReportFieldDeclaration:
-    """Output projection semantics attached to one dataclass field."""
-
-    field_name: str | None = None
-    included: bool = True
-    flattened: bool = False
-    omit_none: bool = False
+JsonReportFieldDeclaration = declare_record('JsonReportFieldDeclaration', [('field_name', 'str | None', None), ('included', 'bool', True), ('flattened', 'bool', False), ('omit_none', 'bool', False)])
 
 
 _JSON_REPORT_FIELD_DECLARATION = object()

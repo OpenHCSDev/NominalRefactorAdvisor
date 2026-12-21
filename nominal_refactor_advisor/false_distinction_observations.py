@@ -8,6 +8,7 @@ would delete could have an effect.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -1152,13 +1153,7 @@ class EmptySubclass:
     name = AliasProperty[str]('node.name')
 
 
-@dataclass(frozen=True)
-class EmptySubclassSiteModule(RestatingSiteModule):
-    """One module's empty subclasses as sites, and every name it spells."""
-
-    import_root: str
-    file_path: str
-    uses: tuple[NameUse, ...] = ()
+EmptySubclassSiteModule = declare_record('EmptySubclassSiteModule', [('import_root', 'str'), ('file_path', 'str'), ('uses', 'tuple[NameUse, ...]', ())], _bases=(RestatingSiteModule,))
 
 
 class EmptySubclassSiteFamily(
@@ -1194,14 +1189,7 @@ class EmptySubclassSiteFamily(
         ]
 
 
-@dataclass(frozen=True)
-class _EmptySubclassBaseline:
-    by_path: dict[str, EmptySubclassSiteModule]
-    pair_counts: dict[tuple[str, NameUseKind], int]
-    kinds_by_name: dict[str, frozenset[NameUseKind]]
-    held: frozenset[Path]
-    repositories: tuple[tuple[Path, Path | None], ...]
-    test_paths_by_repo: tuple[tuple[Path, tuple[Path, ...]], ...]
+_EmptySubclassBaseline = declare_record('_EmptySubclassBaseline', [('by_path', 'dict[str, EmptySubclassSiteModule]'), ('pair_counts', 'dict[tuple[str, NameUseKind], int]'), ('kinds_by_name', 'dict[str, frozenset[NameUseKind]]'), ('held', 'frozenset[Path]'), ('repositories', 'tuple[tuple[Path, Path | None], ...]'), ('test_paths_by_repo', 'tuple[tuple[Path, tuple[Path, ...]], ...]')])
 
 
 @ScanCache.cached
@@ -1871,13 +1859,7 @@ class EnumUseKind(StrEnum):
         return cls.OTHER
 
 
-@dataclass(frozen=True)
-class EnumClassUse:
-    """One spelling of a class name, by what it does."""
-
-    owner: str
-    kind: EnumUseKind
-    line: int
+EnumClassUse = declare_record('EnumClassUse', [('owner', 'str'), ('kind', 'EnumUseKind'), ('line', 'int')])
 
 
 @dataclass(frozen=True)
@@ -1913,14 +1895,7 @@ class EnumMembers:
         }
 
 
-@dataclass(frozen=True)
-class EnumUseModule(RestatingSiteModule):
-    """One module's literal-valued classes as sites, and every enum-shaped spelling."""
-
-    import_root: str
-    file_path: str
-    member_uses: tuple[EnumMemberUse, ...] = ()
-    class_uses: tuple[EnumClassUse, ...] = ()
+EnumUseModule = declare_record('EnumUseModule', [('import_root', 'str'), ('file_path', 'str'), ('member_uses', 'tuple[EnumMemberUse, ...]', ()), ('class_uses', 'tuple[EnumClassUse, ...]', ())], _bases=(RestatingSiteModule,))
 
 
 def enum_uses(

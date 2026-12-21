@@ -1,6 +1,7 @@
 """Detector for class/static capability helper calls omitting an already-bound `= None` kwarg."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
@@ -77,35 +78,16 @@ class CompactOptionalArgCall(RestatingSite):
         return (head == "self" and self.has_self) or (head == "cls" and self.has_cls)
 
 
-@dataclass(frozen=True)
-class OmittedOptionalArgProjectionSite(RestatingSite):
-    """Per-module compact payload carrying optional-kwarg methods, self attrs, and calls."""
-
-    module_name: str
-    methods: tuple[_OptionalKwargMethod, ...]
-    direct_self_attrs: tuple[tuple[str, frozenset[str]], ...]
-    calls: tuple[CompactOptionalArgCall, ...]
+OmittedOptionalArgProjectionSite = declare_record('OmittedOptionalArgProjectionSite', [('module_name', 'str'), ('methods', 'tuple[_OptionalKwargMethod, ...]'), ('direct_self_attrs', 'tuple[tuple[str, frozenset[str]], ...]'), ('calls', 'tuple[CompactOptionalArgCall, ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OmittedOptionalArgProjectionModule(RestatingSiteModule):
-    """Compact module projection for omitted optional capability arguments."""
-
-    sites: tuple[OmittedOptionalArgProjectionSite, ...]
+OmittedOptionalArgProjectionModule = declare_record('OmittedOptionalArgProjectionModule', [('sites', 'tuple[OmittedOptionalArgProjectionSite, ...]')], _bases=(RestatingSiteModule,))
 
 
-@dataclass(frozen=True)
-class OptionalKwargMethodCatalogSite(RestatingSite):
-    """Per-module compact payload carrying only optional-kwarg method declarations."""
-
-    methods: tuple[_OptionalKwargMethod, ...]
+OptionalKwargMethodCatalogSite = declare_record('OptionalKwargMethodCatalogSite', [('methods', 'tuple[_OptionalKwargMethod, ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OptionalKwargMethodCatalogModule(RestatingSiteModule):
-    """Compact module projection for optional-kwarg method declarations."""
-
-    sites: tuple[OptionalKwargMethodCatalogSite, ...]
+OptionalKwargMethodCatalogModule = declare_record('OptionalKwargMethodCatalogModule', [('sites', 'tuple[OptionalKwargMethodCatalogSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _self_attr_target_probe(node: ast.AST):
