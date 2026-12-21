@@ -23,6 +23,13 @@ class QuerySourceText:
         """Capture disk text once under the query decoding policy."""
         return cls(path.read_text(encoding="utf-8", errors="replace"))
 
+    @classmethod
+    def digest_only(cls, digest: str) -> QuerySourceText:
+        """Retain only the content digest without keeping full source text in memory."""
+        carrier = cls("")
+        carrier.__dict__["digest"] = digest
+        return carrier
+
     def parse(self, source_path: str) -> ast.Module:
         """Prepare positioned syntax from captured text, never by reopening its file."""
         return ast.parse(self.text, filename=source_path)

@@ -11,7 +11,7 @@ import time
 import zlib
 from abc import ABC, abstractmethod
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -459,10 +459,16 @@ class _ModuleSummaries:
             inputs=inputs, syntax=syntax, source_text=source_text
         )
 
+    def iter_prepared(
+        self, sources: Sequence[_QuerySource], roots: frozenset[str]
+    ) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
+        for source in sources:
+            yield source, source.prepare_summary(self, roots)
+
     def prepare_all(
         self, sources: Sequence[_QuerySource], roots: frozenset[str]
     ) -> tuple[ModuleSummaryPreparation, ...]:
-        return tuple(source.prepare_summary(self, roots) for source in sources)
+        return tuple(prep for _, prep in self.iter_prepared(sources, roots))
 
     def worker_compiler(self) -> Callable[[PendingModuleSummary], ModuleCompilationOutcome]:
         return compile_summary_request
@@ -648,9 +654,9 @@ class _CachedModuleSummaries(_ModuleSummaries):
             )
         return raw
 
-    def prepare_all(
+    def iter_prepared(
         self, sources: Sequence[_QuerySource], roots: frozenset[str]
-    ) -> tuple[ModuleSummaryPreparation, ...]:
+    ) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
         prefetch_keys: list[tuple[str, str]] = []
         seen_keys: set[tuple[str, str]] = set()
         resident_enabled = ResidentRepoStore.is_enabled()
@@ -678,7 +684,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         self._prefetched_keys = frozenset(seen_keys)
         self._backfill_rows = []
         try:
-            return super().prepare_all(sources, roots)
+            yield from super().iter_prepared(sources, roots)
         finally:
             self._prefetched_blobs = None
             self._prefetched_keys = None

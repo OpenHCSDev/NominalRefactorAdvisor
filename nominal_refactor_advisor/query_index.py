@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation
+
 import ast
 import contextlib
 import hashlib
@@ -44,6 +46,7 @@ from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, Module
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.query_records import (
     AccessMode,
+    WriteAccess,
     CallSiteTuple,
     ClassMemberTuple,
     FieldAccessTuple,
@@ -72,7 +75,7 @@ from nominal_refactor_advisor.query_summary_cache import (
     _QuerySource,
     _RecordedQuerySource,
 )
-from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
+from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSnapshot
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -635,6 +638,49 @@ class QueryIndexIdentity(_QueryIndexScope):
 
 
 @dataclass(frozen=True)
+class QueryRetentionPolicy:
+    """Select which summary and record payloads to retain for unchanged modules."""
+
+    full_paths: frozenset[str]
+    deleted_member_names: frozenset[str] = frozenset()
+    removed_keywords: frozenset[str] = frozenset()
+
+    def retain_bound(
+        self,
+        record: QueryModuleRecord,
+        summary: ModuleSummary,
+    ) -> tuple[QueryModuleRecord, ModuleSummary]:
+        if record.source_path in self.full_paths:
+            return record, summary
+        write_labels = _admitted_access_labels((WriteAccess,))
+        deleted_names = self.deleted_member_names
+        if deleted_names:
+            kept_accesses = tuple(
+                site
+                for site in summary.field_accesses
+                if site[3] in write_labels or site[0] in deleted_names
+            )
+        else:
+            kept_accesses = tuple(
+                site for site in summary.field_accesses if site[3] in write_labels
+            )
+        trimmed_summary = replace(
+            summary,
+            source_text=QuerySourceText.digest_only(summary.source_text.digest),
+            references=(),
+            field_accesses=kept_accesses,
+            call_sites=(),
+        )
+        keep_shapes = bool(
+            self.removed_keywords
+            and not record.call_keyword_names.isdisjoint(self.removed_keywords)
+        )
+        if keep_shapes or not record.call_shapes:
+            return record, trimmed_summary
+        return replace(record, call_shapes=()), trimmed_summary
+
+
+@dataclass(frozen=True)
 class RepositoryQueryIndex(_QueryIndexScope):
     """Incrementally cached static repository index backing all `nra query` verbs."""
 
@@ -646,6 +692,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
     _summary_authority: _ModuleSummaries
     _source_bases: tuple[Path, ...] = ()
     skipped_foreign_syntax: tuple[ForeignSyntaxSkip, ...] = ()
+    _precomputed_identity: QueryIndexIdentity | None = None
 
     def without_tests(self) -> RepositoryQueryIndex:
         """Return a production-only view of this index without reloading summaries."""
@@ -707,6 +754,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
 
     def captured_identity(self) -> QueryIndexIdentity:
         """Digest recorded module records and all reader shards without pinning them in memory."""
+        if self._precomputed_identity is not None:
+            return self._precomputed_identity
         modules_hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
             src_digest = self._module_source_digest(mod_record.source_path)
@@ -989,6 +1038,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         parsed_modules: Sequence[ParsedModule] = (),
         parsed_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
         complete_parsed_modules: bool = False,
+        retention: QueryRetentionPolicy | None = None,
     ) -> RepositoryQueryIndex:
         """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
@@ -1045,6 +1095,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             index = cls._from_sources(
                 resolved_root, tuple(sources.values()), roots, summaries,
                 include_tests=include_tests, started=t0, source_bases=bases,
+                retention=retention,
             )
             stamps.sources = {path: stamp for path, stamp in stamps.sources.items() if path in sources}
             if stamps.sources != stamps_before:
@@ -1062,6 +1113,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         parsed_modules: Sequence[ParsedModule] = (),
         parsed_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
         complete_parsed_modules: bool = False,
+        retention: QueryRetentionPolicy | None = None,
     ) -> RepositoryQueryIndex:
         """Use the active source authority, never live-discover over a retained corpus."""
         def captured(
@@ -1072,6 +1124,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 include_tests=include_tests, use_cache=use_cache, cache_dir=cache_dir,
                 source_bases=bases, overlay_modules=parsed_modules,
                 overlay_source_type=parsed_source_type,
+                retention=retention,
             )
 
         return PythonModuleInputs.current().query_reader(
@@ -1081,6 +1134,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 cache_dir=cache_dir, parsed_modules=parsed_modules,
                 parsed_source_type=parsed_source_type,
                 complete_parsed_modules=complete_parsed_modules,
+                retention=retention,
             ),
             captured,
         )
@@ -1105,6 +1159,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         source_bases: tuple[Path, ...] = (),
         overlay_modules: Sequence[ParsedModule] = (),
         overlay_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
+        retention: QueryRetentionPolicy | None = None,
     ) -> RepositoryQueryIndex:
         """Compile the COMPLETE captured reader domain in one pass, without source filesystem access.
 
@@ -1131,6 +1186,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return cls._from_sources(
             root, admitted, roots, cls._summary_store(use_cache, cache_dir),
             include_tests=include_tests, started=started, source_bases=source_bases,
+            retention=retention,
         )
 
     @staticmethod
@@ -1171,33 +1227,93 @@ class RepositoryQueryIndex(_QueryIndexScope):
         cls, root: Path, sources: Sequence[_QuerySource], roots: frozenset[str],
         summaries: _ModuleSummaries, *, include_tests: bool, started: float,
         source_bases: tuple[Path, ...],
+        retention: QueryRetentionPolicy | None = None,
     ) -> RepositoryQueryIndex:
         hits_before = summaries.hit_count
         parsed_before = summaries.parsed_count
         admitted_sources = cls._primary_namespace_sources(root, sources, source_bases)
         CliProgress.phase(f"Checking summary cache: {len(admitted_sources)} modules")
         with suspend_cyclic_gc():
-            preparations = summaries.prepare_all(admitted_sources, roots)
-            summaries.hit_count += sum(
-                1 for preparation in preparations if not preparation.pending()
-            )
-            summaries.report_reads()
-            compiled_map, skipped = summaries.complete_with_skips(preparations)
-            if len(admitted_sources) == 1 and skipped:
-                raise ValueError(
-                    f"Cannot parse {skipped[0].format_notice()} as Python 3 syntax; "
-                    "pass --root <owned_file_or_dir> to scope to valid Python 3 sources"
-                )
             bound_records: list[QueryModuleRecord] = []
             bound_summaries: dict[str, ModuleSummary] = {}
-            for source, preparation in zip(admitted_sources, preparations, strict=True):
-                def _deliver(summary: ModuleSummary, _source: _QuerySource = source) -> None:
-                    item = _source.bind(summary)
-                    bound_records.append(item.record)
-                    bound_summaries[item.record.source_path] = item.summary
+            pending_pairs: list[tuple[_QuerySource, ModuleSummaryPreparation]] = []
+            pre_mod: list[bytes] = []
+            pre_refs: dict[str, bytes] = {}
+            pre_fields: dict[str, bytes] = {}
+            pre_calls: dict[str, bytes] = {}
 
-                preparation.deliver_to(compiled_map, _deliver)
-            del preparations
+            def _bind_and_retain(summary: ModuleSummary, source: _QuerySource) -> None:
+                item = source.bind(summary)
+                record = item.record
+                bound_summary = item.summary
+                if retention is not None:
+                    path_key = record.source_path
+                    src_digest = bound_summary.source_text.digest
+                    pre_mod.append(
+                        cls._cached_shard_digest("mod", path_key, src_digest, record)
+                    )
+                    pre_refs[path_key] = cls._cached_shard_digest(
+                        "refs", path_key, src_digest, bound_summary.references
+                    )
+                    pre_fields[path_key] = cls._cached_shard_digest(
+                        "fields", path_key, src_digest, bound_summary.field_accesses
+                    )
+                    pre_calls[path_key] = cls._cached_shard_digest(
+                        "calls", path_key, src_digest, bound_summary.call_sites
+                    )
+                    record, bound_summary = retention.retain_bound(record, bound_summary)
+                bound_records.append(record)
+                bound_summaries[record.source_path] = bound_summary
+
+            for source, preparation in summaries.iter_prepared(admitted_sources, roots):
+                if preparation.pending():
+                    pending_pairs.append((source, preparation))
+                    continue
+                summaries.hit_count += 1
+
+                def _deliver_hit(summary: ModuleSummary, _source: _QuerySource = source) -> None:
+                    _bind_and_retain(summary, _source)
+
+                preparation.deliver_to({}, _deliver_hit)
+            summaries.report_reads()
+            if pending_pairs:
+                compiled_map, skipped = summaries.complete_with_skips(
+                    tuple(prep for _, prep in pending_pairs)
+                )
+                if len(admitted_sources) == 1 and skipped:
+                    raise ValueError(
+                        f"Cannot parse {skipped[0].format_notice()} as Python 3 syntax; "
+                        "pass --root <owned_file_or_dir> to scope to valid Python 3 sources"
+                    )
+                for source, preparation in pending_pairs:
+                    def _deliver_pending(
+                        summary: ModuleSummary, _source: _QuerySource = source
+                    ) -> None:
+                        _bind_and_retain(summary, _source)
+
+                    preparation.deliver_to(compiled_map, _deliver_pending)
+                del compiled_map
+            else:
+                skipped = ()
+            del pending_pairs
+            precomputed_identity: QueryIndexIdentity | None = None
+            if retention is not None:
+                modules_hasher = hashlib.blake2s(digest_size=16)
+                for digest_bytes in pre_mod:
+                    modules_hasher.update(digest_bytes)
+                readers_hasher = hashlib.blake2s(digest_size=16)
+                for tag, shard_map in (("refs", pre_refs), ("fields", pre_fields), ("calls", pre_calls)):
+                    readers_hasher.update(tag.encode("ascii"))
+                    for path_key, digest_bytes in shard_map.items():
+                        readers_hasher.update(path_key.encode("utf-8"))
+                        readers_hasher.update(b"\0")
+                        readers_hasher.update(digest_bytes)
+                precomputed_identity = QueryIndexIdentity(
+                    root=root,
+                    include_tests=include_tests,
+                    modules_digest=modules_hasher.hexdigest(),
+                    readers_digest=readers_hasher.hexdigest(),
+                )
             return cls(
                 root=root,
                 modules=tuple(bound_records),
@@ -1209,6 +1325,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 _summary_authority=summaries,
                 _source_bases=source_bases,
                 skipped_foreign_syntax=skipped,
+                _precomputed_identity=precomputed_identity,
             )
 
     def with_parsed_modules(
