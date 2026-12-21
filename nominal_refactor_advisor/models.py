@@ -6,7 +6,7 @@ record vocabulary.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import hashlib
 import keyword
@@ -280,14 +280,10 @@ class CheckoutPathField(ABC):
     def moved(self, value: object, rebase: Callable[[str], str]) -> object: ...
 
 
-class OneCheckoutPath(CheckoutPathField):
-    def moved(self, value: object, rebase: Callable[[str], str]) -> object:
-        return rebase(str(value))
+OneCheckoutPath = declare_member('OneCheckoutPath', (CheckoutPathField,), moved=lambda self, value, rebase: rebase(str(value)))
 
 
-class CheckoutPaths(CheckoutPathField):
-    def moved(self, value: object, rebase: Callable[[str], str]) -> object:
-        return tuple(rebase(path) for path in cast(tuple[str, ...], value))
+CheckoutPaths = declare_member('CheckoutPaths', (CheckoutPathField,), moved=lambda self, value, rebase: tuple((rebase(path) for path in cast(tuple[str, ...], value))))
 
 
 def _local_symbol_for_file(file_path: str, symbol: str) -> str:
@@ -782,29 +778,10 @@ class EnvironmentBooleanDriftMetrics(BehaviorFindingMetrics):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
-    """Observed local token parser and its absence semantics."""
-
-    proven_authority_need = NeededInput.PROOF
-    read_kind: EnvironmentReadKind
-    token_values: tuple[str, ...]
-    matched_decision: bool
-    absent_decision: bool | None
-    absent_source: str | None
-
-    def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
-        return 'local environment parser has no source-proven declared authority' if authority_symbol is None else f'candidate authority {authority_symbol!r} is shape-correlated, but its token and absent-state semantics are not proven equivalent'
+LocalEnvironmentBooleanParserMetrics = declare_record('LocalEnvironmentBooleanParserMetrics', [('read_kind', 'EnvironmentReadKind'), ('token_values', 'tuple[str, ...]'), ('matched_decision', 'bool'), ('absent_decision', 'bool | None'), ('absent_source', 'str | None')], _bases=(EnvironmentBooleanDriftMetrics,), namespace={'proven_authority_need': NeededInput.PROOF, 'recipe_rejection_reason': lambda self, authority_symbol: 'local environment parser has no source-proven declared authority' if authority_symbol is None else f'candidate authority {authority_symbol!r} is shape-correlated, but its token and absent-state semantics are not proven equivalent'})
 
 
-@dataclass(frozen=True)
-class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics):
-    """One fixed-key wrapper around a parameterized environment authority."""
-
-    proven_authority_need = NeededInput.OPERATION
-
-    def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
-        return 'fixed-key wrapper has no source-proven declared authority' if authority_symbol is None else f'removing the fixed-key wrapper around {authority_symbol!r} requires complete call and import reference closure'
+FixedKeyEnvironmentAuthorityWrapperMetrics = declare_record('FixedKeyEnvironmentAuthorityWrapperMetrics', _bases=(EnvironmentBooleanDriftMetrics,), namespace={'proven_authority_need': NeededInput.OPERATION, 'recipe_rejection_reason': lambda self, authority_symbol: 'fixed-key wrapper has no source-proven declared authority' if authority_symbol is None else f'removing the fixed-key wrapper around {authority_symbol!r} requires complete call and import reference closure'})
 
 
 HierarchyCandidateMetrics = declare_record('HierarchyCandidateMetrics', [('duplicate_group_count', 'int'), ('class_count', 'int')], _bases=(BehaviorFindingMetrics,), namespace={'shared_algorithm_sites': AliasProperty[int]('duplicate_group_count')})

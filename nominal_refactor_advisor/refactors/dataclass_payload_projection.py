@@ -128,13 +128,7 @@ class DataclassPayloadProjectionDerivation(
         return None if replacement_source is None else replacement_span.replacement(source, replacement_source)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassPayloadProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[DictProjectionTarget]
-):
-    """Derive one exhaustive return- or assigned-dict projection from a dataclass authority."""
-
-    derivation_cls = DataclassPayloadProjectionDerivation
+DeriveDataclassPayloadProjectionOperation = declare_record('DeriveDataclassPayloadProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DictProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassPayloadProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)

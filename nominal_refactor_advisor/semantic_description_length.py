@@ -91,59 +91,13 @@ class SemanticCostVector(SemanticRecord):
         )
 
 
-@dataclass(frozen=True)
-class SemanticOrbit(Generic[ObjectT, KeyT]):
-    """One canonical-shape orbit under a semantics-preserving renaming action."""
-
-    canonical_key: KeyT
-    members: tuple[ObjectT, ...]
-
-    @property
-    def size(self) -> int:
-        return len(self.members)
-
-    @property
-    def duplicate_count(self) -> int:
-        return max(self.size - 1, 0)
+SemanticOrbit = declare_record('SemanticOrbit', [('canonical_key', 'KeyT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, KeyT],), namespace={'size': property(lambda self: len(self.members)), 'duplicate_count': property(lambda self: max(self.size - 1, 0))})
 
 
 SemanticOrbits: TypeAlias = tuple[SemanticOrbit[ObjectT, KeyT], ...]
 
 
-@dataclass(frozen=True)
-class OrbitPartition(
-    SemanticDescription,
-    GroupedProjectionPartition[ObjectT, KeyT, SemanticOrbit[ObjectT, KeyT]],
-):
-    """Partition of semantic objects by canonical shape."""
-
-    orbits: SemanticOrbits[ObjectT, KeyT]
-
-    @staticmethod
-    def projection_group_member(
-        value: KeyT, members: tuple[ObjectT, ...]
-    ) -> SemanticOrbit[ObjectT, KeyT]:
-        return SemanticOrbit(value, members)
-
-    @property
-    def object_count(self) -> int:
-        return sum((orbit.size for orbit in self.orbits))
-
-    @property
-    def orbit_count(self) -> int:
-        return len(self.orbits)
-
-    @property
-    def duplicate_count(self) -> int:
-        return sum((orbit.duplicate_count for orbit in self.orbits))
-
-    @property
-    def ambiguous_orbits(self) -> SemanticOrbits[ObjectT, KeyT]:
-        return tuple((orbit for orbit in self.orbits if orbit.size > 1))
-
-    @property
-    def description_cost(self) -> SemanticCostVector:
-        return SemanticCostVector(residual_objects=self.object_count)
+OrbitPartition = declare_record('OrbitPartition', [('orbits', 'SemanticOrbits[ObjectT, KeyT]')], _bases=(SemanticDescription, GroupedProjectionPartition[ObjectT, KeyT, SemanticOrbit[ObjectT, KeyT]]), namespace={'projection_group_member': staticmethod(lambda value, members: SemanticOrbit(value, members)), 'object_count': property(lambda self: sum((orbit.size for orbit in self.orbits))), 'orbit_count': property(lambda self: len(self.orbits)), 'duplicate_count': property(lambda self: sum((orbit.duplicate_count for orbit in self.orbits))), 'ambiguous_orbits': property(lambda self: tuple((orbit for orbit in self.orbits if orbit.size > 1))), 'description_cost': property(lambda self: SemanticCostVector(residual_objects=self.object_count))})
 
 
 @dataclass(frozen=True)

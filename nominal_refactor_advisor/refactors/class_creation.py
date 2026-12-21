@@ -20,7 +20,7 @@ expression it could not prove.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders, GlobalTypeVariableSources, _AstReadShapeVisitor
@@ -874,9 +874,7 @@ class DirectSubclassEffect(ABC):
     def preserves_truth(self, proof: ClassCreationProof) -> bool: ...
 
 
-class UnknownDirectSubclassEffect(DirectSubclassEffect):
-    def preserves_truth(self, proof: ClassCreationProof) -> bool:
-        return False
+UnknownDirectSubclassEffect = declare_member('UnknownDirectSubclassEffect', (DirectSubclassEffect,), preserves_truth=lambda self, proof: False)
 
 
 @dataclass(frozen=True)

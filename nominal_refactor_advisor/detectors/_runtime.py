@@ -5,7 +5,7 @@ selection, wrapper surfaces, and dynamic dispatch residue.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import hashlib
@@ -408,35 +408,7 @@ def _is_substantial_regex_literal(literal: str) -> bool:
     )
 
 
-class RepeatedLocalRegexBundleDetector(
-    ConfiguredModuleCollectorCandidateDetector[RepeatedLocalRegexBundleCandidate]
-):
-    candidate_collector = RegexBundleModuleProjection.collect
-    finding_spec = high_confidence_spec(
-        PatternId.AUTHORITATIVE_SCHEMA,
-        "Sibling functions repeat regex patterns",
-        "Calls to imported standard-library regex declarations repeat substantial pattern literals. These sites provide evidence for consolidating syntax; the shared semantic owner remains a practitioner decision.",
-        "one declared owner for pattern syntax that is intended to change together",
-        "lexically external calls resolve through stable module bindings to regex declarations",
-        (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE),
-        (ObservationTag.NORMALIZED_AST, ObservationTag.DATAFLOW_ROOT),
-    )
-
-    def _finding_for_candidate(
-        self, candidate: RepeatedLocalRegexBundleCandidate
-    ) -> RefactorFinding:
-        return self.build_finding(
-            f"{candidate.file_path} repeats {len(candidate.regex_literals)} "
-            f"regex pattern literals across {', '.join(candidate.function_names)}.",
-            candidate.evidence_locations,
-            metrics=MappingMetrics.from_field_names(
-                mapping_site_count=len(candidate.function_names),
-                mapping_name="repeated regex patterns",
-                field_names=candidate.regex_literals,
-                source_name=candidate.owner_name,
-                identity_field_names=(),
-            ),
-        )
+RepeatedLocalRegexBundleDetector = declare_member('RepeatedLocalRegexBundleDetector', (ConfiguredModuleCollectorCandidateDetector[RepeatedLocalRegexBundleCandidate],), candidate_collector=RegexBundleModuleProjection.collect, finding_spec=high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Sibling functions repeat regex patterns', 'Calls to imported standard-library regex declarations repeat substantial pattern literals. These sites provide evidence for consolidating syntax; the shared semantic owner remains a practitioner decision.', 'one declared owner for pattern syntax that is intended to change together', 'lexically external calls resolve through stable module bindings to regex declarations', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE), (ObservationTag.NORMALIZED_AST, ObservationTag.DATAFLOW_ROOT)), _finding_for_candidate=lambda self, candidate: self.build_finding(f"{candidate.file_path} repeats {len(candidate.regex_literals)} regex pattern literals across {', '.join(candidate.function_names)}.", candidate.evidence_locations, metrics=MappingMetrics.from_field_names(mapping_site_count=len(candidate.function_names), mapping_name='repeated regex patterns', field_names=candidate.regex_literals, source_name=candidate.owner_name, identity_field_names=())))
 
 
 class LiteralDispatchFindingFactory:
@@ -694,20 +666,7 @@ class FormalBoundaryPythonStringConstant(FormalBoundaryStringRegistryConstant):
     file_path: str
 
 
-class FormalBoundaryPythonStringConstantFamily(
-    CollectedFamily[FormalBoundaryPythonStringConstant]
-):
-    """Persist compact Python-side formal-boundary constant facts."""
-
-    item_type = FormalBoundaryPythonStringConstant
-    report_presence_predicate = staticmethod(lambda items, config: bool(items))
-    source_collector = staticmethod(
-        source_constants
-    )
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[FormalBoundaryPythonStringConstant]:
-        return [FormalBoundaryPythonStringConstant(file_path=parsed_module.file_path, target_name=constant.target_name, value=constant.value, line=constant.line) for constant in module_constants(parsed_module)]
+FormalBoundaryPythonStringConstantFamily = declare_member('FormalBoundaryPythonStringConstantFamily', (CollectedFamily[FormalBoundaryPythonStringConstant],), item_type=FormalBoundaryPythonStringConstant, report_presence_predicate=staticmethod(lambda items, config: bool(items)), source_collector=staticmethod(source_constants), collect=classmethod(lambda cls, parsed_module: [FormalBoundaryPythonStringConstant(file_path=parsed_module.file_path, target_name=constant.target_name, value=constant.value, line=constant.line) for constant in module_constants(parsed_module)]))
 
 
 FormalBoundaryStringConstantRecord: TypeAlias = FormalBoundaryPythonStringConstant
@@ -1205,20 +1164,7 @@ def finding_for_key(
     )
 
 
-class GeneratedBoundarySemanticConstantSiteFamily(
-    CollectedFamily[GeneratedBoundarySemanticConstantSite]
-):
-    """Persist compact module facts used by the generated-boundary detector."""
-
-    item_type = GeneratedBoundarySemanticConstantSite
-    report_presence_predicate = staticmethod(lambda items, config: bool(items))
-    source_collector = staticmethod(
-        source_sites
-    )
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[GeneratedBoundarySemanticConstantSite]:
-        return list(module_sites(parsed_module))
+GeneratedBoundarySemanticConstantSiteFamily = declare_member('GeneratedBoundarySemanticConstantSiteFamily', (CollectedFamily[GeneratedBoundarySemanticConstantSite],), item_type=GeneratedBoundarySemanticConstantSite, report_presence_predicate=staticmethod(lambda items, config: bool(items)), source_collector=staticmethod(source_sites), collect=classmethod(lambda cls, parsed_module: list(module_sites(parsed_module))))
 
 
 class GeneratedBoundarySemanticConstantMirrorDetector(
@@ -2069,26 +2015,7 @@ def _compact_concrete_family_context_from_repository(
 CompactConcreteFamilyCandidateT = TypeVar("CompactConcreteFamilyCandidateT")
 
 
-class _CompactConcreteFamilyDetectorBase(
-    CompactClassProjectionContextCandidateDetector[
-        _CompactConcreteFamilyContext,
-        CompactConcreteFamilyCandidateT,
-    ],
-):
-    @classmethod
-    def _compact_context_from_projections(
-        cls,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> _CompactConcreteFamilyContext:
-        return _compact_concrete_family_context(projections, config)
-
-    @classmethod
-    def _compact_context_from_shared(
-        cls,
-        context: object | None,
-    ) -> _CompactConcreteFamilyContext:
-        return _compact_concrete_family_context_from_repository(context)
+_CompactConcreteFamilyDetectorBase = declare_member('_CompactConcreteFamilyDetectorBase', (CompactClassProjectionContextCandidateDetector[_CompactConcreteFamilyContext, CompactConcreteFamilyCandidateT],), _compact_context_from_projections=classmethod(lambda cls, projections, config: _compact_concrete_family_context(projections, config)), _compact_context_from_shared=classmethod(lambda cls, context: _compact_concrete_family_context_from_repository(context)))
 
 
 class ManualConcreteSubclassRosterDetector(
@@ -2211,14 +2138,7 @@ class ManualConcreteSubclassRosterDetector(
         )
 
 
-class LatentRosterObservationFamily(CollectedFamily[LatentRosterObservation]):
-    """Disk-cached latent implementation roster observations per module."""
-
-    item_type = LatentRosterObservation
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[LatentRosterObservation]:
-        return list(LatentRosterObservation.from_module(parsed_module))
+LatentRosterObservationFamily = declare_member('LatentRosterObservationFamily', (CollectedFamily[LatentRosterObservation],), item_type=LatentRosterObservation, collect=classmethod(lambda cls, parsed_module: list(LatentRosterObservation.from_module(parsed_module))))
 
 
 class LatentImplementationRosterDetector(
@@ -3714,37 +3634,7 @@ class GuardedStringCaseOwnershipLeadDetector(
         return findings
 
 
-class NumericLiteralDispatchDetector(
-    PerModuleIssueDetector,
-    LiteralDispatchFindingRecipeSynthesizer,
-):
-    finding_spec = certified_spec(
-        PatternId.CLOSED_FAMILY_DISPATCH,
-        "Closed-family dispatch expressed through numeric IDs",
-        "The docs treat repeated numeric pattern or mode IDs the same way as magic strings: the domain axis is real but undeclared. Replace the literal-ID branches with a nominal family keyed by a stable axis; if the cases select behavior, prefer an auto-registered family over a handwritten lookup table.",
-        "closed-family dispatch with stable nominal keys and auto-registered type authority for behavioral cases",
-        "same dispatch role repeated through numeric literal comparisons",
-        (
-            CapabilityTag.CLOSED_FAMILY_DISPATCH,
-            CapabilityTag.AUTHORITATIVE_DISPATCH,
-        ),
-        (
-            ObservationTag.LITERAL_ID_DISPATCH,
-            ObservationTag.PARTIAL_VIEW,
-        ),
-    )
-
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        return LITERAL_DISPATCH_FINDING_FACTORY.findings(
-            self,
-            module,
-            config,
-            NumericLiteralDispatchObservationFamily,
-            case_summary_label="numeric cases",
-            relation_case_label="numeric literal cases",
-        )
+NumericLiteralDispatchDetector = declare_member('NumericLiteralDispatchDetector', (PerModuleIssueDetector, LiteralDispatchFindingRecipeSynthesizer), finding_spec=certified_spec(PatternId.CLOSED_FAMILY_DISPATCH, 'Closed-family dispatch expressed through numeric IDs', 'The docs treat repeated numeric pattern or mode IDs the same way as magic strings: the domain axis is real but undeclared. Replace the literal-ID branches with a nominal family keyed by a stable axis; if the cases select behavior, prefer an auto-registered family over a handwritten lookup table.', 'closed-family dispatch with stable nominal keys and auto-registered type authority for behavioral cases', 'same dispatch role repeated through numeric literal comparisons', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.AUTHORITATIVE_DISPATCH), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW)), _findings_for_module=lambda self, module, config: LITERAL_DISPATCH_FINDING_FACTORY.findings(self, module, config, NumericLiteralDispatchObservationFamily, case_summary_label='numeric cases', relation_case_label='numeric literal cases'))
 
 
 MirroredImportFallbackCandidate = declare_record('MirroredImportFallbackCandidate', [('imported_modules', 'tuple[str, ...]'), ('imported_name_count', 'int')], _bases=(LineWitnessCandidate,), namespace={'witness_name': ConstantProperty[str]('mirrored import fallback')})

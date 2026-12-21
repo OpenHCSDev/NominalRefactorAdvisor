@@ -12,7 +12,7 @@ the declaration that reads back.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -173,31 +173,7 @@ class ExecutableHubPlan(HubPlan, Generic[HubOperationT]):
         return owner.executable_evaluation(recipe)
 
 
-@dataclass(frozen=True)
-class HubCut(ExecutableHubPlan["CutHiddenCycleOperation"]):
-    """Move `moved` from the hub to `destination`; every dissolved edge's reader
-    then imports `destination` with no cycle."""
-
-    file_path: str
-    moved: tuple[str, ...]
-    destination: str
-
-    @property
-    def yield_per_declaration(self) -> float:
-        return len(self.dissolved) / len(self.moved)
-
-    def operation(self) -> CutHiddenCycleOperation:
-        return CutHiddenCycleOperation(
-            target=SourceRewriteTarget(file_path=self.file_path, qualname=self.moved[0]),
-            moved=self.moved,
-            destination=self.destination,
-        )
-
-    def recipe_reason(self, operation: CutHiddenCycleOperation) -> str:
-        return f'Moving {len(self.moved)} declaration(s) to `{self.destination}` lets {len(self.dissolved)} hidden import(s) load with no cycle.'
-
-    def synthesis_priority(self):
-        return 1
+HubCut = declare_record('HubCut', [('file_path', 'str'), ('moved', 'tuple[str, ...]'), ('destination', 'str')], _bases=(ExecutableHubPlan['CutHiddenCycleOperation'],), namespace={'yield_per_declaration': property(lambda self: len(self.dissolved) / len(self.moved)), 'operation': lambda self: CutHiddenCycleOperation(target=SourceRewriteTarget(file_path=self.file_path, qualname=self.moved[0]), moved=self.moved, destination=self.destination), 'recipe_reason': lambda self, operation: f'Moving {len(self.moved)} declaration(s) to `{self.destination}` lets {len(self.dissolved)} hidden import(s) load with no cycle.', 'synthesis_priority': lambda self: 1})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -313,25 +289,7 @@ class HubStays(HubPlan):
     """No cut of the hub dissolves an edge; every edge's need says why."""
 
 
-@dataclass(frozen=True)
-class HubRetype(ExecutableHubPlan[RetypeTypeOnlyReadsOperation]):
-    """Readers that import the hub's classes only to annotate with them, each
-    retyped to a base of the class below it: one batch, so a reader and the
-    callee it hands the value to change together."""
-
-    reads: tuple[TypeOnlyRead, ...]
-
-    def operation(self) -> RetypeTypeOnlyReadsOperation:
-        return RetypeTypeOnlyReadsOperation.of(self.reads)
-
-    def recipe_reason(self, operation: RetypeTypeOnlyReadsOperation) -> str:
-        return (
-            f"Annotating with a base below each reader lets {len(self.dissolved)} "
-            f"guarded import(s) load with no cycle: {operation.described}."
-        )
-
-    def synthesis_priority(self):
-        return 2 + len(self.reads)
+HubRetype = declare_record('HubRetype', [('reads', 'tuple[TypeOnlyRead, ...]')], _bases=(ExecutableHubPlan[RetypeTypeOnlyReadsOperation],), namespace={'operation': lambda self: RetypeTypeOnlyReadsOperation.of(self.reads), 'recipe_reason': lambda self, operation: f'Annotating with a base below each reader lets {len(self.dissolved)} guarded import(s) load with no cycle: {operation.described}.', 'synthesis_priority': lambda self: 2 + len(self.reads)})
 
 
 @dataclass(frozen=True)

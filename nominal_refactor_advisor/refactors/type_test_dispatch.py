@@ -403,23 +403,7 @@ def _matches_preferred_tested(
     )
 
 
-@dataclass(frozen=True)
-class TypeTestArm:
-    """One arm of a type-test dispatch targeting one or more classes."""
-
-    tested_exprs: tuple[ast.expr, ...]
-    body: tuple[ast.stmt, ...]
-    exact: bool
-    alias: str | None = None
-    embeds_default: bool = False
-    falls_through_to_default: bool = False
-    arm_key: object = None
-
-    def is_exact_base_arm(self) -> bool:
-        return self.exact and not self.falls_through_to_default and not self.embeds_default
-
-    def is_plain_tautological_arm(self) -> bool:
-        return False if self.exact or self.embeds_default or self.falls_through_to_default else self.alias is None and len(self.tested_exprs) == 1
+TypeTestArm = declare_record('TypeTestArm', [('tested_exprs', 'tuple[ast.expr, ...]'), ('body', 'tuple[ast.stmt, ...]'), ('exact', 'bool'), ('alias', 'str | None', None), ('embeds_default', 'bool', False), ('falls_through_to_default', 'bool', False), ('arm_key', 'object', None)], namespace={'is_exact_base_arm': lambda self: self.exact and (not self.falls_through_to_default) and (not self.embeds_default), 'is_plain_tautological_arm': lambda self: False if self.exact or self.embeds_default or self.falls_through_to_default else self.alias is None and len(self.tested_exprs) == 1})
 
 
 class PushableCallSiteMixin(ABC):
@@ -5108,34 +5092,10 @@ class SharedAncestorBaseSelection(TargetBaseSelection):
 BaseReorderPlan = declare_record('BaseReorderPlan', [('target', 'ResolvedClassTarget'), ('symbol', 'str'), ('new_base_order', 'tuple[int, ...]')])
 
 
-@dataclass(frozen=True)
-class PrecedenceOverridePlan:
-    """One minimal conflicting class resolving MI lookup precedence via `super(<winner>, self/cls)`."""
-
-    target: ResolvedClassTarget
-    symbol: str
-    winner_target: ResolvedClassTarget
-    winner_symbol: str
-    expected_arm: int
-    import_source: str | None = None
-
-    def import_mutations(self, rationale: str) -> tuple[ModuleImportMutation, ...]:
-        return () if self.import_source is None else (ModuleImportMutation.from_source(file_path=self.target.file_path, import_source=self.import_source, rationale=rationale),)
+PrecedenceOverridePlan = declare_record('PrecedenceOverridePlan', [('target', 'ResolvedClassTarget'), ('symbol', 'str'), ('winner_target', 'ResolvedClassTarget'), ('winner_symbol', 'str'), ('expected_arm', 'int'), ('import_source', 'str | None', None)], namespace={'import_mutations': lambda self, rationale: () if self.import_source is None else (ModuleImportMutation.from_source(file_path=self.target.file_path, import_source=self.import_source, rationale=rationale),)})
 
 
-@dataclass(frozen=True)
-class _MroDispatchPlan:
-    super_safe_arms: frozenset[int] = frozenset()
-    base_reorders: tuple[BaseReorderPlan, ...] = ()
-    precedence_overrides: tuple[PrecedenceOverridePlan, ...] = ()
-    exact_base_arm_idx: int | None = None
-    default_override_targets: tuple[ResolvedClassTarget, ...] = ()
-
-    def base_body_for(self, arms: Sequence[ResolvedTargetArm], default_body: tuple[ast.stmt, ...]) -> tuple[ast.stmt, ...]:
-        return arms[self.exact_base_arm_idx].body if self.exact_base_arm_idx is not None else default_body
-
-    def arm_override_targets(self, arm_idx: int, arm: ResolvedTargetArm, base: ResolvedClassTarget) -> tuple[ResolvedClassTarget, ...]:
-        return arm.targets if arm_idx != self.exact_base_arm_idx else tuple((target_cls for target_cls in arm.targets if target_cls != base))
+_MroDispatchPlan = declare_record('_MroDispatchPlan', [('super_safe_arms', 'frozenset[int]', frozenset()), ('base_reorders', 'tuple[BaseReorderPlan, ...]', ()), ('precedence_overrides', 'tuple[PrecedenceOverridePlan, ...]', ()), ('exact_base_arm_idx', 'int | None', None), ('default_override_targets', 'tuple[ResolvedClassTarget, ...]', ())], namespace={'base_body_for': lambda self, arms, default_body: arms[self.exact_base_arm_idx].body if self.exact_base_arm_idx is not None else default_body, 'arm_override_targets': lambda self, arm_idx, arm, base: arm.targets if arm_idx != self.exact_base_arm_idx else tuple((target_cls for target_cls in arm.targets if target_cls != base))})
 
 
 def _has_nonempty_slots(
@@ -6213,17 +6173,7 @@ def _church_encoded_dispatch_reason(base_qualname: str, arm_bodies: tuple[tuple[
     return None if not summary.is_church_encoded() else f"pushing this type test onto `{base_qualname}` would synthesize a Church-encoded selector or callback trampoline (Pattern 81) that keeps the caller's branches at the call site; move the actual domain behavior or value onto `{base_qualname}` and its subtypes instead"
 
 
-@dataclass(frozen=True, kw_only=True)
-class EnclosedFunctionMixin:
-    """Shared target function AST node and lexical enclosure."""
-
-    function: FunctionNode
-    enclosure: FunctionEnclosure = ModuleEnclosure()
-
-    @staticmethod
-    def is_non_dunder_identifier(name: str) -> bool:
-        """Whether `name` is a valid Python non-keyword, non-dunder identifier."""
-        return False if not name.isidentifier() or keyword_module.iskeyword(name) else not (name.startswith('__') and name.endswith('__'))
+EnclosedFunctionMixin = declare_record('EnclosedFunctionMixin', [('function', 'FunctionNode'), ('enclosure', 'FunctionEnclosure', ModuleEnclosure())], kw_only=True, namespace={'is_non_dunder_identifier': staticmethod(lambda name: False if not name.isidentifier() or keyword_module.iskeyword(name) else not (name.startswith('__') and name.endswith('__')))})
 
 
 class SourceEditProofABC(ABC):

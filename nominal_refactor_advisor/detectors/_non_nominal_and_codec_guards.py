@@ -13,7 +13,7 @@ All three detectors share one cached single-pass AST projection (`NonNominalAndC
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections import defaultdict, deque
@@ -612,12 +612,7 @@ def _class_ancestor_simple_names(
     return frozenset(names)
 
 
-class _NonNominalAndCodecDetector(
-    SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],
-):
-    """Shared substrate for P168, P169, and P170 detectors."""
-
-    primary_projection_family = NonNominalAndCodecModuleFamily
+_NonNominalAndCodecDetector = declare_member('_NonNominalAndCodecDetector', (SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],), primary_projection_family=NonNominalAndCodecModuleFamily)
 
 
 class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):

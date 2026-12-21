@@ -1430,56 +1430,19 @@ class FamilyProjectionDelta:
         return True if not families else any((family not in self.unchanged_families for family in families))
 
 
-class DetectorInvalidationScope(Case):
-    """Nominal invalidation scope declared by a detector family."""
-
-    @classmethod
-    def affected_modules_for(
-        cls,
-        plan: DependencyInvalidationPlan,
-        all_modules: ParsedModuleSet,
-    ) -> ParsedModuleSet:
-        """Select the exact module subset that must be evaluated for `plan`."""
-
-        return plan.filter_modules(all_modules, include_transitive_importers=False)
+DetectorInvalidationScope = declare_member('DetectorInvalidationScope', (Case,), affected_modules_for=classmethod(lambda cls, plan, all_modules: plan.filter_modules(all_modules, include_transitive_importers=False)))
 
 
-class ModuleLocalInvalidation(DetectorInvalidationScope):
-    """Findings depend strictly on each changed module in isolation."""
-
-    value = "module_local"
-
-    @classmethod
-    def affected_modules_for(
-        cls,
-        plan: DependencyInvalidationPlan,
-        all_modules: ParsedModuleSet,
-    ) -> ParsedModuleSet:
-        return ParsedModuleSet.of(
-            module for module in all_modules if module.module_name in plan.changed_modules
-        )
+ModuleLocalInvalidation = declare_member('ModuleLocalInvalidation', (DetectorInvalidationScope,), value='module_local', affected_modules_for=classmethod(lambda cls, plan, all_modules: ParsedModuleSet.of((module for module in all_modules if module.module_name in plan.changed_modules))))
 
 
-class FamilyProjectionInvalidation(DetectorInvalidationScope):
-    """Findings depend strictly on the detector's declared CollectedFamily projections."""
-
-    value = "family_projection"
+FamilyProjectionInvalidation = declare_member('FamilyProjectionInvalidation', (DetectorInvalidationScope,), value='family_projection')
 
 
-class DependencyClosureInvalidation(DetectorInvalidationScope):
-    """Findings depend on changed providers, their untouched consumers, and MRO families."""
-
-    value = "dependency_closure"
+DependencyClosureInvalidation = declare_member('DependencyClosureInvalidation', (DetectorInvalidationScope,), value='dependency_closure')
 
 
-class WholeRepositoryProjectionInvalidation(DetectorInvalidationScope):
-    """Findings compare arbitrary unrelated modules (e.g. duplicate classes); keyed by family digest."""
-
-    value = "whole_repository_projection"
-
-    @classmethod
-    def affected_modules_for(cls, plan: DependencyInvalidationPlan, all_modules: ParsedModuleSet) -> ParsedModuleSet:
-        return all_modules
+WholeRepositoryProjectionInvalidation = declare_member('WholeRepositoryProjectionInvalidation', (DetectorInvalidationScope,), value='whole_repository_projection', affected_modules_for=classmethod(lambda cls, plan, all_modules: all_modules))
 
 
 @dataclass(frozen=True)

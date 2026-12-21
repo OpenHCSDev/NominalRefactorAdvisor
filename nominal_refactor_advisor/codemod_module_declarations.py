@@ -871,31 +871,13 @@ class SourceTopLevelDeclaration(
 BlockBoundarySourceTopLevelDeclarationABC = declare_record('BlockBoundarySourceTopLevelDeclarationABC', _bases=(SourceTopLevelDeclaration,), namespace={'destination_boundary': property(lambda self: SourceInsertionBoundary.TWO_BLANK_LINES)})
 
 
-@dataclass(frozen=True)
-class NamedSourceTopLevelDeclaration(BlockBoundarySourceTopLevelDeclarationABC):
-    """Movable class or function declaration carrying its native name."""
-
-    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-
-    @classmethod
-    def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None:
-        return None if not isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) else cls(source_path=source_path, node=statement)
-
-    name = AliasProperty[str]('node.name')
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return NamedDeclarationSourceAuthority(self.node, source).name_span
+NamedSourceTopLevelDeclaration = declare_record('NamedSourceTopLevelDeclaration', [('node', 'ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef')], _bases=(BlockBoundarySourceTopLevelDeclarationABC,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None if not isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) else cls(source_path=source_path, node=statement)), 'name': AliasProperty[str]('node.name'), 'name_span': lambda self, source: NamedDeclarationSourceAuthority(self.node, source).name_span})
 
 
 AssignedBindingSourceTopLevelDeclarationABC = declare_record('AssignedBindingSourceTopLevelDeclarationABC', _bases=(SourceTopLevelDeclaration,), namespace={'assigned_binding_names': property(lambda self: frozenset(self.bound_names))})
 
 
-@dataclass(frozen=True)
-class DocumentableAssignmentDeclarationABC(AssignedBindingSourceTopLevelDeclarationABC):
-    """Assignment-form declaration that may carry a trailing attribute docstring."""
-
-    def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
-        return self if not is_docstring_statement(following) else DocumentedAssignedSourceTopLevelDeclaration(source_path=self.source_path, node=self.node, declaration=self, docstring=cast(ast.Expr, following))
+DocumentableAssignmentDeclarationABC = declare_record('DocumentableAssignmentDeclarationABC', _bases=(AssignedBindingSourceTopLevelDeclarationABC,), namespace={'documented_by': lambda self, following: self if not is_docstring_statement(following) else DocumentedAssignedSourceTopLevelDeclaration(source_path=self.source_path, node=self.node, declaration=self, docstring=cast(ast.Expr, following))})
 
 
 @dataclass(frozen=True)
@@ -1032,44 +1014,10 @@ class ConditionalSourceTopLevelDeclaration(
         )
 
 
-@dataclass(frozen=True)
-class TypeAliasSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
-    """Movable ``type Name = ...`` alias (PEP 695)."""
-
-    node: ast.TypeAlias
-
-    @classmethod
-    def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None:
-        return None if not isinstance(statement, ast.TypeAlias) else cls(source_path=source_path, node=statement)
-
-    name = AliasProperty[str]('node.name.id')
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return SourceTextSpan.from_offsets(
-            SourceTextGeometry(source).required_node_offsets(self.node.name)
-        )
+TypeAliasSourceTopLevelDeclaration = declare_record('TypeAliasSourceTopLevelDeclaration', [('node', 'ast.TypeAlias')], _bases=(AssignedBindingSourceTopLevelDeclarationABC,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None if not isinstance(statement, ast.TypeAlias) else cls(source_path=source_path, node=statement)), 'name': AliasProperty[str]('node.name.id'), 'name_span': lambda self, source: SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(self.node.name))})
 
 
-@dataclass(frozen=True)
-class AnnotatedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
-    """``name: Type`` with no value. It binds nothing until code assigns the name (a
-    ``global`` rebinding in an initializer, say), but it is the module's
-    declaration of the name and its type, and moves with the code that assigns it."""
-
-    node: ast.AnnAssign
-
-    @classmethod
-    def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None:
-        return None if not (isinstance(statement, ast.AnnAssign) and (not optional_values(statement)) and isinstance(statement.target, ast.Name)) else cls(source_path=source_path, node=statement)
-
-    @property
-    def name(self) -> str:
-        return cast(ast.Name, self.node.target).id
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return SourceTextSpan.from_offsets(
-            SourceTextGeometry(source).required_node_offsets(self.node.target)
-        )
+AnnotatedSourceTopLevelDeclaration = declare_record('AnnotatedSourceTopLevelDeclaration', [('node', 'ast.AnnAssign')], _bases=(AssignedBindingSourceTopLevelDeclarationABC,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None if not (isinstance(statement, ast.AnnAssign) and (not optional_values(statement)) and isinstance(statement.target, ast.Name)) else cls(source_path=source_path, node=statement)), 'name': property(lambda self: cast(ast.Name, self.node.target).id), 'name_span': lambda self, source: SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(self.node.target))})
 
 
 WrappedSourceTopLevelDeclaration = declare_record('WrappedSourceTopLevelDeclaration', [('declaration', 'SourceTopLevelDeclaration')], _bases=(SourceTopLevelDeclaration,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None), 'name': AliasProperty[str]('declaration.name'), 'bound_names': AliasProperty[tuple[str, ...]]('declaration.bound_names'), 'name_span': lambda self, source: self.declaration.name_span(source), 'assigned_binding_names': AliasProperty[frozenset[str]]('declaration.assigned_binding_names'), 'destination_boundary': AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')})

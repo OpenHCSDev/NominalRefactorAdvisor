@@ -1156,45 +1156,10 @@ class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT]):
 DefinedT = TypeVar("DefinedT")
 
 
-class DefinedOrAbsent(DefinedMemberAnswers[tuple[DefinedT, ...]]):
-    """What a reached `def` gives, and nothing for any other outcome."""
-
-    def assigned(
-        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
-    ) -> tuple[DefinedT, ...]:
-        return ()
-
-    def missing(self) -> tuple[DefinedT, ...]:
-        return ()
-
-    def ambiguous(self) -> tuple[DefinedT, ...]:
-        return ()
-
-    def open(self) -> tuple[DefinedT, ...]:
-        return ()
+DefinedOrAbsent = declare_member('DefinedOrAbsent', (DefinedMemberAnswers[tuple[DefinedT, ...]],), assigned=lambda self, owner, declaration: (), missing=lambda self: (), ambiguous=lambda self: (), open=lambda self: ())
 
 
-class ProvedUnbound(DefinedMemberAnswers[bool]):
-    """Whether a lookup proves no class of a closed MRO binds the member."""
-
-    def defined(
-        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
-    ) -> bool:
-        return False
-
-    def assigned(
-        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
-    ) -> bool:
-        return False
-
-    def missing(self) -> bool:
-        return True
-
-    def ambiguous(self) -> bool:
-        return False
-
-    def open(self) -> bool:
-        return False
+ProvedUnbound = declare_member('ProvedUnbound', (DefinedMemberAnswers[bool],), defined=lambda self, owner, declaration: False, assigned=lambda self, owner, declaration: False, missing=lambda self: True, ambiguous=lambda self: False, open=lambda self: False)
 
 
 class ClassMemberLookup(ABC):
@@ -2418,17 +2383,7 @@ class ClassMethodPromotionSafeDecorator(AttributedStrEnum):
         return declaration is not None and declaration.preserves_product_schema
 
 
-@dataclass(frozen=True)
-class LatentRosterMatch:
-    """Typed agreement between one roster and one nominal family surface."""
-
-    coverage_ratio: float
-    missing_member_names: tuple[str, ...]
-    projection_policy_hint: str | None
-
-    @property
-    def projection_policy_suffix(self) -> str:
-        return '' if self.projection_policy_hint is None else f' with subset policy `{self.projection_policy_hint}`; missing {self.missing_member_names}'
+LatentRosterMatch = declare_record('LatentRosterMatch', [('coverage_ratio', 'float'), ('missing_member_names', 'tuple[str, ...]'), ('projection_policy_hint', 'str | None')], namespace={'projection_policy_suffix': property(lambda self: '' if self.projection_policy_hint is None else f' with subset policy `{self.projection_policy_hint}`; missing {self.missing_member_names}')})
 
 
 @dataclass(frozen=True)
@@ -2625,24 +2580,7 @@ class LatentRosterObservation:
         return LatentRosterMatch(coverage_ratio, (), None) if not missing_names else None if self.projection_policy_hint is None else LatentRosterMatch(coverage_ratio, missing_names, self.projection_policy_hint)
 
 
-@dataclass(frozen=True)
-class LatentRosterValue(StatementValueQuestion[tuple[LatentRosterObservation, ...]]):
-    """The roster a statement's value spells; a bare statement spells none."""
-
-    parsed_module: ParsedModule
-    statement: ast.stmt
-    roster_name: str
-
-    def supplied(self, value: SuppliedValue) -> tuple[LatentRosterObservation, ...]:
-        return LatentRosterObservation.from_value(
-            self.parsed_module,
-            self.statement,
-            roster_name=self.roster_name,
-            value=value.value,
-        )
-
-    def bare(self, value: NoStatementValue) -> tuple[LatentRosterObservation, ...]:
-        return ()
+LatentRosterValue = declare_record('LatentRosterValue', [('parsed_module', 'ParsedModule'), ('statement', 'ast.stmt'), ('roster_name', 'str')], _bases=(StatementValueQuestion[tuple[LatentRosterObservation, ...]],), namespace={'supplied': lambda self, value: LatentRosterObservation.from_value(self.parsed_module, self.statement, roster_name=self.roster_name, value=value.value), 'bare': lambda self, value: ()})
 
 
 class RegistryLookupStyle(StrEnum):
@@ -2650,14 +2588,7 @@ class RegistryLookupStyle(StrEnum):
     MEMBERSHIP_GUARD = "membership_guard"
 
 
-@dataclass(frozen=True)
-class ClsRegistryMembership:
-    operator_type: type[ast.cmpop]
-    key_expr: str
-
-    @classmethod
-    def from_node(cls, node: ast.AST) -> ClsRegistryMembership | None:
-        return None if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)) and (len(node.comparators) == 1) and RegistryLookupShape.is_cls_registry_attribute(node.comparators[0])) else cls(type(node.ops[0]), ast.unparse(node.left))
+ClsRegistryMembership = declare_record('ClsRegistryMembership', [('operator_type', 'type[ast.cmpop]'), ('key_expr', 'str')], namespace={'from_node': classmethod(lambda cls, node: None if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)) and (len(node.comparators) == 1) and RegistryLookupShape.is_cls_registry_attribute(node.comparators[0])) else cls(type(node.ops[0]), ast.unparse(node.left)))})
 
 
 @dataclass(frozen=True)
@@ -4334,14 +4265,7 @@ class ClassBodyDeclarationKind(StrEnum):
     METHOD = "method", OverlapReceiptKind.SHARED_METHOD, False, True, True
 
 
-class AnnotatedDeclarationKind(StatementValueQuestion[ClassBodyDeclarationKind]):
-    """An annotation declares a field; with a value it also supplies the default."""
-
-    def supplied(self, value: SuppliedValue) -> ClassBodyDeclarationKind:
-        return ClassBodyDeclarationKind.DEFAULTED_FIELD
-
-    def bare(self, value: NoStatementValue) -> ClassBodyDeclarationKind:
-        return ClassBodyDeclarationKind.FIELD
+AnnotatedDeclarationKind = declare_member('AnnotatedDeclarationKind', (StatementValueQuestion[ClassBodyDeclarationKind],), supplied=lambda self, value: ClassBodyDeclarationKind.DEFAULTED_FIELD, bare=lambda self, value: ClassBodyDeclarationKind.FIELD)
 
 
 class _ReceiverAliasSubstitution(ast.NodeTransformer):
@@ -4405,31 +4329,10 @@ NoFieldFact = declare_record('NoFieldFact', _bases=(CompactFieldFact, SingletonV
 CompactBareFieldFact = declare_record('CompactBareFieldFact', _bases=(CompactFieldFact, SingletonValue), slots=True, namespace={'static_field_identity': lambda self, identity: identity, 'field_identity': lambda self, identity, bare_identity, field_declarations: identity})
 
 
-@dataclass(frozen=True, slots=True)
-class CompactCalledFieldFact(CompactFieldFact):
-    """A field whose value is a call: it declares `bare` when the repository
-    proves the call declares a field without a default."""
-
-    depends_on_repository: ClassVar[bool] = True
-
-    call: CompactFieldDeclarationCall
-    bare: ClassBodyDeclarationDigest
-
-    def field_identity(self, identity: IdentityT, bare_identity: Callable[[ClassBodyDeclarationDigest], IdentityT | None], field_declarations: FieldDeclarationIndex) -> IdentityT | None:
-        return None if field_declarations.declares_bare_field(self.call) is not True else bare_identity(self.bare)
-
-    def resolved_body_declaration(self, identity, module_name, declaration, owner):
-        return owner._field_identity(module_name, declaration, identity)
+CompactCalledFieldFact = declare_record('CompactCalledFieldFact', [('depends_on_repository', 'ClassVar[bool]', True), ('call', 'CompactFieldDeclarationCall'), ('bare', 'ClassBodyDeclarationDigest')], _bases=(CompactFieldFact,), slots=True, namespace={'field_identity': lambda self, identity, bare_identity, field_declarations: None if field_declarations.declares_bare_field(self.call) is not True else bare_identity(self.bare), 'resolved_body_declaration': lambda self, identity, module_name, declaration, owner: owner._field_identity(module_name, declaration, identity)})
 
 
-class AnnotatedFieldFact(StatementValueQuestion[CompactFieldFact]):
-    """An annotation alone is its own field; with a plain value it is a value."""
-
-    def supplied(self, value: SuppliedValue) -> CompactFieldFact:
-        return NoFieldFact()
-
-    def bare(self, value: NoStatementValue) -> CompactFieldFact:
-        return CompactBareFieldFact()
+AnnotatedFieldFact = declare_member('AnnotatedFieldFact', (StatementValueQuestion[CompactFieldFact],), supplied=lambda self, value: NoFieldFact(), bare=lambda self, value: CompactBareFieldFact())
 
 
 class ClassBodyDeclarationDigest(NamedTuple):
@@ -6086,22 +5989,7 @@ def field_declaration_settled_projections(
     return settled_tuple
 
 
-class CompactModuleClassHeaderFamily(AstFreeCollectedFamily[CompactModuleClassHeader]):
-    """Persist complete per-module class/import header declarations across runs."""
-
-    item_type = CompactModuleClassHeader
-    cache_payload_max_bytes = 3_000_000
-
-    @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[CompactModuleClassHeader]:
-        return [
-            CompactModuleClassHeader.declared_in(
-                parsed_module, include_body_facets=True
-            )
-        ]
+CompactModuleClassHeaderFamily = declare_member('CompactModuleClassHeaderFamily', (AstFreeCollectedFamily[CompactModuleClassHeader],), item_type=CompactModuleClassHeader, cache_payload_max_bytes=3000000, collect=classmethod(lambda cls, parsed_module: [CompactModuleClassHeader.declared_in(parsed_module, include_body_facets=True)]))
 
 
 def _collect_demanded_class_projection_from_ast(parsed_module: ParsedModule, demand: object) -> list[object]:
@@ -6912,14 +6800,7 @@ class _FieldDeclarationUnfolded(_FieldDeclarationFoldOutcome):
     """A statement or test the fold cannot decide: the function stays open."""
 
 
-class _ReturnedFieldDeclaration(StatementValueQuestion[_FieldDeclarationFoldOutcome]):
-    """A `return` hands back its value; a bare `return` declares no field."""
-
-    def supplied(self, value: SuppliedValue) -> _FieldDeclarationFoldOutcome:
-        return _FieldDeclarationReturned(value.value)
-
-    def bare(self, value: NoStatementValue) -> _FieldDeclarationFoldOutcome:
-        return _FieldDeclarationUnfolded()
+_ReturnedFieldDeclaration = declare_member('_ReturnedFieldDeclaration', (StatementValueQuestion[_FieldDeclarationFoldOutcome],), supplied=lambda self, value: _FieldDeclarationReturned(value.value), bare=lambda self, value: _FieldDeclarationUnfolded())
 
 
 @dataclass(frozen=True)

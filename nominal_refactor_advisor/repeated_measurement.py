@@ -24,7 +24,7 @@ memoize (keyed on whatever changes its input, such as parameter versions) is nam
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import inspect
@@ -576,15 +576,7 @@ def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[Fu
 _INFERENCE_SOURCE_MARKERS = (*INFERENCE_SCOPES, ".eval(")
 
 
-class MeasurementFunctionFactsFamily(CollectedFamily[FunctionFacts]):
-    """Disk-cached per-module `FunctionFacts` for repeated-measurement call-graph analysis."""
-
-    item_type = FunctionFacts
-    cache_payload_max_bytes = 2 * 1024 * 1024
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[FunctionFacts]:
-        return _function_collector(parsed_module.module, parsed_module.module_name, parsed_module.module_name)
+MeasurementFunctionFactsFamily = declare_member('MeasurementFunctionFactsFamily', (CollectedFamily[FunctionFacts],), item_type=FunctionFacts, cache_payload_max_bytes=2 * 1024 * 1024, collect=classmethod(lambda cls, parsed_module: _function_collector(parsed_module.module, parsed_module.module_name, parsed_module.module_name)))
 
 
 def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[FunctionFacts]:

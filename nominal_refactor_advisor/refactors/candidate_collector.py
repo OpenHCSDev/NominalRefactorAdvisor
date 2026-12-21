@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import (
@@ -224,14 +225,7 @@ SourceRecipeCandidateT = TypeVar(
 SourceRecipeNodeT = TypeVar("SourceRecipeNodeT", bound=ast.AST)
 
 
-@dataclass(frozen=True)
-class CurrentLineWitness(Generic[SourceRecipeCandidateT, SourceRecipeNodeT]):
-    """Current source evidence, derived during execution and never serialized."""
-
-    target: AstTargetDigest
-    node: SourceRecipeNodeT
-    candidate: SourceRecipeCandidateT
-    module: ParsedModule
+CurrentLineWitness = declare_record('CurrentLineWitness', [('target', 'AstTargetDigest'), ('node', 'SourceRecipeNodeT'), ('candidate', 'SourceRecipeCandidateT'), ('module', 'ParsedModule')], _bases=(Generic[SourceRecipeCandidateT, SourceRecipeNodeT],))
 
 
 @dataclass(frozen=True, kw_only=True)

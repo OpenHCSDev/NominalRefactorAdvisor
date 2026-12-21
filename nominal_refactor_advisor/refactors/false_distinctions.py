@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -132,37 +133,10 @@ class ScopeBranchOperation(SourceReprovedOperation):
         return found[0]
 
 
-@dataclass(frozen=True, kw_only=True)
-class CollapseIdenticalArmsOperation(ScopeBranchOperation):
-    """Replace the branch at `line`, whose arms are all the same code, with that code."""
-
-    target_description: ClassVar[str] = "branch(es) with identical arms"
-
-    def matching_targets(self, scope: Scope) -> list[object]:
-        return [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line]
-
-    def collapse_target(self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
-        return (cast(IdenticalArms, target).collapse(geometry),)
+CollapseIdenticalArmsOperation = declare_record('CollapseIdenticalArmsOperation', [('target_description', 'ClassVar[str]', 'branch(es) with identical arms')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line], 'collapse_target': lambda self, target, geometry, fit: (cast(IdenticalArms, target).collapse(geometry),)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class MergeTypeTestArmsOperation(ScopeBranchOperation):
-    """Merge `isinstance` rungs at `line` that run the same code into one test,
-    or delete trailing rungs that run the `else` body."""
-
-    target_description: ClassVar[str] = "undistinguished type test group(s)"
-
-    def matching_targets(self, scope: Scope) -> list[object]:
-        return [
-            arms
-            for arms in UndistinguishedTypeArms.in_scope(scope)
-            if arms.line == self.line
-        ]
-
-    def collapse_target(
-        self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        return cast(UndistinguishedTypeArms, target).collapse(geometry, fit)
+MergeTypeTestArmsOperation = declare_record('MergeTypeTestArmsOperation', [('target_description', 'ClassVar[str]', 'undistinguished type test group(s)')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in UndistinguishedTypeArms.in_scope(scope) if arms.line == self.line], 'collapse_target': lambda self, target, geometry, fit: cast(UndistinguishedTypeArms, target).collapse(geometry, fit)})
 
 
 class ScopeBranchFindingRecipeSynthesizer(

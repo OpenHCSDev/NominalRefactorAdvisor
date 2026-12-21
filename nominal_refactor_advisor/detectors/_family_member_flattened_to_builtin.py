@@ -6,7 +6,7 @@ gets `True` for both, so it installs plain GPU checkpointing for the member whos
 says CPU offload. The family declares two members; the consumer sees one."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -230,15 +230,7 @@ class _ModuleProjection:
                         coerced("bool", operand)
 
 
-class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
-    """Per-module projection of family literals, typed attributes and builtin coercions."""
-
-    item_type = FlatteningModule
-    focused_report_local_only = False
-
-    @classmethod
-    def build_module(cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]) -> FlatteningModule:
-        return _ModuleProjection(parsed_module).module()
+FlatteningProjectionFamily = declare_member('FlatteningProjectionFamily', (ModuleBuiltSiteFamily[FlatteningModule],), item_type=FlatteningModule, focused_report_local_only=False, build_module=classmethod(lambda cls, parsed_module, sites: _ModuleProjection(parsed_module).module()))
 
 
 

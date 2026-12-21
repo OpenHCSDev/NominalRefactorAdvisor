@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import (
@@ -49,17 +50,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-@dataclass(frozen=True, kw_only=True)
-class SemanticDescentRecipeEvaluation(ExecutableRecipeEvaluation):
-    """Executable outcome declared by one semantic-mirror strategy leaf."""
-
-    strategy_type: type[SemanticMirrorFindingRecipeStrategy]
-
-    def gated_by_authority_claim(self, context: CodemodSelectorContext | None, finding: RefactorFinding) -> FindingRecipeEvaluation:
-        return self.gated_by_recipe_preflight(context).gated_by_effective_claims(context)
-
-    def gated_by_effective_claims(self, context: CodemodSelectorContext | None) -> FindingRecipeEvaluation:
-        return RejectedRecipeEvaluation(reason='semantic-descent recipe requires a source-resolved AuthorityClaim', evaluation_declaration_type=self.evaluation_declaration_type, needs=(NeededInput.PROOF,)) if not self.executable_recipe.effective_authority_claims(context) else self
+SemanticDescentRecipeEvaluation = declare_record('SemanticDescentRecipeEvaluation', [('strategy_type', 'type[SemanticMirrorFindingRecipeStrategy]')], _bases=(ExecutableRecipeEvaluation,), kw_only=True, namespace={'gated_by_authority_claim': lambda self, context, finding: self.gated_by_recipe_preflight(context).gated_by_effective_claims(context), 'gated_by_effective_claims': lambda self, context: RejectedRecipeEvaluation(reason='semantic-descent recipe requires a source-resolved AuthorityClaim', evaluation_declaration_type=self.evaluation_declaration_type, needs=(NeededInput.PROOF,)) if not self.executable_recipe.effective_authority_claims(context) else self})
 
 
 class SemanticMirrorFindingRecipeStrategy(ABC, metaclass=AutoRegisterMeta):

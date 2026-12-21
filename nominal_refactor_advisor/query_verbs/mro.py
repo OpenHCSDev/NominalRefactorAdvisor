@@ -87,20 +87,10 @@ class GenericParamBindingRow(QueryReportRow):
         return f"      {self.parameter} = {self.value}  [{detail}]"
 
 
-@dataclass(frozen=True)
-class ExplicitGenericParamBinding(GenericParamBindingRow):
-    """Generic parameter explicitly supplied by a subclass or forwarded from one."""
-
-    def _detail_text(self) -> str:
-        return f"explicit at {self.bound_at}; declared at {self.location}"
+ExplicitGenericParamBinding = declare_record('ExplicitGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'explicit at {self.bound_at}; declared at {self.location}'})
 
 
-@dataclass(frozen=True)
-class DefaultedGenericParamBinding(GenericParamBindingRow):
-    """Generic parameter filled from its declaration default."""
-
-    def _detail_text(self) -> str:
-        return f"defaulted from {self.location}"
+DefaultedGenericParamBinding = declare_record('DefaultedGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'defaulted from {self.location}'})
 
 
 @dataclass(frozen=True)

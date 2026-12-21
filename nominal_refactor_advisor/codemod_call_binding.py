@@ -511,24 +511,7 @@ def _is_unrelated_super_call_on_line(
     return True
 
 
-@dataclass(frozen=True, slots=True)
-class _CallableHeaderEntry:
-    """Raw header slice + AST handle for lazy exact signature/decorator comparison."""
-
-    owner_class_qualname: str | None
-    raw_header: str
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-
-    def structural_key(self) -> tuple[str | None, str, tuple[str, ...], str]:
-        return (
-            self.owner_class_qualname,
-            ast.dump(self.node.args),
-            tuple(ast.dump(decorator) for decorator in self.node.decorator_list),
-            "" if self.node.returns is None else ast.dump(self.node.returns),
-        )
-
-    def matches(self, other: _CallableHeaderEntry) -> bool:
-        return True if self.owner_class_qualname == other.owner_class_qualname and self.raw_header == other.raw_header else self.structural_key() == other.structural_key()
+_CallableHeaderEntry = declare_record('_CallableHeaderEntry', [('owner_class_qualname', 'str | None'), ('raw_header', 'str'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef')], slots=True, namespace={'structural_key': lambda self: (self.owner_class_qualname, ast.dump(self.node.args), tuple((ast.dump(decorator) for decorator in self.node.decorator_list)), '' if self.node.returns is None else ast.dump(self.node.returns)), 'matches': lambda self, other: True if self.owner_class_qualname == other.owner_class_qualname and self.raw_header == other.raw_header else self.structural_key() == other.structural_key()})
 
 
 def _raw_callable_header(

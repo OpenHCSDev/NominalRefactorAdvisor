@@ -2414,27 +2414,7 @@ class CompactEvaluatedCallableReferenceUse(CompactCallableReferenceUse):
         return resolver._evaluated_callable_value_resolution(self.evaluated_use, context)
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactFunctionCall(DataclassGraphValue):
-    target_use: CompactCallableReferenceUse
-    arguments: CompactCallArguments[CompactValueUse]
-    result: CompactValueDestination
-    position: CompactFlowPosition
-    source_span: SourceByteSpan
-
-    target = AliasProperty[CompactCallTargetReference]("target_use.target")
-
-    line = AliasProperty[int]("source_span.start_line")
-
-    result_binding = AliasProperty[LexicalValueReference | None]('result.binding')
-
-    def bind_to(
-        self, declaration: CompactFunctionDeclaration
-    ) -> CompactCallBinding[CompactValueUse]:
-        return self.arguments.bind_to(declaration)
-
-    def product_construction(self) -> CompactProductConstruction | None:
-        return None if self.result.binding is None or self.arguments.positional or any((argument.is_unpacked for argument in self.arguments.keywords)) or (len({argument.name for argument in self.arguments.keywords}) != len(self.arguments.keywords)) else CompactProductConstruction(target=self.target, result_binding=self.result.binding, field_arguments=self.arguments.keywords, position=self.position, line=self.line)
+CompactFunctionCall = declare_record('CompactFunctionCall', [('target_use', 'CompactCallableReferenceUse'), ('arguments', 'CompactCallArguments[CompactValueUse]'), ('result', 'CompactValueDestination'), ('position', 'CompactFlowPosition'), ('source_span', 'SourceByteSpan')], _bases=(DataclassGraphValue,), slots=True, eq=False, namespace={'target': AliasProperty[CompactCallTargetReference]('target_use.target'), 'line': AliasProperty[int]('source_span.start_line'), 'result_binding': AliasProperty[LexicalValueReference | None]('result.binding'), 'bind_to': lambda self, declaration: self.arguments.bind_to(declaration), 'product_construction': lambda self: None if self.result.binding is None or self.arguments.positional or any((argument.is_unpacked for argument in self.arguments.keywords)) or (len({argument.name for argument in self.arguments.keywords}) != len(self.arguments.keywords)) else CompactProductConstruction(target=self.target, result_binding=self.result.binding, field_arguments=self.arguments.keywords, position=self.position, line=self.line)})
 
 
 CompactSubscription = declare_record('CompactSubscription', [('receiver_use', 'CompactValueUse'), ('argument_use', 'CompactValueUse'), ('position', 'CompactFlowPosition'), ('source_span', 'SourceByteSpan')], _bases=(DataclassGraphValue,), slots=True, eq=False, namespace={'line': AliasProperty[int]('source_span.start_line')})
@@ -4742,29 +4722,4 @@ def source_product_flow_projection(
     )
 
 
-class CompactProductFlowModuleProjectionFamily(
-    AstFreeCollectedFamily[CompactProductFlowModuleProjection]
-):
-    """Persist product-flow proof facts without retaining repository ASTs."""
-
-    item_type = CompactProductFlowModuleProjection
-    cache_payload_max_bytes = 5_000_000
-    isolate_build_shard = True
-    @classmethod
-    def stable_cache_digest_for_checkout(
-        cls,
-        items: tuple[CompactProductFlowModuleProjection, ...],
-        relocation: CheckoutRelocation,
-    ) -> StableCacheDigest:
-        return fast_portable_cache_digest(
-            items,
-            relocation,
-            file_path_types=(
-                CompactProductFlowModuleProjection,
-                NativeCompilationIdentity,
-            ),
-        )
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[CompactProductFlowModuleProjection]:
-        return [_ProductFlowCollection(parsed_module, _CompactFamilyFlowCollector).projection]
+CompactProductFlowModuleProjectionFamily = declare_member('CompactProductFlowModuleProjectionFamily', (AstFreeCollectedFamily[CompactProductFlowModuleProjection],), item_type=CompactProductFlowModuleProjection, cache_payload_max_bytes=5000000, isolate_build_shard=True, stable_cache_digest_for_checkout=classmethod(lambda cls, items, relocation: fast_portable_cache_digest(items, relocation, file_path_types=(CompactProductFlowModuleProjection, NativeCompilationIdentity))), collect=classmethod(lambda cls, parsed_module: [_ProductFlowCollection(parsed_module, _CompactFamilyFlowCollector).projection]))

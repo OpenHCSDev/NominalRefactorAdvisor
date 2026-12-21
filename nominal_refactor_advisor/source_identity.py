@@ -149,53 +149,7 @@ def _is_test_path_text(path_text: str) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class PythonSourcePathPolicy(SemanticRecord):
-    """Decide which Python source files belong to one scan."""
-
-    include_tests: bool = True
-
-    def allows_directory_name(self, directory_name: str) -> bool:
-        return not (directory_name.startswith('.') or directory_name in _IGNORED_PYTHON_TREE_DIRS or directory_name.endswith(('.egg-info', '.dist-info')) or (not self.include_tests and self.is_test_directory_name(directory_name)))
-
-    def allows_file_path(self, path: Path) -> bool:
-        return False if path.suffix != '.py' or path.name.startswith('.') else True if self.include_tests else not self.is_test_path(path)
-
-    @staticmethod
-    def is_test_directory_name(directory_name: str) -> bool:
-        return directory_name.lower() in {"test", "tests"}
-
-    @classmethod
-    def for_roots(
-        cls,
-        roots: Iterable[Path],
-        *,
-        include_tests: bool = False,
-    ) -> PythonSourcePathPolicy:
-        return cls(
-            include_tests=include_tests or any(cls.is_test_path(root) for root in roots)
-        )
-
-    @classmethod
-    def is_test_path(cls, path: Path) -> bool:
-        """Test directories are explicit; filename conventions apply outside src trees.
-
-        Product modules such as src/package/test_environment.py describe test
-        infrastructure without belonging to the test suite.
-        """
-        return _is_test_path_text(fspath(path))
-
-    @classmethod
-    def crosses_test_to_production_boundary(
-        cls,
-        source_path: str | Path,
-        target_path: str | Path,
-    ) -> bool:
-        """Whether a test module would push declarations or methods into a production module."""
-
-        return _is_test_path_text(fspath(source_path)) and not _is_test_path_text(
-            fspath(target_path)
-        )
+PythonSourcePathPolicy = declare_record('PythonSourcePathPolicy', [('include_tests', 'bool', True)], _bases=(SemanticRecord,), namespace={'allows_directory_name': lambda self, directory_name: not (directory_name.startswith('.') or directory_name in _IGNORED_PYTHON_TREE_DIRS or directory_name.endswith(('.egg-info', '.dist-info')) or (not self.include_tests and self.is_test_directory_name(directory_name))), 'allows_file_path': lambda self, path: False if path.suffix != '.py' or path.name.startswith('.') else True if self.include_tests else not self.is_test_path(path), 'is_test_directory_name': staticmethod(lambda directory_name: directory_name.lower() in {'test', 'tests'}), 'for_roots': classmethod(lambda cls, roots, *, include_tests=False: cls(include_tests=include_tests or any((cls.is_test_path(root) for root in roots)))), 'is_test_path': classmethod(lambda cls, path: _is_test_path_text(fspath(path))), 'crosses_test_to_production_boundary': classmethod(lambda cls, source_path, target_path: _is_test_path_text(fspath(source_path)) and (not _is_test_path_text(fspath(target_path))))})
 
 
 @dataclass(frozen=True)
@@ -325,10 +279,7 @@ class SourceListing(ABC):
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: ...
 
 
-@dataclass(frozen=True)
-class WalkedSourceListing(SourceListing):
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        return discovery.walked_paths()
+WalkedSourceListing = declare_record('WalkedSourceListing', _bases=(SourceListing,), namespace={'paths': lambda self, discovery: discovery.walked_paths()})
 
 
 @dataclass(frozen=True)

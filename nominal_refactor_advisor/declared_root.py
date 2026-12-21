@@ -89,14 +89,7 @@ class ValueCarrier(ABC):
 AssignedValue = declare_member('AssignedValue', (ValueCarrier,), member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
 
 
-@dataclass(frozen=True)
-class DerivedValue(ValueCarrier):
-    """The root derives the value from the class name; a differing one is a keyword."""
-
-    derived: Callable[[str], object]
-
-    def member(self, attribute: str, class_name: str, value: str, source: str) -> tuple[list[str], list[str]]:
-        return ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])
+DerivedValue = declare_record('DerivedValue', [('derived', 'Callable[[str], object]')], _bases=(ValueCarrier,), namespace={'member': lambda self, attribute, class_name, value, source: ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])})
 
 
 @dataclass(frozen=True)

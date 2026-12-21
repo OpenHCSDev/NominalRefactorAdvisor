@@ -1,6 +1,7 @@
 """Duplicate classes and missing mixins (#68, shapes 5 and 6)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
 from dataclasses import fields as dataclass_fields
@@ -98,19 +99,7 @@ _FIELD_ORDER_TOKENS = ("fields(", "astuple", "asdict", "__dataclass_fields__")
 _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 
 
-class ModuleClassOverlapProjectionFamily(
-    CollectedFamily[CompactModuleClassProjection]
-):
-    """Disk-cached overlap-only class projection (header + class refs + field order + scripts)."""
-
-    item_type = CompactModuleClassProjection
-    cache_payload_max_bytes = CompactModuleClassProjectionFamily.cache_payload_max_bytes
-
-    @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[CompactModuleClassProjection]:
-        return [parsed_module.fact(ModuleClassOverlapProjection).projection]
+ModuleClassOverlapProjectionFamily = declare_member('ModuleClassOverlapProjectionFamily', (CollectedFamily[CompactModuleClassProjection],), item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes, collect=classmethod(lambda cls, parsed_module: [parsed_module.fact(ModuleClassOverlapProjection).projection]))
 
 
 def _header_only_projection(
@@ -964,19 +953,7 @@ class DuplicateClassDetector(ClassOverlapDetectorABC):
             yield operation
 
 
-class MissingMixinDetector(ClassOverlapDetectorABC):
-    """Two classes sharing a block of declarations, each keeping its own."""
-
-    shape = ClassOverlapShape.MISSING_MIXIN
-    finding_spec = finding_spec_template(
-        PatternId.MISSING_MIXIN,
-        "Two classes declare the same block",
-        "Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.",
-        "one mixin or shared base declaring the block, composed by both classes",
-        "three or more identical declarations shared by two classes that each keep differences",
-        (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING),
-        (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST),
-    )
+MissingMixinDetector = declare_member('MissingMixinDetector', (ClassOverlapDetectorABC,), shape=ClassOverlapShape.MISSING_MIXIN, finding_spec=finding_spec_template(PatternId.MISSING_MIXIN, 'Two classes declare the same block', 'Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.', 'one mixin or shared base declaring the block, composed by both classes', 'three or more identical declarations shared by two classes that each keep differences', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST)))
 
 
 __all__ = (

@@ -586,15 +586,7 @@ def semantic_python_source_hash(source: str) -> str:
     return digest.hexdigest()
 
 
-@dataclass(frozen=True)
-class PythonSourceSemanticHash:
-    """Semantic hash paired with the exact raw source identity that proved it."""
-
-    source_signature: str
-    semantic_hash: str
-
-    def for_source_signature(self, source_signature: str) -> str | None:
-        return None if self.source_signature != source_signature else self.semantic_hash
+PythonSourceSemanticHash = declare_record('PythonSourceSemanticHash', [('source_signature', 'str'), ('semantic_hash', 'str')], namespace={'for_source_signature': lambda self, source_signature: None if self.source_signature != source_signature else self.semantic_hash})
 
 
 def structural_ast_hash(
@@ -1918,37 +1910,13 @@ class _CollectedFamilyCacheMetadata(ABC):
     ) -> tuple[object, ...]: ...
 
 
-@dataclass(frozen=True)
-class CollectedFamilyCachePayload(_CollectedFamilyCacheMetadata, Generic[ShapeItemT]):
-    """Persisted items collected for one module/family pair."""
-
-    items: tuple[ShapeItemT, ...] = ()
-
-    def serialized_payload_bytes(self, owner, prefix):
-        """Serialize this collected-family cache payload with its signature prefix."""
-        return owner.serialize_payload(self, prefix)
-
-    def decode_cached_items(self, *, content_signature: str, raw_bytes: bytes, stream: io.BytesIO, context: CollectedFamilyCacheContext) -> tuple[object, ...]:
-        return self.items
+CollectedFamilyCachePayload = declare_record('CollectedFamilyCachePayload', [('items', 'tuple[ShapeItemT, ...]', ())], _bases=(_CollectedFamilyCacheMetadata, Generic[ShapeItemT]), namespace={'serialized_payload_bytes': lambda self, owner, prefix: owner.serialize_payload(self, prefix), 'decode_cached_items': lambda self, *, content_signature, raw_bytes, stream, context: self.items})
 
 
-@dataclass(frozen=True)
-class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
-    """Header written ahead of pre-serialized items in a single-pass cache entry."""
-
-    def decode_cached_items(self, *, content_signature: str, raw_bytes: bytes, stream: io.BytesIO, context: CollectedFamilyCacheContext) -> tuple[object, ...]:
-        return () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))
+_SplitCollectedFamilyCacheHeader = declare_record('_SplitCollectedFamilyCacheHeader', _bases=(_CollectedFamilyCacheMetadata,), namespace={'decode_cached_items': lambda self, *, content_signature, raw_bytes, stream, context: () if content_signature == _EMPTY_TUPLE_CACHE_DIGEST.signature else cast(tuple[object, ...], pickle.load(stream)) if self.checkout_root is not None else cast(tuple[object, ...], context.decode_portable_stream(raw_bytes, stream))})
 
 
-@dataclass(frozen=True)
-class _PreSerializedFamilyCachePayload(CollectedFamilyCachePayload[ShapeItemT]):
-    """A cache payload whose items were already serialized while computing their digest."""
-
-    pickled_items: bytes = b""
-    portable: bool = True
-
-    def serialized_payload_bytes(self, owner, prefix):
-        return owner.serialize_preserialized_payload(self, prefix)
+_PreSerializedFamilyCachePayload = declare_record('_PreSerializedFamilyCachePayload', [('pickled_items', 'bytes', b''), ('portable', 'bool', True)], _bases=(CollectedFamilyCachePayload[ShapeItemT],), namespace={'serialized_payload_bytes': lambda self, owner, prefix: owner.serialize_preserialized_payload(self, prefix)})
 
 
 def _registry_member_key(registered_type: type[_TRegistered]) -> tuple[str, int, str]:
@@ -2669,18 +2637,7 @@ if hasattr(os, "register_at_fork"):
     )
 
 
-class _FamilySignatureIndex(_FamilySqliteStore[str]):
-    """Per-cache-dir SQLite index mapping `identity.cache_token` -> 32-hex content signature."""
-
-    DB_FILENAME = "signatures.sqlite3"
-    TABLE_NAME = "family_signatures"
-    VALUE_COLUMN = "content_signature"
-    _SCHEMA_SQL = (
-        "CREATE TABLE IF NOT EXISTS family_signatures ("
-        "cache_token TEXT PRIMARY KEY, "
-        "content_signature TEXT NOT NULL"
-        ") WITHOUT ROWID"
-    )
+_FamilySignatureIndex = declare_member('_FamilySignatureIndex', (_FamilySqliteStore[str],), DB_FILENAME='signatures.sqlite3', TABLE_NAME='family_signatures', VALUE_COLUMN='content_signature', _SCHEMA_SQL='CREATE TABLE IF NOT EXISTS family_signatures (cache_token TEXT PRIMARY KEY, content_signature TEXT NOT NULL) WITHOUT ROWID')
 
 
 class _FamilyEntryStore(_FamilySqliteStore[bytes]):
@@ -2836,15 +2793,7 @@ def fast_local_cache_digest(items: tuple[object, ...]) -> StableCacheDigest:
     return _EMPTY_TUPLE_CACHE_DIGEST if not items else _pre_serialized_cache_digest(pickle.dumps(items, protocol=pickle.HIGHEST_PROTOCOL))
 
 
-class AstFreeCollectedFamily(CollectedFamily[ShapeItemT]):
-    """CollectedFamily whose items contain no AST nodes and pickle deterministically."""
-
-    @classmethod
-    def stable_cache_digest_local(
-        cls,
-        items: tuple[ShapeItemT, ...],
-    ) -> StableCacheDigest:
-        return fast_local_cache_digest(items)
+AstFreeCollectedFamily = declare_member('AstFreeCollectedFamily', (CollectedFamily[ShapeItemT],), stable_cache_digest_local=classmethod(lambda cls, items: fast_local_cache_digest(items)))
 
 
 class _StableDigestPickler(pickle.Pickler):
@@ -5844,17 +5793,7 @@ class _LiteralDispatchCompareStep(EffectStep[ast.AST, _LiteralDispatchCompare]):
         return None if node is None else self.project_ast(node)
 
 
-@dataclass(frozen=True)
-class _LiteralDispatchCaseStep(
-    GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]]
-):
-    literal_type: type[LiteralDispatchScalar]
-    step_id = "literal_dispatch_case"
-
-    def project(self, value: _LiteralDispatchCompare) -> tuple[str, str, str] | None:
-        return _literal_dispatch_side(
-            value.right, value.left, self.literal_type
-        ) or _literal_dispatch_side(value.left, value.right, self.literal_type)
+_LiteralDispatchCaseStep = declare_record('_LiteralDispatchCaseStep', [('literal_type', 'type[LiteralDispatchScalar]')], _bases=(GuardedEffectStep[_LiteralDispatchCompare, tuple[str, str, str]],), namespace={'step_id': 'literal_dispatch_case', 'project': lambda self, value: _literal_dispatch_side(value.right, value.left, self.literal_type) or _literal_dispatch_side(value.left, value.right, self.literal_type)})
 
 
 def _literal_dispatch_side(axis: ast.AST, literal: ast.AST, literal_type: type[LiteralDispatchScalar]) -> tuple[str, str, str] | None:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from abc import abstractmethod
 from collections import defaultdict
@@ -664,33 +665,12 @@ class DescentFindingRecipeSynthesizer(
 
 
 
-class KeyedMirrorFindingRecipeSynthesizer(
-    DescentFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """An enum keying one map onto a family is the family restated: delete it."""
-
-    descent_types = (KeyedMirror,)
-    recipe_reason = (
-        "Delete the enum and its map; the class family they restate answers "
-        "every lookup and reverse query."
-    )
+KeyedMirrorFindingRecipeSynthesizer = declare_member('KeyedMirrorFindingRecipeSynthesizer', (DescentFindingRecipeSynthesizer, ClassFamilyAuthorityConcept), descent_types=(KeyedMirror,), recipe_reason='Delete the enum and its map; the class family they restate answers every lookup and reverse query.')
 
 
 
 
-class SourceDesignLeadRecipeSynthesizer(
-    FindingRecipeSynthesizer,
-    NominalBoundaryConcept,
-):
-    """Classify open domain-design and boundary leads as needing source changes."""
-
-    source_change_reason: ClassVar[str] = (
-        "this finding requires a domain-level source design change before mechanical refactoring"
-    )
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation(self.source_change_reason, (NeededInput.SOURCE_CHANGE,))
+SourceDesignLeadRecipeSynthesizer = declare_member('SourceDesignLeadRecipeSynthesizer', (FindingRecipeSynthesizer, NominalBoundaryConcept), source_change_reason='this finding requires a domain-level source design change before mechanical refactoring', evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation(self.source_change_reason, (NeededInput.SOURCE_CHANGE,)))
 
 
 class SemanticMirrorFindingRecipeEvaluator(DelegatedRecipeDeclaration):

@@ -1089,19 +1089,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         return left.insertion_line == self.insertion_line
 
 
-@dataclass(frozen=True, kw_only=True)
-class OperationFileChangeMixin:
-    """Shared operation attribution and target file identity for file-level changes."""
-
-    operation_type: type[SourceRewritePlanItem]
-    file_path: str
-    rationale: str = ""
-
-    @property
-    def operation_key(self) -> str:
-        """Derive report identity from the operation declaration."""
-
-        return self.operation_type.operation_key()
+OperationFileChangeMixin = declare_record('OperationFileChangeMixin', [('operation_type', 'type[SourceRewritePlanItem]'), ('file_path', 'str'), ('rationale', 'str', '')], kw_only=True, namespace={'operation_key': property(lambda self: self.operation_type.operation_key())})
 
 
 @dataclass(frozen=True, kw_only=True)

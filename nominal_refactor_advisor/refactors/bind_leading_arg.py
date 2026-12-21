@@ -1,7 +1,7 @@
 """Bind a parameter every family method takes first into a copy of the receiver."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import sys
@@ -116,14 +116,10 @@ class _BinderSlot(ABC):
         return _AboveFirstStatement(geometry.line_offsets[Include.start_line(first) - 1], indent)
 
 
-class _AfterDocstring(_BinderSlot):
-    def placed(self, block: str) -> str:
-        return "\n" + block
+_AfterDocstring = declare_member('_AfterDocstring', (_BinderSlot,), placed=lambda self, block: '\n' + block)
 
 
-class _AboveFirstStatement(_BinderSlot):
-    def placed(self, block: str) -> str:
-        return block + "\n"
+_AboveFirstStatement = declare_member('_AboveFirstStatement', (_BinderSlot,), placed=lambda self, block: block + '\n')
 
 
 _Span = declare_record('_Span', [('start', 'int'), ('end', 'int'), ('text', 'str')])

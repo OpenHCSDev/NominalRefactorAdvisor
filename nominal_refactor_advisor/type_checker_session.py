@@ -1033,15 +1033,7 @@ class IncrementalCacheBuildPolicy(SourceBuildCachePolicy):
         return None
 
 
-@dataclass(frozen=True)
-class SpanIncrementalCacheBuildPolicy(IncrementalCacheBuildPolicy):
-    """Validate unmodified non-span dependencies against `span-cache-v1` while
-    passing elided span files inline so mypy always populates `result.types` for them."""
-
-    inline_paths: frozenset[str] = frozenset()
-
-    def entry_text(self, source: BuildSource) -> str | None:
-        return source.text if source.path is not None and source.path in self.inline_paths else None
+SpanIncrementalCacheBuildPolicy = declare_record('SpanIncrementalCacheBuildPolicy', [('inline_paths', 'frozenset[str]', frozenset())], _bases=(IncrementalCacheBuildPolicy,), namespace={'entry_text': lambda self, source: source.text if source.path is not None and source.path in self.inline_paths else None})
 
 
 _DEFAULT_SOURCE_BUILD_POLICY = SourceBuildCachePolicy()

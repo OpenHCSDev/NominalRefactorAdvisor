@@ -1,6 +1,7 @@
 """Standalone finding-recipe synthesizers for dispatch, facades, wrappers, type tests, and registries."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from dataclasses import replace
@@ -30,56 +31,19 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
 )
 
 
-class OwnedDispatchStandaloneSynthesizer(OwnedSingleDispatchFindingRecipeSynthesizer):
-    target_detector_names = (
-        "repeated_concrete_type_case_analysis",
-        "residual_closed_axis_branching",
-        "residual_closed_axis_indirection",
-        "church_encoded_dispatch",
-        "dispatch_trampoline_method",
-        "predicate_selected_concrete_family",
-    )
+OwnedDispatchStandaloneSynthesizer = declare_member('OwnedDispatchStandaloneSynthesizer', (OwnedSingleDispatchFindingRecipeSynthesizer,), target_detector_names=('repeated_concrete_type_case_analysis', 'residual_closed_axis_branching', 'residual_closed_axis_indirection', 'church_encoded_dispatch', 'dispatch_trampoline_method', 'predicate_selected_concrete_family'))
 
 
-class TypeTestGuardStandaloneSynthesizer(OwnTypeTestFindingRecipeSynthesizer):
-    target_detector_names = (
-        "exact_type_guard_inheritance_retreat",
-        "concrete_type_union_contract",
-        "concrete_config_field_probe",
-        "registered_union_surface",
-    )
+TypeTestGuardStandaloneSynthesizer = declare_member('TypeTestGuardStandaloneSynthesizer', (OwnTypeTestFindingRecipeSynthesizer,), target_detector_names=('exact_type_guard_inheritance_retreat', 'concrete_type_union_contract', 'concrete_config_field_probe', 'registered_union_surface'))
 
 
-class LiteralAndTableDispatchStandaloneSynthesizer(LiteralDispatchFindingRecipeSynthesizer):
-    target_detector_names = (
-        "kind_keyed_handler_table",
-        "enum_metadata_table",
-        "parallel_keyed_axis_family",
-        "parallel_keyed_table_and_family",
-        "repeated_keyed_family",
-    )
+LiteralAndTableDispatchStandaloneSynthesizer = declare_member('LiteralAndTableDispatchStandaloneSynthesizer', (LiteralDispatchFindingRecipeSynthesizer,), target_detector_names=('kind_keyed_handler_table', 'enum_metadata_table', 'parallel_keyed_axis_family', 'parallel_keyed_table_and_family', 'repeated_keyed_family'))
 
 
-class RegistryAndLookupStandaloneSynthesizer(SubclassLookupFamilyFindingRecipeSynthesizer):
-    target_detector_names = (
-        "injective_type_registry",
-        "non_injective_type_registry",
-        "formal_boundary_external_string_registry_mirror",
-        "registry_projection_policy_authority",
-        "registry_projection_surface",
-        "string_backed_reflective_nominal_lookup",
-    )
+RegistryAndLookupStandaloneSynthesizer = declare_member('RegistryAndLookupStandaloneSynthesizer', (SubclassLookupFamilyFindingRecipeSynthesizer,), target_detector_names=('injective_type_registry', 'non_injective_type_registry', 'formal_boundary_external_string_registry_mirror', 'registry_projection_policy_authority', 'registry_projection_surface', 'string_backed_reflective_nominal_lookup'))
 
 
-class WrapperAndDelegatorInlineStandaloneSynthesizer(ForwarderInlineFindingRecipeSynthesizer):
-    target_detector_names = (
-        "guarded_delegator_spec",
-        "derived_wrapper_spec_shadow",
-        "scoped_shape_wrapper",
-        "runtime_namespace_bridge",
-        "iterated_absence_wrapper",
-        "optional_field_trampoline",
-    )
+WrapperAndDelegatorInlineStandaloneSynthesizer = declare_member('WrapperAndDelegatorInlineStandaloneSynthesizer', (ForwarderInlineFindingRecipeSynthesizer,), target_detector_names=('guarded_delegator_spec', 'derived_wrapper_spec_shadow', 'scoped_shape_wrapper', 'runtime_namespace_bridge', 'iterated_absence_wrapper', 'optional_field_trampoline'))
 
 
 class ConstantDiscriminantStandaloneSynthesizer(ConstantSubtypeAnswerFindingRecipeSynthesizer):

@@ -14,6 +14,7 @@ also checked for absent-key `KeyError` divergence and reported as an explicit
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Mapping, Sequence
@@ -85,19 +86,7 @@ _TOTAL_SINGLE_ARG_DECODERS: frozenset[str] = frozenset({"str", "bool"})
 _ERASED_TYPE_NAMES: frozenset[str] = frozenset({"object", "Any", "None"})
 
 
-@dataclass(frozen=True)
-class _CoercedFieldPlan:
-    """One proved single-use field coercion foldable onto record construction."""
-
-    field_name: str
-    type_source: str
-    decoder_name: str
-    call_node: ast.Call
-    attr_node: ast.Attribute
-    or_default_source: str = ""
-
-    def wrap_raw_expression(self, raw_source: str) -> str:
-        return f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'
+_CoercedFieldPlan = declare_record('_CoercedFieldPlan', [('field_name', 'str'), ('type_source', 'str'), ('decoder_name', 'str'), ('call_node', 'ast.Call'), ('attr_node', 'ast.Attribute'), ('or_default_source', 'str', '')], namespace={'wrap_raw_expression': lambda self, raw_source: f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'})
 
 
 class _RecordVariableAudit(AsyncCompoundStatementVisitor):

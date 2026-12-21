@@ -238,12 +238,7 @@ class TargetDeletionOperationABC(RefactorRecipeOperation):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeleteTargetOperation(TargetDeletionOperationABC):
-    """Delete one source-index target without adding a residual-use policy."""
-
-    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
-        return ()
+DeleteTargetOperation = declare_record('DeleteTargetOperation', _bases=(TargetDeletionOperationABC,), kw_only=True, namespace={'deletion_guard_rules': lambda self, context: ()})
 
 _SAFE_DECLARATION_DECORATORS = frozenset(
     {
@@ -777,17 +772,7 @@ class SelectedTargetsOperation(RefactorRecipeOperation):
         return target_ids
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeleteSelectedTargetsOperation(SelectedTargetsOperation):
-    """Delete every source-index target selected by a registered selector."""
-
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return deleted_targets_with_their_imports(
-            context, self.selected_target_ids(context), rationale=self.rationale
-        )
+DeleteSelectedTargetsOperation = declare_record('DeleteSelectedTargetsOperation', _bases=(SelectedTargetsOperation,), kw_only=True, namespace={'source_edits': lambda self, context: deleted_targets_with_their_imports(context, self.selected_target_ids(context), rationale=self.rationale)})
 
 
 class _PrivateHelperReferenceProbe(ast.NodeVisitor):

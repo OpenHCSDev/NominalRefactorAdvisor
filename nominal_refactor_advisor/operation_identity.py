@@ -1,23 +1,10 @@
 """Identity assigned before a heavy operation can be admitted."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 
-@dataclass(frozen=True)
-class OperationIdentity:
-    value: int
-
-    @classmethod
-    def new(cls) -> OperationIdentity:
-        return cls(uuid4().int)
-
-    @classmethod
-    def parse(cls, text: str) -> OperationIdentity:
-        return cls(UUID(text).int)
-
-    @property
-    def hex(self) -> str:
-        return UUID(int=self.value).hex
+OperationIdentity = declare_record('OperationIdentity', [('value', 'int')], namespace={'new': classmethod(lambda cls: cls(uuid4().int)), 'parse': classmethod(lambda cls, text: cls(UUID(text).int)), 'hex': property(lambda self: UUID(int=self.value).hex)})

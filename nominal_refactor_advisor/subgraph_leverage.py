@@ -746,16 +746,7 @@ def partition_partial_class_survivors(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class LayerImportEdge:
-    """One direct or transitive import path from a source prefix to a target prefix."""
-
-    source_module: str
-    target_module: str
-    via_path: tuple[str, ...]
-
-    def render_edge_line(self) -> str:
-        return f'{self.source_module} -> {self.target_module}' if len(self.via_path) <= 2 else ' -> '.join(self.via_path)
+LayerImportEdge = declare_record('LayerImportEdge', [('source_module', 'str'), ('target_module', 'str'), ('via_path', 'tuple[str, ...]')], namespace={'render_edge_line': lambda self: f'{self.source_module} -> {self.target_module}' if len(self.via_path) <= 2 else ' -> '.join(self.via_path)})
 
 
 def _reverse_adjacency(

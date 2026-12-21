@@ -215,13 +215,7 @@ class JsonReportCachedProperty(cached_property):
         self.omit_none = omit_none
 
 
-@dataclass(frozen=True)
-class JsonReportAliasProperty(AliasProperty[ReportValueT]):
-    """Report binding that derives its value from another owned attribute."""
-
-    field_name: str | None = None
-    flattened: bool = False
-    omit_none: bool = False
+JsonReportAliasProperty = declare_record('JsonReportAliasProperty', [('field_name', 'str | None', None), ('flattened', 'bool', False), ('omit_none', 'bool', False)], _bases=(AliasProperty[ReportValueT],))
 
 
 def json_report_property(

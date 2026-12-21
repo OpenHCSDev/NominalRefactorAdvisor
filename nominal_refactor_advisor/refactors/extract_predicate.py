@@ -1,7 +1,7 @@
 """Extract a repeated predicate expression across sibling methods into a class helper."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -62,9 +62,7 @@ class _StaticHelperKind(_HelperKind):
         )
 
 
-class _BoundHelperKind(_HelperKind):
-    def allows_classmethod_helper(self) -> bool:
-        return True
+_BoundHelperKind = declare_member('_BoundHelperKind', (_HelperKind,), allows_classmethod_helper=lambda self: True)
 
 
 class _ClassmethodHelperKind(_BoundHelperKind):

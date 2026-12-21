@@ -80,10 +80,7 @@ class RecordContractObservation(ABC):
 RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
 
 
-@dataclass(frozen=True)
-class ImportedRecordCallable(RecordCallable):
-    def qualified_native(self, typing: DeclaredReceiverTyping) -> str:
-        return self.path.qualified_reference(typing)
+ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(RecordCallable,), namespace={'qualified_native': lambda self, typing: self.path.qualified_reference(typing)})
 
 
 @dataclass(frozen=True)

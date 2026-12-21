@@ -201,40 +201,10 @@ class _UnresolvedSwitchMode(_SwitchMode):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class _ReturnSwitchMode(_SwitchMode):
-    """Switch whose arms return a derived value."""
-
-    label: ClassVar[str] = "return"
-
-    def default_return_annotation(self, fn_return_ann: str) -> str:
-        return fn_return_ann
-
-    def fold_consecutive_returns(self, *, has_orelse_default: bool, body: list[ast.stmt], start_idx: int, end_idx: int, subject: str, enum_local_name: str, valid_members: frozenset[str], arms: list[_EnumSwitchArm], default_expr: ast.expr | None, default_raise: ast.Raise | None) -> tuple[int, ast.expr | None, ast.Raise | None]:
-        return (end_idx, default_expr, default_raise) if has_orelse_default else _fold_consecutive_early_returns(body=body, start_idx=start_idx, subject=subject, enum_local_name=enum_local_name, valid_members=valid_members, arms=arms)
-
-    def render_consumer_statement(
-        self,
-        *,
-        indent: str,
-        subject_expr: str,
-        assign_target: str,
-        call_suffix: str,
-    ) -> str:
-        return f"{indent}return {subject_expr}{call_suffix}\n"
+_ReturnSwitchMode = declare_record('_ReturnSwitchMode', [('label', 'ClassVar[str]', 'return')], _bases=(_SwitchMode,), slots=True, namespace={'default_return_annotation': lambda self, fn_return_ann: fn_return_ann, 'fold_consecutive_returns': lambda self, *, has_orelse_default, body, start_idx, end_idx, subject, enum_local_name, valid_members, arms, default_expr, default_raise: (end_idx, default_expr, default_raise) if has_orelse_default else _fold_consecutive_early_returns(body=body, start_idx=start_idx, subject=subject, enum_local_name=enum_local_name, valid_members=valid_members, arms=arms), 'render_consumer_statement': lambda self, *, indent, subject_expr, assign_target, call_suffix: f'{indent}return {subject_expr}{call_suffix}\n'})
 
 
-@dataclass(frozen=True, slots=True)
-class _AssignSwitchMode(_SwitchMode):
-    """Switch whose arms assign a derived value to one target variable."""
-
-    label: ClassVar[str] = "assign"
-
-    def accepts_assign_target(self, expected_target: str, candidate_target: str) -> bool:
-        return not expected_target or candidate_target == expected_target
-
-    def raw_method_stem(self, spec: _EnumSwitchSpec) -> str:
-        return spec.assign_target.lstrip('_').lower() if spec.assign_target else spec.enclosing_fn_name.lstrip('_')
+_AssignSwitchMode = declare_record('_AssignSwitchMode', [('label', 'ClassVar[str]', 'assign')], _bases=(_SwitchMode,), slots=True, namespace={'accepts_assign_target': lambda self, expected_target, candidate_target: not expected_target or candidate_target == expected_target, 'raw_method_stem': lambda self, spec: spec.assign_target.lstrip('_').lower() if spec.assign_target else spec.enclosing_fn_name.lstrip('_')})
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,35 +421,7 @@ def _is_load_ctx(ctx: ast.expr_context) -> bool:
             return False
 
 
-@dataclass(frozen=True)
-class _StmtInfo:
-    return_value: ast.expr | None = None
-    assign_target: str = ""
-    assign_value: ast.expr | None = None
-    if_node: ast.If | None = None
-    match_node: ast.Match | None = None
-    raise_node: ast.Raise | None = None
-    dict_node: ast.Dict | None = None
-    dict_assign_name: str = ""
-    dict_value_ann: str = ""
-
-    def inline_value_mode(self) -> tuple[_SwitchMode, ast.expr] | None:
-        return (_RETURN_SWITCH_MODE, self.return_value) if self.return_value is not None else (_ASSIGN_SWITCH_MODE, self.assign_value) if self.assign_value is not None else None
-
-    def extract_return_value(self) -> ast.expr | None:
-        return self.return_value
-
-    def extract_raise(self) -> ast.Raise | None:
-        return self.raise_node
-
-    def extract_if(self) -> ast.If | None:
-        return self.if_node
-
-    def extract_match(self) -> ast.Match | None:
-        return self.match_node
-
-    def dict_table_node(self) -> ast.Dict | None:
-        return self.dict_node if self.dict_assign_name else None
+_StmtInfo = declare_record('_StmtInfo', [('return_value', 'ast.expr | None', None), ('assign_target', 'str', ''), ('assign_value', 'ast.expr | None', None), ('if_node', 'ast.If | None', None), ('match_node', 'ast.Match | None', None), ('raise_node', 'ast.Raise | None', None), ('dict_node', 'ast.Dict | None', None), ('dict_assign_name', 'str', ''), ('dict_value_ann', 'str', '')], namespace={'inline_value_mode': lambda self: (_RETURN_SWITCH_MODE, self.return_value) if self.return_value is not None else (_ASSIGN_SWITCH_MODE, self.assign_value) if self.assign_value is not None else None, 'extract_return_value': lambda self: self.return_value, 'extract_raise': lambda self: self.raise_node, 'extract_if': lambda self: self.if_node, 'extract_match': lambda self: self.match_node, 'dict_table_node': lambda self: self.dict_node if self.dict_assign_name else None})
 
 
 def _inspect_stmt(stmt: ast.stmt) -> _StmtInfo:
@@ -509,21 +451,7 @@ def _inspect_stmt(stmt: ast.stmt) -> _StmtInfo:
             return _StmtInfo()
 
 
-@dataclass(frozen=True)
-class _ExprShapeInfo:
-    enum_local_name: str
-    valid_members: frozenset[str]
-    if_exp: ast.IfExp | None = None
-    inline_dict: ast.Dict | None = None
-    inline_dict_subj: ast.expr | None = None
-    inline_dict_default: ast.expr | None = None
-    bool_clause: tuple[str, tuple[str, ...], bool] | None = None
-
-    def inline_dict_lookup(self) -> tuple[ast.Dict, ast.expr, ast.expr | None] | None:
-        return (self.inline_dict, self.inline_dict_subj, self.inline_dict_default) if self.inline_dict is not None and self.inline_dict_subj is not None else None
-
-    def matches_inline_switch_expr(self) -> bool:
-        return _parse_enum_test_clause(self.if_exp.test, self.enum_local_name, self.valid_members) is not None if self.if_exp is not None else self.inline_dict_lookup() is not None or self.bool_clause is not None
+_ExprShapeInfo = declare_record('_ExprShapeInfo', [('enum_local_name', 'str'), ('valid_members', 'frozenset[str]'), ('if_exp', 'ast.IfExp | None', None), ('inline_dict', 'ast.Dict | None', None), ('inline_dict_subj', 'ast.expr | None', None), ('inline_dict_default', 'ast.expr | None', None), ('bool_clause', 'tuple[str, tuple[str, ...], bool] | None', None)], namespace={'inline_dict_lookup': lambda self: (self.inline_dict, self.inline_dict_subj, self.inline_dict_default) if self.inline_dict is not None and self.inline_dict_subj is not None else None, 'matches_inline_switch_expr': lambda self: _parse_enum_test_clause(self.if_exp.test, self.enum_local_name, self.valid_members) is not None if self.if_exp is not None else self.inline_dict_lookup() is not None or self.bool_clause is not None})
 
 
 def _inspect_expr_shape(

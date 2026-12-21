@@ -79,16 +79,7 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 
 
-@dataclass(frozen=True)
-class ForeignCodeLanguage:
-    """One non-Python language recognized inside large Python string literals."""
-
-    label: str
-    markers: tuple[str, ...]
-    strong_markers: tuple[str, ...] = ()
-
-    def matches(self, lowered: str) -> bool:
-        return True if any((marker in lowered for marker in self.strong_markers)) else sum((1 for marker in self.markers if marker in lowered)) >= 2
+ForeignCodeLanguage = declare_record('ForeignCodeLanguage', [('label', 'str'), ('markers', 'tuple[str, ...]'), ('strong_markers', 'tuple[str, ...]', ())], namespace={'matches': lambda self, lowered: True if any((marker in lowered for marker in self.strong_markers)) else sum((1 for marker in self.markers if marker in lowered)) >= 2})
 
 
 _FOREIGN_CODE_LANGUAGES: tuple[ForeignCodeLanguage, ...] = (
@@ -217,23 +208,7 @@ def _positive_existence_call_node(node: ast.AST) -> ast.Call | None:
             return None
 
 
-class _DerivedChildPathExprVisitor(ast.NodeVisitor):
-    """Classify derived child-path expressions via `ast.NodeVisitor` dispatch."""
-
-    def generic_visit(self, node: ast.AST) -> bool:
-        return False
-
-    def visit_Div(self, node: ast.Div) -> bool:
-        return True
-
-    def visit_BinOp(self, node: ast.BinOp) -> bool:
-        return bool(self.visit(node.op))
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> bool:
-        return bool(self.visit(node.value))
-
-    def visit_Call(self, node: ast.Call) -> bool:
-        return False if not node.args else _JoinCallableVisitor(len(node.args)).matches(node.func)
+_DerivedChildPathExprVisitor = declare_member('_DerivedChildPathExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: False, visit_Div=lambda self, node: True, visit_BinOp=lambda self, node: bool(self.visit(node.op)), visit_NamedExpr=lambda self, node: bool(self.visit(node.value)), visit_Call=lambda self, node: False if not node.args else _JoinCallableVisitor(len(node.args)).matches(node.func))
 
 
 class _JoinCallableVisitor(ast.NodeVisitor):

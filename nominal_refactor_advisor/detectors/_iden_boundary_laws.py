@@ -18,7 +18,7 @@ All four detectors are 100% structural and generic over any Python codebase:
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -1004,12 +1004,7 @@ class IdenBoundaryModuleFamily(CollectedFamily[IdenBoundaryModuleProjection]):
         ]
 
 
-class _IdenBoundaryDetector(
-    SingleProjectionSpecDetector[IdenBoundaryModuleProjection],
-):
-    """Shared substrate for IDEN boundary law detectors."""
-
-    primary_projection_family = IdenBoundaryModuleFamily
+_IdenBoundaryDetector = declare_member('_IdenBoundaryDetector', (SingleProjectionSpecDetector[IdenBoundaryModuleProjection],), primary_projection_family=IdenBoundaryModuleFamily)
 
 
 class StringlyTypedWireReadDetector(_IdenBoundaryDetector):

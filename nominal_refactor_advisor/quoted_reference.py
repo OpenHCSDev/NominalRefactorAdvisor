@@ -417,33 +417,7 @@ class ModuleReferenceScope:
                 yield name
 
 
-@dataclass(frozen=True)
-class SpelledModule:
-    """A module's dotted name given where a string selects a module.
-
-    `replaced` is the expression the module reference would stand in for (the
-    `import_module(...)` call, the `sys.modules[...]` read, or the literal
-    itself), and `suffix` what follows the reference there (`.__name__` after
-    `-m`); `replaced` is None where no reference has the same meaning
-    (`find_spec`, `__import__`, a membership test, a `sys.modules` method).
-    """
-
-    literal: ast.Constant
-    replaced: ast.expr | None
-    suffix: str = ""
-
-    name = AliasProperty[str]('literal.value')
-
-    def module_reference(self, owner):
-        """The expression that stands where the spelled module is, or None.
-
-        A module the file imports eagerly is its import's reference. The file's
-        own package, where the string itself is the value, is `__package__`:
-        a module with a top-level relative import runs only as a submodule of
-        its package, and the import system sets `__package__` to that package's
-        name, so `__package__` is the string wherever the file does not
-        rebind it."""
-        return None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None
+SpelledModule = declare_record('SpelledModule', [('literal', 'ast.Constant'), ('replaced', 'ast.expr | None'), ('suffix', 'str', '')], namespace={'name': AliasProperty[str]('literal.value'), 'module_reference': lambda self, owner: None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None})
 
 
 class SpelledModules:

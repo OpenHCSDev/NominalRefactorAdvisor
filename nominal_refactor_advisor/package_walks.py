@@ -31,15 +31,7 @@ PackageWalkCall = declare_record('PackageWalkCall', [('receiver', 'str'), ('meth
 KeywordWalk = declare_record('KeywordWalk', [('keyword', 'str'), ('recursive', 'bool')])
 
 
-@dataclass(frozen=True)
-class ClassKeyword:
-    """One class-header keyword: the package name it spells statically, if it does."""
-
-    package: str | None
-    expression: str
-
-    def _keyword_root(self, recursive):
-        return UnresolvedWalkRoot(self.expression) if self.package is None else PackageWalkRoot(package=self.package, recursive=recursive)
+ClassKeyword = declare_record('ClassKeyword', [('package', 'str | None'), ('expression', 'str')], namespace={'_keyword_root': lambda self, recursive: UnresolvedWalkRoot(self.expression) if self.package is None else PackageWalkRoot(package=self.package, recursive=recursive)})
 
 
 @dataclass(frozen=True)

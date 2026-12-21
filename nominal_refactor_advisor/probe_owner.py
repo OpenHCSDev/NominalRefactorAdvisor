@@ -170,20 +170,7 @@ class ProbeOwner(ABC):
         return True
 
 
-@dataclass(frozen=True)
-class ResolvedProbeOwner(ProbeOwner):
-    """The receiver's declared annotation binds to this qualified class."""
-
-    qualified_name: str
-
-    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
-        return context.classes.describe_field(self.qualified_name, field_name)
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return (self.qualified_name,)
-
-    def is_foreign_scanned_owner(self, classes: ScannedClasses, scope: EnclosingClassScope, *, external_decoded: Callable[[str], bool]=lambda _: False) -> bool:
-        return True if self.qualified_name == 'builtins.object' else external_decoded(self.qualified_name) if self.qualified_name not in classes.by_symbol else not scope.owns(self.qualified_name)
+ResolvedProbeOwner = declare_record('ResolvedProbeOwner', [('qualified_name', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: context.classes.describe_field(self.qualified_name, field_name), 'class_symbols': lambda self: (self.qualified_name,), 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: True if self.qualified_name == 'builtins.object' else external_decoded(self.qualified_name) if self.qualified_name not in classes.by_symbol else not scope.owns(self.qualified_name)})
 
 
 TypeCheckerProbeOwner = declare_record('TypeCheckerProbeOwner', [('qualified_name', 'str'), ('inferred', 'str')], _bases=(ProbeOwner,), namespace={'describe': lambda self, field_name, context: f'{context.classes.describe_field(self.qualified_name, field_name)} (the type checker infers `{self.inferred}`)', 'class_symbols': lambda self: (self.qualified_name,), 'is_foreign_scanned_owner': lambda self, classes, scope, *, external_decoded=lambda _: False: not scope.owns(self.qualified_name)})

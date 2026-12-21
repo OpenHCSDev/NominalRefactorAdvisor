@@ -8,7 +8,7 @@ factorings; each finding carries the prescription.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import os
 from abc import ABC, abstractmethod
@@ -95,22 +95,10 @@ class ScanJoinedEscapeDetector(
         return self.findings_from_sites((site for module in projections for site in module.sites), self.joined(projections))
 
 
-class FileScopedEscapeDetector(
-    ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],
-):
-    """Scan-joined escape detector grouping findings one per declaring file."""
-
-    def restater_of(self, site: ScanSiteT, context: ContextT) -> tuple[str, str, str]:
-        return (site.file_path, '', '')
+FileScopedEscapeDetector = declare_member('FileScopedEscapeDetector', (ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],), restater_of=lambda self, site, context: (site.file_path, '', ''))
 
 
-class GroupMembershipEscapeDetector(
-    FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],
-):
-    """File-scoped escape detector admitting sites whose `group` is in the joined set."""
-
-    def restates(self, site: RestatingSite, context: frozenset[str]) -> bool:
-        return site.group in context
+GroupMembershipEscapeDetector = declare_member('GroupMembershipEscapeDetector', (FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],), restates=lambda self, site, context: site.group in context)
 
 
 @sheddable_lru_cache(maxsize=16384)
@@ -208,11 +196,7 @@ class NumberedSiblingDetector(
 NamedElsewhere = declare_record('NamedElsewhere', [('modules_by_name', 'dict[str, frozenset[str]]'), ('attr_reads_by_name', 'dict[str, int]')], namespace={'admits': lambda self, site: site.admitted_by(self.modules_by_name, self.attr_reads_by_name)})
 
 
-class _CallableFamilyOwner(DefinedOrAbsent[str]):
-    """The declaration whose callable binding the canonical MRO lookup selected."""
-
-    def defined(self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration) -> tuple[str, ...]:
-        return (owner.symbol,)
+_CallableFamilyOwner = declare_member('_CallableFamilyOwner', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))
 
 
 class SingleSiteFamilyDetector(

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import copy
@@ -627,15 +627,7 @@ class DispatchMatchMode(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class DirectMatchMode(DispatchMatchMode):
-    """Unconditional registry lookup match."""
-
-    def format_terminal(self, *, lookup_line: str, case_type_binding: str, call_arguments: str, return_line: str, fallback_lines: tuple[str, ...]) -> tuple[str, ...]:
-        return (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), return_line)
-
-    def format_branch(self, *, lookup_line: str, case_type_binding: str, call_arguments: str, hit_lines: tuple[str, ...], fallback_lines: tuple[str, ...]) -> tuple[str, ...]:
-        return (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), 'else:', *(f'    {line}' for line in hit_lines)) if fallback_lines else (lookup_line, f'if {case_type_binding} is not None:', *(f'    {line}' for line in hit_lines))
+DirectMatchMode = declare_record('DirectMatchMode', _bases=(DispatchMatchMode,), namespace={'format_terminal': lambda self, *, lookup_line, case_type_binding, call_arguments, return_line, fallback_lines: (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), return_line), 'format_branch': lambda self, *, lookup_line, case_type_binding, call_arguments, hit_lines, fallback_lines: (lookup_line, f'if {case_type_binding} is None:', *(f'    {line}' for line in fallback_lines), 'else:', *(f'    {line}' for line in hit_lines)) if fallback_lines else (lookup_line, f'if {case_type_binding} is not None:', *(f'    {line}' for line in hit_lines))})
 
 
 @dataclass(frozen=True)
@@ -2877,12 +2869,7 @@ class LiteralDispatchFindingRecipeSynthesizer(
 
 
 
-class LiteralDispatchLeadRecipeSynthesizer(
-    LiteralDispatchFindingRecipeSynthesizer,
-):
-    """Synthesize recipes for provable synchronous leads; route open leads to source design."""
-
-    non_convertible_needs = NeededInput.SOURCE_CHANGE
+LiteralDispatchLeadRecipeSynthesizer = declare_member('LiteralDispatchLeadRecipeSynthesizer', (LiteralDispatchFindingRecipeSynthesizer,), non_convertible_needs=NeededInput.SOURCE_CHANGE)
 
 
 def _require_support_imports_preserve_dependency_boundary(

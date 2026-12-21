@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import (
@@ -48,20 +48,10 @@ class CompactCallBindingViolation(StrEnum):
     INVALID_DESCRIPTOR_ACCESS = "invalid_descriptor_access"
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactCallArgument(Generic[CallValueT], DataclassGraphValue):
-    value: CallValueT
-    is_unpacked: bool = False
+CompactCallArgument = declare_record('CompactCallArgument', [('value', 'CallValueT'), ('is_unpacked', 'bool', False)], _bases=(Generic[CallValueT], DataclassGraphValue), slots=True, eq=False)
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactKeywordArgument(Generic[CallValueT], DataclassGraphValue):
-    name: str | None
-    value: CallValueT
-
-    @property
-    def is_unpacked(self) -> bool:
-        return self.name is None
+CompactKeywordArgument = declare_record('CompactKeywordArgument', [('name', 'str | None'), ('value', 'CallValueT')], _bases=(Generic[CallValueT], DataclassGraphValue), slots=True, eq=False, namespace={'is_unpacked': property(lambda self: self.name is None)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,28 +146,13 @@ class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParam
 UndefaultedUnannotatedParameter = declare_record('UndefaultedUnannotatedParameter', _bases=(UndefaultedFunctionParameter, UnannotatedParameter), slots=True)
 
 
-class ParameterRecord(ParameterDefaultQuestion[CompactFunctionParameter]):
-    """The binding record a declared parameter source projects to."""
-
-    def defaulted(self, source: DefaultedParameterSource) -> CompactFunctionParameter:
-        return CompactFunctionParameter.declared_by(
-            source.argument, source.kind
-        ).defaulted()
-
-    def undefaulted(
-        self, source: UndefaultedParameterSource
-    ) -> CompactFunctionParameter:
-        return CompactFunctionParameter.declared_by(source.argument, source.kind)
+ParameterRecord = declare_member('ParameterRecord', (ParameterDefaultQuestion[CompactFunctionParameter],), defaulted=lambda self, source: CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted(), undefaulted=lambda self, source: CompactFunctionParameter.declared_by(source.argument, source.kind))
 
 
 PARAMETER_RECORD = ParameterRecord()
 
 
-@dataclass(frozen=True, slots=True)
-class CompactBoundCallArgument(Generic[CallValueT]):
-    parameter_name: str
-    values: tuple[CallValueT, ...]
-    keyword_names: tuple[str | None, ...]
+CompactBoundCallArgument = declare_record('CompactBoundCallArgument', [('parameter_name', 'str'), ('values', 'tuple[CallValueT, ...]'), ('keyword_names', 'tuple[str | None, ...]')], _bases=(Generic[CallValueT],), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,28 +182,7 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
-    arguments: tuple[CompactBoundCallArgument[CallValueT], ...]
-
-    is_exact = ConstantProperty[bool](True)
-
-    violation = ConstantProperty[None](None)
-
-    def argument_for(
-        self, parameter_name: str
-    ) -> CompactBoundCallArgument[CallValueT] | None:
-        return next(
-            (
-                argument
-                for argument in self.arguments
-                if argument.parameter_name == parameter_name
-            ),
-            None,
-        )
-
-    def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
-        return self
+ExactCompactCallBinding = declare_record('ExactCompactCallBinding', [('arguments', 'tuple[CompactBoundCallArgument[CallValueT], ...]')], _bases=(CompactCallBinding[CallValueT],), slots=True, namespace={'is_exact': ConstantProperty[bool](True), 'violation': ConstantProperty[None](None), 'argument_for': lambda self, parameter_name: next((argument for argument in self.arguments if argument.parameter_name == parameter_name), None), 'require_exact': lambda self: self})
 
 
 @dataclass(frozen=True, slots=True)

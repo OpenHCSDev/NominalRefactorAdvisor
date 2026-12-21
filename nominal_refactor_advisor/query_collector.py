@@ -308,12 +308,7 @@ class _SuperCalleeTypeResolver(_CurrentClassCalleeTypeResolver):
     callee_name = "super"
 
 
-class _TypeCalleeTypeResolver(_SpecialCalleeTypeResolver):
-    callee_name = "type"
-
-    @classmethod
-    def resolve(cls, collector: _ReferenceAndFieldCollector, call_node: ast.Call) -> str:
-        return collector._infer_expr_type(call_node.args[0]) if len(call_node.args) == 1 else ''
+_TypeCalleeTypeResolver = declare_member('_TypeCalleeTypeResolver', (_SpecialCalleeTypeResolver,), callee_name='type', resolve=classmethod(lambda cls, collector, call_node: collector._infer_expr_type(call_node.args[0]) if len(call_node.args) == 1 else ''))
 
 
 def _call_callee_type_probe(node: ast.AST, collector: _ReferenceAndFieldCollector, call_node: ast.Call):

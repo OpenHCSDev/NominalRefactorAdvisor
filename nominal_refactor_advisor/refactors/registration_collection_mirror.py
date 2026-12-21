@@ -96,12 +96,7 @@ class _CollectionShape(ABC):
 _UnorderedCollectionShape = declare_member('_UnorderedCollectionShape', (_CollectionShape,), allows_unknown_order=lambda self, *, order_independent: True, matches_items=lambda self, items, expected, *, order_independent=False: len(items) == len(expected) and set(items) == set(expected))
 
 
-class _TupleShape(_CollectionShape):
-    def wrap_expr(self, base_expr: str, *, already_tuple: bool) -> str:
-        return base_expr if already_tuple else f'tuple({base_expr})'
-
-    def comprehension_expr(self, generator_clause: str) -> str:
-        return f"tuple({generator_clause})"
+_TupleShape = declare_member('_TupleShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: base_expr if already_tuple else f'tuple({base_expr})', comprehension_expr=lambda self, generator_clause: f'tuple({generator_clause})')
 
 
 _ListShape = declare_member('_ListShape', (_CollectionShape,), wrap_expr=lambda self, base_expr, *, already_tuple: f'list({base_expr})', comprehension_expr=lambda self, generator_clause: f'[{generator_clause}]')

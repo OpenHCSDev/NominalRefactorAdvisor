@@ -872,16 +872,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         return 1 if not self.uses_process_pool else max(1, self.work_item_count // (self.effective_worker_count * 2))
 
 
-class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
-    """Receive parallel child work; compute when child capacity would run inline."""
-
-    memory_cost_type = QueryWorkerMemoryCost
-
-    _worker_capacity = AliasProperty[int]('memory_worker_ceiling')
-
-    @property
-    def parent_batch_count(self) -> int:
-        return int(not self.uses_process_pool)
+ReceivingAnalysisWorkerPlan = declare_member('ReceivingAnalysisWorkerPlan', (DetectorAnalysisWorkerPlan,), memory_cost_type=QueryWorkerMemoryCost, _worker_capacity=AliasProperty[int]('memory_worker_ceiling'), parent_batch_count=property(lambda self: int(not self.uses_process_pool)))
 
 
 class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):

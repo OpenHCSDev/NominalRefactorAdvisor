@@ -517,24 +517,7 @@ class ReferenceLookedUpMemberOperation(ReferenceNamedClassOperation):
         return parsed.syntax_index.parent_by_node[node]
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReferenceMemberSpellingOperation(ReferenceNamedClassOperation):
-    """Write a family member's spelling literal compared or matched in code as `MemberClass.attribute`.
-
-    The literal matches one scanned class whose attribute is proved to equal the
-    literal at runtime (explicit class constant, stored `__init_subclass__`
-    keyword, or declared `DerivedSpelling` rule), and the comparison is not the
-    class's own attribute tested against its literal. The class is bound via
-    `DeclaredIdentities.class_import` without shadowing or closing an import cycle.
-    """
-
-    position_tags: ClassVar[frozenset[str]] = frozenset((MemberSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Reference the declaring class's spelling attribute instead of restating the string literal."
-    )
-
-    def named(self, detail, identities, path):
-        return identities.member_spelling_reference(detail, path)
+ReferenceMemberSpellingOperation = declare_record('ReferenceMemberSpellingOperation', [('position_tags', 'ClassVar[frozenset[str]]', frozenset((MemberSpelling.tag,))), ('default_rationale', 'ClassVar[str]', "Reference the declaring class's spelling attribute instead of restating the string literal.")], _bases=(ReferenceNamedClassOperation,), kw_only=True, namespace={'named': lambda self, detail, identities, path: identities.member_spelling_reference(detail, path)})
 
 
 class DeclarationReferenceFindingRecipeSynthesizer(

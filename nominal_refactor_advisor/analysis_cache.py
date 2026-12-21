@@ -307,26 +307,10 @@ class AnalysisExecutionPlanLookup:
         return execution_plan
 
 
-@dataclass(frozen=True)
-class AnalysisFindingSummaryCachePayload:
-    """Persisted count-only analysis result with its invalidation identity."""
-
-    identity: AnalysisCacheIdentity
-    summary: FindingSummary
-
-    def lookup(self, requested_identity: AnalysisCacheIdentity) -> AnalysisFindingSummaryLookup:
-        return AnalysisFindingSummaryLookup(Miss) if self.identity != requested_identity else AnalysisFindingSummaryLookup(Hit, self)
+AnalysisFindingSummaryCachePayload = declare_record('AnalysisFindingSummaryCachePayload', [('identity', 'AnalysisCacheIdentity'), ('summary', 'FindingSummary')], namespace={'lookup': lambda self, requested_identity: AnalysisFindingSummaryLookup(Miss) if self.identity != requested_identity else AnalysisFindingSummaryLookup(Hit, self)})
 
 
-@dataclass(frozen=True)
-class AnalysisExecutionPlanCachePayload:
-    """Persisted execution plan with its exact invalidation identity."""
-
-    identity: AnalysisExecutionPlanCacheIdentity
-    execution_plan: RefactorExecutionPlanReport
-
-    def lookup(self, requested_identity: AnalysisExecutionPlanCacheIdentity) -> AnalysisExecutionPlanLookup:
-        return AnalysisExecutionPlanLookup(Miss) if self.identity != requested_identity else AnalysisExecutionPlanLookup(Hit, self.execution_plan)
+AnalysisExecutionPlanCachePayload = declare_record('AnalysisExecutionPlanCachePayload', [('identity', 'AnalysisExecutionPlanCacheIdentity'), ('execution_plan', 'RefactorExecutionPlanReport')], namespace={'lookup': lambda self, requested_identity: AnalysisExecutionPlanLookup(Miss) if self.identity != requested_identity else AnalysisExecutionPlanLookup(Hit, self.execution_plan)})
 
 
 @dataclass(frozen=True)
@@ -453,16 +437,7 @@ class CachedSourceFileSignature(FileStat):
             pending.append(self)
 
 
-@dataclass(frozen=True)
-class SourceFileSignatureCachePayload:
-    """Persisted manifest of source-content signatures for cache identity building."""
-
-    schema: SourceFileSignatureCacheSchema
-    entries: tuple[CachedSourceFileSignature, ...]
-
-    def current_entries_by_path(self) -> dict[str, CachedSourceFileSignature] | None:
-        """Project current-schema entries into their runtime lookup index."""
-        return None if self.schema != source_file_signature_cache_schema else {entry.path: entry for entry in self.entries}
+SourceFileSignatureCachePayload = declare_record('SourceFileSignatureCachePayload', [('schema', 'SourceFileSignatureCacheSchema'), ('entries', 'tuple[CachedSourceFileSignature, ...]')], namespace={'current_entries_by_path': lambda self: None if self.schema != source_file_signature_cache_schema else {entry.path: entry for entry in self.entries}})
 
 
 def detector_implementation_module_names(
@@ -1238,60 +1213,10 @@ class ContextualModuleAnalysisCacheIdentity(
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class GlobalDetectorAnalysisCacheIdentity(
-    ReprCacheTokenMixin,
-    AnalysisCacheEntryContext,
-):
-    """Invalidation identity for one global detector keyed by semantic context."""
-
-    context_signature: str
-
-    @classmethod
-    def from_global_context(
-        cls,
-        config: DetectorConfig,
-        detector_type: type[IssueDetector],
-        context_signature: str,
-        presentation_roots: tuple[Path | str, ...] = (),
-    ) -> GlobalDetectorAnalysisCacheIdentity:
-        return cls(
-            config=config,
-            detector_registry=DetectorRegistrySignature.from_detector_types(
-                (detector_type,)
-            ),
-            python_version=PythonVersion.running(),
-            context_signature=context_signature,
-            presentation_roots=presentation_root_texts(presentation_roots),
-        )
+GlobalDetectorAnalysisCacheIdentity = declare_record('GlobalDetectorAnalysisCacheIdentity', [('context_signature', 'str')], _bases=(ReprCacheTokenMixin, AnalysisCacheEntryContext), kw_only=True, namespace={'from_global_context': classmethod(lambda cls, config, detector_type, context_signature, presentation_roots=(): cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types((detector_type,)), python_version=PythonVersion.running(), context_signature=context_signature, presentation_roots=presentation_root_texts(presentation_roots)))})
 
 
-@dataclass(frozen=True, kw_only=True)
-class GlobalDetectorFamilyAnalysisCacheIdentity(
-    ReprCacheTokenMixin,
-    AnalysisCacheEntryContext,
-):
-    """Report-independent output identity for one exact global detector family."""
-
-    context_signature: str
-
-    @classmethod
-    def from_global_context(
-        cls,
-        config: DetectorConfig,
-        detector_types: tuple[type[IssueDetector], ...],
-        context_signature: str,
-        presentation_roots: tuple[Path | str, ...] = (),
-    ) -> GlobalDetectorFamilyAnalysisCacheIdentity:
-        return cls(
-            config=config,
-            detector_registry=DetectorRegistrySignature.from_detector_types(
-                detector_types
-            ),
-            python_version=PythonVersion.running(),
-            context_signature=context_signature,
-            presentation_roots=presentation_root_texts(presentation_roots),
-        )
+GlobalDetectorFamilyAnalysisCacheIdentity = declare_record('GlobalDetectorFamilyAnalysisCacheIdentity', [('context_signature', 'str')], _bases=(ReprCacheTokenMixin, AnalysisCacheEntryContext), kw_only=True, namespace={'from_global_context': classmethod(lambda cls, config, detector_types, context_signature, presentation_roots=(): cls(config=config, detector_registry=DetectorRegistrySignature.from_detector_types(detector_types), python_version=PythonVersion.running(), context_signature=context_signature, presentation_roots=presentation_root_texts(presentation_roots)))})
 
 
 AnalysisCacheEntryIdentity: TypeAlias = (

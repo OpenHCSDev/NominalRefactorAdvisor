@@ -204,13 +204,7 @@ class _ClassRecord:
         return ends[0] if ends else self.cls_node.lineno
 
 
-@dataclass(frozen=True)
-class _LookupMethodSpec:
-    param_name: str
-    attr_suffix: str = ""
-
-    def matches_keyword(self, keyword_name: str) -> bool:
-        return True if not self.param_name else keyword_name == self.param_name
+_LookupMethodSpec = declare_record('_LookupMethodSpec', [('param_name', 'str'), ('attr_suffix', 'str', '')], namespace={'matches_keyword': lambda self, keyword_name: True if not self.param_name else keyword_name == self.param_name})
 
 
 _FoldedShadowEnumPlan = declare_record('_FoldedShadowEnumPlan', [('source_path', 'str'), ('source_module', 'str'), ('base_record', '_ClassRecord'), ('enum_record', '_ClassRecord'), ('key_attribute', 'str'), ('intermediate_records', 'tuple[_ClassRecord, ...]'), ('leaf_records', 'tuple[tuple[_ClassRecord, str], ...]'), ('deleted_line_spans', 'tuple[tuple[int, int], ...]'), ('folded_methods_source', 'str'), ('source_char_edits', 'tuple[_CharSpanEdit, ...]'), ('other_file_replacements', 'Mapping[str, str]')])

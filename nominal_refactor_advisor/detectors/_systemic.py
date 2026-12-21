@@ -5,7 +5,7 @@ axis authority, registration, and other repo-wide architectural smells.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import abstractmethod
@@ -501,15 +501,7 @@ def _compact_implicit_self_mixin_facts(
     return tuple(facts)
 
 
-class CompactRemainingSystemicModuleProjectionFamily(
-    CollectedFamily[CompactRemainingSystemicModuleProjection]
-):
-    item_type = CompactRemainingSystemicModuleProjection
-    cache_payload_max_bytes = 1_000_000
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[CompactRemainingSystemicModuleProjection]:
-        return [CompactRemainingSystemicModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, concrete_type_functions=_compact_concrete_type_case_function_facts(parsed_module), implicit_self_mixins=_compact_implicit_self_mixin_facts(parsed_module))]
+CompactRemainingSystemicModuleProjectionFamily = declare_member('CompactRemainingSystemicModuleProjectionFamily', (CollectedFamily[CompactRemainingSystemicModuleProjection],), item_type=CompactRemainingSystemicModuleProjection, cache_payload_max_bytes=1000000, collect=classmethod(lambda cls, parsed_module: [CompactRemainingSystemicModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, concrete_type_functions=_compact_concrete_type_case_function_facts(parsed_module), implicit_self_mixins=_compact_implicit_self_mixin_facts(parsed_module))]))
 
 
 def _compact_class_for_detector_name(class_index: CompactClassFamilyIndex, *, module_name: str, class_name: str) -> CompactIndexedClass | None:
@@ -872,10 +864,7 @@ _SINGLE_TEMPLATE_CALL_METRICS = OrchestrationMetrics(
 ProjectionPropertyFamilyCandidate = declare_record('ProjectionPropertyFamilyCandidate', [('property_names', 'tuple[str, ...]'), ('line_numbers', 'tuple[int, ...]'), ('base_names', 'tuple[str, ...]')], _bases=(ClassLineWitnessCandidate,), namespace={'evidence_locations': property(lambda self: tuple((SourceLocation(self.file_path, line, f'{self.class_name}.{property_name}') for line, property_name in zip(self.line_numbers, self.property_names, strict=True))))})
 
 
-@dataclass(frozen=True)
-class SelfAttributeAuthority:
-    def attr_name(self, node: ast.AST) -> str | None:
-        return node.attr if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == 'self') else None
+SelfAttributeAuthority = declare_record('SelfAttributeAuthority', namespace={'attr_name': lambda self, node: node.attr if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == 'self') else None})
 
 
 SELF_ATTRIBUTE_AUTHORITY = SelfAttributeAuthority()
@@ -1071,11 +1060,7 @@ def _collection_projection_property_family_candidates(
     )
 
 
-class CollectionProjectionPropertyFamilyDetectorBase(
-    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
-    ModuleCollectorCandidateDetector[CollectionProjectionPropertyFamilyCandidate],
-):
-    """Detector base pairing collection-projection detection with descriptor derivation."""
+CollectionProjectionPropertyFamilyDetectorBase = declare_member('CollectionProjectionPropertyFamilyDetectorBase', (CollectionProjectionPropertyFamilyFindingRecipeSynthesizer, ModuleCollectorCandidateDetector[CollectionProjectionPropertyFamilyCandidate]))
 
 
 declare_candidate_rule_detector(
@@ -3243,36 +3228,7 @@ declare_candidate_rule_detector(
 )
 
 
-class KeyedRecordInfrastructureDetector(
-    ConfiguredModuleCollectorCandidateDetector[KeyedRecordInfrastructureCandidate]
-):
-    candidate_collector = _keyed_record_infrastructure_candidates
-    finding_spec = high_confidence_spec(
-        PatternId.AUTHORITATIVE_SCHEMA,
-        "Manual keyed-record infrastructure should derive from one substrate",
-        "Repeated keyed records, indexes, and lookup mechanics create writable mapping authorities beside their record declarations. The docs prefer one typed keyed-record substrate whose indexes and lookup behavior are derived from declared records.",
-        "single authoritative typed keyed-record substrate with derived indexes",
-        "manual keyed-record construction or registration and lookup mechanics repeat across tables",
-        (
-            CapabilityTag.AUTHORITATIVE_MAPPING,
-            CapabilityTag.CLOSED_FAMILY_DISPATCH,
-            CapabilityTag.PROVENANCE,
-        ),
-        (
-            ObservationTag.BUILDER_CALL,
-            ObservationTag.DATAFLOW_ROOT,
-            ObservationTag.CLASS_FAMILY,
-        ),
-    )
-
-    def _finding_for_candidate(
-        self, candidate: KeyedRecordInfrastructureCandidate
-    ) -> RefactorFinding:
-        return self.build_finding(
-            candidate.finding_summary,
-            candidate.finding_evidence,
-            metrics=candidate.finding_metrics,
-        )
+KeyedRecordInfrastructureDetector = declare_member('KeyedRecordInfrastructureDetector', (ConfiguredModuleCollectorCandidateDetector[KeyedRecordInfrastructureCandidate],), candidate_collector=_keyed_record_infrastructure_candidates, finding_spec=high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Manual keyed-record infrastructure should derive from one substrate', 'Repeated keyed records, indexes, and lookup mechanics create writable mapping authorities beside their record declarations. The docs prefer one typed keyed-record substrate whose indexes and lookup behavior are derived from declared records.', 'single authoritative typed keyed-record substrate with derived indexes', 'manual keyed-record construction or registration and lookup mechanics repeat across tables', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.PROVENANCE), (ObservationTag.BUILDER_CALL, ObservationTag.DATAFLOW_ROOT, ObservationTag.CLASS_FAMILY)), _finding_for_candidate=lambda self, candidate: self.build_finding(candidate.finding_summary, candidate.finding_evidence, metrics=candidate.finding_metrics))
 
 
 class ManualStructuralRecordMechanicsDetector(
@@ -3567,14 +3523,7 @@ declare_candidate_rule_detector(
 )
 
 
-class CandidateCollectorBoilerplateDetectorBase(
-    ModuleCollectorCandidateDetector[CandidateCollectorBoilerplateCandidate],
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Compose collector-boilerplate detection with its proved refactor."""
-
-    operation_type = DeriveCandidateCollectorOperation
+CandidateCollectorBoilerplateDetectorBase = declare_member('CandidateCollectorBoilerplateDetectorBase', (ModuleCollectorCandidateDetector[CandidateCollectorBoilerplateCandidate], SourceReprovedLineWitnessFindingRecipeSynthesizer, ClassFamilyAuthorityConcept), operation_type=DeriveCandidateCollectorOperation)
 
 
 declare_candidate_rule_detector(
@@ -3636,14 +3585,7 @@ declare_candidate_rule_detector(
 )
 
 
-class DeclarativeDetectorClassDetectorBase(
-    ModuleCollectorCandidateDetector[DeclarativeDetectorClassCandidate],
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Compose declarative-shell detection with its executable replacement."""
-
-    operation_type = DeclareDetectorClassOperation
+DeclarativeDetectorClassDetectorBase = declare_member('DeclarativeDetectorClassDetectorBase', (ModuleCollectorCandidateDetector[DeclarativeDetectorClassCandidate], SourceReprovedLineWitnessFindingRecipeSynthesizer, ClassFamilyAuthorityConcept), operation_type=DeclareDetectorClassOperation)
 
 
 DeclarativeDetectorClassDetector = declare_candidate_rule_detector(
@@ -3874,14 +3816,7 @@ declare_candidate_rule_detector(
 )
 
 
-class DirectBuildFindingRendererDetectorBase(
-    ModuleCollectorCandidateDetector[DirectBuildFindingRendererCandidate],
-    SourceReprovedLineWitnessFindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-):
-    """Compose direct-renderer detection with its executable replacement."""
-
-    operation_type = DeclareCandidateFindingRendererOperation
+DirectBuildFindingRendererDetectorBase = declare_member('DirectBuildFindingRendererDetectorBase', (ModuleCollectorCandidateDetector[DirectBuildFindingRendererCandidate], SourceReprovedLineWitnessFindingRecipeSynthesizer, ClassFamilyAuthorityConcept), operation_type=DeclareCandidateFindingRendererOperation)
 
 
 DirectBuildFindingRendererDetector = declare_candidate_rule_detector(

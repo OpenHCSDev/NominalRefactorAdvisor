@@ -1,6 +1,7 @@
 """Declaration-owned JSON payload semantics for the codemod DSL."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -337,20 +338,7 @@ class DiscriminatedPayloadRecord(CodemodPayloadRecord):
         )
 
 
-@dataclass(frozen=True)
-class _MissingDefaultStringPayloadValueCodec(
-    StringPayloadValueCodec[StringPayloadValueT],
-    Generic[StringPayloadValueT],
-):
-    """Shared missing-value mechanics for declared string policy leaves."""
-
-    missing_value: StringPayloadValueT
-
-    def value_when_missing(self, field_name: str) -> StringPayloadValueT:
-        return self.missing_value
-
-    def serialize_missing(self) -> JsonValue:
-        return None
+_MissingDefaultStringPayloadValueCodec = declare_record('_MissingDefaultStringPayloadValueCodec', [('missing_value', 'StringPayloadValueT')], _bases=(StringPayloadValueCodec[StringPayloadValueT], Generic[StringPayloadValueT]), namespace={'value_when_missing': lambda self, field_name: self.missing_value, 'serialize_missing': lambda self: None})
 
 
 @dataclass(frozen=True)
@@ -368,22 +356,10 @@ class _AllowEmptyDefaultStringPayloadValueCodec(
         pass
 
 
-@dataclass(frozen=True)
-class EmptyDefaultStringPayloadValueCodec(
-    _AllowEmptyDefaultStringPayloadValueCodec[str]
-):
-    """Accept empty strings and default an absent field to the empty string."""
-
-    missing_value: str = ""
+EmptyDefaultStringPayloadValueCodec = declare_record('EmptyDefaultStringPayloadValueCodec', [('missing_value', 'str', '')], _bases=(_AllowEmptyDefaultStringPayloadValueCodec[str],))
 
 
-@dataclass(frozen=True)
-class OptionalStringPayloadValueCodec(
-    _AllowEmptyDefaultStringPayloadValueCodec[str | None]
-):
-    """Accept empty strings and optionally default an absent field."""
-
-    missing_value: str | None = None
+OptionalStringPayloadValueCodec = declare_record('OptionalStringPayloadValueCodec', [('missing_value', 'str | None', None)], _bases=(_AllowEmptyDefaultStringPayloadValueCodec[str | None],))
 
 
 class _StrEnumPayloadValueCodec(
@@ -587,15 +563,7 @@ class NonNegativeIntegerPayloadValueCodec(
         return value
 
 
-@dataclass(frozen=True)
-class IntegerPayloadValueCodec(NonNegativeIntegerPayloadValueCodec[int | None]):
-    """Optional non-negative integer payload semantics."""
-
-    def value_when_missing(self, field_name: str) -> int | None:
-        return None
-
-    def serialize_missing(self) -> JsonValue:
-        return None
+IntegerPayloadValueCodec = declare_record('IntegerPayloadValueCodec', _bases=(NonNegativeIntegerPayloadValueCodec[int | None],), namespace={'value_when_missing': lambda self, field_name: None, 'serialize_missing': lambda self: None})
 
 
 @dataclass(frozen=True)
@@ -730,12 +698,7 @@ class PayloadRecordArrayValueCodec(
         return tuple(serialized)
 
 
-@dataclass(frozen=True)
-class PayloadFieldDeclaration(Generic[PayloadValueT]):
-    """Wire semantics owned by one dataclass constructor field."""
-
-    codec: PayloadValueCodec[PayloadValueT]
-    field_name: str | None = None
+PayloadFieldDeclaration = declare_record('PayloadFieldDeclaration', [('codec', 'PayloadValueCodec[PayloadValueT]'), ('field_name', 'str | None', None)], _bases=(Generic[PayloadValueT],))
 
 
 _PAYLOAD_FIELD_DECLARATION = object()

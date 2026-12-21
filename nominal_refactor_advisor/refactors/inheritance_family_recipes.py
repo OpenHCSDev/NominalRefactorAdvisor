@@ -1,6 +1,7 @@
 """Standalone finding-recipe synthesizers for inheritance, mixin, and sibling-duplication detectors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from collections.abc import Sequence
@@ -473,27 +474,10 @@ class RepeatedSiblingPredicateFindingRecipeSynthesizer(
         )
 
 
-class SemanticOverlapFamilyStandaloneSynthesizer(
-    SemanticOverlapMethodFindingRecipeSynthesizer
-):
-    """Standalone synthesizer binding semantic-overlap family detectors without MRO bloat."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
-        return _registered_detectors(
-            "semantic_overlap_method_family",
-            "overlapping_inheritance_families",
-        )
+SemanticOverlapFamilyStandaloneSynthesizer = declare_member('SemanticOverlapFamilyStandaloneSynthesizer', (SemanticOverlapMethodFindingRecipeSynthesizer,), target_detector_types=classmethod(lambda cls: _registered_detectors('semantic_overlap_method_family', 'overlapping_inheritance_families')))
 
 
-class RepeatedPropertyAliasStandaloneSynthesizer(
-    AttributeAliasMethodFindingRecipeSynthesizer
-):
-    """Standalone synthesizer binding repeated property alias hooks without MRO bloat."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
-        return _registered_detectors("repeated_property_alias_hooks")
+RepeatedPropertyAliasStandaloneSynthesizer = declare_member('RepeatedPropertyAliasStandaloneSynthesizer', (AttributeAliasMethodFindingRecipeSynthesizer,), target_detector_types=classmethod(lambda cls: _registered_detectors('repeated_property_alias_hooks')))
 
 
 class ParallelUnrootedFamilyStandaloneSynthesizer(

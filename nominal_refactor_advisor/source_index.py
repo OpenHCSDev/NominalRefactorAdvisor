@@ -1,7 +1,7 @@
 """Source-address index for compact, evidence-grounded agent targeting."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import gc
@@ -49,23 +49,13 @@ SourceTargetIdentityValueT = TypeVar(
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTargetIdentity(Generic[SourceTargetIdentityValueT]):
-    """Source-index target identity fields shared by selectors and resolved spans."""
-
-    target_id: SourceTargetIdentityValueT
-    file_path: SourceTargetIdentityValueT
+SourceTargetIdentity = declare_record('SourceTargetIdentity', [('target_id', 'SourceTargetIdentityValueT'), ('file_path', 'SourceTargetIdentityValueT')], _bases=(Generic[SourceTargetIdentityValueT],), kw_only=True)
 
 
 AstTargetGeometryKey = declare_record('AstTargetGeometryKey', [('qualname', 'str'), ('line', 'int'), ('end_line', 'int')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTargetSpan(SourceTargetIdentity[str], AstTargetGeometryKey):
-    """Resolved source-index target span shared by codemod analyses."""
-
-    target_id: str
-    file_path: str
+SourceTargetSpan = declare_record('SourceTargetSpan', [('target_id', 'str'), ('file_path', 'str')], _bases=(SourceTargetIdentity[str], AstTargetGeometryKey), kw_only=True)
 
 
 IndexKeyT = TypeVar("IndexKeyT")
@@ -911,14 +901,7 @@ def ast_target_digests_authority_module_target_digest(module: ParsedModule, file
 ModuleAstTargetArtifacts = declare_record('ModuleAstTargetArtifacts', [('artifacts', 'AstTargetBuildArtifacts')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(ast_target_digests_authority_artifacts(parsed_module, SourceFileDigest.from_module(parsed_module))))})
 
 
-class AstTargetDigestFamily(CollectedFamily[AstTargetDigest]):
-    """Persistent SQLite-cached per-module AST target digests for lazy SourceIndex builds."""
-
-    item_type = AstTargetDigest
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[AstTargetDigest]:
-        return list(parsed_module.fact(ModuleAstTargetArtifacts).artifacts.targets)
+AstTargetDigestFamily = declare_member('AstTargetDigestFamily', (CollectedFamily[AstTargetDigest],), item_type=AstTargetDigest, collect=classmethod(lambda cls, parsed_module: list(parsed_module.fact(ModuleAstTargetArtifacts).artifacts.targets)))
 
 
 @dataclass(frozen=True)

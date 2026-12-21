@@ -778,19 +778,7 @@ class BaseBundle:
         return '' if '' in unique or len(unique) != 1 else _explicit_metaclass_keyword_text(snapshot, self.anchor)
 
 
-@dataclass(frozen=True, kw_only=True)
-class _OverlapClassFamilyOperation(RepositorySourceReprovedOperation):
-    """Operation claiming `self.target`'s `OverlapClass` as `CLASS_FAMILY`."""
-
-    def current_source_authority_claims(
-        self, context: CodemodSelectorContext
-    ) -> tuple[AuthorityClaim, ...]:
-        return (
-            ast_target_authority_claim_from_target(
-                OverlapClass.require(context.execution_snapshot(), self.target),
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-            ),
-        )
+_OverlapClassFamilyOperation = declare_record('_OverlapClassFamilyOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'current_source_authority_claims': lambda self, context: (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)})
 
 
 @dataclass(frozen=True, kw_only=True)

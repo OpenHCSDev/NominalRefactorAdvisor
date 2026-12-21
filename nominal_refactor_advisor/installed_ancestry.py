@@ -93,14 +93,7 @@ def _module_class_self_attributes(root: ast.AST) -> list[InstalledClassSelfAttri
     return _result
 
 
-class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttributes]):
-    """Disk-cached per-class `self.<name>` writes for an installed module."""
-
-    item_type = InstalledClassSelfAttributes
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[InstalledClassSelfAttributes]:
-        return _module_class_self_attributes(parsed_module.module)
+InstalledClassSelfAttributesFamily = declare_member('InstalledClassSelfAttributesFamily', (CollectedFamily[InstalledClassSelfAttributes],), item_type=InstalledClassSelfAttributes, collect=classmethod(lambda cls, parsed_module: _module_class_self_attributes(parsed_module.module)))
 
 
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:

@@ -1,7 +1,7 @@
 """Proof objects for query facades displaced from their nominal enum keys."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections.abc import Sequence
@@ -407,18 +407,4 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         )
 
 
-class EnumKeyedDerivedMapFacadeModuleProjectionFamily(
-    CollectedFamily[EnumKeyedDerivedMapFacadeModuleProjection]
-):
-    """Persist module-local enum-keyed facade shapes for compact joins."""
-
-    item_type = EnumKeyedDerivedMapFacadeModuleProjection
-    focused_report_local_only = True
-
-    @classmethod
-    def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
-        return any((bool(item.components) for item in items if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)))
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[EnumKeyedDerivedMapFacadeModuleProjection]:
-        return [EnumKeyedDerivedMapFacadeModuleProjection(module_name=parsed_module.module_name, file_path=parsed_module.file_path, components=EnumKeyedDerivedMapFacadeComponentBuilder(parsed_module).projected_components() if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(parsed_module) else ())]
+EnumKeyedDerivedMapFacadeModuleProjectionFamily = declare_member('EnumKeyedDerivedMapFacadeModuleProjectionFamily', (CollectedFamily[EnumKeyedDerivedMapFacadeModuleProjection],), item_type=EnumKeyedDerivedMapFacadeModuleProjection, focused_report_local_only=True, has_focused_report_targets=classmethod(lambda cls, items: any((bool(item.components) for item in items if isinstance(item, EnumKeyedDerivedMapFacadeModuleProjection)))), collect=classmethod(lambda cls, parsed_module: [EnumKeyedDerivedMapFacadeModuleProjection(module_name=parsed_module.module_name, file_path=parsed_module.file_path, components=EnumKeyedDerivedMapFacadeComponentBuilder(parsed_module).projected_components() if EnumKeyedDerivedMapFacadeComponentBuilder.can_contain_facade(parsed_module) else ())]))

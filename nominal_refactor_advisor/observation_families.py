@@ -116,16 +116,10 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 FamilyItemT = TypeVar("FamilyItemT")
 
 
-class ObservationFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
-    """Registry root for observation families derived from observation specs."""
-
-    _registry_root = True
+ObservationFamily = declare_member('ObservationFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
 
 
-class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
-    """Registry root for structural shape families derived from shape specs."""
-
-    _registry_root = True
+ShapeFamily = declare_member('ShapeFamily', (CollectedFamily[FamilyItemT], Generic[FamilyItemT]), _registry_root=True)
 
 
 class _TypedLiteralKindContract:
@@ -149,11 +143,7 @@ class TypedLiteralObservationFamily(
         return cls.spec_root().collect(parsed_module)
 
 
-class BuilderCallShapeSpec(ContextHelperShapeSpec[BuilderCallShape]):
-    """Collect builder-call shapes through the canonical AST helper."""
-
-    node_type = ast.Call
-    shape_helper = staticmethod(_builder_call_shape)
+BuilderCallShapeSpec = declare_member('BuilderCallShapeSpec', (ContextHelperShapeSpec[BuilderCallShape],), node_type=ast.Call, shape_helper=staticmethod(_builder_call_shape))
 
 
 _BUILDER_CALL_SHAPE_SPEC = BuilderCallShapeSpec()
@@ -172,30 +162,10 @@ class ScopeFilteredFunctionObservationSpec(
         raise NotImplementedError
 
 
-class ModuleOnlyFunctionObservationSpec(
-    ScopeFilteredFunctionObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        return observation.emit_module_function(self, parsed_module, function)
+ModuleOnlyFunctionObservationSpec = declare_member('ModuleOnlyFunctionObservationSpec', (ScopeFilteredFunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_from_function=lambda self, parsed_module, function, observation: observation.emit_module_function(self, parsed_module, function))
 
 
-class ClassOnlyFunctionObservationSpec(
-    ScopeFilteredFunctionObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        return observation.emit_class_function(self, parsed_module, function)
+ClassOnlyFunctionObservationSpec = declare_member('ClassOnlyFunctionObservationSpec', (ScopeFilteredFunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_from_function=lambda self, parsed_module, function, observation: observation.emit_class_function(self, parsed_module, function))
 
 
 class ScopeFilteredAssignObservationSpec(
@@ -211,17 +181,7 @@ class ScopeFilteredAssignObservationSpec(
         raise NotImplementedError
 
 
-class ModuleOnlyAssignObservationSpec(
-    ScopeFilteredAssignObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_assign(
-        self,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        return observation.emit_module_assign(self, parsed_module, node)
+ModuleOnlyAssignObservationSpec = declare_member('ModuleOnlyAssignObservationSpec', (ScopeFilteredAssignObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_from_assign=lambda self, parsed_module, node, observation: observation.emit_module_assign(self, parsed_module, node))
 
 
 FunctionAcceptanceMixin = declare_member('FunctionAcceptanceMixin', (ABC,), accepts_function=lambda self, function, observation: True)
@@ -237,24 +197,10 @@ class ShapeHelperBackedSpec(Generic[FamilyItemT], ABC):
         return value
 
 
-class HelperBackedFunctionObservationSpec(
-    FunctionAcceptanceMixin,
-    ShapeHelperBackedSpec[FamilyItemT],
-    FunctionObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_from_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
-        return None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function))
+HelperBackedFunctionObservationSpec = declare_member('HelperBackedFunctionObservationSpec', (FunctionAcceptanceMixin, ShapeHelperBackedSpec[FamilyItemT], FunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_from_function=lambda self, parsed_module, function, observation: None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function)))
 
 
-class HelperBackedScopedFunctionObservationSpec(
-    FunctionAcceptanceMixin,
-    ShapeHelperBackedSpec[FamilyItemT],
-    ScopeFilteredFunctionObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_scoped_function(self, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
-        return None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function))
+HelperBackedScopedFunctionObservationSpec = declare_member('HelperBackedScopedFunctionObservationSpec', (FunctionAcceptanceMixin, ShapeHelperBackedSpec[FamilyItemT], ScopeFilteredFunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_scoped_function=lambda self, parsed_module, function, observation: None if not self.accepts_function(function, observation) else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, function)))
 
 
 class ClassNamedFunctionHelperObservationSpec(
@@ -267,46 +213,22 @@ class ClassNamedFunctionHelperObservationSpec(
         return None if class_name is None else type(self).wrap_helper_result(type(self).shape_helper(parsed_module, class_name, function))
 
 
-class HelperBackedScopedAssignObservationSpec(
-    ShapeHelperBackedSpec[FamilyItemT],
-    ScopeFilteredAssignObservationSpec[FamilyItemT],
-    Generic[FamilyItemT],
-):
-    def build_scoped_assign(self, parsed_module: ParsedModule, node: ast.Assign, observation: ScopedAstObservation) -> ShapeEmission[FamilyItemT] | None:
-        return type(self).shape_helper(parsed_module, node)
+HelperBackedScopedAssignObservationSpec = declare_member('HelperBackedScopedAssignObservationSpec', (ShapeHelperBackedSpec[FamilyItemT], ScopeFilteredAssignObservationSpec[FamilyItemT], Generic[FamilyItemT]), build_scoped_assign=lambda self, parsed_module, node, observation: type(self).shape_helper(parsed_module, node))
 
 
-class SentinelTypeObservationSpec(
-    AutoRegisteredModuleShapeSpec[SentinelTypeObservation]
-):
-    _registry_root = True
+SentinelTypeObservationSpec = declare_member('SentinelTypeObservationSpec', (AutoRegisteredModuleShapeSpec[SentinelTypeObservation],), _registry_root=True)
 
 
-class SentinelTypeAssignmentObservationSpec(
-    SentinelTypeObservationSpec,
-    ModuleOnlyAssignObservationSpec[SentinelTypeObservation],
-    HelperBackedScopedAssignObservationSpec[SentinelTypeObservation],
-):
-    shape_helper = staticmethod(_sentinel_type_observation)
+SentinelTypeAssignmentObservationSpec = declare_member('SentinelTypeAssignmentObservationSpec', (SentinelTypeObservationSpec, ModuleOnlyAssignObservationSpec[SentinelTypeObservation], HelperBackedScopedAssignObservationSpec[SentinelTypeObservation]), shape_helper=staticmethod(_sentinel_type_observation))
 
 
-class DynamicMethodInjectionObservationSpec(
-    AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation],
-    FunctionObservationSpec[DynamicMethodInjectionObservation],
-):
-    _registry_root = True
+DynamicMethodInjectionObservationSpec = declare_member('DynamicMethodInjectionObservationSpec', (AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation], FunctionObservationSpec[DynamicMethodInjectionObservation]), _registry_root=True)
 
 
-class StandardDynamicMethodInjectionObservationSpec(
-    DynamicMethodInjectionObservationSpec,
-    HelperBackedFunctionObservationSpec[DynamicMethodInjectionObservation],
-):
-    shape_helper = staticmethod(_dynamic_method_injection_observations)
+StandardDynamicMethodInjectionObservationSpec = declare_member('StandardDynamicMethodInjectionObservationSpec', (DynamicMethodInjectionObservationSpec, HelperBackedFunctionObservationSpec[DynamicMethodInjectionObservation]), shape_helper=staticmethod(_dynamic_method_injection_observations))
 
 
-class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):
-    def collect(self, parsed_module: ParsedModule) -> list[SentinelTypeObservation]:
-        return list(_sentinel_type_usage_observations(parsed_module))
+SentinelTypeUsageObservationSpec = declare_member('SentinelTypeUsageObservationSpec', (SentinelTypeObservationSpec,), collect=lambda self, parsed_module: list(_sentinel_type_usage_observations(parsed_module)))
 
 
 class TypedLiteralObservationSpec(
@@ -811,27 +733,13 @@ class InitAssignmentFieldObservationSpec(ClassObservationSpec):
         return observations
 
 
-class BuilderCallShapeFamily(
-    SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]
-):
-    item_type = BuilderCallShape
-    spec = _BUILDER_CALL_SHAPE_SPEC
+BuilderCallShapeFamily = declare_member('BuilderCallShapeFamily', (SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]), item_type=BuilderCallShape, spec=_BUILDER_CALL_SHAPE_SPEC)
 
 
-class SentinelTypeObservationFamily(
-    RegisteredSpecCollectedFamily[SentinelTypeObservation],
-    ObservationFamily[SentinelTypeObservation],
-):
-    item_type = SentinelTypeObservation
-    spec_root = SentinelTypeObservationSpec
+SentinelTypeObservationFamily = declare_member('SentinelTypeObservationFamily', (RegisteredSpecCollectedFamily[SentinelTypeObservation], ObservationFamily[SentinelTypeObservation]), item_type=SentinelTypeObservation, spec_root=SentinelTypeObservationSpec)
 
 
-class DynamicMethodInjectionObservationFamily(
-    RegisteredSpecCollectedFamily[DynamicMethodInjectionObservation],
-    ObservationFamily[DynamicMethodInjectionObservation],
-):
-    item_type = DynamicMethodInjectionObservation
-    spec_root = DynamicMethodInjectionObservationSpec
+DynamicMethodInjectionObservationFamily = declare_member('DynamicMethodInjectionObservationFamily', (RegisteredSpecCollectedFamily[DynamicMethodInjectionObservation], ObservationFamily[DynamicMethodInjectionObservation]), item_type=DynamicMethodInjectionObservation, spec_root=DynamicMethodInjectionObservationSpec)
 
 
 StringLiteralDispatchObservationFamily = declare_member('StringLiteralDispatchObservationFamily', (TypedLiteralObservationFamily,), spec_root=StringLiteralDispatchObservationSpec, literal_kind=StringLiteralDispatchObservationSpec.literal_kind)
@@ -998,13 +906,7 @@ def _module_expression_shapes(
     return shapes
 
 
-class ModuleExpressionShapeFamily(ShapeFamily[ModuleExpressionShape]):
-    item_type = ModuleExpressionShape
-    report_presence_predicate = staticmethod(lambda items, config: bool(items))
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[ModuleExpressionShape]:
-        return _module_expression_shapes(parsed_module)
+ModuleExpressionShapeFamily = declare_member('ModuleExpressionShapeFamily', (ShapeFamily[ModuleExpressionShape],), item_type=ModuleExpressionShape, report_presence_predicate=staticmethod(lambda items, config: bool(items)), collect=classmethod(lambda cls, parsed_module: _module_expression_shapes(parsed_module)))
 
 
 @dataclass(frozen=True)
@@ -2079,38 +1981,13 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
             )
 
 
-class TypeTestModuleFamily(ShapeFamily[TypeTestModule]):
-    item_type = TypeTestModule
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[TypeTestModule]:
-        return [
-            TypeTestModule(
-                module_name=parsed_module.module_name,
-                sites=tuple(type_test_shapes(parsed_module)),
-            )
-        ]
+TypeTestModuleFamily = declare_member('TypeTestModuleFamily', (ShapeFamily[TypeTestModule],), item_type=TypeTestModule, collect=classmethod(lambda cls, parsed_module: [TypeTestModule(module_name=parsed_module.module_name, sites=tuple(type_test_shapes(parsed_module)))]))
 
 
-class RegistrationShapeFamily(
-    RegisteredSpecCollectedFamily[RegistrationShape], ShapeFamily[RegistrationShape]
-):
-    item_type = RegistrationShape
-    spec_root = RegistrationShapeSpec
-    source_collector = staticmethod(_native_registration_shapes)
-
-    @staticmethod
-    def report_presence_predicate(items: tuple[object, ...], config: object) -> bool:
-        """Only registration shapes themselves establish report presence."""
-        return bool(items)
+RegistrationShapeFamily = declare_member('RegistrationShapeFamily', (RegisteredSpecCollectedFamily[RegistrationShape], ShapeFamily[RegistrationShape]), item_type=RegistrationShape, spec_root=RegistrationShapeSpec, source_collector=staticmethod(_native_registration_shapes), report_presence_predicate=staticmethod(lambda items, config: bool(items)))
 
 
-class FieldObservationFamily(
-    RegisteredSpecCollectedFamily[FieldObservation],
-    ObservationFamily[FieldObservation],
-):
-    item_type = FieldObservation
-    spec_root = FieldObservationSpec
+FieldObservationFamily = declare_member('FieldObservationFamily', (RegisteredSpecCollectedFamily[FieldObservation], ObservationFamily[FieldObservation]), item_type=FieldObservation, spec_root=FieldObservationSpec)
 
 
 _PUBLIC_EXPORT_POLICY = PublicExportPolicy(

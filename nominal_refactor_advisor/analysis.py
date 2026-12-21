@@ -1328,26 +1328,7 @@ class DetectorTypePartition:
         )
 
 
-@dataclass(frozen=True)
-class PerModuleDetectorBundle:
-    """One implementation-module validity unit for local detector caching."""
-
-    detector_types: tuple[type[IssueDetector], ...]
-    detector_registry: DetectorRegistrySignature
-    detector_ids: frozenset[str]
-
-    def finding_bundle(
-        self,
-        findings: Iterable[RefactorFinding],
-    ) -> PerModuleDetectorFindingBundle:
-        return PerModuleDetectorFindingBundle(
-            detector_registry=self.detector_registry,
-            findings=tuple(
-                finding
-                for finding in findings
-                if finding.detector_id in self.detector_ids
-            ),
-        )
+PerModuleDetectorBundle = declare_record('PerModuleDetectorBundle', [('detector_types', 'tuple[type[IssueDetector], ...]'), ('detector_registry', 'DetectorRegistrySignature'), ('detector_ids', 'frozenset[str]')], namespace={'finding_bundle': lambda self, findings: PerModuleDetectorFindingBundle(detector_registry=self.detector_registry, findings=tuple((finding for finding in findings if finding.detector_id in self.detector_ids)))})
 
 
 @dataclass(frozen=True)
@@ -4263,26 +4244,7 @@ HeldNothingForRequest = declare_record('HeldNothingForRequest', [('cache_status'
 HeldPreviousFindings = declare_record('HeldPreviousFindings', [('previous_cache_identity', 'AnalysisCacheIdentity'), ('previous_findings', 'tuple[RefactorFinding, ...]')], _bases=(HeldNothingForRequest,), namespace={'fast_answer': lambda self, authority: authority.previous_answer(self)})
 
 
-@dataclass(frozen=True)
-class AnalysisCacheIdentityAuthority:
-    """Build cache identities for one root/config/source-policy request."""
-
-    roots: tuple[Path, ...]
-    config: DetectorConfig
-    source_policy: PythonSourcePathPolicy | None = None
-    source_signature_cache: SourceFileSignatureCache | None = None
-    source_paths: tuple[Path, ...] | None = None
-    report_roots: tuple[Path, ...] = ()
-    detector_types: tuple[type[IssueDetector], ...] | None = None
-
-    def cache_identity(self) -> AnalysisCacheIdentity:
-        return AnalysisCacheIdentity.from_source_paths(self.roots, self.source_paths, self.config, source_signature_cache=self.source_signature_cache, report_roots=self.report_roots, detector_types=self.detector_types) if self.source_paths is not None else AnalysisCacheIdentity.from_roots(self.roots, self.config, source_policy=self.source_policy, source_signature_cache=self.source_signature_cache, report_roots=self.report_roots, detector_types=self.detector_types)
-
-    def family_identity(
-        self,
-        cache_identity: AnalysisCacheIdentity,
-    ) -> AnalysisCacheFamilyIdentity:
-        return AnalysisCacheFamilyIdentity.from_analysis_identity(cache_identity)
+AnalysisCacheIdentityAuthority = declare_record('AnalysisCacheIdentityAuthority', [('roots', 'tuple[Path, ...]'), ('config', 'DetectorConfig'), ('source_policy', 'PythonSourcePathPolicy | None', None), ('source_signature_cache', 'SourceFileSignatureCache | None', None), ('source_paths', 'tuple[Path, ...] | None', None), ('report_roots', 'tuple[Path, ...]', ()), ('detector_types', 'tuple[type[IssueDetector], ...] | None', None)], namespace={'cache_identity': lambda self: AnalysisCacheIdentity.from_source_paths(self.roots, self.source_paths, self.config, source_signature_cache=self.source_signature_cache, report_roots=self.report_roots, detector_types=self.detector_types) if self.source_paths is not None else AnalysisCacheIdentity.from_roots(self.roots, self.config, source_policy=self.source_policy, source_signature_cache=self.source_signature_cache, report_roots=self.report_roots, detector_types=self.detector_types), 'family_identity': lambda self, cache_identity: AnalysisCacheFamilyIdentity.from_analysis_identity(cache_identity)})
 
 
 class AnalysisModuleCacheIdentityPolicy(ABC):
@@ -4629,23 +4591,7 @@ def _include_all_report_paths(_path: Path) -> bool:
     return True
 
 
-@dataclass(frozen=True)
-class _MissingContextualGlobalDetector:
-    """One uncached contextual-global detector ready for serial or forked evaluation."""
-
-    detector_type: type[IssueDetector]
-    identity: GlobalDetectorAnalysisCacheIdentity
-    semantic_detector: bool
-    focused_semantic_detector: bool
-    focused_scope_detector: bool
-    includes_report_path: Callable[[Path], bool] = _include_all_report_paths
-
-    @property
-    def prefers_serial_execution(self) -> bool:
-        return (
-            self.semantic_detector
-            or self.detector_type.prefers_in_process_execution()
-        )
+_MissingContextualGlobalDetector = declare_record('_MissingContextualGlobalDetector', [('detector_type', 'type[IssueDetector]'), ('identity', 'GlobalDetectorAnalysisCacheIdentity'), ('semantic_detector', 'bool'), ('focused_semantic_detector', 'bool'), ('focused_scope_detector', 'bool'), ('includes_report_path', 'Callable[[Path], bool]', _include_all_report_paths)], namespace={'prefers_serial_execution': property(lambda self: self.semantic_detector or self.detector_type.prefers_in_process_execution())})
 
 
 def _cached_detector_identity_findings(

@@ -68,15 +68,7 @@ def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | No
     return None
 
 
-@dataclass(frozen=True)
-class SubjectAsNode(ast.NodeTransformer):
-    """Reads of the chain's subject spelled as the adapter's `receiver.node`."""
-
-    subject: str
-    receiver: str
-
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        return node if node.id != self.subject else ast.Attribute(value=ast.Name(id=self.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load())
+SubjectAsNode = declare_record('SubjectAsNode', [('subject', 'str'), ('receiver', 'str')], _bases=(ast.NodeTransformer,), namespace={'visit_Name': lambda self, node: node if node.id != self.subject else ast.Attribute(value=ast.Name(id=self.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load())})
 
 
 @dataclass(frozen=True)

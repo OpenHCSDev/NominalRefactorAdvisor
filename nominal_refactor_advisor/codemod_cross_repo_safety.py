@@ -358,22 +358,7 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
         return True if self.project_name in covered_project_names else any((self.repo_root == covered or self.repo_root.is_relative_to(covered) or covered.is_relative_to(self.repo_root) for covered in covered_repos))
 
 
-@dataclass(frozen=True)
-class InstalledConsumerRepository(SiblingConsumerRepository):
-    """A reverse-dependent distribution installed in a local `.venv/lib/python*/site-packages`."""
-
-    def preferred_over(
-        self,
-        existing: SiblingConsumerRepository,
-    ) -> SiblingConsumerRepository:
-        return existing
-
-    @property
-    def entry_point_location(self) -> str:
-        return f"{self.project_name} entry-points"
-
-    def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
-        return True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)
+InstalledConsumerRepository = declare_record('InstalledConsumerRepository', _bases=(SiblingConsumerRepository,), namespace={'preferred_over': lambda self, existing: existing, 'entry_point_location': property(lambda self: f'{self.project_name} entry-points'), 'is_covered': lambda self, covered_project_names, covered_repos, covered_top_packages: True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)})
 
 
 def _top_packages_for_checkout(source_roots: tuple[Path, ...]) -> frozenset[str]:

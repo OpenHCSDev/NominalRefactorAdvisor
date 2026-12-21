@@ -12,7 +12,7 @@ Implements three structural detectors over a single shared per-module projection
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -457,12 +457,7 @@ def _is_single_consumer_mixin_candidate(cls: CompactIndexedClass, sole_child: Co
     return False if any((owner not in {cls.symbol, sole_child.symbol} for owner in ref_owners)) or _is_indirect_abstract_base(cls, sole_child) else True if cls.is_abstract or len(sole_child.declared_base_names) >= 2 else True if any((base in class_index.classes_by_symbol for base in cls.resolved_base_symbols)) else 'Mixin' in cls.simple_name
 
 
-class _SlopFactoryDetector(
-    SingleProjectionSpecDetector[SlopFactoryModuleProjection],
-):
-    """Shared substrate for anti-slop-factory detectors."""
-
-    primary_projection_family = SlopFactoryModuleFamily
+_SlopFactoryDetector = declare_member('_SlopFactoryDetector', (SingleProjectionSpecDetector[SlopFactoryModuleProjection],), primary_projection_family=SlopFactoryModuleFamily)
 
 
 class SingleConsumerMixinDetector(
@@ -773,18 +768,7 @@ __all__ = (
 )
 
 
-class SingleConsumerMixinFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P141 single-consumer mixins."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[SingleConsumerMixinDetector], ...]:
-        return (SingleConsumerMixinDetector,)
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation('collapsing a single-consumer mixin requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_mixin_finding(self, finding, context)
+SingleConsumerMixinFindingRecipeSynthesizer = declare_member('SingleConsumerMixinFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (SingleConsumerMixinDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a single-consumer mixin requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_mixin_finding(self, finding, context))
 
 from nominal_refactor_advisor.refactors import inheritance_family_recipes as _inheritance_family_recipes  # noqa: F401
 from nominal_refactor_advisor.refactors import dispatch_registry_family_recipes as _dispatch_registry_family_recipes  # noqa: F401

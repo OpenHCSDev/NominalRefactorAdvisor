@@ -1,6 +1,7 @@
 """The class-family index built from parsed modules: each class, its resolved bases and the families they form."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Mapping, Sequence
@@ -326,20 +327,7 @@ def build_class_family_index(modules: Sequence[ParsedModule]) -> ClassFamilyInde
     return ClassFamilyIndexBuilder(tuple(modules)).build()
 
 
-@dataclass(frozen=True)
-class ClassFamilyIndexPredecessor:
-    """The index a projection starts from and the parses it was built over,
-    by path. A module that is the same parse in both states has the same class
-    records, and its records' symbols were resolved from exactly those records:
-    a symbol another module also declared would have been ambiguous in both."""
-
-    index: ClassFamilyIndex
-    modules_by_file_path: dict[str, ParsedModule]
-
-    def resolution_of(self, record: IndexedClass, module: ParsedModule) -> IndexedClass | None:
-        """What the predecessor resolved this record to, when its module is the
-            same parse there."""
-        return None if self.modules_by_file_path.get(record.file_path) is not module else self.index.classes_by_symbol.get(record.symbol)
+ClassFamilyIndexPredecessor = declare_record('ClassFamilyIndexPredecessor', [('index', 'ClassFamilyIndex'), ('modules_by_file_path', 'dict[str, ParsedModule]')], namespace={'resolution_of': lambda self, record, module: None if self.modules_by_file_path.get(record.file_path) is not module else self.index.classes_by_symbol.get(record.symbol)})
 
 
 @dataclass(frozen=True)

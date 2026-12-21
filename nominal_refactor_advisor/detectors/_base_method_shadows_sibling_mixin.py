@@ -54,29 +54,7 @@ FieldShadowedSiblingMixinSite = declare_record('FieldShadowedSiblingMixinSite', 
 AbstractMethodShadowedSiblingMixinSite = declare_record('AbstractMethodShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."})
 
 
-@dataclass(frozen=True)
-class ClassMethodStubSite(RestatingSite):
-    """Compact per-method summary for C3 MRO shadowing analysis."""
-
-    class_symbol: str
-    method_name: str
-    is_abstract: bool
-    is_noop_stub: bool
-    is_raise_only: bool
-    is_property: bool = False
-    is_default_literal_return: bool = False
-
-    def is_concrete_implementation(self) -> bool:
-        """Return True when this method supplies a non-abstract, non-refusal body."""
-        return not self.is_abstract and not self.is_raise_only
-
-    def is_shadowing_base_default(self) -> bool:
-        """Return True when this method is a no-op, refusal raise, or falsy/empty default return."""
-        return True if self.is_noop_stub or self.is_raise_only else self.is_default_literal_return
-
-    def is_shadowed_by_base_default(self, winner: ClassMethodStubSite) -> bool:
-        """Return True when base default `winner` silently disables sibling mixin method `self`."""
-        return not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()
+ClassMethodStubSite = declare_record('ClassMethodStubSite', [('class_symbol', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_noop_stub', 'bool'), ('is_raise_only', 'bool'), ('is_property', 'bool', False), ('is_default_literal_return', 'bool', False)], _bases=(RestatingSite,), namespace={'is_concrete_implementation': lambda self: not self.is_abstract and (not self.is_raise_only), 'is_shadowing_base_default': lambda self: True if self.is_noop_stub or self.is_raise_only else self.is_default_literal_return, 'is_shadowed_by_base_default': lambda self, winner: not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()})
 
 
 ClassMethodStubModule = declare_record('ClassMethodStubModule', [('sites', 'tuple[ClassMethodStubSite, ...]')], _bases=(RestatingSiteModule,))

@@ -539,24 +539,7 @@ CodemodSourceContextCacheSchema = declare_record('CodemodSourceContextCacheSchem
 codemod_source_context_cache_schema = CodemodSourceContextCacheSchema()
 
 
-@dataclass(frozen=True)
-class CodemodSourceContextCacheEntry:
-    """One complete persisted source-context cache entry."""
-
-    identity: AnalysisCacheIdentity
-    schema: CodemodSourceContextCacheSchema
-    context: CodemodSourceContext
-
-    @classmethod
-    def current(
-        cls,
-        identity: AnalysisCacheIdentity,
-        context: CodemodSourceContext,
-    ) -> CodemodSourceContextCacheEntry:
-        return cls(identity, codemod_source_context_cache_schema, context)
-
-    def context_for(self, identity: AnalysisCacheIdentity) -> CodemodSourceContext | None:
-        return self.context if self.identity == identity and self.schema == codemod_source_context_cache_schema and self.context.covers_identity(identity) else None
+CodemodSourceContextCacheEntry = declare_record('CodemodSourceContextCacheEntry', [('identity', 'AnalysisCacheIdentity'), ('schema', 'CodemodSourceContextCacheSchema'), ('context', 'CodemodSourceContext')], namespace={'current': classmethod(lambda cls, identity, context: cls(identity, codemod_source_context_cache_schema, context)), 'context_for': lambda self, identity: self.context if self.identity == identity and self.schema == codemod_source_context_cache_schema and self.context.covers_identity(identity) else None})
 
 
 CodemodSourceContextCacheLookup = declare_record('CodemodSourceContextCacheLookup', [('status', 'type[AnalysisCacheStatus]'), ('context', 'CodemodSourceContext | None', None)])
@@ -1214,17 +1197,7 @@ class JsonPayloadProfile(Enum):
 FocusedLoopColdAnalysisPolicy = declare_record('FocusedLoopColdAnalysisPolicy', [('json_enabled', 'bool'), ('payload_profile', 'JsonPayloadProfile'), ('has_report_filter', 'bool'), ('auto_context_enabled', 'bool'), ('explicit_context_roots', 'bool'), ('requires_full_analysis', 'bool')], namespace={'enabled': property(lambda self: self.json_enabled and self.payload_profile.sections.allows_focused_loop_cold_analysis and self.has_report_filter and self.auto_context_enabled and (not self.explicit_context_roots) and (not self.requires_full_analysis))})
 
 
-@dataclass(frozen=True)
-class JsonPayloadStructuralOverlapPolicy:
-    """Resolved structural-overlap policy for one CLI JSON payload profile."""
-
-    explicit_request: bool | None
-    json_enabled: bool
-    payload_profile: JsonPayloadProfile
-
-    @property
-    def include_structural_overlap(self) -> bool:
-        return self.explicit_request if self.explicit_request is not None else self.payload_profile.sections.default_structural_overlap if self.json_enabled else False
+JsonPayloadStructuralOverlapPolicy = declare_record('JsonPayloadStructuralOverlapPolicy', [('explicit_request', 'bool | None'), ('json_enabled', 'bool'), ('payload_profile', 'JsonPayloadProfile')], namespace={'include_structural_overlap': property(lambda self: self.explicit_request if self.explicit_request is not None else self.payload_profile.sections.default_structural_overlap if self.json_enabled else False)})
 
 
 class JsonPreparseCachePayloadMode(Enum):
@@ -1400,21 +1373,7 @@ class JsonScanMode(AttributedStrEnum):
         return self._reason
 
 
-@dataclass(frozen=True)
-class ScanTarget:
-    """The roots a scan was asked to cover, under its source policy.
-
-    A result that covers no source file is complete only when the target
-    holds none: an exact mode over zero files is otherwise a scan of
-    nothing certified as a scan of everything.
-    """
-
-    roots: tuple[Path, ...]
-    source_policy: PythonSourcePathPolicy
-
-    def covering(self, mode: JsonScanMode, identity: AnalysisCacheIdentity) -> JsonScanMode:
-        """`mode` for a result that covered source; else what the target holds."""
-        return mode if identity.source_files else JsonScanMode.unparsed_target if python_source_paths_for_roots(self.roots, source_policy=self.source_policy) else JsonScanMode.empty_target
+ScanTarget = declare_record('ScanTarget', [('roots', 'tuple[Path, ...]'), ('source_policy', 'PythonSourcePathPolicy')], namespace={'covering': lambda self, mode, identity: mode if identity.source_files else JsonScanMode.unparsed_target if python_source_paths_for_roots(self.roots, source_policy=self.source_policy) else JsonScanMode.empty_target})
 
 
 @dataclass(frozen=True)
@@ -1507,20 +1466,7 @@ class RepositoryGraphPayload(SemanticDescentGraphQuestion[None]):
             self.held(self.source.graph_source.graph_for_modules(self.source.modules))
 
 
-@dataclass(frozen=True)
-class SourceBackedSemanticRefactorGateQuestion(
-    SemanticDescentGraphQuestion[SemanticRefactorGateReport]
-):
-    """Resolve the gate from the held graph, or build it from parsed modules when absent."""
-
-    findings: tuple[RefactorFinding, ...]
-    source: JsonSemanticDescentPayloadSource
-
-    def held(self, graph: SemanticDescentGraph) -> SemanticRefactorGateReport:
-        return SemanticRefactorGateReport.from_repository_graph(self.findings, graph)
-
-    def absent(self) -> SemanticRefactorGateReport:
-        return self.held(self.source.graph_source.graph_for_modules(self.source.modules)) if self.source.modules else SemanticRefactorGateReport.from_findings(self.findings)
+SourceBackedSemanticRefactorGateQuestion = declare_record('SourceBackedSemanticRefactorGateQuestion', [('findings', 'tuple[RefactorFinding, ...]'), ('source', 'JsonSemanticDescentPayloadSource')], _bases=(SemanticDescentGraphQuestion[SemanticRefactorGateReport],), namespace={'held': lambda self, graph: SemanticRefactorGateReport.from_repository_graph(self.findings, graph), 'absent': lambda self: self.held(self.source.graph_source.graph_for_modules(self.source.modules)) if self.source.modules else SemanticRefactorGateReport.from_findings(self.findings)})
 
 
 @dataclass(frozen=True)
@@ -1704,18 +1650,7 @@ class JsonPayloadBuilder:
 STDIN_JSON_DOCUMENT_TOKEN = "-"
 
 
-@dataclass(frozen=True)
-class JsonDocumentSource:
-    """CLI JSON source backed by one path or the stdin token."""
-
-    path: Path
-
-    @property
-    def reads_stdin(self) -> bool:
-        return self.path.as_posix() == STDIN_JSON_DOCUMENT_TOKEN
-
-    def load(self) -> JsonValue:
-        return cast(JsonValue, json.loads(sys.stdin.read())) if self.reads_stdin else cast(JsonValue, json.loads(self.path.read_text(encoding='utf-8')))
+JsonDocumentSource = declare_record('JsonDocumentSource', [('path', 'Path')], namespace={'reads_stdin': property(lambda self: self.path.as_posix() == STDIN_JSON_DOCUMENT_TOKEN), 'load': lambda self: cast(JsonValue, json.loads(sys.stdin.read())) if self.reads_stdin else cast(JsonValue, json.loads(self.path.read_text(encoding='utf-8')))})
 
 
 JsonDocumentInput = declare_record('JsonDocumentInput', [('option_name', 'str'), ('path', 'Path')], namespace={'reads_stdin': property(lambda self: JsonDocumentSource(self.path).reads_stdin)})
@@ -3290,15 +3225,7 @@ class CodemodComposeSequenceCliCommand(
         return 0
 
 
-@dataclass(frozen=True)
-class ParseCacheDirAuthority(ParseCachePolicy):
-    """Resolve the effective parse cache directory for one CLI root."""
-
-    root: Path
-    requested_parse_cache_dir: Path | None
-
-    def parse_cache_dir(self) -> Path | None:
-        return None if not self.use_parse_cache else self.requested_parse_cache_dir if self.requested_parse_cache_dir is not None else default_parse_cache_dir()
+ParseCacheDirAuthority = declare_record('ParseCacheDirAuthority', [('root', 'Path'), ('requested_parse_cache_dir', 'Path | None')], _bases=(ParseCachePolicy,), namespace={'parse_cache_dir': lambda self: None if not self.use_parse_cache else self.requested_parse_cache_dir if self.requested_parse_cache_dir is not None else default_parse_cache_dir()})
 
 
 def architecture_guard_source_evaluator_report_for_sources(modules: ParsedModuleSet, rules: tuple[ArchitectureGuardRule, ...], source_by_path: dict[str, str]) -> ArchitectureGuardReport | None:
@@ -3771,60 +3698,7 @@ class CodemodExecutionMode(Enum):
         )
 
 
-@dataclass(frozen=True)
-class CodemodPlanExecutionRequest:
-    """Codemod plan plus execution mode consumed by execution authorities."""
-
-    sequence: CodemodPlanSequence
-    mode: CodemodExecutionMode
-    finding_projection: CodemodFindingProjectionAuthority | None = None
-    drop_failing: bool = False
-
-    def execute(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        presenter: CodemodPlanExecutionPresenter,
-    ) -> int | None:
-        return self.mode.execute(
-            self.sequence,
-            snapshot,
-            presenter,
-            drop_failing=self.drop_failing,
-        )
-
-    def for_sequence(
-        self,
-        sequence: CodemodPlanSequence,
-    ) -> CodemodPlanExecutionRequest:
-        return replace(self, sequence=sequence)
-
-    @property
-    def requires_finding_analysis(self) -> bool:
-        """A scan that executes no plan is a report of findings, so it analyses. One that
-        executes an authored plan needs findings only when their projection was asked for.
-
-        Asking only for the projection made every plain scan parse and stop: its report
-        read "No refactoring findings" with zero analysis time, whatever the source held.
-        """
-
-        return not self.mode.requested or self.finding_projection is not None
-
-    def json_report_requested(self, json_flag: bool) -> bool:
-        return (
-            json_flag
-            or self.mode.requires_json_report
-            or self.finding_projection is not None
-        )
-
-    def projected_finding_report(self, workflow_scan: CodemodWorkflowScan, simulation: CodemodSimulationReport, *, source_sequence: CodemodPlanSequence | None=None, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodProjectedFindingReport | None:
-        return None if self.finding_projection is None else self.finding_projection.project(workflow_scan, simulation, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids)
-
-    @property
-    def exact_recipe_execution(self) -> bool:
-        return self.mode.exact_recipe_execution(
-            self.sequence,
-            projects_findings=self.finding_projection is not None,
-        )
+CodemodPlanExecutionRequest = declare_record('CodemodPlanExecutionRequest', [('sequence', 'CodemodPlanSequence'), ('mode', 'CodemodExecutionMode'), ('finding_projection', 'CodemodFindingProjectionAuthority | None', None), ('drop_failing', 'bool', False)], namespace={'execute': lambda self, snapshot, presenter: self.mode.execute(self.sequence, snapshot, presenter, drop_failing=self.drop_failing), 'for_sequence': lambda self, sequence: replace(self, sequence=sequence), 'requires_finding_analysis': property(lambda self: not self.mode.requested or self.finding_projection is not None), 'json_report_requested': lambda self, json_flag: json_flag or self.mode.requires_json_report or self.finding_projection is not None, 'projected_finding_report': lambda self, workflow_scan, simulation, *, source_sequence=None, expected_removed_finding_ids=(): None if self.finding_projection is None else self.finding_projection.project(workflow_scan, simulation, source_sequence=source_sequence, expected_removed_finding_ids=expected_removed_finding_ids), 'exact_recipe_execution': property(lambda self: self.mode.exact_recipe_execution(self.sequence, projects_findings=self.finding_projection is not None))})
 
 
 @dataclass(frozen=True)

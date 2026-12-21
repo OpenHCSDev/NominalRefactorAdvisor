@@ -278,13 +278,7 @@ class DataclassConstructorProjectionDerivation(
         return replacement_span.replacement(source, replacement_source)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassConstructorProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget]
-):
-    """Derive one constructor call through an equivalent dataclass method."""
-
-    derivation_cls = DataclassConstructorProjectionDerivation
+DeriveDataclassConstructorProjectionOperation = declare_record('DeriveDataclassConstructorProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassConstructorProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)

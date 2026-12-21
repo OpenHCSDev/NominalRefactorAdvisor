@@ -132,13 +132,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
         return replacement_span.replacement(source, replacement_source)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassKeyValueSequenceProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget]
-):
-    """Derive one exhaustive return-pair sequence from a dataclass authority."""
-
-    derivation_cls = DataclassKeyValueSequenceProjectionDerivation
+DeriveDataclassKeyValueSequenceProjectionOperation = declare_record('DeriveDataclassKeyValueSequenceProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassKeyValueSequenceProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)

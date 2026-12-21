@@ -623,12 +623,7 @@ class MethodKind(ABC):
         return None
 
 
-@dataclass(frozen=True)
-class CallableMethodKind(MethodKind):
-    """Non-property callable method that can host a hoisted sibling receipt template."""
-
-    def sibling_receipt_kind(self, expected_kind: MethodKind | None=None) -> MethodKind | None:
-        return None if expected_kind is not None and self != expected_kind else self
+CallableMethodKind = declare_record('CallableMethodKind', _bases=(MethodKind,), namespace={'sibling_receipt_kind': lambda self, expected_kind=None: None if expected_kind is not None and self != expected_kind else self})
 
 
 @dataclass(frozen=True)
@@ -1543,39 +1538,7 @@ class SiblingBodyTemplate(ABC):
         return None
 
 
-@dataclass(frozen=True)
-class DirectHookTemplate(SiblingBodyTemplate):
-    """Calls or returns/yields from the hook directly."""
-
-    forward_return: bool
-    is_generator: bool
-
-    def render_hook_declaration(
-        self,
-        hook_declaration: HookDeclaration,
-        declaring_method: FunctionNode,
-        hook_name: str,
-        indent: str,
-        method_kind: MethodKind,
-        source_lines: Sequence[str],
-        *,
-        extra_params: ExtraHookParams,
-    ) -> str:
-        return hook_declaration.render(
-            declaring_method,
-            hook_name,
-            indent,
-            method_kind,
-            source_lines,
-            extra_params=extra_params,
-            preserve_return_annotation=True,
-        )
-
-    def render_template_call(self, hoist_source: str, hoist_source_lines: Sequence[str], hook_call: str, inner_indent: str) -> str:
-        return (f'{inner_indent}return (yield from {hook_call})\n' if self.forward_return else f'{inner_indent}yield from {hook_call}\n') if self.is_generator else f'{inner_indent}return {hook_call}\n' if self.forward_return else f'{inner_indent}{hook_call}\n'
-
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]:
-        return ()
+DirectHookTemplate = declare_record('DirectHookTemplate', [('forward_return', 'bool'), ('is_generator', 'bool')], _bases=(SiblingBodyTemplate,), namespace={'render_hook_declaration': lambda self, hook_declaration, declaring_method, hook_name, indent, method_kind, source_lines, *, extra_params: hook_declaration.render(declaring_method, hook_name, indent, method_kind, source_lines, extra_params=extra_params, preserve_return_annotation=True), 'render_template_call': lambda self, hoist_source, hoist_source_lines, hook_call, inner_indent: (f'{inner_indent}return (yield from {hook_call})\n' if self.forward_return else f'{inner_indent}yield from {hook_call}\n') if self.is_generator else f'{inner_indent}return {hook_call}\n' if self.forward_return else f'{inner_indent}{hook_call}\n', 'import_checked_statements': lambda self: ()})
 
 
 _SingleImportCheckedStatementTemplate = declare_record('_SingleImportCheckedStatementTemplate', [('import_checked_stmt', 'ast.stmt')], _bases=(SiblingBodyTemplate,), namespace={'import_checked_statements': lambda self: (self.import_checked_stmt,)})

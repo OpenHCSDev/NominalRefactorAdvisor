@@ -1,6 +1,7 @@
 """Reusable constructor-variant derivation machinery."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,16 +37,10 @@ class ConstructorParameterField:
         return None
 
 
-@dataclass(frozen=True)
-class ConstructorDerivedField(Generic[ConstructorValueT]):
-    field_name: str
-    resolver: Callable[[Mapping[str, ConstructorValueT]], ConstructorValueT]
+ConstructorDerivedField = declare_record('ConstructorDerivedField', [('field_name', 'str'), ('resolver', 'Callable[[Mapping[str, ConstructorValueT]], ConstructorValueT]')], _bases=(Generic[ConstructorValueT],))
 
 
-@dataclass(frozen=True)
-class ConstructorConstant(Generic[ConstructorValueT]):
-    field_name: str
-    value: ConstructorValueT
+ConstructorConstant = declare_record('ConstructorConstant', [('field_name', 'str'), ('value', 'ConstructorValueT')], _bases=(Generic[ConstructorValueT],))
 
 
 def _bind_constructor_parameters(
@@ -118,9 +113,4 @@ class ConstructorVariantSpec(Generic[ConstructorValueT]):
         return classmethod(method)
 
 
-@dataclass(frozen=True)
-class ConstructorVariantCatalog(Generic[ConstructorValueT]):
-    variants: tuple[ConstructorVariantSpec[ConstructorValueT], ...]
-
-    def derived_methods(self) -> tuple[classmethod, ...]:
-        return tuple((variant.derived_method() for variant in self.variants))
+ConstructorVariantCatalog = declare_record('ConstructorVariantCatalog', [('variants', 'tuple[ConstructorVariantSpec[ConstructorValueT], ...]')], _bases=(Generic[ConstructorValueT],), namespace={'derived_methods': lambda self: tuple((variant.derived_method() for variant in self.variants))})

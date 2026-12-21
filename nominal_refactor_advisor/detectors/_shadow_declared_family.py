@@ -113,19 +113,7 @@ _MAX_NARROW_SHADOW_LEAVES = 2
 DeclaredFamilyMemberRecord = declare_record('DeclaredFamilyMemberRecord', [('class_symbol', 'str'), ('simple_name', 'str'), ('location', 'SourceLocation'), ('declared_name', 'str'), ('declared_name_is_none', 'bool'), ('is_null_member', 'bool'), ('affix', 'str'), ('is_open_extension', 'bool')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class FamilyLookupSiteRecord(FastSlottedState):
-    """A `member_named` / `member_or_default` call targeting a `DeclaredFamily`."""
-
-    location: SourceLocation
-    enclosing_class_symbol: str
-    function_name: str
-    target_family_name: str
-    target_is_cls: bool
-    method_name: str
-
-    def resolved_root_symbols(self, roots_by_member: Mapping[str, Sequence[str]], family_roots_by_simple_name: Mapping[str, Sequence[CompactIndexedClass]]) -> tuple[str, ...]:
-        return (() if not self.enclosing_class_symbol else tuple(roots_by_member.get(self.enclosing_class_symbol, ()))) if self.target_is_cls else tuple((root.symbol for root in family_roots_by_simple_name.get(self.target_family_name, ())))
+FamilyLookupSiteRecord = declare_record('FamilyLookupSiteRecord', [('location', 'SourceLocation'), ('enclosing_class_symbol', 'str'), ('function_name', 'str'), ('target_family_name', 'str'), ('target_is_cls', 'bool'), ('method_name', 'str')], _bases=(FastSlottedState,), slots=True, namespace={'resolved_root_symbols': lambda self, roots_by_member, family_roots_by_simple_name: (() if not self.enclosing_class_symbol else tuple(roots_by_member.get(self.enclosing_class_symbol, ()))) if self.target_is_cls else tuple((root.symbol for root in family_roots_by_simple_name.get(self.target_family_name, ())))})
 
 
 NominalMemberLookupRecord = declare_record('NominalMemberLookupRecord', [('param_name', 'str'), ('param_type_name', 'str'), ('attr_names', 'tuple[str, ...]')], _bases=(FamilyLookupSiteRecord,), slots=True)

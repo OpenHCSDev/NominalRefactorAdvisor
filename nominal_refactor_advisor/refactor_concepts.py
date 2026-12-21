@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from abc import ABC
 from typing import ClassVar
@@ -135,10 +136,7 @@ class AutoRegisterMroOrderingConcept(AutoRegisterConcept):
     """Derive registered-family precedence from a declared MRO composition."""
 
 
-class ClassBodyCompositionConcept(ClassFamilyAuthorityConcept):
-    """Declare a restated class body once, in the class that owns it."""
-
-    search_nice = 0
+ClassBodyCompositionConcept = declare_member('ClassBodyCompositionConcept', (ClassFamilyAuthorityConcept,), search_nice=0)
 
 
 
@@ -241,10 +239,7 @@ class LegacyPathErasureConcept(NominalBoundaryConcept):
     """Delete an old path once its replacement owns the behavior."""
 
 
-class FalseDistinctionErasureConcept(NominalBoundaryConcept):
-    """Delete a distinction the code then treats identically."""
-
-    search_nice = 0
+FalseDistinctionErasureConcept = declare_member('FalseDistinctionErasureConcept', (NominalBoundaryConcept,), search_nice=0)
 
 
 

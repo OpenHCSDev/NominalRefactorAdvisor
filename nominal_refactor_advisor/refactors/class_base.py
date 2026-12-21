@@ -216,41 +216,13 @@ class ClassAuthorityReferenceProof:
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class AddClassBaseOperation(ClassBaseMutationOperationABC):
-    """Add one base class to a class declaration."""
-
-    def replacement_header_lines(
-        self,
-        header_authority: ClassHeaderSpanSourceAuthority,
-    ) -> tuple[str, ...]:
-        return header_authority.with_added_base(self.base_name)
+AddClassBaseOperation = declare_record('AddClassBaseOperation', _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.with_added_base(self.base_name)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class RemoveClassBaseOperation(ClassBaseMutationOperationABC):
-    """Remove one base class from a class declaration."""
-
-    def replacement_header_lines(
-        self,
-        header_authority: ClassHeaderSpanSourceAuthority,
-    ) -> tuple[str, ...]:
-        return header_authority.without_base(self.base_name)
+RemoveClassBaseOperation = declare_record('RemoveClassBaseOperation', _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.without_base(self.base_name)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
-    """Replace one authored direct base while preserving direct-base precedence."""
-
-    replacement_base_name: str
-
-    def replacement_header_lines(
-        self,
-        header_authority: ClassHeaderSpanSourceAuthority,
-    ) -> tuple[str, ...]:
-        return header_authority.with_replaced_base(
-            self.base_name, self.replacement_base_name
-        )
+ReplaceClassBaseOperation = declare_record('ReplaceClassBaseOperation', [('replacement_base_name', 'str')], _bases=(ClassBaseMutationOperationABC,), kw_only=True, namespace={'replacement_header_lines': lambda self, header_authority: header_authority.with_replaced_base(self.base_name, self.replacement_base_name)})
 
 
 @dataclass(frozen=True, kw_only=True)

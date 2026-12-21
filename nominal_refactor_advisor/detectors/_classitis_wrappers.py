@@ -8,7 +8,7 @@ and delegate final structural verification directly to the existing codemod auth
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections import defaultdict
@@ -394,12 +394,7 @@ def _outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool
     return bool(in_scope_paths) and not any(path in in_scope_paths for path in paths)
 
 
-class _ClassitisWrapperDetector(
-    SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],
-):
-    """Shared compact-index multi-projection substrate for P171 and P172."""
-
-    primary_projection_family = ClassitisWrapperModuleFamily
+_ClassitisWrapperDetector = declare_member('_ClassitisWrapperDetector', (SingleProjectionSpecDetector[ClassitisWrapperModuleProjection],), primary_projection_family=ClassitisWrapperModuleFamily)
 
 
 class StatelessNamespaceClassDetector(

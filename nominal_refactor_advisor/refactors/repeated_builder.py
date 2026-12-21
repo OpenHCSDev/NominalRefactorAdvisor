@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import copy
@@ -226,25 +226,10 @@ RepeatedBuilderConstructorArgument = declare_record('RepeatedBuilderConstructorA
 
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityMethod(ConstructorKwargCollapseConcept):
-    """Generated builder-authority method signature and constructor mapping."""
-
-    method_name: str
-    parameters: tuple[RepeatedBuilderAuthorityParameter, ...]
-    constructor_arguments: tuple[RepeatedBuilderConstructorArgument, ...]
-
-    minimum_call_site_count = ConstantProperty[int](3)
+RepeatedBuilderAuthorityMethod = declare_record('RepeatedBuilderAuthorityMethod', [('method_name', 'str'), ('parameters', 'tuple[RepeatedBuilderAuthorityParameter, ...]'), ('constructor_arguments', 'tuple[RepeatedBuilderConstructorArgument, ...]')], _bases=(ConstructorKwargCollapseConcept,), namespace={'minimum_call_site_count': ConstantProperty[int](3)})
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderSourceProjectionAuthorityMethod(
-    RepeatedBuilderAuthorityMethod,
-    ConstructorKwargCarrierProjectionConcept,
-):
-    """Builder method that derives constructor fields from one source object."""
-
-    minimum_call_site_count = ConstantProperty[int](2)
+RepeatedBuilderSourceProjectionAuthorityMethod = declare_record('RepeatedBuilderSourceProjectionAuthorityMethod', _bases=(RepeatedBuilderAuthorityMethod, ConstructorKwargCarrierProjectionConcept), namespace={'minimum_call_site_count': ConstantProperty[int](2)})
 
 
 @dataclass(frozen=True)
@@ -746,19 +731,7 @@ class CallReplacementBuilderDerivation(RepeatedBuilderSourceDerivation):
         return tuple(edits)
 
 
-class ClassFamilyRepeatedBuilderDerivationABC(
-    RepeatedBuilderSourceDerivation,
-    ConstructorKwargCollapseConcept,
-):
-    """Repeated-builder derivation whose authority is a scanned class family."""
-
-    @property
-    def executable_declaration_type(self) -> type[RefactorConcept]:
-        return type(self)
-
-    @property
-    def authority_kind(self) -> SemanticAuthorityKind:
-        return SemanticAuthorityKind.CLASS_FAMILY
+ClassFamilyRepeatedBuilderDerivationABC = declare_member('ClassFamilyRepeatedBuilderDerivationABC', (RepeatedBuilderSourceDerivation, ConstructorKwargCollapseConcept), executable_declaration_type=property(lambda self: type(self)), authority_kind=property(lambda self: SemanticAuthorityKind.CLASS_FAMILY))
 
 
 @dataclass(frozen=True)

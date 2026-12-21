@@ -1818,22 +1818,4 @@ FittedImportLayout = declare_record('FittedImportLayout', [('line_length', 'int'
 ColumnImportLayout = declare_member('ColumnImportLayout', (ImportLayout,), fits_one_line=lambda self, line, alias_sources: len(alias_sources) == 1)
 
 
-@dataclass(frozen=True)
-class ImportFromSource:
-    """Rendered from-import source for remaining aliases."""
-
-    module_name: str
-    aliases: tuple[ast.alias, ...]
-    layout: ImportLayout
-
-    @property
-    def source(self) -> str:
-        return '' if not self.aliases else self.layout.render(f'from {self.module_name} import ', self.alias_sources)
-
-    @property
-    def alias_sources(self) -> tuple[str, ...]:
-        return tuple(self.alias_source(alias) for alias in self.aliases)
-
-    @staticmethod
-    def alias_source(alias: ast.alias) -> str:
-        return ImportAlias.from_alias(alias).source
+ImportFromSource = declare_record('ImportFromSource', [('module_name', 'str'), ('aliases', 'tuple[ast.alias, ...]'), ('layout', 'ImportLayout')], namespace={'source': property(lambda self: '' if not self.aliases else self.layout.render(f'from {self.module_name} import ', self.alias_sources)), 'alias_sources': property(lambda self: tuple((self.alias_source(alias) for alias in self.aliases))), 'alias_source': staticmethod(lambda alias: ImportAlias.from_alias(alias).source)})

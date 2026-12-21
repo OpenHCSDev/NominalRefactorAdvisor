@@ -8,7 +8,7 @@ would delete could have an effect.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -1102,37 +1102,7 @@ class EmptySubclass:
 EmptySubclassSiteModule = declare_record('EmptySubclassSiteModule', [('import_root', 'str'), ('file_path', 'str'), ('uses', 'tuple[NameUse, ...]', ())], _bases=(RestatingSiteModule,))
 
 
-class EmptySubclassSiteFamily(
-    PresenceSiteModuleFamilyMixin, ShapeFamily[EmptySubclassSiteModule]
-):
-    """Top-level empty subclasses, one site each, with the module's name uses."""
-
-    item_type = EmptySubclassSiteModule
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[EmptySubclassSiteModule]:
-        return [
-            EmptySubclassSiteModule(
-                module_name=parsed_module.module_name,
-                sites=tuple(
-                    RestatingSite(
-                        parsed_module.file_path,
-                        subclass.node.lineno,
-                        subclass.name,
-                        subclass.name,
-                        (f"{parsed_module.module_name}.{subclass.name}", subclass.base.id),
-                    )
-                    for statement in parsed_module.module.body
-                    if not SiblingTestModules.holds(parsed_module)
-                    for subclass in EmptySubclass.decoded(statement)
-                ),
-                uses=tuple(
-                    sorted(NameUse.in_module(parsed_module), key=attrgetter("name", "kind"))
-                ),
-                import_root=str(parsed_module.module_path_identity.declared_import_root),
-                file_path=parsed_module.file_path,
-            )
-        ]
+EmptySubclassSiteFamily = declare_member('EmptySubclassSiteFamily', (PresenceSiteModuleFamilyMixin, ShapeFamily[EmptySubclassSiteModule]), item_type=EmptySubclassSiteModule, collect=classmethod(lambda cls, parsed_module: [EmptySubclassSiteModule(module_name=parsed_module.module_name, sites=tuple((RestatingSite(parsed_module.file_path, subclass.node.lineno, subclass.name, subclass.name, (f'{parsed_module.module_name}.{subclass.name}', subclass.base.id)) for statement in parsed_module.module.body if not SiblingTestModules.holds(parsed_module) for subclass in EmptySubclass.decoded(statement))), uses=tuple(sorted(NameUse.in_module(parsed_module), key=attrgetter('name', 'kind'))), import_root=str(parsed_module.module_path_identity.declared_import_root), file_path=parsed_module.file_path)]))
 
 
 _EmptySubclassBaseline = declare_record('_EmptySubclassBaseline', [('by_path', 'dict[str, EmptySubclassSiteModule]'), ('pair_counts', 'dict[tuple[str, NameUseKind], int]'), ('kinds_by_name', 'dict[str, frozenset[NameUseKind]]'), ('held', 'frozenset[Path]'), ('repositories', 'tuple[tuple[Path, Path | None], ...]'), ('test_paths_by_repo', 'tuple[tuple[Path, tuple[Path, ...]], ...]')])

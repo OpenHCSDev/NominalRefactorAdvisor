@@ -1251,20 +1251,7 @@ PresentationToken = declare_record('PresentationToken', [('value', 'str'), ('kin
 PresentationAuthorityConstruction = declare_record('PresentationAuthorityConstruction', [('type_name', 'str'), ('field_tokens', 'tuple[str, ...]'), ('call_target_parts', 'tuple[str, ...]', ())], slots=True, namespace={'queries_authority': lambda self, authority: authority.name in self.call_target_parts[:-1]})
 
 
-@dataclass(frozen=True, slots=True)
-class ProjectionOwnerSymbol:
-    """Nominal projection-owner symbol, including module-level ownership."""
-
-    module_owner_value: ClassVar[str] = "<module>"
-    value: str
-
-    @property
-    def module_level(self) -> bool:
-        return self.value == self.module_owner_value
-
-    @property
-    def qualname_parts(self) -> tuple[str, ...]:
-        return () if self.module_level else tuple(self.value.split('.'))
+ProjectionOwnerSymbol = declare_record('ProjectionOwnerSymbol', [('module_owner_value', 'ClassVar[str]', '<module>'), ('value', 'str')], slots=True, namespace={'module_level': property(lambda self: self.value == self.module_owner_value), 'qualname_parts': property(lambda self: () if self.module_level else tuple(self.value.split('.')))})
 
 
 ConstructionAuthorityPredicate: TypeAlias = Callable[
@@ -2433,58 +2420,7 @@ class FindingDescentCertificateAuthority:
         )
 
 
-@dataclass(frozen=True)
-class SemanticDescentGraph(SemanticDescentGraphSpace):
-    """Repository graph with one nominal authority-projection relation set."""
-
-    relations: tuple[SemanticAuthorityProjectionRelation, ...]
-    supports_incremental_overlay: bool = False
-
-    @property
-    def certificates(self) -> tuple[SemanticDescentCertificate, ...]:
-        return tuple(relation.certificate(self) for relation in self.relations)
-
-    @property
-    def missing_descent_relations(self) -> tuple[MirrorEdge, ...]:
-        return tuple(
-            missing_relation
-            for relation in self.relations
-            for missing_relation in relation.missing_descent_relations()
-        )
-
-    @property
-    def missing_descent_certificates(self) -> tuple[DescentCertificate, ...]:
-        return tuple(
-            relation.certificate(self) for relation in self.missing_descent_relations
-        )
-
-    @classmethod
-    def from_resolution(
-        cls,
-        graph_space: SemanticDescentGraphSpace,
-        resolution: SemanticAuthorityProjectionResolution,
-        *,
-        supports_incremental_overlay: bool = False,
-    ) -> SemanticDescentGraph:
-        return cls(
-            authorities=graph_space.authorities,
-            facts=graph_space.facts,
-            projections=graph_space.projections,
-            relations=resolution.relations,
-            supports_incremental_overlay=supports_incremental_overlay,
-        )
-
-    def as_incremental_predecessor(self, identity: SemanticDescentGraphCacheIdentity, current_identity: SemanticDescentGraphCacheIdentity) -> SemanticDescentGraph | None:
-        """Return this graph when it can serve as an incremental predecessor or exact match."""
-        return None if not self.supports_incremental_overlay and identity.cache_token != current_identity.cache_token else self
-
-    def overlay_if_supported(self, modules: tuple[ParsedModule, ...], changed_modules: tuple[ParsedModule, ...]) -> SemanticDescentGraph | None:
-        """Overlay changed modules when this graph supports incremental module overlay."""
-        return None if not self.supports_incremental_overlay else self.overlay_modules(modules, changed_modules)
-
-    def overlay_modules(self, modules: tuple[ParsedModule, ...], changed_modules: tuple[ParsedModule, ...]) -> SemanticDescentGraph:
-        """This graph over `modules`, of which `changed_modules` changed."""
-        return self if not changed_modules or not self.supports_incremental_overlay else SemanticDescentGraphModuleOverlay(base_graph=self, modules=modules, changed_modules=changed_modules).graph()
+SemanticDescentGraph = declare_record('SemanticDescentGraph', [('relations', 'tuple[SemanticAuthorityProjectionRelation, ...]'), ('supports_incremental_overlay', 'bool', False)], _bases=(SemanticDescentGraphSpace,), namespace={'certificates': property(lambda self: tuple((relation.certificate(self) for relation in self.relations))), 'missing_descent_relations': property(lambda self: tuple((missing_relation for relation in self.relations for missing_relation in relation.missing_descent_relations()))), 'missing_descent_certificates': property(lambda self: tuple((relation.certificate(self) for relation in self.missing_descent_relations))), 'from_resolution': classmethod(lambda cls, graph_space, resolution, *, supports_incremental_overlay=False: cls(authorities=graph_space.authorities, facts=graph_space.facts, projections=graph_space.projections, relations=resolution.relations, supports_incremental_overlay=supports_incremental_overlay)), 'as_incremental_predecessor': lambda self, identity, current_identity: None if not self.supports_incremental_overlay and identity.cache_token != current_identity.cache_token else self, 'overlay_if_supported': lambda self, modules, changed_modules: None if not self.supports_incremental_overlay else self.overlay_modules(modules, changed_modules), 'overlay_modules': lambda self, modules, changed_modules: self if not changed_modules or not self.supports_incremental_overlay else SemanticDescentGraphModuleOverlay(base_graph=self, modules=modules, changed_modules=changed_modules).graph()})
 
 
 @dataclass(frozen=True)
@@ -3109,25 +3045,7 @@ class SemanticDescentGraphCacheEntry:
         return SemanticDescentGraphCacheHit(graph, requested_identity)
 
 
-@dataclass(frozen=True)
-class SemanticDescentGraphLatestPointer:
-    """Persisted lightweight pointer to the latest exact graph in one family."""
-
-    family_identity: SemanticDescentGraphCacheFamilyIdentity
-    identity: SemanticDescentGraphCacheIdentity
-
-    @classmethod
-    def from_identity(
-        cls,
-        identity: SemanticDescentGraphCacheIdentity,
-    ) -> SemanticDescentGraphLatestPointer:
-        return cls(
-            SemanticDescentGraphCacheFamilyIdentity.from_identity(identity),
-            identity,
-        )
-
-    def identity_for(self, requested_family_identity: SemanticDescentGraphCacheFamilyIdentity) -> SemanticDescentGraphCacheIdentity | None:
-        return None if self.family_identity != requested_family_identity or SemanticDescentGraphCacheFamilyIdentity.from_identity(self.identity) != self.family_identity else self.identity.relocated_to(requested_family_identity.presentation_roots)
+SemanticDescentGraphLatestPointer = declare_record('SemanticDescentGraphLatestPointer', [('family_identity', 'SemanticDescentGraphCacheFamilyIdentity'), ('identity', 'SemanticDescentGraphCacheIdentity')], namespace={'from_identity': classmethod(lambda cls, identity: cls(SemanticDescentGraphCacheFamilyIdentity.from_identity(identity), identity)), 'identity_for': lambda self, requested_family_identity: None if self.family_identity != requested_family_identity or SemanticDescentGraphCacheFamilyIdentity.from_identity(self.identity) != self.family_identity else self.identity.relocated_to(requested_family_identity.presentation_roots)})
 
 
 SemanticDescentGraphCachePayloadT = TypeVar("SemanticDescentGraphCachePayloadT")
@@ -3605,51 +3523,10 @@ class AstSemanticAuthorityBuildContext(SemanticAuthorityBuildContext[IndexedClas
         return sorted_tuple(values)
 
 
-@dataclass(frozen=True)
-class CompactSemanticAuthorityBuildContext(
-    SemanticAuthorityBuildContext[CompactIndexedClass]
-):
-    """Project compact class declarations into the same provider input."""
-
-    class_index: CompactClassFamilyIndex
-    supplements_by_symbol: Mapping[str, SemanticClassSupplement]
-
-    def supplement_for(
-        self,
-        indexed_class: CompactIndexedClass,
-    ) -> SemanticClassSupplement | None:
-        return self.supplements_by_symbol.get(indexed_class.symbol)
-
-    def aliases_for(
-        self,
-        indexed_class: CompactIndexedClass,
-    ) -> tuple[str, ...]:
-        return tuple(
-            value
-            for name, value in indexed_class.direct_constant_string_assignments
-            if not name.startswith("__")
-            if PresentationTokenProjection.looks_like_semantic_literal(value)
-        )
+CompactSemanticAuthorityBuildContext = declare_record('CompactSemanticAuthorityBuildContext', [('class_index', 'CompactClassFamilyIndex'), ('supplements_by_symbol', 'Mapping[str, SemanticClassSupplement]')], _bases=(SemanticAuthorityBuildContext[CompactIndexedClass],), namespace={'supplement_for': lambda self, indexed_class: self.supplements_by_symbol.get(indexed_class.symbol), 'aliases_for': lambda self, indexed_class: tuple((value for name, value in indexed_class.direct_constant_string_assignments if not name.startswith('__') if PresentationTokenProjection.looks_like_semantic_literal(value)))})
 
 
-@dataclass(frozen=True)
-class SemanticAuthorityDeclaration:
-    """One source-form-independent class declaration for authority selection."""
-
-    indexed_class: ClassDeclaration
-    supplement: SemanticClassSupplement | None
-    _class_facts: tuple[SemanticFact, ...] | None = None
-    _class_facts_loader: Callable[[], tuple[SemanticFact, ...]] | None = None
-
-    @property
-    def class_facts(self) -> tuple[SemanticFact, ...]:
-        return self._class_facts if self._class_facts is not None else () if self._class_facts_loader is None else self._class_facts_loader()
-
-    @property
-    def is_enum(self) -> bool:
-        return PYTHON_ENUM_BASE_AUTHORITY.matches_any(
-            self.indexed_class.declared_base_names
-        )
+SemanticAuthorityDeclaration = declare_record('SemanticAuthorityDeclaration', [('indexed_class', 'ClassDeclaration'), ('supplement', 'SemanticClassSupplement | None'), ('_class_facts', 'tuple[SemanticFact, ...] | None', None), ('_class_facts_loader', 'Callable[[], tuple[SemanticFact, ...]] | None', None)], namespace={'class_facts': property(lambda self: self._class_facts if self._class_facts is not None else () if self._class_facts_loader is None else self._class_facts_loader()), 'is_enum': property(lambda self: PYTHON_ENUM_BASE_AUTHORITY.matches_any(self.indexed_class.declared_base_names))})
 
 
 class ClassFamilySemanticAuthorityProvider:
@@ -3957,23 +3834,7 @@ class CompactSemanticModuleProjectionFamily(
         ]
 
 
-class CompactSemanticAuthorityModuleProjectionFamily(
-    CollectedFamily[CompactSemanticModuleProjection]
-):
-    """Persist presentation-free semantic authorities for focused scans."""
-
-    item_type = CompactSemanticModuleProjection
-    cache_payload_max_bytes = 1_000_000
-
-    @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[CompactSemanticModuleProjection]:
-        return CompactSemanticModuleProjectionFamily._collect(
-            parsed_module,
-            include_presentations=False,
-        )
+CompactSemanticAuthorityModuleProjectionFamily = declare_member('CompactSemanticAuthorityModuleProjectionFamily', (CollectedFamily[CompactSemanticModuleProjection],), item_type=CompactSemanticModuleProjection, cache_payload_max_bytes=1000000, collect=classmethod(lambda cls, parsed_module: CompactSemanticModuleProjectionFamily._collect(parsed_module, include_presentations=False)))
 
 
 CompactSemanticDescentResolution = declare_record('CompactSemanticDescentResolution', [('graph_space', 'SemanticDescentGraphSpace'), ('relation_resolution', 'SemanticAuthorityProjectionResolution')], namespace={'graph': lambda self: SemanticDescentGraph.from_resolution(self.graph_space, self.relation_resolution)})

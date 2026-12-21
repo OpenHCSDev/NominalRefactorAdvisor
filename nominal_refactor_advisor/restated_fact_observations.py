@@ -119,22 +119,7 @@ class SiteModuleFamily(ShapeFamily[RestatingSiteModuleT]):
         )
 
 
-class RestatingSiteFamily(
-    FocusedSiteModuleFamilyMixin, SiteModuleFamily[RestatingSiteModuleT]
-):
-    """A local-only site family whose focused-report scan needs only target modules."""
-
-    _registry_skip = True
-
-    @classmethod
-    def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
-    ) -> RestatingSiteModuleT:
-        return cls.item_type(module_name=parsed_module.module_name, sites=sites)
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[RestatingSiteModuleT]:
-        return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
+RestatingSiteFamily = declare_member('RestatingSiteFamily', (FocusedSiteModuleFamilyMixin, SiteModuleFamily[RestatingSiteModuleT]), _registry_skip=True, build_module=classmethod(lambda cls, parsed_module, sites: cls.item_type(module_name=parsed_module.module_name, sites=sites)), collect=classmethod(lambda cls, parsed_module: [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]))
 
 
 class ModuleBuiltSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
@@ -612,29 +597,7 @@ class AttributeProbeExemption(ABC):
         )
 
 
-class CallableMetadataProbe(AttributeProbeExemption):
-    """`__qualname__` and `__name__` are what the runtime gives every function and
-    class; `func`, `args` and `keywords` are `functools.partial`'s, read from a
-    callable the same function inspects. No declaration of ours holds either."""
-
-    reason = "stdlib attribute of a callable"
-    RUNTIME_NAMES: ClassVar[frozenset[str]] = frozenset(("__qualname__", "__name__"))
-    PARTIAL_NAMES: ClassVar[frozenset[str]] = frozenset(("func", "args", "keywords"))
-    INSPECTIONS: ClassVar[frozenset[str]] = frozenset(
-        (
-            "callable",
-            "iscoroutinefunction",
-            "isfunction",
-            "ismethod",
-            "isgeneratorfunction",
-            "isasyncgenfunction",
-            "signature",
-        )
-    )
-
-    @classmethod
-    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
-        return True if probe.name in cls.RUNTIME_NAMES else probe.name in cls.PARTIAL_NAMES and probe.receiver_is_argument_of(cls.INSPECTIONS)
+CallableMetadataProbe = declare_member('CallableMetadataProbe', (AttributeProbeExemption,), reason='stdlib attribute of a callable', RUNTIME_NAMES=frozenset(('__qualname__', '__name__')), PARTIAL_NAMES=frozenset(('func', 'args', 'keywords')), INSPECTIONS=frozenset(('callable', 'iscoroutinefunction', 'isfunction', 'ismethod', 'isgeneratorfunction', 'isasyncgenfunction', 'signature')), exempts=classmethod(lambda cls, probe: True if probe.name in cls.RUNTIME_NAMES else probe.name in cls.PARTIAL_NAMES and probe.receiver_is_argument_of(cls.INSPECTIONS)))
 
 
 class StdlibObjectProbe(AttributeProbeExemption):

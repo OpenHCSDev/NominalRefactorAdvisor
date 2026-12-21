@@ -102,90 +102,16 @@ class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class CallableProjectionModel(FiniteProjectionModel[ObjectT, ValueT]):
-    """Finite projection model backed by a typed callable."""
-
-    objects: tuple[ObjectT, ...]
-    projector: Callable[[ObjectT], ValueT]
-
-    semantic_objects: ClassVar[AliasProperty[tuple[ObjectT, ...]]] = AliasProperty(
-        "objects"
-    )
-
-    def project(self, value: ObjectT) -> ValueT:
-        return self.projector(value)
+CallableProjectionModel = declare_record('CallableProjectionModel', [('objects', 'tuple[ObjectT, ...]'), ('projector', 'Callable[[ObjectT], ValueT]'), ('semantic_objects', 'ClassVar[AliasProperty[tuple[ObjectT, ...]]]', AliasProperty('objects'))], _bases=(FiniteProjectionModel[ObjectT, ValueT],), namespace={'project': lambda self, value: self.projector(value)})
 
 
-@dataclass(frozen=True)
-class RepresentationFiber(Generic[ObjectT, ValueT]):
-    """One inverse image of a representation value."""
-
-    representation_value: ValueT
-    members: tuple[ObjectT, ...]
-
-    @property
-    def size(self) -> int:
-        return len(self.members)
-
-    @property
-    def auxiliary_bits(self) -> int:
-        return ceil_log2_cardinality(self.size)
-
-    @property
-    def is_ambiguous(self) -> bool:
-        return self.size > 1
+RepresentationFiber = declare_record('RepresentationFiber', [('representation_value', 'ValueT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, ValueT],), namespace={'size': property(lambda self: len(self.members)), 'auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.size)), 'is_ambiguous': property(lambda self: self.size > 1)})
 
 
 RepresentationFibers: TypeAlias = tuple[RepresentationFiber[ObjectT, ValueT], ...]
 
 
-@dataclass(frozen=True)
-class FiberGeometry(
-    GroupedProjectionPartition[
-        ObjectT,
-        ValueT,
-        RepresentationFiber[ObjectT, ValueT],
-    ],
-):
-    """Collision-fiber geometry of a finite representation map."""
-
-    fibers: RepresentationFibers[ObjectT, ValueT]
-
-    @staticmethod
-    def projection_group_member(
-        value: ValueT, members: tuple[ObjectT, ...]
-    ) -> RepresentationFiber[ObjectT, ValueT]:
-        return RepresentationFiber(value, members)
-
-    @property
-    def ambiguous_fibers(self) -> RepresentationFibers[ObjectT, ValueT]:
-        return tuple((fiber for fiber in self.fibers if fiber.is_ambiguous))
-
-    @property
-    def max_fiber_size(self) -> int:
-        return max((fiber.size for fiber in self.fibers), default=0)
-
-    @property
-    def worst_case_auxiliary_bits(self) -> int:
-        return ceil_log2_cardinality(self.max_fiber_size)
-
-    @property
-    def adaptive_auxiliary_bits(self) -> tuple[tuple[ValueT, int], ...]:
-        return tuple(
-            (
-                (fiber.representation_value, fiber.auxiliary_bits)
-                for fiber in self.fibers
-            )
-        )
-
-    @property
-    def is_injective(self) -> bool:
-        return not self.ambiguous_fibers
-
-    @property
-    def collision_excess(self) -> int:
-        return sum((max(fiber.size - 1, 0) for fiber in self.fibers))
+FiberGeometry = declare_record('FiberGeometry', [('fibers', 'RepresentationFibers[ObjectT, ValueT]')], _bases=(GroupedProjectionPartition[ObjectT, ValueT, RepresentationFiber[ObjectT, ValueT]],), namespace={'projection_group_member': staticmethod(lambda value, members: RepresentationFiber(value, members)), 'ambiguous_fibers': property(lambda self: tuple((fiber for fiber in self.fibers if fiber.is_ambiguous))), 'max_fiber_size': property(lambda self: max((fiber.size for fiber in self.fibers), default=0)), 'worst_case_auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.max_fiber_size)), 'adaptive_auxiliary_bits': property(lambda self: tuple(((fiber.representation_value, fiber.auxiliary_bits) for fiber in self.fibers))), 'is_injective': property(lambda self: not self.ambiguous_fibers), 'collision_excess': property(lambda self: sum((max(fiber.size - 1, 0) for fiber in self.fibers)))})
 
 
 DispatchAxisExpression = declare_record('DispatchAxisExpression', [('dispatch_axis_expression', 'str')])
@@ -226,25 +152,7 @@ class AxisPoint(Generic[ObjectT, AxisT]):
         raise KeyError(axis)
 
 
-@dataclass(frozen=True)
-class VertexIndexEdge:
-    left: int
-    right: int
-
-    @classmethod
-    def from_indices(cls, first_index: int, second_index: int) -> VertexIndexEdge:
-        return (
-            cls(first_index, second_index)
-            if first_index < second_index
-            else cls(second_index, first_index)
-        )
-
-    @classmethod
-    def from_distinct_indices(cls, first_index: int, second_index: int) -> VertexIndexEdge | None:
-        return None if first_index == second_index else cls.from_indices(first_index, second_index)
-
-    def as_pair(self) -> tuple[int, int]:
-        return (self.left, self.right)
+VertexIndexEdge = declare_record('VertexIndexEdge', [('left', 'int'), ('right', 'int')], namespace={'from_indices': classmethod(lambda cls, first_index, second_index: cls(first_index, second_index) if first_index < second_index else cls(second_index, first_index)), 'from_distinct_indices': classmethod(lambda cls, first_index, second_index: None if first_index == second_index else cls.from_indices(first_index, second_index)), 'as_pair': lambda self: (self.left, self.right)})
 
 
 @dataclass(frozen=True)
@@ -407,15 +315,7 @@ class UndirectedGraph(Generic[ObjectT]):
         return len(self.clique_components) == len(self.connected_components)
 
 
-@dataclass(frozen=True)
-class ConfusabilityGraph(UndirectedGraph[ObjectT]):
-    """Undirected confusability graph over finite semantic objects."""
-
-    is_transitive = AliasProperty[bool]("components_are_cliques")
-
-    @property
-    def component_tag_bits(self) -> int:
-        return ceil_log2_cardinality(len(self.connected_components))
+ConfusabilityGraph = declare_record('ConfusabilityGraph', _bases=(UndirectedGraph[ObjectT],), namespace={'is_transitive': AliasProperty[bool]('components_are_cliques'), 'component_tag_bits': property(lambda self: ceil_log2_cardinality(len(self.connected_components)))})
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -161,20 +162,10 @@ class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, kw_only=True)
-class InsertBeforeTargetOperation(TargetAdjacentInsertionOperationABC):
-    """Insert source immediately before a source-index target."""
-
-    def insertion_line(self, declaration_span: SourceLineSpan) -> int:
-        return declaration_span.start_line
+InsertBeforeTargetOperation = declare_record('InsertBeforeTargetOperation', _bases=(TargetAdjacentInsertionOperationABC,), kw_only=True, namespace={'insertion_line': lambda self, declaration_span: declaration_span.start_line})
 
 
-@dataclass(frozen=True, kw_only=True)
-class InsertAfterTargetOperation(TargetAdjacentInsertionOperationABC):
-    """Insert source immediately after a source-index target."""
-
-    def insertion_line(self, declaration_span: SourceLineSpan) -> int:
-        return declaration_span.end_line + 1
+InsertAfterTargetOperation = declare_record('InsertAfterTargetOperation', _bases=(TargetAdjacentInsertionOperationABC,), kw_only=True, namespace={'insertion_line': lambda self, declaration_span: declaration_span.end_line + 1})
 
 
 @dataclass(frozen=True, kw_only=True)

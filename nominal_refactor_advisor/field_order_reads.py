@@ -6,6 +6,7 @@ offers an owner and the apply that composes it refuse a reorder by one proof.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,11 +23,7 @@ from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary,
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
-class DeclaringClass(DefinedOrAbsent[str]):
-    """The class whose `def` a member lookup reaches; none for anything else."""
-
-    def defined(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
-        return (owner.symbol,)
+DeclaringClass = declare_member('DeclaringClass', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))
 
 
 @dataclass(frozen=True)

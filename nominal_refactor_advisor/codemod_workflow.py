@@ -385,61 +385,10 @@ class CodemodIdentityTransition(Generic[IdentityT]):
         return len(self.added_ids)
 
 
-@dataclass(frozen=True)
-class CodemodFindingIdTransition(CodemodIdentityTransition[str]):
-    """Finding identity transition independent of any report vocabulary."""
-
-    @classmethod
-    def from_findings(
-        cls,
-        before_findings: Iterable[RefactorFinding],
-        after_findings: Iterable[RefactorFinding],
-    ) -> Self:
-        """Project finding declarations onto their stable identity transition."""
-
-        return cls(
-            before_ids=tuple(finding.stable_id for finding in before_findings),
-            after_ids=tuple(finding.stable_id for finding in after_findings),
-        )
+CodemodFindingIdTransition = declare_record('CodemodFindingIdTransition', _bases=(CodemodIdentityTransition[str],), namespace={'from_findings': classmethod(lambda cls, before_findings, after_findings: cls(before_ids=tuple((finding.stable_id for finding in before_findings)), after_ids=tuple((finding.stable_id for finding in after_findings))))})
 
 
-@dataclass(frozen=True)
-class CodemodDetectorIdTransition(
-    CodemodIdentityTransition[str],
-    DataclassJsonReport,
-):
-    """Detector provenance before and after one semantic obligation transition."""
-
-    before_ids: tuple[str, ...] = json_report_field(included=False)
-    after_ids: tuple[str, ...] = json_report_field(included=False)
-
-    before_detector_ids: ClassVar[JsonReportAliasProperty[tuple[str, ...]]] = (
-        json_report_alias("before_ids")
-    )
-    after_detector_ids: ClassVar[JsonReportAliasProperty[tuple[str, ...]]] = (
-        json_report_alias("after_ids")
-    )
-    removed_detector_ids: ClassVar[JsonReportAliasProperty[tuple[str, ...]]] = (
-        json_report_alias("removed_ids")
-    )
-    added_detector_ids: ClassVar[JsonReportAliasProperty[tuple[str, ...]]] = (
-        json_report_alias("added_ids")
-    )
-
-    @classmethod
-    def from_findings(
-        cls,
-        before_findings: Iterable[RefactorFinding],
-        after_findings: Iterable[RefactorFinding],
-    ) -> Self:
-        return cls(
-            before_ids=tuple(
-                dict.fromkeys(finding.detector_id for finding in before_findings)
-            ),
-            after_ids=tuple(
-                dict.fromkeys(finding.detector_id for finding in after_findings)
-            ),
-        )
+CodemodDetectorIdTransition = declare_record('CodemodDetectorIdTransition', [('before_ids', 'tuple[str, ...]', json_report_field(included=False)), ('after_ids', 'tuple[str, ...]', json_report_field(included=False)), ('before_detector_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('before_ids')), ('after_detector_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('after_ids')), ('removed_detector_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('removed_ids')), ('added_detector_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('added_ids'))], _bases=(CodemodIdentityTransition[str], DataclassJsonReport), namespace={'from_findings': classmethod(lambda cls, before_findings, after_findings: cls(before_ids=tuple(dict.fromkeys((finding.detector_id for finding in before_findings))), after_ids=tuple(dict.fromkeys((finding.detector_id for finding in after_findings)))))})
 
 
 @dataclass(frozen=True)
@@ -1556,17 +1505,7 @@ class FindingCoverage(DataclassJsonReport):
         return scan
 
 
-@dataclass(frozen=True)
-class EveryDetectorCoverage(FindingCoverage):
-    """Every registered detector ran over the whole tree."""
-
-    mode = CodemodProjectedScanMode.EXACT
-
-    def covers(self, finding: RefactorFinding) -> bool:
-        return True
-
-    def counted(self, count: int) -> str:
-        return str(count)
+EveryDetectorCoverage = declare_record('EveryDetectorCoverage', _bases=(FindingCoverage,), namespace={'mode': CodemodProjectedScanMode.EXACT, 'covers': lambda self, finding: True, 'counted': lambda self, count: str(count)})
 
 
 @dataclass(frozen=True)
@@ -1586,16 +1525,7 @@ class NamedDetectorCoverage(FindingCoverage):
         )
 
 
-@dataclass(frozen=True)
-class StageProofCoverage(NamedDetectorCoverage):
-    """The detectors a concept's stage proof reran or carried exactly."""
-
-    mode = CodemodProjectedScanMode.TARGET_DETECTOR_PARTIAL
-    source = "the stage proof"
-
-    @property
-    def exact_detector_ids(self) -> frozenset[str]:
-        return frozenset(self.detector_ids)
+StageProofCoverage = declare_record('StageProofCoverage', _bases=(NamedDetectorCoverage,), namespace={'mode': CodemodProjectedScanMode.TARGET_DETECTOR_PARTIAL, 'source': 'the stage proof', 'exact_detector_ids': property(lambda self: frozenset(self.detector_ids))})
 
 
 @dataclass(frozen=True)
@@ -1634,12 +1564,7 @@ class DeferredStageProofCoverage(StageProofCoverage):
         )
 
 
-@dataclass(frozen=True)
-class EvidenceLocalCoverage(NamedDetectorCoverage):
-    """The detectors an evidence-local rerun recomputed over the changed files."""
-
-    mode = CodemodProjectedScanMode.EVIDENCE_LOCAL_PARTIAL
-    source = "an evidence-local rerun"
+EvidenceLocalCoverage = declare_record('EvidenceLocalCoverage', _bases=(NamedDetectorCoverage,), namespace={'mode': CodemodProjectedScanMode.EVIDENCE_LOCAL_PARTIAL, 'source': 'an evidence-local rerun'})
 
 
 @dataclass(frozen=True)

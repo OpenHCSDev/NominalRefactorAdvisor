@@ -1890,16 +1890,7 @@ class BatchModuleMove(CodemodPayloadRecord):
         return next((move.destination_path for move in batch if move.source_path == path), path)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DestinationModuleOperationABC(RepositorySourceReprovedOperation):
-    """A module operation whose destination has one source path."""
-
-    creates_destination_module: ClassVar[bool] = False
-    destination_path: str = codemod_payload_field(SourcePathPayloadValueCodec())
-
-    def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
-        """Additional package `__init__.py` files required by this operation."""
-        return ()
+DestinationModuleOperationABC = declare_record('DestinationModuleOperationABC', [('creates_destination_module', 'ClassVar[bool]', False), ('destination_path', 'str', codemod_payload_field(SourcePathPayloadValueCodec()))], _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'extra_package_inits': lambda self, context: ()})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2267,73 +2258,13 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
-    """Operation whose payload explicitly selects every moved declaration."""
-
-    symbol_qualnames: tuple[str, ...]
-
-    def moved_symbol_count_limit(self) -> None:
-        return None
-
-    def move_selection(
-        self,
-        context: CodemodSelectorContext,
-        source_path: str,
-    ) -> SourceTopLevelSymbolMoveSelection:
-        return SourceTopLevelSymbolMoveSelection.exact(
-            source_path,
-            context.module_nodes_by_file_path[source_path],
-            self.symbol_qualnames,
-        )
+ExplicitModuleSymbolSelectionOperationABC = declare_record('ExplicitModuleSymbolSelectionOperationABC', [('symbol_qualnames', 'tuple[str, ...]')], _bases=(ModuleSymbolMoveOperation,), kw_only=True, namespace={'moved_symbol_count_limit': lambda self: None, 'move_selection': lambda self, context, source_path: SourceTopLevelSymbolMoveSelection.exact(source_path, context.module_nodes_by_file_path[source_path], self.symbol_qualnames)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class DependencyClosureModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
-    """Operation deriving a complete movable closure from semantic roots."""
-
-    root_symbol_qualnames: tuple[str, ...]
-    maximum_moved_symbol_count: int
-    stop_at_source_symbols: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(),
-        default=(),
-    )
-
-    def moved_symbol_count_limit(self) -> int:
-        return self.maximum_moved_symbol_count
-
-    def move_selection(
-        self,
-        context: CodemodSelectorContext,
-        source_path: str,
-    ) -> SourceTopLevelSymbolMoveSelection:
-        return SourceTopLevelSymbolMoveSelection.dependency_closure(
-            source_path,
-            context.module_nodes_by_file_path[source_path],
-            self.root_symbol_qualnames,
-            stop_at_source_symbols=self.stop_at_source_symbols,
-        )
+DependencyClosureModuleSymbolSelectionOperationABC = declare_record('DependencyClosureModuleSymbolSelectionOperationABC', [('root_symbol_qualnames', 'tuple[str, ...]'), ('maximum_moved_symbol_count', 'int'), ('stop_at_source_symbols', 'tuple[str, ...]', codemod_payload_field(StringArrayPayloadValueCodec(), default=()))], _bases=(ModuleSymbolMoveOperation,), kw_only=True, namespace={'moved_symbol_count_limit': lambda self: self.maximum_moved_symbol_count, 'move_selection': lambda self, context, source_path: SourceTopLevelSymbolMoveSelection.dependency_closure(source_path, context.module_nodes_by_file_path[source_path], self.root_symbol_qualnames, stop_at_source_symbols=self.stop_at_source_symbols)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExistingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
-    """Module move whose destination already belongs to the source index."""
-
-    def source_file_creations(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileCreation, ...]:
-        return self.required_reproof(
-            lambda: tuple(
-                SourceFileCreation.from_operation(
-                    self,
-                    requested_path=init_path,
-                    source_index=context.source_index,
-                    source="",
-                )
-                for init_path in self.extra_package_inits(context)
-            )
-        )
+ExistingModuleSymbolMoveOperationABC = declare_record('ExistingModuleSymbolMoveOperationABC', _bases=(ModuleSymbolMoveOperation,), kw_only=True, namespace={'source_file_creations': lambda self, context: self.required_reproof(lambda: tuple((SourceFileCreation.from_operation(self, requested_path=init_path, source_index=context.source_index, source='') for init_path in self.extra_package_inits(context))))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4494,15 +4425,7 @@ class _MovedImports:
 
 
 
-@dataclass(frozen=True)
-class _MovedScopeBindings:
-    """Local bindings owned directly by one enclosing function or class scope."""
-
-    non_import_names: frozenset[str]
-    local_import_identities: Mapping[str, tuple[ModuleImportBindingIdentity, ...]]
-
-    def allows_module_binding(self, bound_name: str, identity: ModuleImportBindingIdentity) -> bool:
-        return False if bound_name in self.non_import_names else all((existing.means_same_object(identity) for existing in self.local_import_identities.get(bound_name, ())))
+_MovedScopeBindings = declare_record('_MovedScopeBindings', [('non_import_names', 'frozenset[str]'), ('local_import_identities', 'Mapping[str, tuple[ModuleImportBindingIdentity, ...]]')], namespace={'allows_module_binding': lambda self, bound_name, identity: False if bound_name in self.non_import_names else all((existing.means_same_object(identity) for existing in self.local_import_identities.get(bound_name, ())))})
 
 
 def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> _MovedScopeBindings:

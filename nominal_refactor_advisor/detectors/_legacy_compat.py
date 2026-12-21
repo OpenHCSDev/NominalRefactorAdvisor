@@ -19,7 +19,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`LegacyCompatModuleFa
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -779,12 +779,7 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
 # ---------------------------------------------------------------------------
 
 
-class _LegacyCompatDetector(
-    SingleProjectionSpecDetector[LegacyCompatModuleProjection],
-):
-    """Shared projection & focused-scope substrate for P162 and P163."""
-
-    primary_projection_family = LegacyCompatModuleFamily
+_LegacyCompatDetector = declare_member('_LegacyCompatDetector', (SingleProjectionSpecDetector[LegacyCompatModuleProjection],), primary_projection_family=LegacyCompatModuleFamily)
 
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:

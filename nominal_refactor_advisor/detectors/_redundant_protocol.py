@@ -9,7 +9,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`RedundantProtocolMod
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections.abc import Callable, Sequence
@@ -489,15 +489,4 @@ class RedundantProtocolDetector(
         return None if len(roots) != 1 else roots[0]
 
 
-class RedundantProtocolFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P165 dead/single-owner Protocols."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[RedundantProtocolDetector], ...]:
-        return (RedundantProtocolDetector,)
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context)
+RedundantProtocolFindingRecipeSynthesizer = declare_member('RedundantProtocolFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (RedundantProtocolDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context))

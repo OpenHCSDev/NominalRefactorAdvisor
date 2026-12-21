@@ -395,19 +395,7 @@ class ForeignSubject(_NonRestatingSubject):
         return False
 
 
-@dataclass(frozen=True)
-class ForeignUnionSubject(ForeignSubject):
-    """A parameter declared as a union of `members`, each a resolved class name. When
-    one member is a class the scan does not declare (a builtin, a library type), the
-    value is foreign until the test decodes which member arrived, as an `object`
-    parameter is (BOUND-1): no family the scan owns holds `str` beside `Color`, so no
-    override could answer the test. A union of the scan's own classes is still held
-    as one of them, and the test restates the family."""
-
-    members: tuple[str, ...]
-
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        return () if scope.union_has_foreign_member(self.members) else names
+ForeignUnionSubject = declare_record('ForeignUnionSubject', [('members', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: () if scope.union_has_foreign_member(self.members) else names})
 
 
 ForeignObjectProducerSubject = declare_record('ForeignObjectProducerSubject', _bases=(ForeignUnionSubject,))

@@ -291,28 +291,7 @@ class _FunctionScope:
         )
 
 
-@dataclass(frozen=True)
-class _ClassMethodScope(_FunctionScope):
-    class_node: ast.ClassDef
-    class_method_count: int
-
-    @property
-    def symbol(self) -> str:
-        return f"{self.class_node.name}.{self.node.name}"
-
-    @property
-    def authority_selectors(self) -> tuple[str, ...]:
-        return (self.node.name, f"{self.class_node.name}.{self.node.name}")
-
-    def scope_assignment_nodes(self) -> tuple[ast.Assign | ast.AnnAssign, ...]:
-        return (
-            *self.assignment_nodes(self.module.module.body),
-            *self.assignment_nodes(self.class_node.body),
-            *self.assignment_nodes(self.nodes),
-        )
-
-    def fixed_key_authority_wrapper_fact(self) -> _FixedKeyAuthorityWrapperFact | None:
-        return None if self.class_method_count > 2 else _fixed_key_authority_wrapper_fact_for_scope(self)
+_ClassMethodScope = declare_record('_ClassMethodScope', [('class_node', 'ast.ClassDef'), ('class_method_count', 'int')], _bases=(_FunctionScope,), namespace={'symbol': property(lambda self: f'{self.class_node.name}.{self.node.name}'), 'authority_selectors': property(lambda self: (self.node.name, f'{self.class_node.name}.{self.node.name}')), 'scope_assignment_nodes': lambda self: (*self.assignment_nodes(self.module.module.body), *self.assignment_nodes(self.class_node.body), *self.assignment_nodes(self.nodes)), 'fixed_key_authority_wrapper_fact': lambda self: None if self.class_method_count > 2 else _fixed_key_authority_wrapper_fact_for_scope(self)})
 
 
 def _function_scope_collector(_root: ast.AST, module: ParsedModule):
@@ -399,30 +378,7 @@ class _MissingValueSemantics:
     environment_read_missing_mode: MissingValueMode
 
 
-@dataclass(frozen=True)
-class _EnvironmentRead(_MissingValueSemantics):
-    line: int
-    column: int
-    kind: EnvironmentReadKind
-    key: str
-    missing_literal: str | None = None
-
-    @property
-    def identity(self) -> tuple[int, int, EnvironmentReadKind]:
-        return (self.line, self.column, self.kind)
-
-    def with_missing_literal(self, literal: str) -> _EnvironmentRead:
-        return type(self)(
-            line=self.line,
-            column=self.column,
-            kind=self.kind,
-            key=self.key,
-            environment_read_missing_mode=MissingValueMode.LITERAL,
-            missing_literal=literal,
-        )
-
-    def resolve_missing_decision(self, method_chain: tuple[EnvironmentValueNormalizer, ...], token_values: tuple[str, ...], matched_decision: bool) -> bool | None:
-        return None if self.missing_literal is None else _EnvironmentAbsentSemantics.decision_for_literal(self.missing_literal, method_chain, token_values, matched_decision)
+_EnvironmentRead = declare_record('_EnvironmentRead', [('line', 'int'), ('column', 'int'), ('kind', 'EnvironmentReadKind'), ('key', 'str'), ('missing_literal', 'str | None', None)], _bases=(_MissingValueSemantics,), namespace={'identity': property(lambda self: (self.line, self.column, self.kind)), 'with_missing_literal': lambda self, literal: type(self)(line=self.line, column=self.column, kind=self.kind, key=self.key, environment_read_missing_mode=MissingValueMode.LITERAL, missing_literal=literal), 'resolve_missing_decision': lambda self, method_chain, token_values, matched_decision: None if self.missing_literal is None else _EnvironmentAbsentSemantics.decision_for_literal(self.missing_literal, method_chain, token_values, matched_decision)})
 
 
 @dataclass(frozen=True)

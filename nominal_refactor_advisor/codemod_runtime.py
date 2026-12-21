@@ -2356,22 +2356,7 @@ _ProjectedCodemodPayloadRecord = declare_record('_ProjectedCodemodPayloadRecord'
 _SynthesizedPlanDocumentWrapper = declare_record('_SynthesizedPlanDocumentWrapper', [('document', 'CodemodPlanDocument')], _bases=(_ProjectedCodemodPayloadRecord,))
 
 
-@dataclass(frozen=True)
-class _SynthesizedClassPlanEnvelope(_ProjectedCodemodPayloadRecord):
-    """Typed envelope emitted by `--codemod-synthesize-class-plan --json`."""
-
-    finding_recipe_plan: _SynthesizedPlanDocumentWrapper | None = codemod_payload_field(
-        PayloadRecordValueCodec(_SynthesizedPlanDocumentWrapper),
-        default=None,
-    )
-    document: CodemodPlanDocument | None = codemod_payload_field(
-        PayloadRecordValueCodec(CodemodPlanDocument),
-        default=None,
-    )
-    classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = ()
-
-    def resolved_document(self) -> CodemodPlanDocument | None:
-        return self.finding_recipe_plan.document if self.finding_recipe_plan is not None else self.document if self.document is not None else CodemodPlanDocument.compose((entry.document for entry in self.classes)) if self.classes else None
+_SynthesizedClassPlanEnvelope = declare_record('_SynthesizedClassPlanEnvelope', [('finding_recipe_plan', '_SynthesizedPlanDocumentWrapper | None', codemod_payload_field(PayloadRecordValueCodec(_SynthesizedPlanDocumentWrapper), default=None)), ('document', 'CodemodPlanDocument | None', codemod_payload_field(PayloadRecordValueCodec(CodemodPlanDocument), default=None)), ('classes', 'tuple[_SynthesizedPlanDocumentWrapper, ...]', ())], _bases=(_ProjectedCodemodPayloadRecord,), namespace={'resolved_document': lambda self: self.finding_recipe_plan.document if self.finding_recipe_plan is not None else self.document if self.document is not None else CodemodPlanDocument.compose((entry.document for entry in self.classes)) if self.classes else None})
 
 
 def _synthesized_plan_document_from_envelope(value: Mapping[str, JsonValue]) -> CodemodPlanDocument | None:
@@ -3944,19 +3929,7 @@ class FindingRecipeEvaluation(ABC):
 MissingRecipeEvaluatorEvaluation = declare_record('MissingRecipeEvaluatorEvaluation', _bases=(FindingRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_EVALUATOR, 'rejection_reason': AliasProperty[str]('status.default_reason')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
-    """Evaluation outcome owned by one nominal evaluation declaration."""
-
-    evaluation_declaration_type: type[object]
-
-    evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
-
-    required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
-
-    @property
-    def refactor_concept_type(self) -> type[RefactorConcept] | None:
-        return None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type)
+DeclaredRecipeEvaluation = declare_record('DeclaredRecipeEvaluation', [('evaluation_declaration_type', 'type[object]')], _bases=(FindingRecipeEvaluation,), kw_only=True, namespace={'evaluation_declaration_name': AliasProperty[str]('evaluation_declaration_type.__name__'), 'required_evaluation_declaration_type': AliasProperty[type[object]]('evaluation_declaration_type'), 'refactor_concept_type': property(lambda self: None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type))})
 
 
 ReasonedRecipeRejectionMixin = declare_record('ReasonedRecipeRejectionMixin', [('reason', 'str')], kw_only=True, namespace={'rejection_reason': AliasProperty[str]('reason')})
@@ -4433,17 +4406,7 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
         return payload
 
 
-@dataclass(frozen=True)
-class CodemodPlanSerializationError(DataclassJsonReport):
-    """One recipe or operation step that failed JSON payload serialization."""
-
-    recipe_id: str
-    step_index: int | None
-    operation_type: str
-    error: str
-
-    def format_summary(self) -> str:
-        return f'{self.operation_type}[{self.step_index}]: {self.error}' if self.step_index is not None else f'{self.operation_type}: {self.error}'
+CodemodPlanSerializationError = declare_record('CodemodPlanSerializationError', [('recipe_id', 'str'), ('step_index', 'int | None'), ('operation_type', 'str'), ('error', 'str')], _bases=(DataclassJsonReport,), namespace={'format_summary': lambda self: f'{self.operation_type}[{self.step_index}]: {self.error}' if self.step_index is not None else f'{self.operation_type}: {self.error}'})
 
 
 def _diagnose_recipe_serialization_errors(
@@ -6241,14 +6204,7 @@ class CodemodSimulationWriter:
         return backup_path
 
 
-@dataclass(frozen=True)
-class DiffPathPrefixAuthority:
-    """Render diff paths with an optional prefix."""
-
-    prefix: str
-
-    def path(self, file_path: str) -> str:
-        return file_path if not self.prefix else f"{self.prefix}{file_path.removeprefix('/')}"
+DiffPathPrefixAuthority = declare_record('DiffPathPrefixAuthority', [('prefix', 'str')], namespace={'path': lambda self, file_path: file_path if not self.prefix else f"{self.prefix}{file_path.removeprefix('/')}"})
 
 
 def _resolved_rewrite_span(

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -127,9 +127,7 @@ class InvocationScope(ABC):
     def resolve(self, build: Callable[[], AnalysisPathScope]) -> AnalysisPathScope: ...
 
 
-class FilesystemInvocationScope(InvocationScope):
-    def resolve(self, build: Callable[[], AnalysisPathScope]) -> AnalysisPathScope:
-        return build()
+FilesystemInvocationScope = declare_member('FilesystemInvocationScope', (InvocationScope,), resolve=lambda self, build: build())
 
 
 _INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar(

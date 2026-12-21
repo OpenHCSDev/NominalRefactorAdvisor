@@ -282,14 +282,7 @@ def _detector_id_value_from_class_name(name: str) -> str | None:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
 
 
-class _DetectorDeclarationContract:
-    """Nominal contract owning optional declarative detector metadata."""
-
-    detector_declaration: ClassVar[DetectorDeclaration[object] | None] = None
-
-    @classmethod
-    def has_finding_spec_contract(cls) -> bool:
-        return True if cls.detector_declaration is not None else any(('finding_spec' in vars(base) for base in cls.__mro__))
+_DetectorDeclarationContract = declare_member('_DetectorDeclarationContract', detector_declaration=None, has_finding_spec_contract=classmethod(lambda cls: True if cls.detector_declaration is not None else any(('finding_spec' in vars(base) for base in cls.__mro__))))
 
 
 def _detector_id_from_class_name(name: str, cls: type[_DetectorDeclarationContract]) -> str | None:
@@ -988,11 +981,7 @@ class SourceLocalIssueDetectorMixin(ABC):
         raise NotImplementedError
 
 
-class PerModuleSemanticMirrorIssueDetector(
-    SemanticMirrorIssueDetector,
-    PerModuleIssueDetector,
-):
-    """Per-module detector base for semantic mirror surfaces."""
+PerModuleSemanticMirrorIssueDetector = declare_member('PerModuleSemanticMirrorIssueDetector', (SemanticMirrorIssueDetector, PerModuleIssueDetector))
 
 
 class ContextualModuleIssueDetector(IssueDetector):
@@ -1808,14 +1797,7 @@ class CompactMultiModuleProjectionDetectorMixin(
         return cls.compact_shared_group_context_builder
 
 
-class CompactClassIndexMultiProjectionDetector(
-    CompactMultiModuleProjectionDetectorMixin,
-):
-    """Multi-family detector whose join is anchored by one compact class graph."""
-
-    compact_shared_group_context_builder = staticmethod(
-        CompactClassFamilyIndex.from_projection_groups
-    )
+CompactClassIndexMultiProjectionDetector = declare_member('CompactClassIndexMultiProjectionDetector', (CompactMultiModuleProjectionDetectorMixin,), compact_shared_group_context_builder=staticmethod(CompactClassFamilyIndex.from_projection_groups))
 
 
 _SpecProjectionT = TypeVar("_SpecProjectionT")
@@ -1983,71 +1965,10 @@ class CandidateFindingRendererABC(Generic[CandidateItemT], ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class CallableCandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
-    """Keep a renderer's expressions in one invocation and one lexical scope."""
-
-    render: Callable[[IssueDetector, CandidateItemT], RefactorFinding]
-
-    def build(
-        self, detector: IssueDetector, candidate: CandidateItemT
-    ) -> RefactorFinding:
-        return self.render(detector, candidate)
+CallableCandidateFindingRenderer = declare_record('CallableCandidateFindingRenderer', [('render', 'Callable[[IssueDetector, CandidateItemT], RefactorFinding]')], _bases=(CandidateFindingRendererABC[CandidateItemT],), namespace={'build': lambda self, detector, candidate: self.render(detector, candidate)})
 
 
-@dataclass(frozen=True)
-class CandidateFindingRenderer(CandidateFindingRendererABC[CandidateItemT]):
-    target_finding_type: ClassVar[type[RefactorFinding]] = RefactorFinding
-    summary: CandidateSummaryRenderer[CandidateItemT]
-    evidence: CandidateEvidenceRenderer[CandidateItemT]
-    compression_certificate: OptionalCandidateCompressionRenderer[CandidateItemT] = None
-    metrics: OptionalCandidateMetricsRenderer[CandidateItemT] = None
-    projection_evidence: OptionalCandidateValueRenderer[
-        CandidateItemT,
-        SourceLocation,
-    ] = None
-    authority_evidence: OptionalCandidateValueRenderer[
-        CandidateItemT,
-        SourceLocation,
-    ] = None
-
-    @classmethod
-    def presentation_context_tokens(cls) -> frozenset[str]:
-        return frozenset(
-            token for field_item in fields(cls) for token in field_item.name.split("_")
-        )
-
-    def _optional_value(
-        self,
-        candidate: CandidateItemT,
-        value: OptionalCandidateValueRenderer[CandidateItemT, FindingValueT],
-    ) -> FindingValueT | None:
-        return None if value is None else value(candidate)
-
-    def build_context(self, candidate: CandidateItemT) -> FindingBuildContext:
-        return FindingBuildContext(
-            compression_certificate=self._optional_value(
-                candidate, self.compression_certificate
-            ),
-            metrics=self._optional_value(candidate, self.metrics),
-            projection_evidence=self._optional_value(
-                candidate,
-                self.projection_evidence,
-            ),
-            authority_evidence=self._optional_value(
-                candidate,
-                self.authority_evidence,
-            ),
-        )
-
-    def build(
-        self, detector: IssueDetector, candidate: CandidateItemT
-    ) -> RefactorFinding:
-        return detector.build_finding(
-            self.summary(candidate),
-            self.evidence(candidate),
-            self.build_context(candidate),
-        )
+CandidateFindingRenderer = declare_record('CandidateFindingRenderer', [('target_finding_type', 'ClassVar[type[RefactorFinding]]', RefactorFinding), ('summary', 'CandidateSummaryRenderer[CandidateItemT]'), ('evidence', 'CandidateEvidenceRenderer[CandidateItemT]'), ('compression_certificate', 'OptionalCandidateCompressionRenderer[CandidateItemT]', None), ('metrics', 'OptionalCandidateMetricsRenderer[CandidateItemT]', None), ('projection_evidence', 'OptionalCandidateValueRenderer[CandidateItemT, SourceLocation]', None), ('authority_evidence', 'OptionalCandidateValueRenderer[CandidateItemT, SourceLocation]', None)], _bases=(CandidateFindingRendererABC[CandidateItemT],), namespace={'presentation_context_tokens': classmethod(lambda cls: frozenset((token for field_item in fields(cls) for token in field_item.name.split('_')))), '_optional_value': lambda self, candidate, value: None if value is None else value(candidate), 'build_context': lambda self, candidate: FindingBuildContext(compression_certificate=self._optional_value(candidate, self.compression_certificate), metrics=self._optional_value(candidate, self.metrics), projection_evidence=self._optional_value(candidate, self.projection_evidence), authority_evidence=self._optional_value(candidate, self.authority_evidence)), 'build': lambda self, detector, candidate: detector.build_finding(self.summary(candidate), self.evidence(candidate), self.build_context(candidate))})
 
 
 @dataclass(frozen=True)
@@ -2542,23 +2463,7 @@ class CrossModuleCandidateDetector(
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class PreparedCrossModuleCandidateAnalysis(
-    PreparedContextualGlobalAnalysis,
-    Generic[CandidateItemT],
-):
-    """Exact candidate snapshot reused after a contextual cache miss."""
-
-    detector: CrossModuleCandidateDetector[CandidateItemT]
-    candidates: tuple[CandidateItemT, ...]
-    config: DetectorConfig
-    context_signature: str
-
-    def findings(self) -> list[RefactorFinding]:
-        return self.detector._findings_for_candidates(
-            self.candidates,
-            self.config,
-        )
+PreparedCrossModuleCandidateAnalysis = declare_record('PreparedCrossModuleCandidateAnalysis', [('detector', 'CrossModuleCandidateDetector[CandidateItemT]'), ('candidates', 'tuple[CandidateItemT, ...]'), ('config', 'DetectorConfig'), ('context_signature', 'str')], _bases=(PreparedContextualGlobalAnalysis, Generic[CandidateItemT]), namespace={'findings': lambda self: self.detector._findings_for_candidates(self.candidates, self.config)})
 
 
 class CrossModuleCollectorCandidateDetector(
@@ -2726,57 +2631,13 @@ class CompactContextCandidateDetector(
         raise NotImplementedError
 
 
-class CompactClassProjectionContextCandidateDetector(
-    CompactContextCandidateDetector[
-        CompactModuleClassProjection,
-        CompactCandidateContextT,
-        CandidateItemT,
-    ],
-    Generic[CompactCandidateContextT, CandidateItemT],
-):
-    """Candidate detector built over `CompactModuleClassProjectionFamily`."""
-
-    module_projection_family = CompactModuleClassProjectionFamily
-    compact_shared_context_builder = staticmethod(
-        CompactClassRepositoryContext.from_projections
-    )
+CompactClassProjectionContextCandidateDetector = declare_member('CompactClassProjectionContextCandidateDetector', (CompactContextCandidateDetector[CompactModuleClassProjection, CompactCandidateContextT, CandidateItemT], Generic[CompactCandidateContextT, CandidateItemT]), module_projection_family=CompactModuleClassProjectionFamily, compact_shared_context_builder=staticmethod(CompactClassRepositoryContext.from_projections))
 
 
-class CompactClassRepositoryCandidateDetector(
-    CompactClassProjectionContextCandidateDetector[
-        CompactClassRepositoryContext,
-        CandidateItemT,
-    ],
-):
-    """Candidate detector sharing the canonical compact class repository."""
-
-    @classmethod
-    def _compact_context_from_projections(
-        cls,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> CompactClassRepositoryContext:
-        return CompactClassRepositoryContext.from_projections(projections, config)
-
-    @classmethod
-    def _compact_context_from_shared(
-        cls,
-        context: object | None,
-    ) -> CompactClassRepositoryContext:
-        return CompactClassRepositoryContext.require(context)
+CompactClassRepositoryCandidateDetector = declare_member('CompactClassRepositoryCandidateDetector', (CompactClassProjectionContextCandidateDetector[CompactClassRepositoryContext, CandidateItemT],), _compact_context_from_projections=classmethod(lambda cls, projections, config: CompactClassRepositoryContext.from_projections(projections, config)), _compact_context_from_shared=classmethod(lambda cls, context: CompactClassRepositoryContext.require(context)))
 
 
-class SortedCandidateItemsMixin(
-    DerivedCandidateCollectorMixin[CandidateItemT],
-    Generic[CandidateItemT],
-):
-    """Optional class-level sorting for flattened candidate collectors."""
-
-    candidate_sort_key: ClassVar[CandidateSortKeyFunction[CandidateItemT] | None] = None
-
-    @classmethod
-    def _sorted_candidate_items(cls, items: tuple[CandidateItemT, ...]) -> tuple[CandidateItemT, ...]:
-        return items if cls.candidate_sort_key is None else sorted_tuple(items, key=cls.candidate_sort_key)
+SortedCandidateItemsMixin = declare_member('SortedCandidateItemsMixin', (DerivedCandidateCollectorMixin[CandidateItemT], Generic[CandidateItemT]), candidate_sort_key=None, _sorted_candidate_items=classmethod(lambda cls, items: items if cls.candidate_sort_key is None else sorted_tuple(items, key=cls.candidate_sort_key)))
 
 
 class FlattenedModuleCollectorCandidateDetector(
@@ -3212,34 +3073,10 @@ class GroupedShapeIssueDetector(
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class PreparedGroupedShapeAnalysis(
-    PreparedContextualGlobalAnalysis,
-    Generic[ShapeT, GroupKeyT],
-):
-    """Exact shape snapshot shared by grouped signature and finding projection."""
-
-    detector: GroupedShapeIssueDetector[ShapeT, GroupKeyT]
-    shapes: tuple[ShapeT, ...]
-    config: DetectorConfig
-    context_signature: str
-
-    def findings(self) -> list[RefactorFinding]:
-        return self.detector._findings_for_shapes(self.shapes, self.config)
+PreparedGroupedShapeAnalysis = declare_record('PreparedGroupedShapeAnalysis', [('detector', 'GroupedShapeIssueDetector[ShapeT, GroupKeyT]'), ('shapes', 'tuple[ShapeT, ...]'), ('config', 'DetectorConfig'), ('context_signature', 'str')], _bases=(PreparedContextualGlobalAnalysis, Generic[ShapeT, GroupKeyT]), namespace={'findings': lambda self: self.detector._findings_for_shapes(self.shapes, self.config)})
 
 
-class CompactGroupedShapeIssueDetector(
-    CompactModuleProjectionDetectorMixin[ShapeT],
-    GroupedShapeIssueDetector[ShapeT, GroupKeyT],
-):
-    """Grouped detector whose complete input is one compact fact family."""
-
-    def _findings_from_compact_projections(
-        self,
-        projections: tuple[ShapeT, ...],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        return self._findings_for_shapes(projections, config)
+CompactGroupedShapeIssueDetector = declare_member('CompactGroupedShapeIssueDetector', (CompactModuleProjectionDetectorMixin[ShapeT], GroupedShapeIssueDetector[ShapeT, GroupKeyT]), _findings_from_compact_projections=lambda self, projections, config: self._findings_for_shapes(projections, config))
 
 
 class FiberCollectedShapeIssueDetector(
@@ -3539,13 +3376,7 @@ AstNodeT = TypeVar("AstNodeT", bound=ast.AST)
 CandidateStreamItemT = TypeVar("CandidateStreamItemT")
 
 
-@dataclass(frozen=True)
-class CandidateStream(Generic[CandidateStreamItemT]):
-    items: Iterable[CandidateStreamItemT]
-    sort_key: Callable[[CandidateStreamItemT], CandidateSortKey] | None = None
-
-    def materialized(self) -> tuple[CandidateStreamItemT, ...]:
-        return tuple(self.items) if self.sort_key is None else sorted_tuple(self.items, key=self.sort_key)
+CandidateStream = declare_record('CandidateStream', [('items', 'Iterable[CandidateStreamItemT]'), ('sort_key', 'Callable[[CandidateStreamItemT], CandidateSortKey] | None', None)], _bases=(Generic[CandidateStreamItemT],), namespace={'materialized': lambda self: tuple(self.items) if self.sort_key is None else sorted_tuple(self.items, key=self.sort_key)})
 
 
 class CandidateCollectionAuthority:
@@ -6490,22 +6321,7 @@ class ResidualClosedAxisBranchingCandidate(LineWitnessCandidate):
         return tuple(evidence[:6])
 
 
-@dataclass(frozen=True)
-class ParallelKeyedAxisFamilyCandidate:
-    key_type_name: str
-    left: KeyedAxisFamilySite
-    right: KeyedAxisFamilySite
-    shared_case_names: tuple[str, ...]
-    case_overlap_ratio: float
-    name_overlap_ratio: float
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (self.left.evidence, self.right.evidence)
-
-    @property
-    def shared_family_label_clause(self) -> str:
-        return f' Both declare family label `{self.left.family_label}`.' if self.left.family_label is not None and self.left.family_label == self.right.family_label else ''
+ParallelKeyedAxisFamilyCandidate = declare_record('ParallelKeyedAxisFamilyCandidate', [('key_type_name', 'str'), ('left', 'KeyedAxisFamilySite'), ('right', 'KeyedAxisFamilySite'), ('shared_case_names', 'tuple[str, ...]'), ('case_overlap_ratio', 'float'), ('name_overlap_ratio', 'float')], namespace={'evidence': property(lambda self: (self.left.evidence, self.right.evidence)), 'shared_family_label_clause': property(lambda self: f' Both declare family label `{self.left.family_label}`.' if self.left.family_label is not None and self.left.family_label == self.right.family_label else '')})
 
 
 ParallelKeyedTableAndFamilyCandidate = declare_record('ParallelKeyedTableAndFamilyCandidate', [('table', '_KeyedTableAxisSpec'), ('family_name', 'str'), ('family_line', 'int'), ('shared_case_names', 'tuple[str, ...]')], namespace={'value_shape_clause': property(lambda self: self.table.value_shape_clause()), 'evidence': property(lambda self: (SourceLocation(self.table.file_path, self.table.line, self.table.table_name), SourceLocation(self.table.file_path, self.family_line, self.family_name)))})

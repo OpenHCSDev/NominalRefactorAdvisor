@@ -45,19 +45,7 @@ _DirectKeyExpr = declare_record('_DirectKeyExpr', [('attr_name', 'str'), ('is_ca
 _HelperForwardSite = declare_record('_HelperForwardSite', [('callee_name', 'str'), ('arg_index', 'int'), ('key_expr', '_DirectKeyExpr')])
 
 
-@dataclass(frozen=True)
-class _MemberNamedCallSite:
-    """One `<Target>.member_named(<arg>)` site found in a module."""
-
-    target_name: str
-    lookup_method: str
-    lineno: int
-    direct_keys: tuple[_DirectKeyExpr, ...]
-    enclosing_func: str
-    param_index: int
-
-    def candidate_key_exprs(self, forward_sites: Sequence[_HelperForwardSite]) -> list[_DirectKeyExpr]:
-        return list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]
+_MemberNamedCallSite = declare_record('_MemberNamedCallSite', [('target_name', 'str'), ('lookup_method', 'str'), ('lineno', 'int'), ('direct_keys', 'tuple[_DirectKeyExpr, ...]'), ('enclosing_func', 'str'), ('param_index', 'int')], namespace={'candidate_key_exprs': lambda self, forward_sites: list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]})
 
 
 CompanionFamilyJoinEntry = declare_record('CompanionFamilyJoinEntry', [('source_fqn', 'str'), ('source_short', 'str'), ('resolved_key', 'str'), ('target_fqn', 'str'), ('target_location', 'str'), ('expected_module', 'str')], namespace={'is_missing': property(lambda self: not self.target_fqn), 'to_payload': lambda self: {'source_fqn': self.source_fqn, 'key': self.resolved_key, 'matched': not self.is_missing, 'target_fqn': self.target_fqn or None, 'target_location': self.target_location or None, 'expected_module': self.expected_module or None}})

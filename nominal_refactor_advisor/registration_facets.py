@@ -29,15 +29,7 @@ from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 
-@dataclass(frozen=True)
-class CompactManualSubclassRegistrationSite:
-    registry_name: str
-    guard_summary: str | None
-    selector_attr_name: str | None
-    requires_concrete_subclass: bool
-
-    def selects_descendant(self, direct_non_none_assignment_names: frozenset[str], is_abstract: bool) -> bool:
-        return self.selector_attr_name in direct_non_none_assignment_names if self.selector_attr_name is not None else not is_abstract if self.requires_concrete_subclass else True
+CompactManualSubclassRegistrationSite = declare_record('CompactManualSubclassRegistrationSite', [('registry_name', 'str'), ('guard_summary', 'str | None'), ('selector_attr_name', 'str | None'), ('requires_concrete_subclass', 'bool')], namespace={'selects_descendant': lambda self, direct_non_none_assignment_names, is_abstract: self.selector_attr_name in direct_non_none_assignment_names if self.selector_attr_name is not None else not is_abstract if self.requires_concrete_subclass else True})
 
 
 CompactManualSubclassRosterRoot = declare_record('CompactManualSubclassRosterRoot', [('class_symbol', 'str'), ('init_subclass_line', 'int'), ('registration_sites', 'tuple[CompactManualSubclassRegistrationSite, ...]'), ('consumer_locations', 'tuple[tuple[str, int, str, str], ...]')])

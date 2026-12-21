@@ -7,6 +7,7 @@ catches that error instead, imported from the module declaring it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from dataclasses import dataclass
@@ -40,13 +41,7 @@ LOOKUP_NAME = "member_named"
 DEAD_CATCH_NAME = "KeyError"
 
 
-class DefiningDef(DefinedOrAbsent[tuple[CompactIndexedClass, int]]):
-    """The class and line of the `def` a member lookup reaches; none otherwise."""
-
-    def defined(
-        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
-    ) -> tuple[tuple[CompactIndexedClass, int], ...]:
-        return ((owner, declaration.line),)
+DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
 
 
 def _lookup_definition(root: ast.AST, line: int) -> list[ast.FunctionDef]:

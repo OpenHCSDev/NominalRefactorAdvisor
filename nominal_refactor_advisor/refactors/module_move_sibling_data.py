@@ -329,20 +329,7 @@ def project_manifests_governing(file_paths: Iterable[str]) -> tuple[Path, ...]:
     return tuple(sorted(manifests))
 
 
-@dataclass(frozen=True)
-class DataFilePathLiterals(ParsedModuleFact):
-    """The string constants of one module that spell a data file's path, such as
-    `"stack/native/repository-inputs.json"`. A fact of the parse, read from its
-    `ModuleNodeIndex`, so an unchanged module is read once per plan."""
-
-    literal: ClassVar[re.Pattern[str]] = re.compile(
-        r"(?:[\w.-]+/)+[\w.-]+\.(?:json|toml|ya?ml|cfg|ini|txt)"
-    )
-    paths: frozenset[str]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> DataFilePathLiterals:
-        return cls(frozenset()) if not cls.literal.search(parsed_module.source) else cls(frozenset((node.value for node in parsed_module.fact(ModuleNodeIndex).string_constants if isinstance(node.value, str) and cls.literal.fullmatch(node.value))))
+DataFilePathLiterals = declare_record('DataFilePathLiterals', [('literal', 'ClassVar[re.Pattern[str]]', re.compile('(?:[\\w.-]+/)+[\\w.-]+\\.(?:json|toml|ya?ml|cfg|ini|txt)')), ('paths', 'frozenset[str]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(frozenset()) if not cls.literal.search(parsed_module.source) else cls(frozenset((node.value for node in parsed_module.fact(ModuleNodeIndex).string_constants if isinstance(node.value, str) and cls.literal.fullmatch(node.value)))))})
 
 
 def path_edits(

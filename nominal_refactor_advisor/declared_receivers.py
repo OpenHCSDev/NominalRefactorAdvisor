@@ -271,35 +271,7 @@ class DeclaredScannedClasses(DeclaredType):
 DeclaredInstance = declare_record('DeclaredInstance', [('symbols', 'tuple[str, ...]')], _bases=(DeclaredScannedClasses,), namespace={'attribute': lambda self, typing, name: typing.joined((typing.member_read(symbol, name, self) for symbol in self.symbols)), 'called': lambda self, typing, name: typing.joined((typing.method_call(symbol, name, self) for symbol in self.symbols)), 'awaited_called': lambda self, typing, name: typing.joined((typing.awaited_method_call(symbol, name, self) for symbol in self.symbols)), 'with_symbols': lambda self, symbols: DeclaredInstance(symbols), 'instance_symbols': lambda self: self.symbols, 'class_object': lambda self: DeclaredClassObject(self.symbols), 'spelled': lambda self: ' | '.join((f'`{symbol}`' for symbol in self.symbols)), 'join': lambda self, other, typing: other.join_instance(self, typing), 'join_instance': lambda self, other, typing: self.family_joined(other, typing)})
 
 
-@dataclass(frozen=True)
-class DeclaredForeignInstance(DeclaredType):
-    """An instance of a class neither the scan nor an installed stub declares,
-    by its qualified name.
-
-    Its members are declared nowhere NRA reads, so nothing past it is typed;
-    but it is declared, so it is no class of the scan's.
-    """
-
-    qualified_names: tuple[str, ...]
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return self.qualified_names
-
-    def reaches_method_owner(self, reaching_symbols: frozenset[str], reaching_ancestors: frozenset[str], is_nominal_class: Callable[[str], bool]) -> bool | None:
-        return False if self.qualified_names and all((fqn not in reaching_ancestors and is_nominal_class(fqn) for fqn in self.qualified_names)) else None
-
-    def spelled(self) -> str:
-        return " | ".join(f"`{name}`" for name in self.qualified_names)
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_foreign(self)
-
-    def join_foreign(self, other: DeclaredForeignInstance) -> DeclaredType:
-        """Classes outside the scan make no family claim: their union is just declared."""
-
-        return DeclaredForeignInstance(
-            tuple(sorted({*self.qualified_names, *other.qualified_names}))
-        )
+DeclaredForeignInstance = declare_record('DeclaredForeignInstance', [('qualified_names', 'tuple[str, ...]')], _bases=(DeclaredType,), namespace={'class_symbols': lambda self: self.qualified_names, 'reaches_method_owner': lambda self, reaching_symbols, reaching_ancestors, is_nominal_class: False if self.qualified_names and all((fqn not in reaching_ancestors and is_nominal_class(fqn) for fqn in self.qualified_names)) else None, 'spelled': lambda self: ' | '.join((f'`{name}`' for name in self.qualified_names)), 'join': lambda self, other, typing: other.join_foreign(self), 'join_foreign': lambda self, other: DeclaredForeignInstance(tuple(sorted({*self.qualified_names, *other.qualified_names})))})
 
 
 DeclaredClassObject = declare_record('DeclaredClassObject', [('symbols', 'tuple[str, ...]')], _bases=(DeclaredScannedClasses,), namespace={'attribute': lambda self, typing, name: typing.joined((typing.class_member_read(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols)), 'called': lambda self, typing, name: typing.joined((typing.method_call(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols)), 'awaited_called': lambda self, typing, name: typing.joined((typing.awaited_method_call(symbol, name, DeclaredInstance((symbol,))) for symbol in self.symbols)), 'element': lambda self, typing: typing.joined((typing.enum_members(symbol) for symbol in self.symbols)), 'with_symbols': lambda self, symbols: DeclaredClassObject(symbols), 'spelled': lambda self: ' | '.join((f'the class `{symbol}`' for symbol in self.symbols)), 'join': lambda self, other, typing: other.join_class_object(self, typing), 'join_class_object': lambda self, other, typing: self.family_joined(other, typing)})
@@ -320,38 +292,7 @@ _SelfSlicingDeclaredType = declare_member('_SelfSlicingDeclaredType', (DeclaredT
 DeclaredCollection = declare_record('DeclaredCollection', [('item', 'DeclaredType'), ('container', 'ContainerClass')], _bases=(_DeclaredContainerType, _SelfSlicingDeclaredType), namespace={'carried_types': lambda self: (self.item,), 'element': lambda self, typing: self.item, 'indexed': lambda self, position: self.item, 'subscripted': lambda self, typing: self.item, 'spelled': lambda self: f'a collection of {self.item.spelled()}', 'join': lambda self, other, typing: other.join_collection(self, typing), 'join_collection': lambda self, other, typing: DeclaredCollection(self.item.join(other.item, typing), self.container.joined(other.container))})
 
 
-@dataclass(frozen=True)
-class DeclaredTuple(DeclaredType):
-    """`tuple[A, B, ...]` with one declared type per position."""
-
-    items: tuple[DeclaredType, ...]
-
-    def carried_types(self) -> tuple[DeclaredType, ...]:
-        return self.items
-
-    def element(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.joined(self.items)
-
-    def indexed(self, position: int) -> DeclaredType:
-        return self.items[position] if -len(self.items) <= position < len(self.items) else UndeclaredType(f'{self.spelled()} has no position {position}')
-
-    def subscripted(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.joined(self.items)
-
-    def sliced(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return DeclaredCollection(typing.joined(self.items), TUPLE_CONTAINER)
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return TUPLE_CONTAINER.class_symbols()
-
-    def spelled(self) -> str:
-        return f"tuple[{', '.join(item.spelled() for item in self.items)}]"
-
-    def join(self, other: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return other.join_tuple(self, typing)
-
-    def join_tuple(self, other: DeclaredTuple, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self.heterogeneous(other) if len(self.items) != len(other.items) else DeclaredTuple(tuple((mine.join(theirs, typing) for mine, theirs in zip(self.items, other.items, strict=True))))
+DeclaredTuple = declare_record('DeclaredTuple', [('items', 'tuple[DeclaredType, ...]')], _bases=(DeclaredType,), namespace={'carried_types': lambda self: self.items, 'element': lambda self, typing: typing.joined(self.items), 'indexed': lambda self, position: self.items[position] if -len(self.items) <= position < len(self.items) else UndeclaredType(f'{self.spelled()} has no position {position}'), 'subscripted': lambda self, typing: typing.joined(self.items), 'sliced': lambda self, typing: DeclaredCollection(typing.joined(self.items), TUPLE_CONTAINER), 'class_symbols': lambda self: TUPLE_CONTAINER.class_symbols(), 'spelled': lambda self: f"tuple[{', '.join((item.spelled() for item in self.items))}]", 'join': lambda self, other, typing: other.join_tuple(self, typing), 'join_tuple': lambda self, other, typing: self.heterogeneous(other) if len(self.items) != len(other.items) else DeclaredTuple(tuple((mine.join(theirs, typing) for mine, theirs in zip(self.items, other.items, strict=True))))})
 
 
 @dataclass(frozen=True)
@@ -492,21 +433,7 @@ class TupleHead(AnnotationHead):
         return DeclaredTuple(tuple(typed))
 
 
-class MappingHead(AnnotationHead):
-    spellings = frozenset(
-        (
-            "builtins.dict",
-            *_typing_names("Dict", "Mapping", "MutableMapping", "DefaultDict", "OrderedDict"),
-            "collections.abc.Mapping",
-            "collections.abc.MutableMapping",
-            "collections.defaultdict",
-            "collections.OrderedDict",
-            "types.MappingProxyType",
-        )
-    )
-
-    def declared(self, items: Sequence[ast.expr], typed: Sequence[DeclaredType], typing: DeclaredReceiverTyping, named: Callable[[], DeclaredType]) -> DeclaredType:
-        return UndeclaredType('a mapping annotation takes a key and a value type') if len(typed) != 2 else DeclaredMapping(typed[0], typed[1], self.container)
+MappingHead = declare_member('MappingHead', (AnnotationHead,), spellings=frozenset(('builtins.dict', *_typing_names('Dict', 'Mapping', 'MutableMapping', 'DefaultDict', 'OrderedDict'), 'collections.abc.Mapping', 'collections.abc.MutableMapping', 'collections.defaultdict', 'collections.OrderedDict', 'types.MappingProxyType')), declared=lambda self, items, typed, typing, named: UndeclaredType('a mapping annotation takes a key and a value type') if len(typed) != 2 else DeclaredMapping(typed[0], typed[1], self.container))
 
 
 ClassHead = declare_member('ClassHead', (AnnotationHead,), spellings=frozenset(), declared=lambda self, items, typed, typing, named: named())
@@ -1470,46 +1397,13 @@ class StubChase(StubAnswers[ScannedClassLookup]):
         return UnscannedName(qualified)
 
 
-class StubUnbound(StubAnswers[DeclaredType]):
-    """What a name no class binds is: a stub module's non-class name is
-    undeclared, a stdlib name without stubs says so, anything else is foreign."""
-
-    def declared_in(self, stub: ParsedModule, qualified: str) -> DeclaredType:
-        return DeclaredForeignInstance((qualified,)) if stub.module_name == qualified else UndeclaredType(f'`{qualified}` names no class the `{stub.module_name}` stub declares')
-
-    def undeclared(self, qualified: str) -> DeclaredType:
-        return DeclaredForeignInstance((qualified,))
-
-    def unstubbed(self, qualified: str, reason: str) -> DeclaredType:
-        return UndeclaredType(reason)
+StubUnbound = declare_member('StubUnbound', (StubAnswers[DeclaredType],), declared_in=lambda self, stub, qualified: DeclaredForeignInstance((qualified,)) if stub.module_name == qualified else UndeclaredType(f'`{qualified}` names no class the `{stub.module_name}` stub declares'), undeclared=lambda self, qualified: DeclaredForeignInstance((qualified,)), unstubbed=lambda self, qualified, reason: UndeclaredType(reason))
 
 
-class StubModules(StubAnswers[tuple[ParsedModule, ...]]):
-    """The stub module a name lives in, as the stubs to load for it."""
-
-    def declared_in(self, stub: ParsedModule, qualified: str) -> tuple[ParsedModule, ...]:
-        return (stub,)
-
-    def undeclared(self, qualified: str) -> tuple[ParsedModule, ...]:
-        return ()
-
-    def unstubbed(self, qualified: str, reason: str) -> tuple[ParsedModule, ...]:
-        return ()
+StubModules = declare_member('StubModules', (StubAnswers[tuple[ParsedModule, ...]],), declared_in=lambda self, stub, qualified: (stub,), undeclared=lambda self, qualified: (), unstubbed=lambda self, qualified, reason: ())
 
 
-class StubClassProjectionFamily(
-    CollectedFamily[CompactModuleClassProjection]
-):
-    """Disk-cached typeshed stub projection keyed by Python version and platform."""
-
-    item_type = CompactModuleClassProjection
-    cache_payload_max_bytes = CompactModuleClassProjectionFamily.cache_payload_max_bytes
-
-    @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[CompactModuleClassProjection]:
-        return [CompactModuleClassProjectionFamily.collect_stub(parsed_module)]
+StubClassProjectionFamily = declare_member('StubClassProjectionFamily', (CollectedFamily[CompactModuleClassProjection],), item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes, collect=classmethod(lambda cls, parsed_module: [CompactModuleClassProjectionFamily.collect_stub(parsed_module)]))
 
 
 _STUB_DEMAND_SIGNATURE = (
@@ -1792,18 +1686,7 @@ class ReferenceRoot(ReceiverRoot):
         return super().call_of(path, builder, arguments, pending) if path.steps else builder.module_call(self.parts, arguments, pending)
 
 
-@dataclass(frozen=True)
-class CalledReferenceRoot(ReceiverRoot):
-    """A call of a module-level name chain."""
-
-    module_name: str
-    parts: tuple[str, ...]
-
-    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return typing.called_reference(self.module_name, self.parts)
-
-    def called_holder_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
-        return () if len(self.parts) < 2 else typing.reference(self.module_name, self.parts[:-1]).class_symbols()
+CalledReferenceRoot = declare_record('CalledReferenceRoot', [('module_name', 'str'), ('parts', 'tuple[str, ...]')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.called_reference(self.module_name, self.parts), 'called_holder_symbols': lambda self, typing: () if len(self.parts) < 2 else typing.reference(self.module_name, self.parts[:-1]).class_symbols()})
 
 
 AwaitedCalledReferenceRoot = declare_record('AwaitedCalledReferenceRoot', [('module_name', 'str'), ('parts', 'tuple[str, ...]')], _bases=(ReceiverRoot,), namespace={'declared': lambda self, typing: typing.awaited_called_reference(self.module_name, self.parts)})
@@ -1881,10 +1764,7 @@ class CallStep(ReceiverStep):
                 out.extend(family_fields_for(holder_sym))
 
 
-@dataclass(frozen=True)
-class AwaitCallStep(CallStep):
-    def applied(self, declared: DeclaredType, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return declared.awaited_called(typing, self.name)
+AwaitCallStep = declare_record('AwaitCallStep', _bases=(CallStep,), namespace={'applied': lambda self, declared, typing: declared.awaited_called(typing, self.name)})
 
 
 ElementStep = declare_record('ElementStep', _bases=(ReceiverStep,), namespace={'applied': lambda self, declared, typing: declared.element(typing)})

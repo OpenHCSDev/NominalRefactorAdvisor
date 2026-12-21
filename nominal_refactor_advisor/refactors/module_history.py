@@ -634,17 +634,7 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
                     raise ValueError("Recorded declaration destinations have ambiguous package identities or revisions")
 
 
-@dataclass(frozen=True, kw_only=True)
-class _DirectGitBindingImportsOperation(RecordedBindingImportsOperation):
-    """Shared binding_cutovers projection for direct Git binding move records."""
-
-    moves: tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]
-
-    def binding_cutovers(self) -> tuple[RecordedGitBindingCutover, ...]:
-        return tuple(
-            RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name)
-            for move in self.moves
-        )
+_DirectGitBindingImportsOperation = declare_record('_DirectGitBindingImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]')], _bases=(RecordedBindingImportsOperation,), kw_only=True, namespace={'binding_cutovers': lambda self: tuple((RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name) for move in self.moves))})
 
 
 def discover_historical_declaration_moves(
@@ -714,31 +704,7 @@ def discover_historical_declaration_moves(
     return tuple(discovered)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReconcileGitDeclarationImportsOperation(_DirectGitBindingImportsOperation):
-    """Reconcile source declarations; generated or imported names remain invalid."""
-
-    moves: tuple[RecordedGitDeclarationMove, ...]
-
-    @classmethod
-    def from_unresolved_imports(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        caller_root: str,
-        repository: Path,
-        before_revision: str,
-        after_revision: str = "HEAD",
-    ) -> ReconcileGitDeclarationImportsOperation:
-        return cls(
-            caller_root=caller_root,
-            moves=discover_historical_declaration_moves(
-                snapshot,
-                repository=repository,
-                before_revision=before_revision,
-                after_revision=after_revision,
-            )
-        )
+ReconcileGitDeclarationImportsOperation = declare_record('ReconcileGitDeclarationImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove, ...]')], _bases=(_DirectGitBindingImportsOperation,), kw_only=True, namespace={'from_unresolved_imports': classmethod(lambda cls, snapshot, *, caller_root, repository, before_revision, after_revision='HEAD': cls(caller_root=caller_root, moves=discover_historical_declaration_moves(snapshot, repository=repository, before_revision=before_revision, after_revision=after_revision)))})
 
 
 def _reexport_import_step(

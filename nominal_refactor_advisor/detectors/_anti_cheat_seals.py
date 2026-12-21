@@ -1,7 +1,7 @@
 """Generic anti-cheat detectors sealing common NRA evasion patterns (P148-P152)."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import abstractmethod
@@ -1284,37 +1284,7 @@ __all__ = (
 )
 
 
-class InlineDelegatingWrapperFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P143 and P148 delegating wrappers."""
-
-    @classmethod
-    def target_detector_types(
-        cls,
-    ) -> tuple[type[CeremonyBoundWrapperDetector] | type[SingleOwnerPassthroughFacadeDetector], ...]:
-        return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation('inlining a delegating wrapper requires source context', (NeededInput.PROOF,)) if context is None else evaluate_inline_delegating_wrapper_finding(self, finding, context)
+InlineDelegatingWrapperFindingRecipeSynthesizer = declare_member('InlineDelegatingWrapperFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('inlining a delegating wrapper requires source context', (NeededInput.PROOF,)) if context is None else evaluate_inline_delegating_wrapper_finding(self, finding, context))
 
 
-class PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P149 & P170 free-function clusters."""
-
-    @classmethod
-    def target_detector_types(
-        cls,
-    ) -> tuple[
-        type[PrivateAttrFreeFunctionDumpDetector]
-        | type[FreeFunctionReceiverClusterDetector],
-        ...,
-    ]:
-        return (PrivateAttrFreeFunctionDumpDetector, FreeFunctionReceiverClusterDetector)
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation('moving free functions onto their owner class requires source context', (NeededInput.PROOF,)) if context is None else evaluate_move_free_functions_finding(self, finding, context)
+PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer = declare_member('PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (PrivateAttrFreeFunctionDumpDetector, FreeFunctionReceiverClusterDetector)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('moving free functions onto their owner class requires source context', (NeededInput.PROOF,)) if context is None else evaluate_move_free_functions_finding(self, finding, context))

@@ -311,51 +311,13 @@ class ArchitectureGuardTargetScope(
 ResolvedArchitectureGuardTargetScope = declare_record('ResolvedArchitectureGuardTargetScope', [('file_path', 'str'), ('target_qualname', 'str | None')], namespace={'includes_target': lambda self, file_path, target_qualname: self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)})
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardRule(
-    ResolvableCodemodPayloadRecord[SourceIndex, "ArchitectureGuardRuleResolution"]
-):
-    """Caller-supplied invariant for a completed authority-boundary refactor."""
-
-    rule_id: str
-    constraints: tuple[ArchitectureGuardConstraint, ...] = ()
-    scopes: tuple[ArchitectureGuardTargetScope, ...] = ()
-    reason: str = ""
-
-    def resolve(
-        self,
-        source_index: SourceIndex,
-    ) -> ArchitectureGuardRuleResolution:
-        return ArchitectureGuardRuleResolution(
-            rule=self,
-            scopes=tuple(scope.resolve(source_index) for scope in self.scopes),
-        )
-
-    def may_match_source(self, source: str) -> bool:
-        return any(constraint.may_match_source(source) for constraint in self.constraints)
-
-    def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
-        return tuple(
-            match
-            for constraint in self.constraints
-            for match in constraint.matches(module)
-        )
+ArchitectureGuardRule = declare_record('ArchitectureGuardRule', [('rule_id', 'str'), ('constraints', 'tuple[ArchitectureGuardConstraint, ...]', ()), ('scopes', 'tuple[ArchitectureGuardTargetScope, ...]', ()), ('reason', 'str', '')], _bases=(ResolvableCodemodPayloadRecord[SourceIndex, 'ArchitectureGuardRuleResolution'],), namespace={'resolve': lambda self, source_index: ArchitectureGuardRuleResolution(rule=self, scopes=tuple((scope.resolve(source_index) for scope in self.scopes))), 'may_match_source': lambda self, source: any((constraint.may_match_source(source) for constraint in self.constraints)), 'matches': lambda self, module: tuple((match for constraint in self.constraints for match in constraint.matches(module)))})
 
 
 ArchitectureGuardRuleResolution = declare_record('ArchitectureGuardRuleResolution', [('rule', 'ArchitectureGuardRule'), ('scopes', 'tuple[ResolvedArchitectureGuardTargetScope, ...]')], namespace={'applies_to_file': lambda self, file_path: not self.scopes or any((scope.file_path == file_path for scope in self.scopes)), 'includes_target': lambda self, file_path, target_qualname: not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes)), 'matches': lambda self, module: self.rule.matches(module)})
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardViolationTarget(DataclassJsonReport):
-    """Source-index target context for one architecture guard violation."""
-
-    target_id: str | None = None
-    file_path: str | None = None
-    qualname: str | None = "<module>"
-
-    @classmethod
-    def from_location_target(cls, location: SourceLocation, target: AstTargetDigest | None) -> ArchitectureGuardViolationTarget:
-        return cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path)
+ArchitectureGuardViolationTarget = declare_record('ArchitectureGuardViolationTarget', [('target_id', 'str | None', None), ('file_path', 'str | None', None), ('qualname', 'str | None', '<module>')], _bases=(DataclassJsonReport,), namespace={'from_location_target': classmethod(lambda cls, location, target: cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path))})
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ declare with different answers, and what each keeps alone.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -112,36 +113,7 @@ class ClassBodyDeclaration(ABC):
     line = AliasProperty[int]("declaration.line")
 
 
-@dataclass(frozen=True, slots=True)
-class ProvedClassBodyDeclaration(ClassBodyDeclaration):
-    """A declaration every name of which the repository binds."""
-
-    identity: ClassBodyDeclarationIdentity
-    field_identity: ClassBodyDeclarationIdentity | None = None
-    """The bare field it declares, `name: annotation`; none for a value or a method."""
-
-    @property
-    def identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        return (self.identity,) if self.field_identity is None or self.field_identity == self.identity else (self.identity, self.field_identity)
-
-    @property
-    def field_identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        return () if self.field_identity is None else (self.field_identity,)
-
-    def has_identity(self, identity: ClassBodyDeclarationIdentity) -> bool:
-        return self.identity == identity
-
-    def has_field_identity(self, identity: ClassBodyDeclarationIdentity) -> bool:
-        return identity in self.field_identities
-
-    def same_declaration_as(self, other: ClassBodyDeclaration) -> bool:
-        return other.has_identity(self.identity)
-
-    def same_field_as(self, other: ClassBodyDeclaration) -> bool:
-        return any(other.has_field_identity(identity) for identity in self.field_identities)
-
-    def require_proved(self, spelling: str) -> ProvedClassBodyDeclaration:
-        return self
+ProvedClassBodyDeclaration = declare_record('ProvedClassBodyDeclaration', [('identity', 'ClassBodyDeclarationIdentity'), ('field_identity', 'ClassBodyDeclarationIdentity | None', None)], _bases=(ClassBodyDeclaration,), slots=True, namespace={'identities': property(lambda self: (self.identity,) if self.field_identity is None or self.field_identity == self.identity else (self.identity, self.field_identity)), 'field_identities': property(lambda self: () if self.field_identity is None else (self.field_identity,)), 'has_identity': lambda self, identity: self.identity == identity, 'has_field_identity': lambda self, identity: identity in self.field_identities, 'same_declaration_as': lambda self, other: other.has_identity(self.identity), 'same_field_as': lambda self, other: any((other.has_field_identity(identity) for identity in self.field_identities)), 'require_proved': lambda self, spelling: self})
 
 
 @dataclass(frozen=True, slots=True)

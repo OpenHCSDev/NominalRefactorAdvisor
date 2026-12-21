@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -66,13 +67,7 @@ class DataclassFieldNameCollectionProjectionDerivation(
         return None if replacement_span.contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority))
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassFieldNameCollectionProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget]
-):
-    """Derive one exhaustive field-name collection from a dataclass authority."""
-
-    derivation_cls = DataclassFieldNameCollectionProjectionDerivation
+DeriveDataclassFieldNameCollectionProjectionOperation = declare_record('DeriveDataclassFieldNameCollectionProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassFieldNameCollectionProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)

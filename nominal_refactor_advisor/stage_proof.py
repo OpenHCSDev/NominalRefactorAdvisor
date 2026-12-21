@@ -65,24 +65,7 @@ class StageProof(ABC):
 RescannedStages = declare_member('RescannedStages', (StageProof,), prewarms_full_rescan=True, carried_detector_ids=classmethod(lambda cls, per_module: frozenset()), certified=classmethod(lambda cls, scans, scan: scans.exact_scan(scan)), reprove_complete_branch=classmethod(lambda cls, scans, unproved, projected: scans.exact_scan(unproved())))
 
 
-class OperationCertifiedStages(StageProof):
-    """A stage's operations rewrite spellings of the moved module's name (its
-    imports, import strings, manifest entries and mentions) and the bodies they
-    move; their preflights refuse a spelling they cannot trace. Each stage reruns
-    the concept's own detectors over the projected tree, and every per-module
-    detector over the files it touched, carrying the rest: a per-module answer
-    depends only on its own file, so those detectors stay exact over the whole
-    tree. A rewritten file is re-proved once, when the trajectory settles: no
-    stage plans from a per-module finding. Detectors that read across files are
-    not rerun; the next full scan measures them."""
-
-    @classmethod
-    def carried_detector_ids(cls, per_module: frozenset[str]) -> frozenset[str]:
-        return per_module
-
-    @classmethod
-    def certified(cls, scans: TrajectoryScans[ScanT], scan: ScanT) -> ScanT:
-        return scans.settled(scan)
+OperationCertifiedStages = declare_member('OperationCertifiedStages', (StageProof,), carried_detector_ids=classmethod(lambda cls, per_module: per_module), certified=classmethod(lambda cls, scans, scan: scans.settled(scan)))
 
 
 ImportScopeStages = declare_member('ImportScopeStages', (RescannedStages,), unjustified=classmethod(lambda cls, increased: ()))

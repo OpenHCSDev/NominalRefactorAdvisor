@@ -81,12 +81,7 @@ ScanSiteT = TypeVar("ScanSiteT", bound=RestatingSite)
 ScanFactsT = TypeVar("ScanFactsT")
 
 
-@dataclass(frozen=True)
-class ScanModule(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]):
-    """One module's sites, and the facts it adds to a join across the scan."""
-
-    sites: tuple[ScanSiteT, ...]
-    facts: ScanFactsT
+ScanModule = declare_record('ScanModule', [('sites', 'tuple[ScanSiteT, ...]'), ('facts', 'ScanFactsT')], _bases=(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]))
 
 
 class ScanSiteFamily(
@@ -386,10 +381,7 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
         )
 
 
-@dataclass(frozen=True)
-class NamedElsewhereModule(ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]):
-    """`facts`: every name the module imports by `from ... import` or reads as an
-    attribute, plus per-attribute load counts across the module."""
+NamedElsewhereModule = declare_record('NamedElsewhereModule', _bases=(ScanModule[SingleSiteFamilySite, SingleSiteModuleUses],))
 
 
 @dataclass(frozen=True)

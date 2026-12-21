@@ -5,6 +5,7 @@ field families, wrapper surfaces, exports, and structural record mechanics.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from collections.abc import Callable, Sequence
@@ -254,16 +255,7 @@ class _CompactMethodFamilyDetectorBase(
         return context.candidates_for(type(self).required_candidate_type())
 
 
-class _CompactExactTinyMethodRoleDetectorBase(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-    _CompactMethodFamilyDetectorBase[ExactMethodRoleComponent],
-):
-    """Compose compact exact-role detection with its executable refactor."""
-
-    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        return self.rejected_evaluation('Exact-method role factoring requires an explicit semantic authority name; author factor_exact_method_role against any evidence method', (NeededInput.OWNER_PICK,))
+_CompactExactTinyMethodRoleDetectorBase = declare_member('_CompactExactTinyMethodRoleDetectorBase', (FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept, _CompactMethodFamilyDetectorBase[ExactMethodRoleComponent]), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('Exact-method role factoring requires an explicit semantic authority name; author factor_exact_method_role against any evidence method', (NeededInput.OWNER_PICK,)))
 
 
 class _CompactExactLeafMethodAncestorPromotionDetectorBase(
@@ -314,11 +306,7 @@ class _CompactExactLeafMethodAncestorPromotionDetectorBase(
         return self.executable_evaluation(recipe)
 
 
-class _CompactSemanticOverlapMethodDetectorBase(
-    SemanticOverlapMethodFindingRecipeSynthesizer,
-    _CompactMethodFamilyDetectorBase[SemanticOverlapMethodCandidate],
-):
-    """Compose semantic-overlap method detection with its constant-residue ClassVar hoisting refactor."""
+_CompactSemanticOverlapMethodDetectorBase = declare_member('_CompactSemanticOverlapMethodDetectorBase', (SemanticOverlapMethodFindingRecipeSynthesizer, _CompactMethodFamilyDetectorBase[SemanticOverlapMethodCandidate]))
 
 
 declare_candidate_rule_detector(
@@ -526,45 +514,7 @@ declare_candidate_rule_detector(
 )
 
 
-class ReflectiveSelfAttributeEscapeDetector(
-    ModuleCollectorCandidateDetector[ReflectiveSelfAttributeCandidate]
-):
-    candidate_collector = _reflective_self_attribute_candidates
-    finding_spec = high_confidence_spec(
-        PatternId.CONFIG_CONTRACTS,
-        "Reflective self-attribute access hides a nominal contract",
-        "A class uses reflective self-attribute access with a hardcoded string instead of declaring the field or property on the nominal carrier. That keeps the contract partial, stringly, and fail-soft.",
-        "declared fail-loud nominal attribute contract on the carrier family",
-        "class template probes its own required state through reflective string access",
-        (
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.FAIL_LOUD_CONTRACTS,
-            CapabilityTag.PROVENANCE,
-        ),
-        (
-            ObservationTag.PARTIAL_VIEW,
-            ObservationTag.NORMALIZED_AST,
-        ),
-    )
-
-    def _finding_for_candidate(
-        self, reflective_candidate: ReflectiveSelfAttributeCandidate
-    ) -> RefactorFinding:
-        return self.build_finding(
-            (
-                f"`{reflective_candidate.class_name}.{reflective_candidate.method_name}` uses `{reflective_candidate.reflective_builtin}(self, '{reflective_candidate.attribute_name}')` instead of declaring `{reflective_candidate.attribute_name}` on the nominal carrier."
-            ),
-            (
-                SourceLocation(
-                    reflective_candidate.file_path,
-                    reflective_candidate.line,
-                    f"{reflective_candidate.class_name}.{reflective_candidate.method_name}",
-                ),
-            ),
-            compression_certificate=_reflective_self_attribute_compression_certificate(
-                reflective_candidate
-            ),
-        )
+ReflectiveSelfAttributeEscapeDetector = declare_member('ReflectiveSelfAttributeEscapeDetector', (ModuleCollectorCandidateDetector[ReflectiveSelfAttributeCandidate],), candidate_collector=_reflective_self_attribute_candidates, finding_spec=high_confidence_spec(PatternId.CONFIG_CONTRACTS, 'Reflective self-attribute access hides a nominal contract', 'A class uses reflective self-attribute access with a hardcoded string instead of declaring the field or property on the nominal carrier. That keeps the contract partial, stringly, and fail-soft.', 'declared fail-loud nominal attribute contract on the carrier family', 'class template probes its own required state through reflective string access', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.NORMALIZED_AST)), _finding_for_candidate=lambda self, reflective_candidate: self.build_finding(f"`{reflective_candidate.class_name}.{reflective_candidate.method_name}` uses `{reflective_candidate.reflective_builtin}(self, '{reflective_candidate.attribute_name}')` instead of declaring `{reflective_candidate.attribute_name}` on the nominal carrier.", (SourceLocation(reflective_candidate.file_path, reflective_candidate.line, f'{reflective_candidate.class_name}.{reflective_candidate.method_name}'),), compression_certificate=_reflective_self_attribute_compression_certificate(reflective_candidate)))
 
 
 declare_candidate_rule_detector(

@@ -7,7 +7,7 @@ serializing intermediate JSON plan files.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import ast
@@ -3086,17 +3086,7 @@ _declare_single_op_verb(
 )
 
 
-class HoistBaseCodemodVerb(HoistBaseArguments, SingleOperationCodemodVerb):
-
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return hoist_shared_base_operation(
-            args.target_file,
-            args.target_class,
-            args.base_file,
-            args.base_class,
-            prepend=bool(args.prepend),
-        )
+HoistBaseCodemodVerb = declare_member('HoistBaseCodemodVerb', (HoistBaseArguments, SingleOperationCodemodVerb), build_operation=classmethod(lambda cls, args: hoist_shared_base_operation(args.target_file, args.target_class, args.base_file, args.base_class, prepend=bool(args.prepend))))
 
 
 class RebaseClassCodemodVerb(CodemodCliVerb):
@@ -3602,10 +3592,7 @@ _declare_single_op_verb(
 )
 
 
-class BindLeadingArgCodemodVerb(BindLeadingArgArguments, SingleOperationCodemodVerb):
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return bind_leading_arg_operation(args.target_file, args.target_class, args.parameter)
+BindLeadingArgCodemodVerb = declare_member('BindLeadingArgCodemodVerb', (BindLeadingArgArguments, SingleOperationCodemodVerb), build_operation=classmethod(lambda cls, args: bind_leading_arg_operation(args.target_file, args.target_class, args.parameter)))
 
 
 _declare_single_op_verb(
@@ -3682,13 +3669,7 @@ _declare_single_op_verb(
 )
 
 
-class RenameMemberCodemodVerb(RenameMemberArguments, SingleOperationCodemodVerb):
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return rename_class_member_operation(
-            args.target_file, args.target_class, args.member_name, args.new_name,
-            shadow_only=bool(args.shadow_only), new_annotation=args.annotation, add_import=args.add_import,
-        )
+RenameMemberCodemodVerb = declare_member('RenameMemberCodemodVerb', (RenameMemberArguments, SingleOperationCodemodVerb), build_operation=classmethod(lambda cls, args: rename_class_member_operation(args.target_file, args.target_class, args.member_name, args.new_name, shadow_only=bool(args.shadow_only), new_annotation=args.annotation, add_import=args.add_import)))
 
 
 _declare_single_op_verb(
@@ -3703,13 +3684,7 @@ _declare_single_op_verb(
 )
 
 
-class RenameParamCodemodVerb(RenameParamArguments, SingleOperationCodemodVerb):
-    @classmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return rename_function_parameter_operation(
-            args.target_file, args.target_qualname, args.parameter_name, args.new_name,
-            new_annotation=args.annotation, add_import=args.add_import,
-        )
+RenameParamCodemodVerb = declare_member('RenameParamCodemodVerb', (RenameParamArguments, SingleOperationCodemodVerb), build_operation=classmethod(lambda cls, args: rename_function_parameter_operation(args.target_file, args.target_qualname, args.parameter_name, args.new_name, new_annotation=args.annotation, add_import=args.add_import)))
 
 
 class ReplacePatternCodemodVerb(ReplacePatternArguments, SingleOperationCodemodVerb):

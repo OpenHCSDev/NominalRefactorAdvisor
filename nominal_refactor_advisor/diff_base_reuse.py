@@ -136,12 +136,7 @@ class DiffCommitBaselineKey(
         )
 
 
-@dataclass(frozen=True)
-class _DiffFindingsBaselineKey(ReprCacheTokenMixin, ReuseKey[tuple[RefactorFinding, ...]]):
-    """Shared merge-base findings key with deterministic blake2s token and identity reuse."""
-
-    def reused(self, value: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
-        return value
+_DiffFindingsBaselineKey = declare_record('_DiffFindingsBaselineKey', _bases=(ReprCacheTokenMixin, ReuseKey[tuple[RefactorFinding, ...]]), namespace={'reused': lambda self, value: value})
 
 
 @dataclass(frozen=True)

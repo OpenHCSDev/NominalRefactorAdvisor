@@ -3309,18 +3309,7 @@ class CreatedNativeFunctionOperation(NativeCreationOperation):
         raise NotImplementedError
 
 
-class LoadNativeCode(NativeCreationOperation):
-    native_name = "LOAD_CONST"
-
-    @classmethod
-    def advance(
-        cls,
-        backend: ContiguousNativeCreationBackend,
-        current: NativeCodeEmission | None,
-        instruction: dis.Instruction,
-        emission: NativeCodeEmission | None,
-    ) -> NativeCodeEmission | None:
-        return emission
+LoadNativeCode = declare_member('LoadNativeCode', (NativeCreationOperation,), native_name='LOAD_CONST', advance=classmethod(lambda cls, backend, current, instruction, emission: emission))
 
 
 class NativeFunctionCreationOperation(NativeCreationOperation):

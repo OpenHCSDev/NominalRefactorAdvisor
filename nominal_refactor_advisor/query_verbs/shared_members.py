@@ -14,7 +14,7 @@ ranked by the copies its hoist deletes, `(classes - 1) × declarations`.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import json
@@ -371,22 +371,7 @@ _UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset(
 )
 
 
-class MethodKind(_MemberDeclarations):
-    """Concrete methods: equal when name, decorators, parameters and body are equal."""
-
-    label = "method"
-
-    @classmethod
-    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
-        return None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout
-
-    @classmethod
-    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
-        return is_function and not abstract and name not in _UNHOISTABLE_DUNDER_METHODS
-
-    @classmethod
-    def text(cls, signature: str, body: str) -> str:
-        return f"{signature} #{body}"
+MethodKind = declare_member('MethodKind', (_MemberDeclarations,), label='method', layout_bucket=classmethod(lambda cls, index, record: None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout), compares=classmethod(lambda cls, name, is_function, abstract: is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)), text=classmethod(lambda cls, signature, body: f'{signature} #{body}'))
 
 
 class MemberKind(SharedKind):

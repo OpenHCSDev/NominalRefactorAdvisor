@@ -2181,9 +2181,7 @@ class KnownClass(DeclaredClass):
         return found
 
 
-class UnknownClass(DeclaredClass):
-    def field(self, types: DeclaredTypes, name: str, depth: int) -> DeclaredType:
-        return UNKNOWN_TYPE
+UnknownClass = declare_member('UnknownClass', (DeclaredClass,), field=lambda self, types, name, depth: UNKNOWN_TYPE)
 
 
 UNKNOWN_CLASS = UnknownClass()

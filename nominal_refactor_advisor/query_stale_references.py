@@ -122,19 +122,7 @@ StaleKeywordArgument = declare_record('StaleKeywordArgument', [('keyword', 'str'
 MissingRequiredArgument = declare_record('MissingRequiredArgument', [('parameter', 'str')], _bases=(_CallArgumentMismatch,), namespace={'title': 'Diff leaves a dataclass call omitting a required argument', 'why': "The constructed dataclass's generated `__init__` (including inherited dataclass fields) requires this parameter with no default, so the call raises `TypeError` at runtime.", 'capability_gap': 'pass the required argument, or give the field a default', 'relation': property(lambda self: f'missing `{self.parameter}` in call to `{self.callee}`'), 'summary': property(lambda self: f'Call in `{self.scope}` to `{self.callee}` omits required parameter `{self.parameter}`.')})
 
 
-@dataclass(frozen=True)
-class _FamilyMembers:
-    """What one receiver class's family declares, or that it can answer anything."""
-
-    names: frozenset[str]
-    open_ended: bool
-    scanned: frozenset[str]
-
-    def lacks(self, member: str) -> bool:
-        return not self.open_ended and member not in self.names
-
-    def read_coverage(self, member: str, *, assigned: bool=False, dynamic: bool=False) -> ReadCoverage:
-        return DeclaredFamilyReadCoverage() if member in self.names or assigned else OpenFamilyReadCoverage() if self.open_ended or dynamic else MissingFamilyReadCoverage()
+_FamilyMembers = declare_record('_FamilyMembers', [('names', 'frozenset[str]'), ('open_ended', 'bool'), ('scanned', 'frozenset[str]')], namespace={'lacks': lambda self, member: not self.open_ended and member not in self.names, 'read_coverage': lambda self, member, *, assigned=False, dynamic=False: DeclaredFamilyReadCoverage() if member in self.names or assigned else OpenFamilyReadCoverage() if self.open_ended or dynamic else MissingFamilyReadCoverage()})
 
 
 ReadCoverage = declare_record('ReadCoverage', [('verdict', 'str', field(init=False)), ('explanation', 'str', field(init=False))], _bases=(QueryPayload, ABC))
@@ -167,20 +155,7 @@ class MemberReadCoverage(CallSiteRow):
         return f"    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({receiver}{mro})"
 
 
-@dataclass(frozen=True)
-class SourceMemberReadCoverage(QueryPayload):
-    location: str
-    indexed: bool
-    reads: tuple[MemberReadCoverage, ...]
-    scope_note: str = field(init=False, default=(
-        "Ordinary reads selected by this query, using indexed receivers and existing family checks; "
-        "no runtime lookup or complete union-arm proof. OPEN is not clean. "
-        "Untyped parameters need an indexed caller or annotation. "
-        "A clean type check does not prove member coverage."
-    ))
-
-    def lines(self, limit: ResultLimit=AllRows()) -> list[str]:
-        return ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]
+SourceMemberReadCoverage = declare_record('SourceMemberReadCoverage', [('location', 'str'), ('indexed', 'bool'), ('reads', 'tuple[MemberReadCoverage, ...]'), ('scope_note', 'str', field(init=False, default='Ordinary reads selected by this query, using indexed receivers and existing family checks; no runtime lookup or complete union-arm proof. OPEN is not clean. Untyped parameters need an indexed caller or annotation. A clean type check does not prove member coverage.'))], _bases=(QueryPayload,), namespace={'lines': lambda self, limit=AllRows(): ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]})
 
 
 class StaleReferences:

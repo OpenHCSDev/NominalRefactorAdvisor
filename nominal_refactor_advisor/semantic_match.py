@@ -341,30 +341,7 @@ class Just(Maybe[T]):
         return self.value
 
 
-@dataclass(frozen=True)
-class _Nothing(Maybe[Never]):
-    """Absent terminal state of a semantic-matching `Maybe` pipeline."""
-
-    def bind_step(self, step: EffectStep[Never, U]) -> Maybe[U]:
-        return cast(Maybe[U], self)
-
-    def project(self, projector: Callable[[Never], U | None]) -> Maybe[U]:
-        return cast(Maybe[U], self)
-
-    def map(self, projector: Callable[[Never], U]) -> Maybe[U]:
-        return cast(Maybe[U], self)
-
-    def filter(self, predicate: Callable[[Never], bool]) -> Maybe[Never]:
-        return self
-
-    def with_projection(self, projector: Callable[[Never], U | None]) -> Maybe[tuple[Never, U]]:
-        return cast(Maybe[tuple[Never, U]], self)
-
-    def combine(self, projector: Callable[[Never], U | None], combiner: Callable[[Never, U], V]) -> Maybe[V]:
-        return cast(Maybe[V], self)
-
-    def unwrap_or_none(self) -> None:
-        return None
+_Nothing = declare_record('_Nothing', _bases=(Maybe[Never],), namespace={'bind_step': lambda self, step: cast(Maybe[U], self), 'project': lambda self, projector: cast(Maybe[U], self), 'map': lambda self, projector: cast(Maybe[U], self), 'filter': lambda self, predicate: self, 'with_projection': lambda self, projector: cast(Maybe[tuple[Never, U]], self), 'combine': lambda self, projector, combiner: cast(Maybe[V], self), 'unwrap_or_none': lambda self: None})
 
 
 _NOTHING = _Nothing()

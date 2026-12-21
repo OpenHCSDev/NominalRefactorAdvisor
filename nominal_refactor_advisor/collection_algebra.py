@@ -1,6 +1,7 @@
 """Typed collection normalization helpers."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import (
     ABC,
@@ -142,17 +143,7 @@ class SequenceViews(Generic[ItemT]):
         return sequence.views if isinstance(sequence, DeferredBatchSequence) else SequenceViews(sequence)
 
 
-@dataclass(frozen=True)
-class IdentityHandleMultiplicityProjection(
-    Generic[IdentityHandleT, IdentityDeclarationT]
-):
-    """Unique declarations and repeated handles derived in one cardinality pass."""
-
-    unambiguous_declarations_by_handle: dict[
-        IdentityHandleT,
-        IdentityDeclarationT,
-    ]
-    ambiguous_handles: frozenset[IdentityHandleT]
+IdentityHandleMultiplicityProjection = declare_record('IdentityHandleMultiplicityProjection', [('unambiguous_declarations_by_handle', 'dict[IdentityHandleT, IdentityDeclarationT]'), ('ambiguous_handles', 'frozenset[IdentityHandleT]')], _bases=(Generic[IdentityHandleT, IdentityDeclarationT],))
 
 
 class UniqueIdentityIndexAuthority(

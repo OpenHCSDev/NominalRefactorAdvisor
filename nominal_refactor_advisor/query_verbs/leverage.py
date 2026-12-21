@@ -408,17 +408,7 @@ HollowSubclassCollapseRow = declare_record('HollowSubclassCollapseRow', [('targe
 HollowEnumCollapseRow = declare_record('HollowEnumCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int')], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: ('collapse-hollow-to-enum', self.file_path, self.local_qualname)})
 
 
-@dataclass(frozen=True)
-class StatefulLeafEnumCollapseRow(ClassCollapseRow):
-    """Stateful thin-leaf dataclass hierarchy collapsible into one parameterized owner + `Enum` tag."""
-
-    target_specs: tuple[str, ...]
-    subclass_count: int
-    total_subclass_count: int = 0
-    executable: bool = True
-
-    def chain_step(self) -> tuple[str, ...]:
-        return () if not self.executable else ('collapse-stateful-leaves-to-enum', self.file_path, self.local_qualname, '--targets', *self.target_specs) if self.total_subclass_count > self.subclass_count and self.target_specs else ('collapse-stateful-leaves-to-enum', self.file_path, self.local_qualname)
+StatefulLeafEnumCollapseRow = declare_record('StatefulLeafEnumCollapseRow', [('target_specs', 'tuple[str, ...]'), ('subclass_count', 'int'), ('total_subclass_count', 'int', 0), ('executable', 'bool', True)], _bases=(ClassCollapseRow,), namespace={'chain_step': lambda self: () if not self.executable else ('collapse-stateful-leaves-to-enum', self.file_path, self.local_qualname, '--targets', *self.target_specs) if self.total_subclass_count > self.subclass_count and self.target_specs else ('collapse-stateful-leaves-to-enum', self.file_path, self.local_qualname)})
 
 
 EnumSwitchPushRow = declare_record('EnumSwitchPushRow', [('command', 'str'), ('enum_fqn', 'str'), ('enum_local_qualname', 'str'), ('enum_file_path', 'str'), ('consumer_file_path', 'str'), ('switch_line', 'int'), ('mode', 'str'), ('enclosing_name', 'str')], _bases=(CollapseImpactRow,), namespace={'chain_step': lambda self: ('push-enum-switch', self.enum_file_path, self.enum_local_qualname, self.consumer_file_path, str(self.switch_line))})
