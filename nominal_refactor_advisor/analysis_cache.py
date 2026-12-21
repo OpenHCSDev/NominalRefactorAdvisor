@@ -897,7 +897,7 @@ def detector_implementation_hash(detector_type: type[IssueDetector]) -> str:
     digest = hashlib.blake2s(digest_size=16)
     for module_name in reached:
         source = ImplementationSource.from_module_name(module_name)
-        digest.update(f"{source.path}\0{source.source_signature}\n".encode())
+        digest.update(f"{source.module_name}\0{source.source_signature}\n".encode())
     result = digest.hexdigest()
     tracked = _tracked_module_stats(reached)
     if tracked is not None:
@@ -908,7 +908,7 @@ def detector_implementation_hash(detector_type: type[IssueDetector]) -> str:
 
 def _module_source_signature(module_name: str) -> SourceFileSignature:
     source = ImplementationSource.from_module_name(module_name)
-    return SourceFileSignature(source.path, source.source_signature)
+    return SourceFileSignature(source.module_name, source.source_signature)
 
 
 def semantic_module_hash(module: ParsedModule) -> str:

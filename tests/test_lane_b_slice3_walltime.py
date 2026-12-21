@@ -18,6 +18,7 @@ from nominal_refactor_advisor.detectors._carrier_collapse import (
 from nominal_refactor_advisor.detectors._non_exception_except_handler import (
     NonExceptionExceptHandlerDetector,
 )
+from nominal_refactor_advisor.implementation_identity import ImplementationSource
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 
@@ -166,3 +167,43 @@ def test_non_exception_except_handler_prefilter_avoids_parsing_mention_only_modu
 
     assert len(findings) == 1
     assert len(parsed_names) == 1 and parsed_names[0].endswith("model")
+
+
+def test_analysis_cache_signatures_are_checkout_root_agnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = (
+        NonExceptionExceptHandlerDetector.__module__,
+        NonExceptionExceptHandlerDetector.__qualname__,
+    )
+
+    def _run_with_prefix(prefix: str) -> tuple[str, object]:
+        analysis_cache._PROCESS_DETECTOR_HASH_CACHE.pop(key, None)
+
+        def fake_from_module_name(
+            cls: type[ImplementationSource], module_name: str
+        ) -> ImplementationSource:
+            return cls(
+                module_name,
+                f"sig:{module_name}",
+                f"{prefix}/{module_name.replace('.', '/')}.py",
+            )
+
+        monkeypatch.setattr(
+            ImplementationSource,
+            "from_module_name",
+            classmethod(fake_from_module_name),
+        )
+        with ScanCache.scope():
+            det_hash = analysis_cache.detector_implementation_hash(
+                NonExceptionExceptHandlerDetector
+            )
+            mod_sig = analysis_cache._module_source_signature(
+                NonExceptionExceptHandlerDetector.__module__
+            )
+            return det_hash, mod_sig
+
+    hash_wt1, sig_wt1 = _run_with_prefix("/tmp/worktree-a")
+    hash_wt2, sig_wt2 = _run_with_prefix("/tmp/worktree-b")
+    assert hash_wt1 == hash_wt2
+    assert sig_wt1 == sig_wt2

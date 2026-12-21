@@ -19,6 +19,7 @@ from typing import Self, get_args
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
+from nominal_refactor_advisor.scan_cache import ScanCache
 
 _ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NON_GENERIC_TYPES: frozenset[type] = frozenset(
@@ -51,6 +52,7 @@ class ImplementationSource:
     path: str = field(compare=False, repr=False)
 
     @classmethod
+    @ScanCache.cached
     def from_module_name(cls, module_name: str) -> Self:
         module = sys.modules.get(module_name)
         source_path = None if module is None else module.__dict__.get("__file__")
